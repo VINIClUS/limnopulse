@@ -1,3 +1,6 @@
+# Both tables use the AWS-owned key (enabled = false): same AES-256 at rest, no KMS request
+# per caller every 5 minutes (~17k/month on aws/dynamodb) and no key policy to manage.
+# The block stays explicit: it is Optional+Computed, so removing it keeps the old key.
 resource "aws_dynamodb_table" "domain" {
   name         = var.dynamodb_domain_table
   billing_mode = "PAY_PER_REQUEST"
@@ -93,7 +96,7 @@ resource "aws_dynamodb_table" "domain" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -123,6 +126,6 @@ resource "aws_dynamodb_table" "audit" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }

@@ -109,6 +109,22 @@ def test_versions_pin_opentofu_and_aws_provider_with_backend_placeholder() -> No
     assert "dynamodb_table" not in backend
 
 
+def test_cloud_dynamodb_tables_use_the_aws_owned_key() -> None:
+    dynamodb = _read("dynamodb.tf")
+    tables = dict(
+        re.findall(
+            r'resource "aws_dynamodb_table" "(\w+)"\s*\{(.*?)(?=\nresource |\Z)',
+            dynamodb,
+            re.DOTALL,
+        )
+    )
+
+    assert set(tables) == {"domain", "audit"}
+    for body in tables.values():
+        assert re.search(r"server_side_encryption\s*\{\s*enabled\s*=\s*false\s*\}", body)
+        assert "kms_key_arn" not in body
+
+
 def test_cloud_dynamodb_tables_match_domain_contract() -> None:
     dynamodb = _read("dynamodb.tf")
 
