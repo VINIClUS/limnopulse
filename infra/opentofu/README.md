@@ -6,6 +6,9 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
 
 - DynamoDB domain and audit tables with on-demand billing, `PK` / `SK` string
   keys, alert indexes, and the sparse `NotificationRelayByAvailableAt` GSI.
+  Encryption at rest uses the AWS-owned key (`server_side_encryption { enabled =
+  false }`): the `aws/dynamodb` managed key cost one KMS request per caller every
+  5 minutes and used most of the account's KMS free tier.
 - Cognito User Pool and app client for user authentication.
 - Encrypted email jobs, Telegram jobs and SES-events queues with redrive after
   eight receives, plus jobs, feedback, and EventBridge-routing DLQs.
