@@ -253,12 +253,16 @@ class ProviderIngressMapping:
         device_integration_id = message.device_integration_id
         if not self._client_id_matches(message):
             return IngressAdmissionDenied.INTEGRATION_MISMATCH
+        credential = (
+            None
+            if isinstance(principal, IngressAdmissionDenied)
+            else await self.bindings.get_bound_credential(provider_key, principal)
+        )
         integration = await self.resolver.resolve_external_identity(
             provider_key, provider_identity_hash(self.naming, device_integration_id)
         )
         account = None
         device = None
-        credential = None
         if (
             integration is not None
             and integration.device_integration_id == device_integration_id
@@ -270,8 +274,6 @@ class ProviderIngressMapping:
             device = await self.devices.get_device(
                 integration.tenant_id, integration.device_id, consistent=True
             )
-            if not isinstance(principal, IngressAdmissionDenied):
-                credential = await self.bindings.get_bound_credential(provider_key, principal)
         return admitted_provider_integration(
             device_integration_id=device_integration_id,
             provider_key=provider_key,

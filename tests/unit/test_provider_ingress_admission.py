@@ -17,6 +17,7 @@ from limnopulse_core.domain.ingestion import (
     PROVIDER_PENDING_ACTIVATION_WINDOW,
     PROVIDER_PENDING_MAX_RECEIVES,
     PROVIDER_PENDING_RETRY_FLOOR_SECONDS,
+    BoundCredential,
     IngressAdmissionDenied,
     IngressFailureCategory,
     IngressFence,
@@ -31,6 +32,7 @@ from limnopulse_core.domain.ingestion import (
     carries_ownership_field,
 )
 from limnopulse_core.domain.integrations import (
+    DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
@@ -39,7 +41,14 @@ from limnopulse_core.domain.provider_ingress import (
     provider_ingress_id,
 )
 from limnopulse_core.domain.telemetry_v2 import SourceType
-from limnopulse_core.services.trusted_mapping import provider_identity_hash
+from limnopulse_core.repositories.ingestion import (
+    ExternalIdentityResolver,
+    ProviderCredentialReader,
+)
+from limnopulse_core.services.trusted_mapping import (
+    ProviderIngressMapping,
+    provider_identity_hash,
+)
 from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
 from tests.support.ingestion_contract_kits import (
     DEFAULT_COMPONENT,
@@ -378,6 +387,87 @@ async def test_an_issued_credential_of_a_decommissioned_integration_is_not_pendi
     admission = await admit(world)
 
     assert admission == ProviderRejected(reason=IngressAdmissionDenied.INTEGRATION_INACTIVE)
+
+
+def commit_activation(world: ProviderWorld) -> None:
+    world.set_integration(status=DeviceIntegrationStatus.ACTIVE)
+    world.set_binding(status="enabled")
+
+
+class ActivatingBindings:
+    def __init__(self, world: ProviderWorld) -> None:
+        self.world = world
+
+    async def get_bound_credential(
+        self, provider_key: str, certificate_fingerprint: str
+    ) -> BoundCredential | None:
+        commit_activation(self.world)
+        return await self.world.subject.state.get_bound_credential(
+            provider_key, certificate_fingerprint
+        )
+
+
+class ActivatingResolver:
+    def __init__(self, world: ProviderWorld) -> None:
+        self.world = world
+
+    async def resolve_external_identity(
+        self, provider_key: str, external_identity_hash: str
+    ) -> DeviceIntegration | None:
+        commit_activation(self.world)
+        return self.world.store.resolve_external_identity(provider_key, external_identity_hash)
+
+
+def racing_mapping(
+    world: ProviderWorld,
+    *,
+    resolver: ExternalIdentityResolver,
+    bindings: ProviderCredentialReader,
+) -> ProviderIngressMapping:
+    return ProviderIngressMapping(
+        naming=world.mapping.naming,
+        resolver=resolver,
+        integrations=world.mapping.integrations,
+        devices=world.mapping.devices,
+        components=world.mapping.components,
+        bindings=bindings,
+    )
+
+
+@pytest.mark.parametrize(
+    "from_status", [DeviceIntegrationStatus.PROVISIONING, DeviceIntegrationStatus.ERROR]
+)
+async def test_an_activation_committing_during_the_certificate_read_is_admitted(
+    from_status: DeviceIntegrationStatus,
+) -> None:
+    world = await make_provider_world()
+    world.set_integration(status=from_status)
+    world.set_binding(status="issued")
+    mapping = racing_mapping(
+        world, resolver=world.mapping.resolver, bindings=ActivatingBindings(world)
+    )
+
+    admission = await mapping.admit(message())
+
+    assert isinstance(admission, ProviderAdmitted)
+
+
+@pytest.mark.parametrize(
+    "from_status", [DeviceIntegrationStatus.PROVISIONING, DeviceIntegrationStatus.ERROR]
+)
+async def test_an_activation_committing_during_the_identity_read_is_pending(
+    from_status: DeviceIntegrationStatus,
+) -> None:
+    world = await make_provider_world()
+    world.set_integration(status=from_status)
+    world.set_binding(status="issued")
+    mapping = racing_mapping(
+        world, resolver=ActivatingResolver(world), bindings=world.subject.state
+    )
+
+    admission = await mapping.admit(message())
+
+    assert isinstance(admission, ProviderPending)
 
 
 OWNERSHIP_DOCUMENTS = {
