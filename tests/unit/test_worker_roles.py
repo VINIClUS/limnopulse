@@ -499,7 +499,13 @@ def _opentofu_without(tmp_path, variable: str):
 )
 def test_an_enable_variable_missing_from_opentofu_is_rejected(table, tmp_path, role):
     variable = roles_by_name(table)[role]["enable_variable"]
+    gated_alarms = [
+        f"{alarm['name']}: gate_variable {variable} is not an OpenTofu variable"
+        for alarm in table["standalone_alarms"]
+        if alarm["gate_variable"] == variable
+    ]
 
     assert validate_roles(table, _opentofu_without(tmp_path, variable)) == [
-        f"{role}: enable_variable {variable} is not an OpenTofu variable"
+        f"{role}: enable_variable {variable} is not an OpenTofu variable",
+        *gated_alarms,
     ]
