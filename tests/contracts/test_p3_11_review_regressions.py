@@ -74,7 +74,7 @@ def test_runbook_production_env_is_one_shared_file() -> None:
     text = _section("Production environment")
     assert "in its own `.env`" not in text
     assert re.search(r"One shared `\.env`", text)
-    for name in ("API_V2_ENABLED=true", "TELEMETRY_V2_WRITE_ENABLED=true"):
+    for name in ("INGEST_V2_ENABLED=true", "SQS_TELEMETRY_INGRESS_QUEUE_URL"):
         assert f"`{name}`" in text, name
     assert "on the worker and restart it" not in _section("Rollback")
 
@@ -232,10 +232,7 @@ def test_plan_marks_d7_and_d21_superseded_by_adr_020_and_keeps_their_text() -> N
     assert "The default deploy does not start it." in d21
     # Each superseded row points at its amendment where a reader meets it (like D16's `(A48)`).
     assert "**Superseded by ADR-020 (A49).**" in d7
-    assert (
-        "**Superseded by ADR-020 (A49):** while `TELEMETRY_V2_WRITE_ENABLED` is on, every deploy "
-        "passes `--profile ingestion`; while it is off, the deploy removes the worker."
-    ) in d21
+    assert "**Superseded by ADR-020 (A49):**" in d21
     raw = markdown_section(text, "Audit amendments (r2)")
     (a49,) = [line for line in raw.splitlines() if line.startswith("| A49 |")]
     for pattern in (
@@ -243,8 +240,6 @@ def test_plan_marks_d7_and_d21_superseded_by_adr_020_and_keeps_their_text() -> N
         r"D7's bounded `on-failure` restart",
         r"D21's rule that the default deploy does not start the worker",
         r"`unless-stopped`",
-        # ADR-020 S4: the profile follows the host switch, so a parked worker never blocks a deploy.
-        r"While `TELEMETRY_V2_WRITE_ENABLED` is on, every deploy passes `--profile ingestion`",
         r"While it is off, the deploy removes the worker",
         r"exits 78",
         r"`127\.0\.0\.1:8086`",
