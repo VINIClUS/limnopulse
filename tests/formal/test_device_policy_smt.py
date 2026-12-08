@@ -6,7 +6,6 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 import z3
@@ -56,7 +55,7 @@ RESERVED_TOPICS = z3.Union(
     z3.Concat(z3.Re("$aws/events/"), z3.Star(ANY)),
 )
 
-Document = dict[str, Any]
+Document = dict[str, object]
 
 
 def _glob(pattern: str) -> z3.ReRef:
@@ -77,7 +76,7 @@ def _glob(pattern: str) -> z3.ReRef:
     return parts[0] if len(parts) == 1 else z3.Concat(*parts)
 
 
-def _listed(value: Any) -> list[Any]:
+def _listed(value: object) -> list[object]:
     return [value] if isinstance(value, str) else list(value)
 
 
@@ -105,7 +104,7 @@ def _policy_size(text: str) -> int:
     return len(re.sub(r"\s", "", widest))
 
 
-def _action_problems(pattern: Any) -> list[str]:
+def _action_problems(pattern: object) -> list[str]:
     if not isinstance(pattern, str):
         return [f"action {pattern!r} is not a string"]
     lowered = pattern.lower()
@@ -122,7 +121,7 @@ def _action_problems(pattern: Any) -> list[str]:
     return []
 
 
-def _resource_problems(resource: Any) -> list[str]:
+def _resource_problems(resource: object) -> list[str]:
     if not isinstance(resource, str):
         return [f"resource {resource!r} is not a string"]
     problems = []
@@ -136,7 +135,7 @@ def _resource_problems(resource: Any) -> list[str]:
     return problems
 
 
-def _statement_problems(statement: Any) -> list[str]:
+def _statement_problems(statement: object) -> list[str]:
     if not isinstance(statement, dict):
         return [f"statement {statement!r} is not an object"]
     problems = []
@@ -158,7 +157,7 @@ def _statement_problems(statement: Any) -> list[str]:
     return problems
 
 
-def _structural_problems(document: Any) -> list[str]:
+def _structural_problems(document: object) -> list[str]:
     if not isinstance(document, dict) or set(document) != {"Version", "Statement"}:
         return ["the document must hold exactly Version and Statement"]
     problems = []
@@ -410,7 +409,7 @@ def _add_statement(action: str, resource: str) -> Callable[[Document], None]:
     return mutate
 
 
-def _set_field(index: int, key: str, value: Any) -> Callable[[Document], None]:
+def _set_field(index: int, key: str, value: object) -> Callable[[Document], None]:
     def mutate(document: Document) -> None:
         document["Statement"][index][key] = value
 
