@@ -198,12 +198,12 @@ class IngressService:
         action = decide_receipt_replay(receipt, request_sha256=request_sha256, now=now)
         if action == IngressReceiptAction.CONFLICT:
             raise self._conflict()
-        if action == IngressReceiptAction.REPLAY:
+        if receipt is not None and action == IngressReceiptAction.REPLAY:
             return self._replayed(receipt.ingress_id, count)
 
         admission = await self._admission(source, batch)
         await self._check_entitlement(source, count)
-        if action == IngressReceiptAction.RESUME:
+        if receipt is not None and action == IngressReceiptAction.RESUME:
             envelope = self._guarded_envelope(admission, connector_version, receipt)
             return await self._send(envelope, key_sha256, count, now=now, replayed=True)
 
