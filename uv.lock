@@ -6,6 +6,12 @@ resolution-markers = [
     "python_full_version < '3.15'",
 ]
 
+[manifest]
+members = [
+    "limnopulse",
+    "limnopulse-api",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -673,21 +679,11 @@ wheels = [
 ]
 
 [[package]]
-name = "limnopulse-api"
+name = "limnopulse"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
-    { name = "boto3" },
-    { name = "cryptography" },
-    { name = "email-validator" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "influxdb-client" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyjwt" },
-    { name = "redis" },
-    { name = "uvicorn", extra = ["standard"] },
+    { name = "limnopulse-api" },
 ]
 
 [package.optional-dependencies]
@@ -706,29 +702,52 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "boto3", specifier = ">=1.34" },
-    { name = "cryptography", specifier = ">=42" },
-    { name = "email-validator", specifier = ">=2.2" },
     { name = "fakeredis", marker = "extra == 'dev'", specifier = ">=2.23" },
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "influxdb-client", specifier = ">=1.49" },
+    { name = "limnopulse-api", editable = "packages/api" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4" },
-    { name = "pydantic", specifier = ">=2.8" },
-    { name = "pydantic-settings", specifier = ">=2.4" },
-    { name = "pyjwt", specifier = ">=2.8" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "redis", specifier = ">=5" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17" },
     { name = "types-boto3", extras = ["cognito-idp", "dynamodb", "iot", "sqs"], marker = "extra == 'dev'", specifier = ">=1.44" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
     { name = "z3-solver", marker = "extra == 'dev'", specifier = ">=5.5" },
 ]
 provides-extras = ["dev"]
+
+[[package]]
+name = "limnopulse-api"
+version = "0.1.0"
+source = { editable = "packages/api" }
+dependencies = [
+    { name = "boto3" },
+    { name = "cryptography" },
+    { name = "email-validator" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "influxdb-client" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pyjwt" },
+    { name = "redis" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "boto3", specifier = ">=1.34" },
+    { name = "cryptography", specifier = ">=42" },
+    { name = "email-validator", specifier = ">=2.2" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "influxdb-client", specifier = ">=1.49" },
+    { name = "pydantic", specifier = ">=2.8" },
+    { name = "pydantic-settings", specifier = ">=2.4" },
+    { name = "pyjwt", specifier = ">=2.8" },
+    { name = "redis", specifier = ">=5" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+]
 
 [[package]]
 name = "mypy"

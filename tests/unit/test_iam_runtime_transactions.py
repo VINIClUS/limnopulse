@@ -9,9 +9,10 @@ action at all.
 These tests derive every transaction item and every standalone write from the sources of the two
 runtime principals in `infra/opentofu/iam_runtime.tf`:
 
-- `api`: the Python package `src/limnopulse_api`, except `workers/` (the telemetry ingest worker
-  runs as its own IAM user, managed in `ingestion_queues.tf`). The scan also covers the operator-run
-  M1 backfill in `migrations/`, which only needs domain-table actions the API holds anyway.
+- `api`: the Python package `packages/api/src/limnopulse_api`, except `workers/` (the telemetry
+  ingest worker runs as its own IAM user, managed in `ingestion_queues.tf`). The scan also covers
+  the operator-run M1 backfill in `migrations/`, which only needs domain-table actions the API
+  holds anyway.
 - `workers`: every Go file outside the test files (the binaries under `cmd/` and `internal/`).
 
 Each derived (action, table) pair must be granted by an unconditional attachment in
@@ -57,7 +58,7 @@ from tests.unit.test_opentofu_infra import _list_items, _matching_brace, _parse_
 
 ROOT = Path(__file__).resolve().parents[2]
 IAM_RUNTIME = ROOT / "infra" / "opentofu" / "iam_runtime.tf"
-API_PACKAGE = ROOT / "src" / "limnopulse_api"
+API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
 API_EXCLUDED = (API_PACKAGE / "workers",)
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
@@ -123,45 +124,51 @@ WORKERS_FLOOR = {
 WORKERS_STANDALONE_FLOOR = {("dynamodb:UpdateItem", "domain")}
 # Every function that builds an audit-table item today. Each one must resolve to the audit table.
 AUDIT_PUT_SITES = {
-    ("src/limnopulse_api/adapters/alert_events.py", "DynamoAlertEventRepository._conditioned_put"),
-    ("src/limnopulse_api/adapters/alert_rules.py", "DynamoAlertRuleRepository._conditioned_put"),
     (
-        "src/limnopulse_api/adapters/notification_preferences.py",
+        "packages/api/src/limnopulse_api/adapters/alert_events.py",
+        "DynamoAlertEventRepository._conditioned_put",
+    ),
+    (
+        "packages/api/src/limnopulse_api/adapters/alert_rules.py",
+        "DynamoAlertRuleRepository._conditioned_put",
+    ),
+    (
+        "packages/api/src/limnopulse_api/adapters/notification_preferences.py",
         "DynamoNotificationPreferenceRepository.save",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.create_ingest_credential",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.revoke_ingest_credential",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_integration_account",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_device_integration",
     ),
 }
 STANDALONE_WRITE_SITES = {
-    ("src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
-    ("src/limnopulse_api/adapters/leads.py", "DynamoLeadRepository.create.write"),
+    ("packages/api/src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
+    ("packages/api/src/limnopulse_api/adapters/leads.py", "DynamoLeadRepository.create.write"),
     (
-        "src/limnopulse_api/adapters/dynamodb_quarantine.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py",
         "DynamoQuarantineRepository.put_quarantine_entries",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
         "DynamoDefaultSiteAssetMigrationStore.record_migration_receipt",
     ),
 }
 # Modules that send transactions built elsewhere: they hold no transaction item of their own.
 TRANSACTION_FORWARDERS = {
-    "src/limnopulse_api/adapters/dynamodb_v2.py",
-    "src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
+    "packages/api/src/limnopulse_api/adapters/dynamodb_v2.py",
+    "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
 }
 
 # Least-privilege bounds of the unconditional grants. `REQUIRED` must all be present; anything
@@ -1321,29 +1328,29 @@ TELEMETRY_INGEST_USER = "aws_iam_user.telemetry_ingest"
 TELEMETRY_INGEST_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
 TELEMETRY_INGEST_WRITE_SITES = {
     (
-        "src/limnopulse_api/adapters/dynamodb_quarantine.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py",
         "DynamoQuarantineRepository.put_quarantine_entries",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_state.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_state.py",
         "DynamoIngestStateRepository._advance",
     ),
 }
 # The worker's entry and the reads it makes through the repositories it builds. If the walk
 # stopped early, it would derive no write and pass.
 TELEMETRY_INGEST_REACHED = {
-    ("src/limnopulse_api/workers/telemetry_ingest.py", "main"),
-    ("src/limnopulse_api/workers/telemetry_ingest.py", "build_worker"),
+    ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "main"),
+    ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "build_worker"),
     (
-        "src/limnopulse_api/adapters/dynamodb_devices_v2.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py",
         "DynamoDeviceComponentRepository.get_component",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.resolve_external_identity",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_deployments.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_deployments.py",
         "DynamoDeploymentRepository.get_deployment_at",
     ),
 }
@@ -1353,7 +1360,7 @@ _DYNAMIC_ATTRIBUTE_CALLS = {"getattr", "attrgetter", "methodcaller"}
 _DYNAMIC_CODE = {"__import__", "import_module", "exec", "eval"}
 DYNAMIC_ATTRIBUTE_SITES = {
     # Reads the pydantic fields of the envelope it serializes: no function is reached.
-    "src/limnopulse_api/domain/ingestion.py::IngressEnvelope.to_json",
+    "packages/api/src/limnopulse_api/domain/ingestion.py::IngressEnvelope.to_json",
 }
 
 
@@ -1689,11 +1696,12 @@ def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> 
     assert _dynamic_sites(modules.items()) == DYNAMIC_ATTRIBUTE_SITES
     # The other modules are api modules, whose table settings the api test already checks.
     for module, text in modules.items():
-        if module.startswith("src/limnopulse_api/workers/"):
+        if module.startswith("packages/api/src/limnopulse_api/workers/"):
             assert set(re.findall(r"\bdynamodb_\w+_table\b", text)) <= {"dynamodb_domain_table"}
             assert "LimnopulseAudit" not in text, module
     assert not any(
-        where.startswith("src/limnopulse_api/workers/") for *_, where in sources.table_assignments
+        where.startswith("packages/api/src/limnopulse_api/workers/")
+        for *_, where in sources.table_assignments
     )
 
 
@@ -1701,11 +1709,11 @@ _WORKER_DOCUMENT = 'data "aws_iam_policy_document" "telemetry_ingest_worker" {'
 _WORKER_ATTACHMENT = 'resource "aws_iam_user_policy_attachment" "telemetry_ingest_worker" {'
 _DOMAIN_RESOURCES = "resources = [aws_dynamodb_table.domain.arn]"
 _QUARANTINE_PUT = (
-    "src/limnopulse_api/adapters/dynamodb_quarantine.py::"
+    "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py::"
     "DynamoQuarantineRepository.put_quarantine_entries put_item -> dynamodb:PutItem on domain"
 )
 _STATE_UPDATE = (
-    "src/limnopulse_api/adapters/dynamodb_ingest_state.py::"
+    "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_state.py::"
     "DynamoIngestStateRepository._advance update_item -> dynamodb:UpdateItem on domain"
 )
 
@@ -1802,7 +1810,7 @@ def test_telemetry_ingest_policy_mutants_fail(
     assert any(expected in problem for problem in problems), problems
 
 
-_WORKER_MODULE = "src/limnopulse_api/workers/telemetry_ingest.py"
+_WORKER_MODULE = "packages/api/src/limnopulse_api/workers/telemetry_ingest.py"
 _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
 
 
@@ -1811,7 +1819,7 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
     [
         pytest.param(
             "devices.create_component",
-            "src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
+            "packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
             "DynamoDeviceComponentRepository.create_component ConditionCheck"
             " -> dynamodb:ConditionCheckItem on domain",
             "",
@@ -1819,7 +1827,7 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
         ),
         pytest.param(
             "integrations.transition_integration_account",
-            "src/limnopulse_api/adapters/dynamodb_integrations.py::"
+            "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py::"
             "DynamoIntegrationRepository.transition_integration_account Put"
             " -> dynamodb:PutItem on audit",
             "",
@@ -1827,14 +1835,14 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
         ),
         pytest.param(
             "DynamoDeploymentRepository(table, dynamodb).end_deployment",
-            "src/limnopulse_api/adapters/dynamodb_deployments.py::"
+            "packages/api/src/limnopulse_api/adapters/dynamodb_deployments.py::"
             "DynamoDeploymentRepository.end_deployment Delete -> dynamodb:DeleteItem on domain",
             "",
             id="deployments",
         ),
         pytest.param(
             "DynamoSiteAssetRepository(table, dynamodb).create_asset",
-            "src/limnopulse_api/adapters/dynamodb_sites_assets.py::"
+            "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::"
             "DynamoSiteAssetRepository.create_asset ConditionCheck"
             " -> dynamodb:ConditionCheckItem on domain",
             "from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository\n",
@@ -1871,10 +1879,10 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     text = modules[_WORKER_MODULE]
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
-    modules["src/limnopulse_api/workers/_hidden.py"] = (
+    modules["packages/api/src/limnopulse_api/workers/_hidden.py"] = (
         "def hidden_write(devices):\n    return devices.create_component\n"
     )
-    modules["src/limnopulse_api/workers/_reexport.py"] = (
+    modules["packages/api/src/limnopulse_api/workers/_reexport.py"] = (
         "from limnopulse_api.workers._hidden import hidden_write as exported_write\n"
     )
     text = text.replace(
@@ -1889,7 +1897,7 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))
 
     assert (
-        "uncovered: src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
+        "uncovered: packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
         "DynamoDeviceComponentRepository.create_component ConditionCheck"
         " -> dynamodb:ConditionCheckItem on domain"
     ) in problems

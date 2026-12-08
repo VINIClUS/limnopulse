@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -273,6 +274,24 @@ def test_ingestion_job_runs_the_gate_against_pinned_emulators_and_influxdb() -> 
         assert "env" not in step
     for name in ("aws_access_key_id", "aws_secret_access_key", "aws_session_token"):
         assert name not in text.lower()
+
+
+def test_workspace_root_is_virtual_and_installs_every_member_package() -> None:
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "build-system" not in root
+    assert root["project"]["name"] == "limnopulse"
+    assert root["tool"]["uv"]["package"] is False
+    assert root["tool"]["uv"]["workspace"] == {"members": ["packages/*"]}
+    assert not (ROOT / "src").exists()
+
+    members = {
+        tomllib.loads(path.read_text(encoding="utf-8"))["project"]["name"]: path.parent
+        for path in sorted((ROOT / "packages").glob("*/pyproject.toml"))
+    }
+    assert members["limnopulse-api"] == ROOT / "packages/api"
+    assert (ROOT / "packages/api/src/limnopulse_api/main.py").is_file()
+    assert sorted(root["project"]["dependencies"]) == sorted(members)
+    assert root["tool"]["uv"]["sources"] == {name: {"workspace": True} for name in members}
 
 
 def test_makefile_exposes_safe_reproducible_targets() -> None:

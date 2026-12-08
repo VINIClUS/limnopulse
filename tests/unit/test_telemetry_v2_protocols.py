@@ -134,10 +134,10 @@ def test_isinstance_accepts_complete_fakes_and_rejects_incomplete_ones(protocol,
 def test_v2_protocol_module_does_not_reference_provider_identity_or_cache_terms() -> None:
     forbidden = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
     paths = [
-        ROOT / "src/limnopulse_api/repositories/telemetry_v2.py",
-        ROOT / "src/limnopulse_api/domain/telemetry_v2.py",
-        ROOT / "src/limnopulse_api/domain/metric_catalog.py",
-        ROOT / "src/limnopulse_api/domain/telemetry_v2_schema.py",
+        ROOT / "packages/api/src/limnopulse_api/repositories/telemetry_v2.py",
+        ROOT / "packages/api/src/limnopulse_api/domain/telemetry_v2.py",
+        ROOT / "packages/api/src/limnopulse_api/domain/metric_catalog.py",
+        ROOT / "packages/api/src/limnopulse_api/domain/telemetry_v2_schema.py",
     ]
     for path in paths:
         text = path.read_text(encoding="utf-8").lower()

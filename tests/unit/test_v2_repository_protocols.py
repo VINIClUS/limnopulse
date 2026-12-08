@@ -278,9 +278,9 @@ def test_deployment_repository_exposes_get_deployment() -> None:
 def test_contract_modules_do_not_reference_provider_identity_or_cache_terms() -> None:
     forbidden = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
     paths = [
-        ROOT / "src/limnopulse_api/repositories/v2_contracts.py",
+        ROOT / "packages/api/src/limnopulse_api/repositories/v2_contracts.py",
         *(
-            ROOT / "src/limnopulse_api/domain" / name
+            ROOT / "packages/api/src/limnopulse_api/domain" / name
             for name in (
                 "v2_common.py",
                 "assets.py",
@@ -499,7 +499,9 @@ def test_v2_expected_version_request_rejects_invalid_versions_and_extras() -> No
 
 def test_v2_package_markers_are_empty() -> None:
     for marker in ("__init__.py", "routers/__init__.py", "schemas/__init__.py"):
-        assert (ROOT / "src/limnopulse_api/api/v2" / marker).read_text(encoding="utf-8") == ""
+        assert (ROOT / "packages/api/src/limnopulse_api/api/v2" / marker).read_text(
+            encoding="utf-8"
+        ) == ""
 
 
 def test_dependency_aliases_are_annotated_depends() -> None:

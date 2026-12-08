@@ -31,7 +31,8 @@ def test_email_deliverability_matches_shared_go_contract() -> None:
 
 
 def test_project_declares_email_validator_dependency() -> None:
-    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+    api_manifest = Path(__file__).resolve().parents[2] / "packages/api/pyproject.toml"
+    project = tomllib.loads(api_manifest.read_text())["project"]
 
     assert any(dependency.startswith("email-validator>=") for dependency in project["dependencies"])
 

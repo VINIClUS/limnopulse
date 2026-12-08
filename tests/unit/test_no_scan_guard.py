@@ -424,8 +424,15 @@ def test_go_offenders_ignore_dynamodb_import_fabricated_by_raw_string(
 
 
 def test_no_dynamodb_scan_in_application_code() -> None:
+    for root, pattern in (
+        (ROOT / "packages", "*.py"),
+        (ROOT / "scripts", "*.py"),
+        (ROOT / "cmd", "*.go"),
+        (ROOT / "internal", "*.go"),
+    ):
+        assert any(root.rglob(pattern)), root
     offenders = (
-        python_offenders(ROOT / "src")
+        python_offenders(ROOT / "packages")
         + python_offenders(ROOT / "scripts")
         + go_offenders(ROOT / "cmd")
         + go_offenders(ROOT / "internal")
