@@ -2,13 +2,12 @@
 
 - **Gates here:** G11 (limits), G12 (closed metric sets; the storage and log scan is the
   real-service variant), G13 (switch matrix) and G14 (storage rules, optional cache).
-- **Real-service gates:** G1-G10, G12 and G15 run on ElasticMQ, DynamoDB Local and InfluxDB in
+- **Real-service gates:** G1-G10 and G12 run on ElasticMQ, DynamoDB Local and InfluxDB in
   `tests/ingestion/test_p3_acceptance_ingestion.py` (`make verify-ingestion`).
-  `test_every_gate_has_a_named_test` keeps the G1-G15 -> test id mapping complete.
+  `test_every_gate_has_a_named_test` keeps the G1-G14 -> test id mapping complete.
 - **Documents:** `docs/p3-ingestion-rollout-runbook.md` (every topic the plan and the #103
   plan-sync list), the `**Phase split (P3).**` paragraphs of ADR-006, ADR-007 and ADR-016, the
-  README link line and the P2 runbook cross-links. Commands and test ids cited by the runbook
-  are resolved against the code, so the runbook cannot drift from it.
+  README link line and the P2 runbook cross-links.
 - **D16 (#104, A48):** the owner chose decision (a), HTTPS only. The runbook's D16 owner gate,
   the P2 runbook's `D16 precondition` and the plan's A48 amendment record it, and none of them
   may still wait for a legacy MQTT producer.
