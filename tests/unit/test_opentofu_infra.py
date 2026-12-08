@@ -1650,6 +1650,7 @@ IOT_WORKER_ALLOW = {
     "DomainTableItems": (
         [
             "dynamodb:ConditionCheckItem",
+            "dynamodb:DeleteItem",
             "dynamodb:GetItem",
             "dynamodb:PutItem",
             "dynamodb:Query",

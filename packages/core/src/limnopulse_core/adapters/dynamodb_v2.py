@@ -110,6 +110,7 @@ class DynamoV2KeyBuilder:
     LEGACY_POND_PREFIX = "POND#"
     DEVICE_CREDENTIAL_PREFIX = "CREDENTIAL#"
     PROVISIONING_COMMAND_PREFIX = "COMMAND#"
+    PENDING_PROVISIONING_PREFIX = "PENDING#"
 
     def tenant_partition(self, tenant_id: str) -> str:
         return f"TENANT#{_part(tenant_id)}"
@@ -288,8 +289,17 @@ class DynamoV2KeyBuilder:
     def public_key_claim(self, public_key_sha256: str) -> dict[str, str]:
         return {"PK": f"PUBLIC_KEY#{_part(public_key_sha256)}", "SK": "META"}
 
+    def reconcile_partition(self, provider_key: str) -> str:
+        return f"RECONCILE#{_part(provider_key)}"
+
     def reconcile_cursor(self, provider_key: str) -> dict[str, str]:
-        return {"PK": f"RECONCILE#{_part(provider_key)}", "SK": "CURSOR"}
+        return {"PK": self.reconcile_partition(provider_key), "SK": "CURSOR"}
+
+    def pending_provisioning(self, provider_key: str, device_integration_id: str) -> dict[str, str]:
+        return {
+            "PK": self.reconcile_partition(provider_key),
+            "SK": f"{self.PENDING_PROVISIONING_PREFIX}{_part(device_integration_id)}",
+        }
 
     def provider_audit_partition(self, device_integration_id: str) -> str:
         return f"AUDIT#DEVICE_INTEGRATION#{_part(device_integration_id)}"

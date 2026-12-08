@@ -16,6 +16,7 @@ from limnopulse_core.repositories.device_credentials import (
     CredentialTransition,
     DecommissionCommit,
     IntegrationDetailsChange,
+    PendingProvisioning,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -60,6 +61,7 @@ class FakeProvisioningStore:
         self.commands: dict[tuple[str, str], ProvisioningCommandRecord] = {}
         self.audit: dict[str, dict[str, ProviderAuditEvent]] = {}
         self.cursors: dict[str, ReconcileCursor] = {}
+        self.pending: dict[tuple[str, str], PendingProvisioning] = {}
         self.writes = 0
         self._faults: dict[str, list[BaseException]] = {}
 
@@ -160,6 +162,12 @@ class FakeProvisioningStore:
         self.commands[(owner, intent.command.command_id)] = intent.command
         self.credentials[(owner, credential.credential_id)] = credential
         self.public_keys[credential.public_key_sha256] = (owner, credential.credential_id)
+        self.pending[(intent.integration.provider_key, owner)] = PendingProvisioning(
+            provider_key=intent.integration.provider_key,
+            device_integration_id=owner,
+            credential_id=credential.credential_id,
+            requested_at=credential.created_at,
+        )
         self.states[owner] = ProvisioningState(
             tenant_id=credential.tenant_id,
             device_integration_id=owner,
@@ -273,6 +281,8 @@ class FakeProvisioningStore:
                     "version": state.version + 1,
                 }
             )
+        if transition.released_marker is not None:
+            self.pending.pop((target.provider_key, owner), None)
         for event in transition.events:
             self.audit.setdefault(owner, {})[provider_audit_sort_key(event)] = event
 
@@ -388,6 +398,12 @@ class FakeProvisioningStore:
             raise ConflictError("reconcile cursor moved")
         self.writes += 1
         self.cursors[cursor.provider_key] = cursor
+
+    async def list_pending_provisioning(self, provider_key: str) -> tuple[PendingProvisioning, ...]:
+        self._check("list_pending_provisioning")
+        return tuple(
+            pending for (key, _), pending in sorted(self.pending.items()) if key == provider_key
+        )
 
 
 class FakeProvisioningSubject:

@@ -606,6 +606,7 @@ data "aws_iam_policy_document" "aws_iot_provisioning" {
     effect = "Allow"
     actions = [
       "dynamodb:ConditionCheckItem",
+      "dynamodb:DeleteItem",
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:Query",

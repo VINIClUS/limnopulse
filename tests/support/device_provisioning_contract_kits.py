@@ -31,6 +31,7 @@ from limnopulse_core.repositories.device_credentials import (
     DecommissionCommit,
     IntegrationChange,
     IntegrationDetailsChange,
+    PendingProvisioning,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -1315,6 +1316,109 @@ RECONCILE_CURSOR_SCENARIOS = (
 )
 
 
+def pending(target: DeviceIntegration, number: int = 1) -> PendingProvisioning:
+    return PendingProvisioning(
+        provider_key=target.provider_key,
+        device_integration_id=target.device_integration_id,
+        credential_id=credential_id(number),
+        requested_at=NOW,
+    )
+
+
+async def _pending(subject: ProvisioningKitSubject, provider_key: str = PROVIDER_KEY) -> Any:
+    return await subject.repository.list_pending_provisioning(provider_key)
+
+
+async def pending_provisioning_is_recorded_with_the_intent(subject: ProvisioningKitSubject) -> None:
+    target = integration()
+    await subject.seed_device_integration(target)
+    assert await _pending(subject) == ()
+
+    await subject.repository.record_credential_intent(enroll_intent(target))
+
+    assert await _pending(subject) == (pending(target),)
+
+
+async def pending_provisioning_outlives_an_issue_that_keeps_the_marker(
+    subject: ProvisioningKitSubject,
+) -> None:
+    target = integration()
+    await subject.seed_device_integration(target)
+    intent = enroll_intent(target)
+    await subject.repository.record_credential_intent(intent)
+
+    await _issue(subject, target, intent.credential, 0, number=100)
+
+    assert await _pending(subject) == (pending(target),)
+
+
+async def pending_provisioning_ends_when_activation_releases_the_marker(
+    subject: ProvisioningKitSubject,
+) -> None:
+    await _enabled_credential(subject)
+
+    assert await _pending(subject) == ()
+
+
+async def pending_provisioning_ends_when_the_credential_fails(
+    subject: ProvisioningKitSubject,
+) -> None:
+    target = integration()
+    await subject.seed_device_integration(target)
+    intent = enroll_intent(target)
+    await subject.repository.record_credential_intent(intent)
+
+    await subject.repository.apply_credential_transition(
+        transition(
+            target,
+            (intent.credential, moved(intent.credential, S.FAILED)),
+            events=[audit_event(1)],
+            released_marker=intent.credential.credential_id,
+        )
+    )
+
+    assert await _pending(subject) == ()
+    await subject.repository.record_credential_intent(enroll_intent(target, 2, key=1))
+    assert await _pending(subject) == (pending(target, 2),)
+
+
+async def pending_provisioning_is_absent_when_the_intent_is_refused(
+    subject: ProvisioningKitSubject,
+) -> None:
+    active = integration(status=DI.ACTIVE)
+    await subject.seed_device_integration(active)
+
+    await _conflict(
+        Reason.INTEGRATION_STATUS,
+        subject.repository.record_credential_intent(enroll_intent(active)),
+    )
+
+    assert await _pending(subject) == ()
+
+
+async def pending_provisioning_is_scoped_by_provider(subject: ProvisioningKitSubject) -> None:
+    mine = integration()
+    theirs = other_integration(provider_key=OTHER_PROVIDER_KEY)
+    await subject.seed_device_integration(mine)
+    await subject.seed_device_integration(theirs)
+
+    await subject.repository.record_credential_intent(enroll_intent(mine, 1, key=0))
+    await subject.repository.record_credential_intent(enroll_intent(theirs, 2, key=1))
+
+    assert await _pending(subject) == (pending(mine, 1),)
+    assert await _pending(subject, OTHER_PROVIDER_KEY) == (pending(theirs, 2),)
+
+
+PENDING_PROVISIONING_SCENARIOS = (
+    pending_provisioning_is_recorded_with_the_intent,
+    pending_provisioning_outlives_an_issue_that_keeps_the_marker,
+    pending_provisioning_ends_when_activation_releases_the_marker,
+    pending_provisioning_ends_when_the_credential_fails,
+    pending_provisioning_is_absent_when_the_intent_is_refused,
+    pending_provisioning_is_scoped_by_provider,
+)
+
+
 DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     intent_records_the_credential_command_and_marker,
     intent_requires_an_allowed_integration_status,
@@ -1346,6 +1450,7 @@ DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     *FAULT_SCENARIOS,
     *INTEGRATION_DETAILS_SCENARIOS,
     *RECONCILE_CURSOR_SCENARIOS,
+    *PENDING_PROVISIONING_SCENARIOS,
 )
 
 __all__ = ["DEVICE_PROVISIONING_CONTRACT", "kit_ids"]

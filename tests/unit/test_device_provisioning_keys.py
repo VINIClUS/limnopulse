@@ -55,6 +55,13 @@ def test_provider_credential_key_shapes() -> None:
         "SK": f"2026-12-08T12:30:05.000042Z#{EVENT}",
     }
     assert keys.reconcile_cursor("mqtt_direct") == {"PK": "RECONCILE#mqtt_direct", "SK": "CURSOR"}
+    assert keys.reconcile_partition("mqtt_direct") == "RECONCILE#mqtt_direct"
+    assert keys.pending_provisioning("mqtt_direct", INTEGRATION) == {
+        "PK": "RECONCILE#mqtt_direct",
+        "SK": f"PENDING#{INTEGRATION}",
+    }
+    assert keys.PENDING_PROVISIONING_PREFIX == "PENDING#"
+    assert not "CURSOR".startswith(keys.PENDING_PROVISIONING_PREFIX)
 
 
 def test_device_integration_partition_prefixes_do_not_overlap() -> None:

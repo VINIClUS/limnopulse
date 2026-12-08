@@ -92,9 +92,11 @@ def normalize_principal(principal_id: str) -> str | IngressAdmissionDenied:
     return IngressAdmissionDenied.CREDENTIAL_MISMATCH
 
 
-def provider_ingress_id(provider_key: str, device_integration_id: str, payload: bytes) -> str:
+def provider_ingress_id(
+    provider_key: str, device_integration_id: str, stream: ProviderStream, payload: bytes
+) -> str:
     if _PROVIDER_KEY.fullmatch(provider_key) is None:
         raise ValueError("provider_key must match " + PROVIDER_KEY_PATTERN)
     require_canonical_id(device_integration_id, "di")
-    name = f"{provider_key}:{device_integration_id}:{sha256(payload).hexdigest()}"
+    name = f"{provider_key}:{device_integration_id}:{stream.value}:{sha256(payload).hexdigest()}"
     return f"ing_{uuid5(PROVIDER_INGRESS_NAMESPACE, name).hex}"

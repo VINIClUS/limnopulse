@@ -595,44 +595,53 @@ def test_the_ingress_namespace_is_pinned() -> None:
     assert PROVIDER_INGRESS_NAMESPACE == PINNED_NAMESPACE
 
 
+TELEMETRY = ProviderStream.TELEMETRY
+HEALTH = ProviderStream.HEALTH
+
+
 def test_the_ingress_id_is_pinned_for_a_fixed_input() -> None:
-    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, PAYLOAD) == (
-        "ing_4d3fe662f22254daa905598dc0983ed6"
+    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD) == (
+        "ing_dcbcfd573c38528d9556049672ea5dc7"
+    )
+    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, HEALTH, PAYLOAD) == (
+        "ing_14f6b075ff385f0a94c6874310a1a8cf"
     )
 
 
-def test_the_ingress_id_follows_the_d9_formula() -> None:
-    name = f"{MQTT_DIRECT_PROVIDER_KEY}:{DI}:{sha256(PAYLOAD).hexdigest()}"
+@pytest.mark.parametrize("stream", list(ProviderStream))
+def test_the_ingress_id_follows_the_d9_formula(stream: ProviderStream) -> None:
+    name = f"{MQTT_DIRECT_PROVIDER_KEY}:{DI}:{stream.value}:{sha256(PAYLOAD).hexdigest()}"
 
-    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, PAYLOAD) == (
+    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, stream, PAYLOAD) == (
         f"ing_{uuid5(PROVIDER_INGRESS_NAMESPACE, name).hex}"
     )
 
 
 def test_the_ingress_id_is_deterministic_and_separates_inputs() -> None:
-    first = provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, PAYLOAD)
+    first = provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD)
     other_di = "di_" + "f" * 32
 
     assert re.fullmatch(r"ing_[0-9a-f]{32}", first)
-    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, PAYLOAD) == first
+    assert provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD) == first
     assert (
         len(
             {
                 first,
-                provider_ingress_id(HTTPS_DIRECT_PROVIDER_KEY, DI, PAYLOAD),
-                provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, other_di, PAYLOAD),
-                provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, PAYLOAD + b" "),
+                provider_ingress_id(HTTPS_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD),
+                provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, other_di, TELEMETRY, PAYLOAD),
+                provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, HEALTH, PAYLOAD),
+                provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD + b" "),
             }
         )
-        == 4
+        == 5
     )
 
 
 def test_the_ingress_id_refuses_non_canonical_inputs() -> None:
     with pytest.raises(ValueError):
-        provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, "di_1", PAYLOAD)
+        provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, "di_1", TELEMETRY, PAYLOAD)
     with pytest.raises(ValueError):
-        provider_ingress_id("Vendor Cloud", DI, PAYLOAD)
+        provider_ingress_id("Vendor Cloud", DI, TELEMETRY, PAYLOAD)
 
 
 def test_a_thumbprint_principal_is_normalized_to_lowercase() -> None:

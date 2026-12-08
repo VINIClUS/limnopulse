@@ -9,7 +9,7 @@ from limnopulse_core.domain.ingestion import (
     IngressFailureCategory,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
-from limnopulse_core.domain.provider_ingress import provider_ingress_id
+from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 from tests.support.ingestion_contract_kits import DEFAULT_COMPONENT
 from tests.support.provider_ingress_world import (
     DEVICE,
@@ -69,7 +69,31 @@ async def test_the_ingress_id_is_the_deterministic_provider_id() -> None:
     await world.processor.process(queue_message(provider_body(document)))
 
     assert set(world.store.completions) == {
-        provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, payload_bytes(document))
+        provider_ingress_id(
+            MQTT_DIRECT_PROVIDER_KEY,
+            INTEGRATION,
+            ProviderStream.TELEMETRY,
+            payload_bytes(document),
+        )
+    }
+
+
+async def test_identical_bytes_on_the_health_and_telemetry_streams_are_two_ingresses() -> None:
+    world = await make_provider_world()
+    document = {"observations": [reading(metric_key="device.rssi", value=-70, source_unit="dBm")]}
+
+    telemetry = await world.processor.process(
+        queue_message(provider_body(document, stream="telemetry"), message_id="a")
+    )
+    health = await world.processor.process(
+        queue_message(provider_body(document, stream="health"), message_id="b")
+    )
+
+    assert telemetry.category == IngressFailureCategory.PROCESSED
+    assert health.category == IngressFailureCategory.PROCESSED
+    assert set(world.store.completions) == {
+        provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, stream, payload_bytes(document))
+        for stream in ProviderStream
     }
 
 
@@ -152,7 +176,10 @@ async def test_a_completion_recorded_while_processing_turns_the_late_worker_into
     world = await make_provider_world()
     body = provider_body()
     ingress_id = provider_ingress_id(
-        MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, payload_bytes({"observations": [reading()]})
+        MQTT_DIRECT_PROVIDER_KEY,
+        INTEGRATION,
+        ProviderStream.TELEMETRY,
+        payload_bytes({"observations": [reading()]}),
     )
 
     def another_worker_completes() -> None:
