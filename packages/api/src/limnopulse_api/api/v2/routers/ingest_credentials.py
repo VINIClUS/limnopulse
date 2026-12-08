@@ -39,7 +39,11 @@ TenantWriterDep = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRI
 IngestCredentialRepositoryDep = Annotated[
     IngestCredentialRepository, Depends(get_ingest_credential_repository)
 ]
-_RESPONSES = {403: {"model": ErrorResponse}, 422: {"model": ErrorResponse}, **V2_ERROR_RESPONSES}
+_RESPONSES: dict[int | str, dict[str, object]] = {
+    403: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    **V2_ERROR_RESPONSES,
+}
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 

@@ -45,7 +45,10 @@ TenantWriterDep = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRI
 LifecycleRepositoryDep = Annotated[
     IntegrationLifecycleRepository, Depends(get_integration_lifecycle_repository)
 ]
-_RESPONSES = {403: {"model": ErrorResponse}, **V2_ERROR_RESPONSES}
+_RESPONSES: dict[int | str, dict[str, object]] = {
+    403: {"model": ErrorResponse},
+    **V2_ERROR_RESPONSES,
+}
 
 
 def _audit_context(request: Request, access: TenantAccess) -> AuditContext:

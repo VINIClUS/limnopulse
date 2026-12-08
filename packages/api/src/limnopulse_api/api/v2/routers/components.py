@@ -1,7 +1,4 @@
-"""Unmounted `/v2` Component and append-only Capability router; M1-07 mounts it under `/v2`.
-
-Capability declarations have no PATCH or DELETE route in M1.
-"""
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
@@ -32,6 +29,8 @@ from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 router = APIRouter(
     prefix="/tenants/{tenant_id}", tags=["v2-components"], route_class=V2JsonSafeRoute
 )
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_role(*READ_ROLES))]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*WRITE_ROLES))]
 
 _RESPONSES: dict[int | str, dict[str, object]] = {
     403: {"model": ErrorResponse},
@@ -62,7 +61,7 @@ async def list_device_components(
     tenant_id: str,
     device_id: V2DevicePathId,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*READ_ROLES)),
+    _access: ReadAccess,
 ) -> V2ComponentListResponse:
     try:
         components = await ComponentService(repository).list(tenant_id, device_id)
@@ -85,7 +84,7 @@ async def create_device_component(
     payload: V2ComponentCreateRequest,
     idempotency_key: IdempotencyKeyHeader,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*WRITE_ROLES)),
+    _access: WriteAccess,
 ) -> Response:
     try:
         outcome = await ComponentService(repository).create(
@@ -105,7 +104,7 @@ async def get_component(
     tenant_id: str,
     component_id: V2ComponentPathId,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*READ_ROLES)),
+    _access: ReadAccess,
 ) -> V2ComponentResponse:
     component = await ComponentService(repository).get(tenant_id, component_id)
     if component is None:
@@ -123,7 +122,7 @@ async def update_component(
     component_id: V2ComponentPathId,
     payload: V2ComponentUpdateRequest,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*WRITE_ROLES)),
+    _access: WriteAccess,
 ) -> V2ComponentResponse:
     try:
         component = await ComponentService(repository).update(tenant_id, component_id, payload)
@@ -141,7 +140,7 @@ async def list_component_capabilities(
     tenant_id: str,
     component_id: V2ComponentPathId,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*READ_ROLES)),
+    _access: ReadAccess,
 ) -> V2CapabilityListResponse:
     try:
         declarations = await CapabilityService(repository).list(tenant_id, component_id)
@@ -164,7 +163,7 @@ async def create_component_capability(
     payload: V2CapabilityCreateRequest,
     idempotency_key: IdempotencyKeyHeader,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*WRITE_ROLES)),
+    _access: WriteAccess,
 ) -> Response:
     try:
         outcome = await CapabilityService(repository).create(

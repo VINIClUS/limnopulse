@@ -38,7 +38,10 @@ router = APIRouter(
 DevicePathId = Annotated[str, Path(), AfterValidator(require_device_id)]
 TenantReaderDep = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(READ_ROLES)))]
 TenantWriterDep = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRITE_ROLES)))]
-_RESPONSES = {403: {"model": ErrorResponse}, **V2_ERROR_RESPONSES}
+_RESPONSES: dict[int | str, dict[str, object]] = {
+    403: {"model": ErrorResponse},
+    **V2_ERROR_RESPONSES,
+}
 
 
 def _created(result: IdempotentCreateResult) -> Response:

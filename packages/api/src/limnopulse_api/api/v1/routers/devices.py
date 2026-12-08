@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from limnopulse_api.api.dependencies import V1PondDeviceProjectionDep, require_tenant_role
@@ -8,6 +10,7 @@ from limnopulse_api.api.v1.schemas.devices import (
     DeviceResponse,
     DeviceUpdate,
 )
+from limnopulse_api.repositories.v1_pond_device_projection import V1PondDeviceProjection
 from limnopulse_api.services.devices import DeviceService
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.entities import Device, TenantAccess
@@ -15,9 +18,11 @@ from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/devices", tags=["devices"])
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(READ_ROLES)))]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRITE_ROLES)))]
 
 
-def _device_service(repository) -> DeviceService:
+def _device_service(repository: V1PondDeviceProjection) -> DeviceService:
     return DeviceService(repository)
 
 
@@ -47,7 +52,7 @@ def _to_device_response(device: Device) -> DeviceResponse:
 async def list_devices(
     tenant_id: str,
     repository: V1PondDeviceProjectionDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
 ) -> DeviceListResponse:
     service = _device_service(repository)
     devices = await service.list(tenant_id)
@@ -57,13 +62,17 @@ async def list_devices(
 @router.get(
     "/{device_id}",
     response_model=DeviceResponse,
-    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
 )
 async def get_device(
     tenant_id: str,
     device_id: str,
     repository: V1PondDeviceProjectionDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
 ) -> DeviceResponse:
     service = _device_service(repository)
     device = await service.get(tenant_id, device_id)
@@ -76,17 +85,23 @@ async def get_device(
     "",
     response_model=DeviceResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={403: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        403: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
 )
 async def create_device(
     tenant_id: str,
     payload: DeviceCreate,
     repository: V1PondDeviceProjectionDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    _access: WriteAccess,
 ) -> DeviceResponse:
     service = _device_service(repository)
     try:
-        device = await service.create(tenant_id, payload.pond_id, payload.name, payload.firmware_version)
+        device = await service.create(
+            tenant_id, payload.pond_id, payload.name, payload.firmware_version
+        )
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc) or "conflict") from exc
     return _to_device_response(device)
@@ -95,14 +110,19 @@ async def create_device(
 @router.patch(
     "/{device_id}",
     response_model=DeviceResponse,
-    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    responses={
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
 )
 async def update_device(
     tenant_id: str,
     device_id: str,
     payload: DeviceUpdate,
     repository: V1PondDeviceProjectionDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    _access: WriteAccess,
 ) -> DeviceResponse:
     service = _device_service(repository)
     try:

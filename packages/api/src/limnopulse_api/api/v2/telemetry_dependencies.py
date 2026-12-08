@@ -1,5 +1,3 @@
-"""Dependencies of the unmounted `/v2` telemetry routers; P2-08 sets `app.state.observation_reader`."""
-
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated
@@ -10,7 +8,7 @@ from limnopulse_core.repositories.telemetry_v2 import ObservationReader
 
 
 def get_observation_reader(request: Request) -> ObservationReader:
-    reader = getattr(request.app.state, "observation_reader", None)
+    reader: ObservationReader | None = getattr(request.app.state, "observation_reader", None)
     if reader is None:
         raise HTTPException(status_code=503, detail="service unavailable")
     return reader
