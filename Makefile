@@ -2,10 +2,12 @@ UV ?= uv
 TOFU ?= tofu
 # ADR-020 workers bundle: the release tag it is built for (output goes to dist/workers).
 WORKERS_TAG ?= main-0000000000000000000000000000000000000000
+STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@2026.2.2
+TLA_DIR ?= formal/tla
 
-.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-compose-production verify-influx verify-ingestion workers-units workers-binaries workers-bundle workers-clean
+.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-compose-production verify-influx verify-ingestion workers-units workers-binaries workers-bundle workers-clean lint typecheck go-lint tla formal
 
-verify: verify-python verify-go verify-tofu verify-compose verify-compose-production
+verify: verify-python verify-go verify-tofu verify-compose verify-compose-production lint formal
 
 verify-python:
 	$(UV) lock --check
@@ -25,6 +27,25 @@ verify-compose:
 
 verify-compose-production:
 	IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file .env.production.example -f compose.production.yaml config --quiet
+
+lint:
+	$(UV) sync --locked --extra dev
+	$(UV) run --locked --no-sync ruff check
+
+typecheck:
+	$(UV) sync --locked --extra dev
+	$(UV) run --locked --no-sync mypy
+
+go-lint:
+	go vet ./...
+	go run $(STATICCHECK) ./...
+
+tla:
+	scripts/dev/tlc.sh $(TLA_DIR)
+
+formal: tla
+	$(UV) sync --locked --extra dev
+	$(UV) run --locked --no-sync python -m pytest -q tests/formal
 
 verify-influx:
 	$(UV) sync --locked --extra dev
