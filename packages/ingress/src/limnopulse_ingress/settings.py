@@ -1,9 +1,9 @@
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 
@@ -25,7 +25,7 @@ class IngressSettings(BaseSettings):
     ingest_preauth_global_per_minute: int = Field(default=600, ge=1, le=60_000)
 
 
-def dynamodb_client_kwargs(settings: IngressSettings) -> dict[str, Any]:
+def dynamodb_client_kwargs(settings: IngressSettings) -> AwsClientKwargs:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,
@@ -33,7 +33,7 @@ def dynamodb_client_kwargs(settings: IngressSettings) -> dict[str, Any]:
     )
 
 
-def sqs_client_kwargs(settings: IngressSettings) -> dict[str, Any]:
+def sqs_client_kwargs(settings: IngressSettings) -> AwsClientKwargs:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,

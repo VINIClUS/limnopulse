@@ -36,6 +36,7 @@ from limnopulse_api.migrations.default_site_asset import (
     exit_code_for,
     normalize_tenant_ids,
 )
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 
 TENANT_SCOPE_REQUIRED = "--tenant or --tenant-file is required"
 TENANT_FILE_OUTSIDE_CWD = "--tenant-file must be inside the current working directory"
@@ -133,9 +134,9 @@ def resolve_tenants(tenants: Sequence[str], tenant_file: Path | None) -> list[st
         raise _UsageError(str(exc)) from exc
 
 
-def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: Settings) -> AwsClientKwargs:
     """Mirror of the application's DynamoDB client construction (without importing the app)."""
-    kwargs: dict[str, str] = {"region_name": settings.aws_region}
+    kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:

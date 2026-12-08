@@ -33,6 +33,7 @@ from limnopulse_api.services.telegram_webhook_secret import (
     SecretsManagerTelegramWebhookSecretVerifier,
     StaticTelegramWebhookSecretVerifier,
 )
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
@@ -44,8 +45,8 @@ from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
 
 
-def _cognito_client_kwargs(settings: Settings) -> dict[str, str]:
-    kwargs = {"region_name": settings.aws_region}
+def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
+    kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.app_env in {"local", "test"}:
         kwargs["aws_access_key_id"] = "local"
         kwargs["aws_secret_access_key"] = "local"

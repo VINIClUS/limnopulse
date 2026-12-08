@@ -1,5 +1,5 @@
 from asyncio import to_thread
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -23,7 +23,7 @@ def utc_now() -> datetime:
 
 
 class CognitoGetUserClient(Protocol):
-    def get_user(self, **kwargs: str) -> dict[str, Any]:
+    def get_user(self, *, AccessToken: str) -> Mapping[str, Any]:
         raise NotImplementedError
 
 
@@ -82,7 +82,7 @@ class CognitoIdentityVerifier:
             identity_source="cognito_get_user",
         )
 
-    def _attributes(self, response: dict[str, Any]) -> dict[str, str]:
+    def _attributes(self, response: Mapping[str, Any]) -> dict[str, str]:
         parsed: dict[str, str] = {}
         for attribute in response.get("UserAttributes", []):
             if not isinstance(attribute, dict):
