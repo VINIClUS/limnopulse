@@ -12,7 +12,7 @@ class TelemetryWriteOutcome:
 
 
 class ObservationWriteService:
-    def __init__(self, writer: ObservationWriter) -> None:
+    def __init__(self, *, writer: ObservationWriter) -> None:
         self.writer = writer
 
     async def write(self, observations: Sequence[CanonicalObservation]) -> TelemetryWriteOutcome:

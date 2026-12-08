@@ -13,9 +13,7 @@ from limnopulse_api.domain.telemetry_v2 import (
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import LegacyPoint
 from limnopulse_api.repositories.telemetry_v2 import (
-    LegacyObservationWriter,
     ObservationReader,
     ObservationSelector,
     ObservationWriter,
@@ -32,9 +30,6 @@ OBSERVATION_WRITER = {
         [("observations", P, Sequence[CanonicalObservation])],
         type(None),
     ),
-}
-LEGACY_OBSERVATION_WRITER = {
-    "write_legacy_points": ([("points", P, Sequence[LegacyPoint])], type(None)),
 }
 OBSERVATION_READER = {
     "query_observations": (
@@ -63,7 +58,6 @@ OBSERVATION_READER = {
 
 PROTOCOLS = [
     (ObservationWriter, OBSERVATION_WRITER),
-    (LegacyObservationWriter, LEGACY_OBSERVATION_WRITER),
     (ObservationReader, OBSERVATION_READER),
 ]
 

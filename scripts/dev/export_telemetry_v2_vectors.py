@@ -1,8 +1,3 @@
-"""Generate the P2 cross-language telemetry vectors from the Python contract.
-
-Usage: export_telemetry_v2_vectors.py [--check]   (--check exits 1 on drift, writing nothing)
-"""
-
 import argparse
 import json
 from collections.abc import Callable, Iterable
@@ -17,7 +12,7 @@ from limnopulse_api.domain.ids import (
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_for_legacy_field
+from limnopulse_api.domain.metric_catalog import metric_catalog
 from limnopulse_api.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
@@ -37,30 +32,35 @@ from limnopulse_api.domain.telemetry_v2 import (
     observation_event_id,
 )
 from limnopulse_api.domain.telemetry_v2_schema import (
-    LEGACY_INTEGER_FIELDS,
-    LEGACY_MEASUREMENT,
-    LEGACY_TAG_KEYS,
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
     OBSERVATION_TAG_KEYS,
-    build_legacy_points,
-    encode_legacy_line,
     encode_observation_line,
 )
 from limnopulse_api.domain.v2_common import format_utc_timestamp
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_PATH = REPOSITORY_ROOT / "testdata/telemetry_v2/contract_vectors.json"
-READING_EXAMPLE = REPOSITORY_ROOT / "examples/telemetry/reading.local.json"
 
 LOCAL_TENANT = "tnt_local_001"
 LOCAL_POND = "pond_local_001"
 LOCAL_DEVICE = "local-device-001"
-LEGACY_INTEGRATION_TYPE = "local.mosquitto"
+DEFAULT_COMPONENT_INTEGRATION_TYPE = "local.mqtt"
 NATIVE_INTEGRATION_TYPE = "vendor.example"
 BASE_PROVENANCE = (QualityProvenance.SCHEMA_VALIDATION, QualityProvenance.UNIT_MAPPING)
 CANONICAL_UNITS = {definition.metric_key: definition for definition in metric_catalog()}
+SAMPLE_OBSERVED_AT = "2026-07-09T12:00:00Z"
+SAMPLE_SEQUENCE = 1
+SAMPLE_READING = (
+    ("water.temperature", 25.1),
+    ("water.ph", 7.2),
+    ("water.dissolved_oxygen", 6.4),
+    ("water.turbidity", 3.1),
+    ("water.salinity", 11.8),
+    ("device.battery_voltage", 3.82),
+    ("device.rssi", -67.0),
+)
 
 
 def _utc(value: str) -> datetime:
@@ -80,7 +80,7 @@ def _observation(
     deployment_id: str | None = None,
     sequence: int | None = None,
     source_unit: str | None = None,
-    source_type: SourceType = SourceType.LEGACY_MQTT,
+    source_type: SourceType = SourceType.MQTT,
     integration_id: str | None = None,
     received_after: timedelta = timedelta(seconds=2),
     ingested_after: timedelta = timedelta(seconds=3),
@@ -88,7 +88,6 @@ def _observation(
     flags: tuple[QualityFlag, ...] = (),
     provenance: tuple[QualityProvenance, ...] = BASE_PROVENANCE,
 ) -> CanonicalObservation:
-    """Legacy default-Component identity unless native IDs are given."""
     definition = CANONICAL_UNITS[metric_key]
     component_id = component_id or default_component_id_for_legacy_device(tenant_id, device_id)
     legacy = component_id == default_component_id_for_legacy_device(tenant_id, device_id)
@@ -96,8 +95,8 @@ def _observation(
         probe_id = default_probe_profile_id_for_legacy_device(tenant_id, device_id)
         deployment_id = deployment_id or deployment_id_for_legacy_device(tenant_id, device_id)
     integration_type = (
-        LEGACY_INTEGRATION_TYPE
-        if source_type is SourceType.LEGACY_MQTT
+        DEFAULT_COMPONENT_INTEGRATION_TYPE
+        if source_type is SourceType.MQTT
         else NATIVE_INTEGRATION_TYPE
     )
     return CanonicalObservation(
@@ -143,38 +142,31 @@ def _observation(
 
 
 def _reading_observations(observed_at: datetime) -> list[CanonicalObservation]:
-    reading = json.loads(READING_EXAMPLE.read_text(encoding="utf-8"))
     asset_id = asset_id_for_legacy_pond(LOCAL_TENANT, LOCAL_POND)
-    observations = []
-    for legacy_field, value in reading.items():
-        definition = metric_for_legacy_field(legacy_field)
-        if definition is None:
-            continue
-        observations.append(
-            _observation(
-                tenant_id=LOCAL_TENANT,
-                device_id=LOCAL_DEVICE,
-                metric_key=definition.metric_key,
-                value=float(value),
-                observed_at=observed_at,
-                asset_id=asset_id,
-                sequence=reading["seq"],
-            )
+    return [
+        _observation(
+            tenant_id=LOCAL_TENANT,
+            device_id=LOCAL_DEVICE,
+            metric_key=metric_key,
+            value=value,
+            observed_at=observed_at,
+            asset_id=asset_id,
+            sequence=SAMPLE_SEQUENCE,
         )
-    return observations
+        for metric_key, value in SAMPLE_READING
+    ]
 
 
 def _legacy_sample() -> tuple[str, list[CanonicalObservation]]:
-    reading = json.loads(READING_EXAMPLE.read_text(encoding="utf-8"))
     return (
-        "examples/telemetry/reading.local.json as normalized by the legacy MQTT mapper",
-        _reading_observations(_utc(reading["ts"])),
+        "one sample reading of a legacy default Component",
+        _reading_observations(_utc(SAMPLE_OBSERVED_AT)),
     )
 
 
 def _sub_second() -> tuple[str, list[CanonicalObservation]]:
     return (
-        "legacy_sample at a sub-second observed_at; legacy time stays exact",
+        "legacy_sample at a sub-second observed_at",
         _reading_observations(_utc("2026-07-09T12:00:00.750Z")),
     )
 
@@ -360,10 +352,6 @@ def _scenario(name: str) -> dict[str, Any]:
         "legacy_pond_by_asset": legacy_pond_by_asset,
         "observations": [item.model_dump(mode="json") for item in observations],
         "v2_lines": [encode_observation_line(item) for item in observations],
-        "legacy_lines": [
-            encode_legacy_line(point)
-            for point in build_legacy_points(observations, legacy_pond_by_asset)
-        ],
     }
 
 
@@ -430,12 +418,10 @@ def render() -> str:
             "unit_mapping_version": UNIT_MAPPING_VERSION,
             "quality_policy_version": QUALITY_POLICY_VERSION,
         },
-        "measurements": {"observation": OBSERVATION_MEASUREMENT, "legacy": LEGACY_MEASUREMENT},
+        "measurements": {"observation": OBSERVATION_MEASUREMENT},
         "observation_tag_keys": sorted(OBSERVATION_TAG_KEYS),
         "observation_required_tag_keys": sorted(OBSERVATION_REQUIRED_TAG_KEYS),
         "observation_field_keys": sorted(OBSERVATION_FIELD_KEYS),
-        "legacy_tag_keys": sorted(LEGACY_TAG_KEYS),
-        "legacy_integer_fields": sorted(LEGACY_INTEGER_FIELDS),
         "metric_catalog": [definition.model_dump(mode="json") for definition in metric_catalog()],
         "id_vectors": _id_vectors(),
         "scenarios": {name: _scenario(name) for name in SCENARIOS},

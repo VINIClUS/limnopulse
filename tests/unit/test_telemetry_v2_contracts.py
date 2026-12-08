@@ -1,15 +1,27 @@
 import copy
 import dataclasses
+import importlib.util
+import json
 import math
 import pickle
+import time
 from datetime import UTC, datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
+
+from limnopulse_api.domain import telemetry_v2 as telemetry_v2_module
+from limnopulse_api.domain import telemetry_v2_schema
+from limnopulse_api.domain.ingestion import (
+    MAX_QUARANTINE_DETAIL_LENGTH,
+    bounded_detail,
+    bounded_excerpt,
+)
+from limnopulse_api.repositories import telemetry_v2 as telemetry_v2_ports
+from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_api.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
-    LEGACY_MQTT_TOPIC_TEMPLATE,
     MAX_EXACT_INTEGER,
     MAX_OBSERVATIONS_PER_BATCH,
     MAX_QUALITY_JSON_FIELD_BYTES,
@@ -91,8 +103,8 @@ def trusted_context(**overrides: object) -> TrustedSourceContext:
         "tenant_id": TENANT,
         "device_id": DEVICE,
         "integration_id": INTEGRATION,
-        "integration_type": "local.mosquitto",
-        "source_type": SourceType.LEGACY_MQTT,
+        "integration_type": "local.mqtt",
+        "source_type": SourceType.MQTT,
         "connector_version": "1.0.0",
         "received_at": RECEIVED,
     }
@@ -160,8 +172,8 @@ def canonical(
         "source_event_id": None,
         "source": ObservationSource(
             integration_id=INTEGRATION,
-            integration_type="local.mosquitto",
-            source_type=SourceType.LEGACY_MQTT,
+            integration_type="local.mqtt",
+            source_type=SourceType.MQTT,
             connector_version="1.0.0",
             received_at=RECEIVED,
         ),
@@ -214,7 +226,7 @@ def stored(**overrides: object) -> StoredObservation:
         "quality_flags": (),
         "quality_provenance": BASE_PROVENANCE,
         "sequence": 1,
-        "source_type": SourceType.LEGACY_MQTT,
+        "source_type": SourceType.MQTT,
     }
     values.update(overrides)
     return StoredObservation(**values)
@@ -241,7 +253,6 @@ def test_versions_and_limits_are_frozen() -> None:
     assert ABSENT_STRING == ""
     assert SOURCE_METADATA_ALLOWLIST == frozenset({"firmware_version"})
     assert isinstance(SOURCE_METADATA_ALLOWLIST, frozenset)
-    assert LEGACY_MQTT_TOPIC_TEMPLATE == "limnopulse/v1/devices/{device_id}/readings"
 
 
 # --- enumerations ---------------------------------------------------------------------------
@@ -250,7 +261,6 @@ def test_versions_and_limits_are_frozen() -> None:
 def test_frozen_telemetry_enum_values() -> None:
     assert [item.value for item in MetricValueType] == ["float", "integer"]
     assert [item.value for item in SourceType] == [
-        "legacy_mqtt",
         "https",
         "mqtt",
         "vendor_webhook",
@@ -636,8 +646,8 @@ def test_measurement_rejects_invalid_values(overrides) -> None:
 def _observation_source(**overrides: object) -> ObservationSource:
     values: dict[str, object] = {
         "integration_id": INTEGRATION,
-        "integration_type": "local.mosquitto",
-        "source_type": SourceType.LEGACY_MQTT,
+        "integration_type": "local.mqtt",
+        "source_type": SourceType.MQTT,
         "connector_version": "1.0.0",
         "received_at": RECEIVED,
     }
@@ -883,8 +893,8 @@ def test_observation_event_id_ignores_versions_quality_and_delivery_times() -> N
         source_event_id="redelivered-42",
         source=ObservationSource(
             integration_id=None,
-            integration_type="local.mosquitto",
-            source_type=SourceType.LEGACY_MQTT,
+            integration_type="local.mqtt",
+            source_type=SourceType.MQTT,
             connector_version=None,
             received_at=RECEIVED + timedelta(days=40),
         ),
@@ -1240,27 +1250,108 @@ REMOVED_SCHEMA_NAMES = (
 
 
 def test_the_legacy_mqtt_write_path_is_gone() -> None:
-    import importlib.util
-
-    from limnopulse_api.domain import telemetry_v2, telemetry_v2_schema
-    from limnopulse_api.repositories import telemetry_v2 as telemetry_v2_ports
-    from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
-
     assert importlib.util.find_spec("limnopulse_api.domain.legacy_telemetry_mapping") is None
     assert "LEGACY_MQTT" not in SourceType.__members__
     assert "legacy_mqtt" not in {member.value for member in SourceType}
-    assert not hasattr(telemetry_v2, "LEGACY_MQTT_TOPIC_TEMPLATE")
+    assert not hasattr(telemetry_v2_module, "LEGACY_MQTT_TOPIC_TEMPLATE")
     assert not hasattr(telemetry_v2_ports, "LegacyObservationWriter")
     assert not hasattr(TelemetryPipeline, "ingest_legacy_reading")
     for name in REMOVED_SCHEMA_NAMES:
         assert not hasattr(telemetry_v2_schema, name), name
 
 
-def test_quarantine_bounds_live_in_the_ingestion_domain() -> None:
-    from limnopulse_api.domain import ingestion
+def _strict_json(text: str) -> object:
+    def reject(token: str) -> object:
+        raise ValueError(f"non-standard JSON token {token}")
 
-    excerpt, truncated = ingestion.bounded_excerpt({"b": 1, "a": float("nan")})
+    return json.loads(text, parse_constant=reject)
 
-    assert (excerpt, truncated) == ('{"a": "nan", "b": 1}', False)
-    assert ingestion.bounded_detail("x" * 1000) == "x" * ingestion.MAX_QUARANTINE_DETAIL_LENGTH
-    assert ingestion.MAX_QUARANTINE_DETAIL_LENGTH == 256
+
+def test_a_small_excerpt_is_complete_sorted_json() -> None:
+    excerpt, truncated = bounded_excerpt({"ts": "garbage", "b": 1, "a": math.nan})
+
+    assert truncated is False
+    assert excerpt == '{"a": "nan", "b": 1, "ts": "garbage"}'
+    assert _strict_json(excerpt) == {"a": "nan", "b": 1, "ts": "garbage"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ts": "\ud800"},
+        {"ts": "bad", "note": "\ud800"},
+        {"ts": 10**5000},
+        {"ts": "bad", 1: "x", (1, 2): {"a": [1, {2: 3}]}},
+        {"ph": math.inf, "do": -math.inf},
+        [{"ts": "2026-07-09T12:00:00Z"}],
+        "2026-07-09T12:00:00Z",
+        None,
+        7,
+        b"{}",
+    ],
+    ids=[
+        "surrogate-value",
+        "surrogate-other-key",
+        "huge-int",
+        "non-string-keys",
+        "non-finite",
+        "list",
+        "str",
+        "null",
+        "int",
+        "bytes",
+    ],
+)
+def test_hostile_values_give_strict_json_without_truncation(payload: object) -> None:
+    excerpt, truncated = bounded_excerpt(payload)
+
+    assert truncated is False
+    _strict_json(excerpt)
+    assert len(excerpt.encode("utf-8")) <= MAX_QUARANTINE_EXCERPT_BYTES
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["BAD" + "é" * 3000, "BAD" + '"\\' * 3000, "BAD" + "\x01" * 3000, "BAD" + "\ud800" * 3000],
+    ids=["multibyte", "escaped", "control", "surrogate"],
+)
+def test_an_oversized_excerpt_is_a_truncated_json_string_within_the_bound(text: str) -> None:
+    excerpt, truncated = bounded_excerpt({"a": 1, "ts": text})
+
+    assert truncated is True
+    decoded = _strict_json(excerpt)
+    assert isinstance(decoded, str)
+    assert decoded.startswith('{"a": 1, "ts": "BAD')
+    size = len(excerpt.encode("utf-8"))
+    assert MAX_QUARANTINE_EXCERPT_BYTES - 16 < size <= MAX_QUARANTINE_EXCERPT_BYTES
+
+
+def _self_referencing() -> list[object]:
+    cycle: list[object] = []
+    cycle.extend([cycle, cycle])
+    return cycle
+
+
+def _deeply_shared() -> list[object]:
+    shared: list[object] = [1]
+    for _ in range(64):
+        shared = [shared, shared]
+    return shared
+
+
+@pytest.mark.parametrize("build", [_self_referencing, _deeply_shared], ids=["cycle", "shared"])
+def test_cyclic_or_shared_values_give_a_bounded_truncated_excerpt(build) -> None:
+    started = time.perf_counter()
+
+    excerpt, truncated = bounded_excerpt({"ts": "bad", "note": build()})
+
+    assert time.perf_counter() - started < 2.0
+    assert truncated is True
+    _strict_json(excerpt)
+    assert len(excerpt.encode("utf-8")) <= MAX_QUARANTINE_EXCERPT_BYTES
+
+
+def test_bounded_detail_keeps_the_first_256_characters() -> None:
+    assert MAX_QUARANTINE_DETAIL_LENGTH == 256
+    assert bounded_detail("x" * 1000) == "x" * MAX_QUARANTINE_DETAIL_LENGTH
+    assert bounded_detail("short") == "short"
