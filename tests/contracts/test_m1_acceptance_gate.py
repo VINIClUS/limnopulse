@@ -138,11 +138,12 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments", "post"),
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
-V1_TENANT_ROUTE_COUNT = 28
+V1_TENANT_ROUTE_COUNT = 24
 TELEMETRY_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),
     ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+    ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
 FORBIDDEN_CORE_WORDS = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
 M1_MODULES = (
@@ -1932,8 +1933,8 @@ def test_v2_mounts_exactly_the_m1_and_telemetry_groups() -> None:
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
     operations = {(path, method) for path, methods in v2_paths.items() for method in methods}
 
-    assert len(v2_paths) == 16
-    assert len(operations) == 28
+    assert len(v2_paths) == 17
+    assert len(operations) == 29
     assert operations == M1_V2_OPERATIONS | TELEMETRY_V2_OPERATIONS
 
 

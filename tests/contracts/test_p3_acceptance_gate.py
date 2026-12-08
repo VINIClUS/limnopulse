@@ -395,10 +395,10 @@ def test_gate13_switch_matrix_keeps_v1_and_mounts_exactly_the_switched_routes(
     def tenant_routes(operations: frozenset[tuple[str, str]]) -> int:
         return len([op for op in operations if "{tenant_id}" in op[0]])
 
-    assert tenant_routes(base) == 56
+    assert tenant_routes(base) == 53
     assert not D15_OPERATIONS & base
     assert ingest == base | D15_OPERATIONS
-    assert tenant_routes(ingest) == 56 + 5
+    assert tenant_routes(ingest) == 53 + 5
     for app in (_switch_app(), _switch_app(ingest_v2_enabled=True)):
         assert render_v1_openapi_contract(app) == golden
 

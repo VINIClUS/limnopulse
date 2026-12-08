@@ -68,6 +68,21 @@
           "aggregation": {
             "$ref": "#/components/schemas/AlertAggregation"
           },
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "component_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component Id"
+          },
           "confirmed_open_window_end": {
             "format": "date-time",
             "title": "Confirmed Open Window End",
@@ -77,17 +92,6 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
-          },
-          "device_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Device Id"
           },
           "evaluation_revision": {
             "minimum": 1.0,
@@ -118,8 +122,9 @@
             ],
             "title": "Last Evaluation Value"
           },
-          "metric": {
-            "$ref": "#/components/schemas/AlertMetric"
+          "metric_key": {
+            "title": "Metric Key",
+            "type": "string"
           },
           "opened_at": {
             "format": "date-time",
@@ -128,10 +133,6 @@
           },
           "operator": {
             "$ref": "#/components/schemas/AlertOperator"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
           },
           "resolved_at": {
             "anyOf": [
@@ -230,8 +231,8 @@
           "rule_version",
           "evaluation_revision",
           "rule_name",
-          "pond_id",
-          "metric",
+          "asset_id",
+          "metric_key",
           "operator",
           "threshold",
           "aggregation",
@@ -271,19 +272,6 @@
         "title": "AlertEventTransitionRequest",
         "type": "object"
       },
-      "AlertMetric": {
-        "enum": [
-          "temp_c",
-          "ph",
-          "do_mg_l",
-          "turbidity_ntu",
-          "salinity_ppt",
-          "battery_v",
-          "rssi"
-        ],
-        "title": "AlertMetric",
-        "type": "string"
-      },
       "AlertOperator": {
         "enum": [
           "<",
@@ -300,6 +288,10 @@
           "aggregation": {
             "$ref": "#/components/schemas/AlertAggregation"
           },
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
           "channels": {
             "items": {
               "$ref": "#/components/schemas/AlertChannel"
@@ -308,13 +300,7 @@
             "title": "Channels",
             "type": "array"
           },
-          "cooldown_seconds": {
-            "maximum": 86400.0,
-            "minimum": 60.0,
-            "title": "Cooldown Seconds",
-            "type": "integer"
-          },
-          "device_id": {
+          "component_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -323,7 +309,13 @@
                 "type": "null"
               }
             ],
-            "title": "Device Id"
+            "title": "Component Id"
+          },
+          "cooldown_seconds": {
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Cooldown Seconds",
+            "type": "integer"
           },
           "duration": {
             "title": "Duration",
@@ -333,8 +325,9 @@
             "title": "Enabled",
             "type": "boolean"
           },
-          "metric": {
-            "$ref": "#/components/schemas/AlertMetric"
+          "metric_key": {
+            "title": "Metric Key",
+            "type": "string"
           },
           "name": {
             "maxLength": 120,
@@ -344,10 +337,6 @@
           },
           "operator": {
             "$ref": "#/components/schemas/AlertOperator"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
           },
           "severity": {
             "$ref": "#/components/schemas/AlertSeverity"
@@ -362,8 +351,8 @@
           }
         },
         "required": [
-          "pond_id",
-          "metric",
+          "asset_id",
+          "metric_key",
           "name",
           "operator",
           "threshold",
@@ -400,6 +389,10 @@
           "aggregation": {
             "$ref": "#/components/schemas/AlertAggregation"
           },
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
           "channels": {
             "items": {
               "$ref": "#/components/schemas/AlertChannel"
@@ -408,13 +401,7 @@
             "title": "Channels",
             "type": "array"
           },
-          "cooldown_seconds": {
-            "maximum": 86400.0,
-            "minimum": 60.0,
-            "title": "Cooldown Seconds",
-            "type": "integer"
-          },
-          "device_id": {
+          "component_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -423,7 +410,13 @@
                 "type": "null"
               }
             ],
-            "title": "Device Id"
+            "title": "Component Id"
+          },
+          "cooldown_seconds": {
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Cooldown Seconds",
+            "type": "integer"
           },
           "duration": {
             "title": "Duration",
@@ -438,8 +431,9 @@
             "title": "Expected Version",
             "type": "integer"
           },
-          "metric": {
-            "$ref": "#/components/schemas/AlertMetric"
+          "metric_key": {
+            "title": "Metric Key",
+            "type": "string"
           },
           "name": {
             "maxLength": 120,
@@ -449,10 +443,6 @@
           },
           "operator": {
             "$ref": "#/components/schemas/AlertOperator"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
           },
           "severity": {
             "$ref": "#/components/schemas/AlertSeverity"
@@ -467,8 +457,8 @@
           }
         },
         "required": [
-          "pond_id",
-          "metric",
+          "asset_id",
+          "metric_key",
           "name",
           "operator",
           "threshold",
@@ -505,12 +495,27 @@
           "aggregation": {
             "$ref": "#/components/schemas/AlertAggregation"
           },
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
           "channels": {
             "items": {
               "$ref": "#/components/schemas/AlertChannel"
             },
             "title": "Channels",
             "type": "array"
+          },
+          "component_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Component Id"
           },
           "cooldown_seconds": {
             "title": "Cooldown Seconds",
@@ -520,17 +525,6 @@
             "title": "Created At",
             "type": "string"
           },
-          "device_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Device Id"
-          },
           "duration": {
             "title": "Duration",
             "type": "string"
@@ -539,8 +533,9 @@
             "title": "Enabled",
             "type": "boolean"
           },
-          "metric": {
-            "$ref": "#/components/schemas/AlertMetric"
+          "metric_key": {
+            "title": "Metric Key",
+            "type": "string"
           },
           "name": {
             "title": "Name",
@@ -548,10 +543,6 @@
           },
           "operator": {
             "$ref": "#/components/schemas/AlertOperator"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
           },
           "replaced_by_rule_id": {
             "anyOf": [
@@ -614,8 +605,8 @@
           "status",
           "tenant_id",
           "rule_id",
-          "pond_id",
-          "metric",
+          "asset_id",
+          "metric_key",
           "name",
           "operator",
           "threshold",
@@ -825,6 +816,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "default_component_id": {
+            "title": "Default Component Id",
+            "type": "string"
+          },
           "device_id": {
             "title": "Device Id",
             "type": "string"
@@ -873,6 +868,7 @@
           "tenant_id",
           "pond_id",
           "device_id",
+          "default_component_id",
           "name",
           "auth_type"
         ],
@@ -1013,139 +1009,6 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
-      "LatestMetricsListResponse": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/LatestMetricsResponse"
-            },
-            "title": "Items",
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "LatestMetricsListResponse",
-        "type": "object"
-      },
-      "LatestMetricsResponse": {
-        "properties": {
-          "battery_v": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Battery V"
-          },
-          "do_mg_l": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Do Mg L"
-          },
-          "measured_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Measured At"
-          },
-          "ph": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ph"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
-          },
-          "rssi": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rssi"
-          },
-          "salinity_ppt": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Salinity Ppt"
-          },
-          "seq": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Seq"
-          },
-          "temp_c": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Temp C"
-          },
-          "tenant_id": {
-            "title": "Tenant Id",
-            "type": "string"
-          },
-          "turbidity_ntu": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Turbidity Ntu"
-          }
-        },
-        "required": [
-          "tenant_id",
-          "pond_id"
-        ],
-        "title": "LatestMetricsResponse",
-        "type": "object"
-      },
       "LeadCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1255,92 +1118,6 @@
           "cognito_sub"
         ],
         "title": "MeResponse",
-        "type": "object"
-      },
-      "MetricStatistics": {
-        "properties": {
-          "count": {
-            "default": 0,
-            "title": "Count",
-            "type": "integer"
-          },
-          "max": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max"
-          },
-          "mean": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mean"
-          },
-          "min": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Min"
-          }
-        },
-        "title": "MetricStatistics",
-        "type": "object"
-      },
-      "MetricsSummary": {
-        "properties": {
-          "interval": {
-            "title": "Interval",
-            "type": "string"
-          },
-          "period": {
-            "title": "Period",
-            "type": "string"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
-          },
-          "series": {
-            "items": {
-              "$ref": "#/components/schemas/SummaryPoint"
-            },
-            "title": "Series",
-            "type": "array"
-          },
-          "statistics": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/MetricStatistics"
-            },
-            "title": "Statistics",
-            "type": "object"
-          },
-          "tenant_id": {
-            "title": "Tenant Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tenant_id",
-          "pond_id",
-          "period",
-          "interval"
-        ],
-        "title": "MetricsSummary",
         "type": "object"
       },
       "NotificationPreferenceResponse": {
@@ -1466,6 +1243,10 @@
       },
       "PondResponse": {
         "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -1513,6 +1294,7 @@
           "status",
           "tenant_id",
           "pond_id",
+          "asset_id",
           "name"
         ],
         "title": "PondResponse",
@@ -1553,53 +1335,6 @@
           "expected_version"
         ],
         "title": "PondUpdate",
-        "type": "object"
-      },
-      "SummaryPoint": {
-        "properties": {
-          "do_mg_l": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Do Mg L"
-          },
-          "measured_at": {
-            "format": "date-time",
-            "title": "Measured At",
-            "type": "string"
-          },
-          "ph": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ph"
-          },
-          "temp_c": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Temp C"
-          }
-        },
-        "required": [
-          "measured_at"
-        ],
-        "title": "SummaryPoint",
         "type": "object"
       },
       "TelegramBindingResponse": {
@@ -1777,138 +1512,6 @@
           "effective_enabled"
         ],
         "title": "TelegramNotificationPreferenceResponse",
-        "type": "object"
-      },
-      "TelemetryReadingListResponse": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/TelemetryReadingResponse"
-            },
-            "title": "Items",
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "TelemetryReadingListResponse",
-        "type": "object"
-      },
-      "TelemetryReadingResponse": {
-        "properties": {
-          "battery_v": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Battery V"
-          },
-          "device_id": {
-            "title": "Device Id",
-            "type": "string"
-          },
-          "do_mg_l": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Do Mg L"
-          },
-          "measured_at": {
-            "title": "Measured At",
-            "type": "string"
-          },
-          "ph": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ph"
-          },
-          "pond_id": {
-            "title": "Pond Id",
-            "type": "string"
-          },
-          "rssi": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Rssi"
-          },
-          "salinity_ppt": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Salinity Ppt"
-          },
-          "seq": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Seq"
-          },
-          "temp_c": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Temp C"
-          },
-          "tenant_id": {
-            "title": "Tenant Id",
-            "type": "string"
-          },
-          "turbidity_ntu": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Turbidity Ntu"
-          }
-        },
-        "required": [
-          "measured_at",
-          "tenant_id",
-          "pond_id",
-          "device_id"
-        ],
-        "title": "TelemetryReadingResponse",
         "type": "object"
       },
       "TenantCreate": {
@@ -3680,68 +3283,6 @@
         ]
       }
     },
-    "/v1/tenants/{tenant_id}/metrics/latest": {
-      "get": {
-        "operationId": "query_latest_metrics_for_tenant_v1_tenants__tenant_id__metrics_latest_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LatestMetricsListResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Query Latest Metrics For Tenant",
-        "tags": [
-          "telemetry"
-        ]
-      }
-    },
     "/v1/tenants/{tenant_id}/ponds": {
       "get": {
         "operationId": "list_ponds_v1_tenants__tenant_id__ponds_get",
@@ -4061,272 +3602,6 @@
         "summary": "Update Pond",
         "tags": [
           "ponds"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/ponds/{pond_id}/metrics/latest": {
-      "get": {
-        "operationId": "query_latest_metrics_v1_tenants__tenant_id__ponds__pond_id__metrics_latest_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "pond_id",
-            "required": true,
-            "schema": {
-              "title": "Pond Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LatestMetricsResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Query Latest Metrics",
-        "tags": [
-          "telemetry"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/ponds/{pond_id}/metrics/summary": {
-      "get": {
-        "operationId": "query_summary_v1_tenants__tenant_id__ponds__pond_id__metrics_summary_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "pond_id",
-            "required": true,
-            "schema": {
-              "title": "Pond Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "period",
-            "required": false,
-            "schema": {
-              "default": "24h",
-              "enum": [
-                "24h",
-                "7d",
-                "30d"
-              ],
-              "title": "Period",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MetricsSummary"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Query Summary",
-        "tags": [
-          "telemetry"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/ponds/{pond_id}/readings": {
-      "get": {
-        "operationId": "query_readings_v1_tenants__tenant_id__ponds__pond_id__readings_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "pond_id",
-            "required": true,
-            "schema": {
-              "title": "Pond Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "start",
-            "required": false,
-            "schema": {
-              "default": "-1h",
-              "title": "Start",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "stop",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Stop"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 500,
-              "maximum": 1000,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryReadingListResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Query Readings",
-        "tags": [
-          "telemetry"
         ]
       }
     }
