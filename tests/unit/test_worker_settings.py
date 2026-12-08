@@ -12,12 +12,15 @@ from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, 
 
 WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "app_env": ("local", None, None),
+    "environment_name": ("local", None, None),
     "aws_region": ("us-east-1", None, None),
     "dynamodb_domain_table": ("LimnopulseDomain", None, None),
     "dynamodb_endpoint_url": (None, None, None),
     "sqs_endpoint_url": (None, None, None),
     "sqs_telemetry_ingress_queue_url": ("", None, None),
     "sqs_telemetry_ingress_dlq_url": ("", None, None),
+    "provisioning_commands_queue_url": ("", None, None),
+    "device_connection_events_queue_url": ("", None, None),
     "influxdb_url": ("http://localhost:8086", None, None),
     "influxdb_token": ("local-dev-token", None, None),
     "influxdb_org": ("limnopulse", None, None),
@@ -81,7 +84,10 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
     default = WORKER_FIELDS[name][0]
     raw, expected = {
         int: ("7", 7),
-        str: ("prod", "prod") if name == "app_env" else ("value-from-env", "value-from-env"),
+        str: {
+            "app_env": ("prod", "prod"),
+            "environment_name": ("cloud", "cloud"),
+        }.get(name, ("value-from-env", "value-from-env")),
         type(None): ("http://127.0.0.1:1", "http://127.0.0.1:1"),
     }[type(default)]
     if name == "telemetry_ingest_retry_cap_seconds":

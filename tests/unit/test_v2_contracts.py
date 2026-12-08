@@ -645,6 +645,11 @@ def test_integration_models_validate_provider_key_and_identity_hash() -> None:
         )
     with pytest.raises(ValidationError):
         DeviceIntegration.model_validate({**integration.model_dump(), "thing_name": "x"})
+    detailed = DeviceIntegration.model_validate(
+        {**integration.model_dump(), "provider_details": {"thing_name": "x"}}
+    )
+    assert detailed.provider_details["thing_name"] == "x"
+    assert dict(integration.provider_details) == {}
 
 
 @pytest.mark.parametrize("key", ["vendor", "vendor.cloud", "native_https.v2", "a1_b.c_d"])

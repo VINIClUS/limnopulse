@@ -28,10 +28,10 @@ from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
 from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
     ComponentIngestState,
     ConnectorHealth,
@@ -71,7 +71,7 @@ from limnopulse_core.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_core.domain.telemetry_v2 import SourceObservation
+from limnopulse_core.domain.telemetry_v2 import SourceObservation, SourceType
 from limnopulse_core.repositories import ingestion as ingestion_ports
 from tests.support.ingestion_contract_kits import STORE_READS
 
@@ -205,7 +205,10 @@ class FakeIngestCredentialRepository:
         account = self.store.accounts.get((credential.tenant_id, credential.integration_account_id))
         if account is None:
             raise NotFoundError("integration account not found")
-        if account.status not in _ISSUABLE or account.provider_key not in HTTPS_PROVIDER_KEYS:
+        if (
+            account.status not in _ISSUABLE
+            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
+        ):
             raise ConflictError("integration account cannot issue ingest credentials")
         if credential.status != IngestCredentialStatus.ACTIVE or credential.revoked_at is not None:
             raise ValueError("a new ingest credential must be active")
@@ -303,7 +306,7 @@ class FakeConnectorAuthenticator:
         if (
             account is None
             or account.status != IntegrationAccountStatus.ACTIVE
-            or account.provider_key not in HTTPS_PROVIDER_KEYS
+            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
         ):
             return None
         return AuthenticatedSource(

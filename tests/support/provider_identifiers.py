@@ -1,0 +1,9 @@
+PROVISIONING_ROLE = "aws-iot-provisioning"
+PROVISIONING_WORKER_MODULE = "limnopulse_workers.aws_iot_provisioning"
+PROVISIONING_COMPOSE_SERVICE = "aws-iot-provisioning-worker"
+PROVISIONING_IAM_PRINCIPAL = "aws_iot_provisioning"
+PROVIDER_ENABLE_VARIABLE = "aws_iot"
+PROVISIONING_COMMANDS_QUEUE = "provisioning_commands"
+DEVICE_CONNECTION_EVENTS_QUEUE = "device_connection_events"
+PROVISIONING_QUEUES = (PROVISIONING_COMMANDS_QUEUE, DEVICE_CONNECTION_EVENTS_QUEUE)
+IOT_RULE_ERRORS_QUEUE = "iot_rule_errors"

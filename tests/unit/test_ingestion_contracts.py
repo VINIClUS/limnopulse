@@ -33,9 +33,9 @@ from limnopulse_core.domain.ids import (
     replay_ingress_id,
 )
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
     INGEST_METRICS,
     INGRESS_FAILURE_TABLE,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
     ComponentIngestState,
     ComponentMark,
@@ -160,8 +160,8 @@ def _fields(model: type) -> set[str]:
 
 def test_every_constant_has_its_exact_value() -> None:
     assert ingestion.INGRESS_ENVELOPE_SCHEMA == "telemetry-ingress@1"
-    assert HTTPS_PROVIDER_KEYS == frozenset({"https_direct"})
-    assert isinstance(HTTPS_PROVIDER_KEYS, frozenset)
+    assert TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS] == frozenset({"https_direct"})
+    assert isinstance(TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS], frozenset)
     assert ingestion.MAX_INGEST_BODY_BYTES == 163_840
     assert ingestion.MAX_INGEST_OBSERVATIONS == 1_000 == MAX_OBSERVATIONS_PER_BATCH
     assert ingestion.MAX_INGEST_DISTINCT_COMPONENTS == 32
@@ -326,6 +326,8 @@ def test_queue_errors_are_application_errors() -> None:
                 "component_required",
                 "component_invalid",
                 "entitlement_denied",
+                "credential_inactive",
+                "credential_mismatch",
             },
         ),
         (QuarantineEntryKind, {"observation", "fenced_observation", "fenced_message"}),
