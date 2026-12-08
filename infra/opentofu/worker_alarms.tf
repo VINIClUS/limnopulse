@@ -350,6 +350,26 @@ resource "aws_cloudwatch_metric_alarm" "ses_events_routing_dlq" {
   tags = local.common_tags
 }
 
+resource "aws_cloudwatch_metric_alarm" "iot_rule_errors" {
+  count = var.aws_iot ? 1 : 0
+
+  alarm_name          = "${var.project_name}-${var.environment}-iot-rule-errors"
+  alarm_description   = "An AWS IoT rule could not deliver a message to its queue; inspect the rule errors queue."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.iot_rule_errors[0].name }
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = concat(var.worker_alarm_actions, [aws_sns_topic.worker_alarms.arn])
+  ok_actions          = concat(var.worker_alarm_actions, [aws_sns_topic.worker_alarms.arn])
+
+  tags = local.common_tags
+}
+
 # Alarm routing. CloudWatch cannot publish to a topic encrypted with the AWS-managed aws/sns
 # key, so the topic has its own rotated customer-managed key whose policy lets CloudWatch
 # encrypt. worker_alarm_email subscribes the on-call mailbox, which stays

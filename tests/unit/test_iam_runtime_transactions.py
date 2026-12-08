@@ -183,6 +183,7 @@ REQUIRED_DYNAMODB_GRANTS = {
         ("dynamodb:ConditionCheckItem", "domain"),
         ("dynamodb:DeleteItem", "domain"),
         ("dynamodb:PutItem", "audit"),
+        ("dynamodb:Query", "audit"),
     },
     "workers": {
         *_DOMAIN_READS,
@@ -207,6 +208,7 @@ LEGACY_INDEX_GRANTS = {
 # files and are out of scope here, so no new gated attachment may slip a DynamoDB grant in.
 GATED_ATTACHMENTS = {
     ("api_telegram_webhook_secret", "api", "telegram_webhook_secret_reader"),
+    ("api_provisioning_commands", "api", "api_provisioning_commands"),
     ("workers_telegram", "workers", "telegram_worker"),
     ("workers_email", "workers", "email_worker"),
 }
@@ -1928,6 +1930,39 @@ def test_the_api_principal_holds_no_ingress_grant() -> None:
         and _references(block, "aws_iam_user.api")
         and _references(block, "telemetry_ingress")
     ]
+
+
+def test_the_api_principal_holds_no_iot_grant_and_sends_only_provisioning_commands() -> None:
+    blocks = [block for text in _tofu_texts().values() for block in _parse_hcl_body(text)[1]]
+    policies = {
+        block.labels[1]: block
+        for block in blocks
+        if block.kind == "resource" and block.labels[0] == "aws_iam_policy"
+    }
+    documents = {
+        block.labels[1]: block
+        for block in blocks
+        if block.kind == "data" and block.labels[0] == "aws_iam_policy_document"
+    }
+    sends: set[str] = set()
+    for block in blocks:
+        if block.labels[:1] != ("aws_iam_user_policy_attachment",):
+            continue
+        if block.attrs["user"] != "aws_iam_user.api.name":
+            continue
+        policy = re.fullmatch(r"aws_iam_policy\.(\w+)(\[0\])?\.arn", block.attrs["policy_arn"])
+        assert policy is not None, block.labels
+        document = re.fullmatch(
+            r"data\.aws_iam_policy_document\.(\w+)(\[0\])?\.json",
+            policies[policy.group(1)].attrs["policy"],
+        )
+        assert document is not None, policy.group(1)
+        for statement in documents[document.group(1)].nested("statement"):
+            actions = [_unquote(item).lower() for item in _list_items(statement.attrs["actions"])]
+            assert not [action for action in actions if action.startswith("iot")], block.labels
+            if "sqs:sendmessage" in actions:
+                sends.update(_list_items(statement.attrs["resources"]))
+    assert sends == {"aws_sqs_queue.provisioning_commands[0].arn"}
 
 
 @pytest.mark.parametrize(

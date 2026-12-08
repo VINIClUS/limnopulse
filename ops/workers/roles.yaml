@@ -65,7 +65,7 @@ activation:
 
 deploy:
   forced_command: "^main-[0-9a-f]{40} [0-9a-f]{64}$"
-  compose_profiles: [ingestion, ingress]
+  compose_profiles: [ingestion, ingress, aws-iot]
   profiled_services:
     - compose_service: ingress
       compose_profile: ingress
@@ -261,8 +261,35 @@ roles:
       - {queue: telemetry_ingress, access: consume}
     alarms: [queue-age, queue-depth, queue-dlq]
 
+  - name: aws-iot-provisioning
+    entrypoint: python -m limnopulse_workers.aws_iot_provisioning
+    image: ghcr.io/viniclus/limnopulse/python-workers
+    lifecycle: compose
+    work: SQS provisioning commands and device connection events → AWS IoT things and certificates
+    compose_service: aws-iot-provisioning-worker
+    compose_profile: aws-iot
+    restart: unless-stopped
+    liveness_file: /tmp/limnopulse-aws-iot-provisioning.liveness
+    healthcheck: python -m limnopulse_workers.aws_iot_provisioning healthcheck
+    configuration_error: park
+    iam_principal: aws_iot_provisioning
+    enable_variable: aws_iot
+    host_enable_env: AWS_IOT_PROVISIONING_WORKER_ENABLED
+    unit_health: none
+    unit_health_reason: >-
+      worker-monitor gets no Docker socket; the Compose healthcheck and the
+      provisioning-commands and device-connection-events queue age, depth and
+      DLQ alarms observe this role
+    queues:
+      - {queue: provisioning_commands, access: consume}
+      - {queue: device_connection_events, access: consume}
+    alarms: [queue-age, queue-depth, queue-dlq]
+
 standalone_alarms:
   # The EventBridge SES routing DLQ has its own alarm, gated with the SES event routing.
   - name: ses-events-routing-dlq
     queue: ses_events_routing_dlq
     gate_variable: email_delivery
+  - name: iot-rule-errors
+    queue: iot_rule_errors
+    gate_variable: aws_iot

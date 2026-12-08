@@ -75,3 +75,5 @@ worker_alarm_email                       = ""
 # untracked copy, for example "arn:aws:iam::<account>:role/<operator-role>". For IAM Identity
 # Center, give the permission set's role ARN with a wildcard, never a session ARN.
 limnopulse_admin_trusted_principal_arns = []
+
+aws_iot = false

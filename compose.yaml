@@ -92,6 +92,36 @@ services:
     stop_grace_period: 90s
     restart: "no"
 
+  aws-iot-provisioning-worker:
+    profiles: ["aws-iot"]
+    build:
+      context: .
+      dockerfile: Dockerfile.python-workers
+    entrypoint: ["python", "-m", "limnopulse_workers.aws_iot_provisioning"]
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      dynamodb-local:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REGION: us-east-1
+      ENVIRONMENT_NAME: local
+      AWS_ACCOUNT_ID: "000000000000"
+      DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
+      DYNAMODB_AUDIT_TABLE: LimnopulseAudit
+      DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
+      SQS_ENDPOINT_URL: http://elasticmq:9324
+      PROVISIONING_COMMANDS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-provisioning-commands
+      DEVICE_CONNECTION_EVENTS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-device-connection-events
+      AWS_IOT_DEVICE_POLICY_NAME: limnopulse-local-device
+    init: true
+    stop_grace_period: 90s
+    restart: "no"
+
   ingress:
     profiles: ["ingestion"]
     build:

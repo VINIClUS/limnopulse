@@ -372,7 +372,8 @@ host needs a fix by hand: activate the recorded release as root, or correct
 
 Next it reads each profiled worker's host switch through
 `docker compose config`. For the telemetry ingest worker that switch is
-`TELEMETRY_INGEST_WORKER_ENABLED` in `.env`. A value the worker could not parse as a
+`TELEMETRY_INGEST_WORKER_ENABLED` in `.env`, and for the AWS IoT provisioning
+worker (profile `aws-iot`) it is `AWS_IOT_PROVISIONING_WORKER_ENABLED`. A value the worker could not parse as a
 boolean stops the deploy before anything changes. It then stages the workers
 bundle. A missing or tampered bundle, a bad `SHA256SUMS` or a rollback floor
 stops it before anything changes, with the helper's exit code.

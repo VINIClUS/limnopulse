@@ -242,6 +242,67 @@ services:
           pids: 128
     logging: *default-logging
 
+  aws-iot-provisioning-worker:
+    image: ghcr.io/viniclus/limnopulse/python-workers:${IMAGE_TAG}
+    profiles: ["aws-iot"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        stopping=
+        python -m limnopulse_workers.aws_iot_provisioning &
+        worker=$$!
+        trap 'stopping=1; kill -TERM "$$worker" 2>/dev/null' TERM INT
+        wait "$$worker"
+        code=$$?
+        while kill -0 "$$worker" 2>/dev/null; do
+          wait "$$worker"
+          code=$$?
+        done
+        if [ "$$code" -eq 78 ] && [ -z "$$stopping" ]; then
+          echo "aws-iot provisioning worker refused its configuration (exit 78); parked, not restarted" >&2
+          exec sleep infinity
+        fi
+        exit "$$code"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-m", "limnopulse_workers.aws_iot_provisioning", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    environment:
+      APP_ENV: ${APP_ENV}
+      AWS_REGION: ${AWS_REGION}
+      AWS_ACCESS_KEY_ID: ${AWS_IOT_PROVISIONING_AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_IOT_PROVISIONING_AWS_SECRET_ACCESS_KEY}
+      AWS_EC2_METADATA_DISABLED: "true"
+      ENVIRONMENT_NAME: ${ENVIRONMENT_NAME:?}
+      AWS_ACCOUNT_ID: ${AWS_ACCOUNT_ID}
+      DYNAMODB_DOMAIN_TABLE: ${DYNAMODB_DOMAIN_TABLE}
+      DYNAMODB_AUDIT_TABLE: ${DYNAMODB_AUDIT_TABLE}
+      PROVISIONING_COMMANDS_QUEUE_URL: ${PROVISIONING_COMMANDS_QUEUE_URL}
+      DEVICE_CONNECTION_EVENTS_QUEUE_URL: ${DEVICE_CONNECTION_EVENTS_QUEUE_URL}
+      AWS_IOT_DEVICE_POLICY_NAME: ${AWS_IOT_DEVICE_POLICY_NAME}
+      AWS_IOT_PROVISIONING_WORKER_ENABLED: ${AWS_IOT_PROVISIONING_WORKER_ENABLED:-false}
+    networks:
+      default: {}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    init: true
+    stop_grace_period: 90s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+    logging: *default-logging
+
   ingress:
     image: ghcr.io/viniclus/limnopulse/ingress:${IMAGE_TAG}
     profiles: ["ingress"]
