@@ -747,20 +747,18 @@ class DynamoV2RepositoryBase:
     def get_idempotency_replay_sync(
         self, tenant_id: str, scope: str, key_hash: str, request_hash: str
     ) -> str | None:
-        """Snapshot of a live receipt for the same request; a different request is a conflict."""
         item = self.get_item_sync(
             self.keys.idempotency_receipt(tenant_id, scope, key_hash), consistent=True
         )
         if item is None:
             return None
-        # TTL deletion is lazy and the epoch attribute is whole seconds; expiry is decided on the
-        # exact deadline derived from the stored creation instant.
         expires_at = parse_canonical_timestamp(item["created_at"]) + IDEMPOTENCY_RECEIPT_TTL
         if self.clock() >= expires_at:
             return None
         if item["request_hash"] != request_hash:
             raise ConflictError("idempotency key reused with a different request")
-        return item["response_snapshot_json"]
+        snapshot: str = item["response_snapshot_json"]
+        return snapshot
 
     # Async wrappers ------------------------------------------------------------------------
 

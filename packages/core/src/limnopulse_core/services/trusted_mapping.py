@@ -1,19 +1,3 @@
-"""Trusted mapping (P3 D4/D8): who a request or a queued envelope really belongs to.
-
-`admit` resolves the authenticated account's identity with `account_scoped_identity_hash`, reads
-the DeviceIntegration, the IntegrationAccount and the Device strongly consistent, and applies the
-frozen condition -> enum table (`classify_admission`). Then it checks every component selector
-with bounded `get_component` reads (one per distinct id, plus the legacy default when an id is
-omitted) and fills the default in, so payload ownership never overrides the mapping.
-
-`fence` re-resolves an envelope at consumption, re-reads the IntegrationAccount for the
-envelope's tenant and account, and applies `classify_fence`: a terminal `IngressFence`, a
-retryable `IngressDefer`, or a `TrustedIngress` whose context comes from the re-resolved row.
-
-Store failures propagate unchanged (503 at admission, a retry in the worker); a failed read is
-never turned into a denial or a fence.
-"""
-
 from typing import Protocol
 
 from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
@@ -23,15 +7,16 @@ from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
     IngestObservationBatch,
     IngressAdmission,
+    IngressAdmissionDenied,
     IngressDefer,
     IngressDenial,
     IngressEnvelope,
     IngressFence,
     TrustedIngress,
+    admitted_device,
     build_trusted_context,
-    classify_admission,
-    classify_fence,
     resolve_component_selectors,
+    trusted_integration,
 )
 from limnopulse_core.domain.integrations import DeviceIntegration, IntegrationAccount
 from limnopulse_core.domain.telemetry_v2 import SourceObservation
@@ -70,19 +55,20 @@ class TrustedMappingService:
         integration = await self.resolver.resolve_external_identity(
             source.provider_key, identity_hash
         )
-        if integration is None or not _owned_by(integration, source):
-            # Never read another tenant's rows for a mapping that is not the caller's.
-            return IngressDenial(reason=classify_admission(source, integration, None, None))
+        if integration is None:
+            return IngressDenial(reason=IngressAdmissionDenied.IDENTITY_UNRESOLVED)
+        if not _owned_by(integration, source):
+            return IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_MISMATCH)
         account = await self.integrations.get_integration_account(
             source.tenant_id, source.integration_account_id
         )
         device = await self.devices.get_device(
             integration.tenant_id, integration.device_id, consistent=True
         )
-        denied = classify_admission(source, integration, account, device)
-        if denied is not None:
-            return IngressDenial(reason=denied)
-        return await self._resolve_components(source, batch, integration, device)
+        verdict = admitted_device(source, integration, account, device)
+        if isinstance(verdict, IngressAdmissionDenied):
+            return IngressDenial(reason=verdict)
+        return await self._resolve_components(source, batch, integration, verdict)
 
     async def fence(
         self, envelope: IngressEnvelope
@@ -90,8 +76,6 @@ class TrustedMappingService:
         integration = await self.resolver.resolve_external_identity(
             envelope.provider_key, envelope.external_identity_hash
         )
-        # `account_verified` means an authoritative row exists for the ENVELOPE's tenant and
-        # account (D8); when the DI tenant differs the fence is a mismatch anyway.
         account = await self.integrations.get_integration_account(
             envelope.tenant_id, envelope.integration_account_id
         )
@@ -100,11 +84,11 @@ class TrustedMappingService:
             device = await self.devices.get_device(
                 integration.tenant_id, integration.device_id, consistent=True
             )
-        result = classify_fence(envelope, integration, account, device)
-        if result is not None:
-            return result
+        verdict = trusted_integration(envelope, integration, account, device)
+        if isinstance(verdict, IngressFence | IngressDefer):
+            return verdict
         return TrustedIngress(
-            context=build_trusted_context(envelope, integration),
+            context=build_trusted_context(envelope, verdict),
             observations=envelope.observations,
         )
 
@@ -118,7 +102,7 @@ class TrustedMappingService:
         default_component_id = default_component_id_for_legacy_device(
             integration.tenant_id, integration.device_id
         )
-        wanted = {item.component_id for item in batch.observations} - {None}
+        wanted = {item.component_id for item in batch.observations if item.component_id is not None}
         if any(item.component_id is None for item in batch.observations):
             wanted.add(default_component_id)
         active: set[str] = set()

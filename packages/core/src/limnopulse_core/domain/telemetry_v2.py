@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import (
@@ -158,8 +158,11 @@ def _require_exact_timestamp_input(value: object) -> object:
     return value
 
 
-def _canonical(prefix: str):
-    return Annotated[str, AfterValidator(lambda value: require_canonical_id(value, prefix))]
+def canonical_id_validator(prefix: str) -> AfterValidator:
+    def validate(value: str) -> str:
+        return require_canonical_id(value, prefix)
+
+    return AfterValidator(validate)
 
 
 def _require_number(value: object) -> object:
@@ -181,9 +184,7 @@ def _require_printable(value: str) -> str:
 
 
 class ReadOnlyDict(dict[str, str]):
-    """A `dict` that refuses mutation yet survives `copy.deepcopy` and `pickle`."""
-
-    def _refuse(self, *args: object, **kwargs: object) -> None:
+    def _refuse(self, *args: object, **kwargs: object) -> NoReturn:
         raise TypeError("source_metadata is read-only")
 
     __setitem__ = __delitem__ = __ior__ = _refuse
@@ -219,13 +220,13 @@ TelemetryDatetime = Annotated[
     BeforeValidator(_require_exact_timestamp_input),
     AfterValidator(require_telemetry_time),
 ]
-SiteId = _canonical("site")
-AssetId = _canonical("ast")
-ComponentId = _canonical("cmp")
-ProbeId = _canonical("prb")
-DeploymentId = _canonical("dep")
-IntegrationId = _canonical("di")
-ObservationEventId = _canonical("obs")
+SiteId = Annotated[str, canonical_id_validator("site")]
+AssetId = Annotated[str, canonical_id_validator("ast")]
+ComponentId = Annotated[str, canonical_id_validator("cmp")]
+ProbeId = Annotated[str, canonical_id_validator("prb")]
+DeploymentId = Annotated[str, canonical_id_validator("dep")]
+IntegrationId = Annotated[str, canonical_id_validator("di")]
+ObservationEventId = Annotated[str, canonical_id_validator("obs")]
 FiniteFloat = Annotated[float, BeforeValidator(_require_number), AfterValidator(_require_finite)]
 SourceValue = Annotated[StrictInt | StrictFloat, AfterValidator(_require_finite)]
 SequenceNumber = Annotated[StrictInt, Field(ge=0, le=MAX_SEQUENCE)]

@@ -4,8 +4,8 @@ from collections.abc import Sequence
 from typing import Any
 
 from anyio import to_thread
-from influxdb_client import WritePrecision
 from influxdb_client.client.write_api import WriteType
+from influxdb_client.domain.write_precision import WritePrecision
 from influxdb_client.rest import ApiException
 from urllib3.exceptions import HTTPError
 
