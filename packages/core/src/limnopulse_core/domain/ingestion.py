@@ -22,6 +22,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.device_credentials import CredentialStatus
 from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
 from limnopulse_core.domain.ids import quarantine_entry_id
 from limnopulse_core.domain.integrations import (
@@ -92,6 +93,14 @@ CONNECTOR_VERSION_PATTERN = r"^[\x21-\x7e]{1,64}$"
 PERMANENT_VISIBILITY_SECONDS = 60
 MAX_VISIBILITY_SECONDS = 43_200
 AUDIT_RETENTION = timedelta(days=90)
+INGRESS_COMPLETION_TTL = timedelta(days=30)
+PROVIDER_PENDING_ACTIVATION_WINDOW = timedelta(minutes=15)
+PROVIDER_PENDING_MAX_RECEIVES = 7
+PROVIDER_PENDING_RETRY_FLOOR_SECONDS = 60
+HEALTH_METRIC_PREFIX = "device."
+OWNERSHIP_FIELD_NAMES = frozenset(
+    {"tenantid", "siteid", "assetid", "deploymentid", "deviceid", "deviceintegrationid"}
+)
 
 _TOKEN = re.compile(INGEST_TOKEN_PATTERN)
 _FINGERPRINT_PATTERN = r"^[0-9a-f]{8}$"
@@ -155,21 +164,21 @@ class IngressReceiptState(StrEnum):
 
 
 class IngressFenceReason(StrEnum):
-    """Terminal: rows are persisted and the message is deleted."""
-
     IDENTITY_UNRESOLVED = "identity_unresolved"
     INTEGRATION_MISMATCH = "integration_mismatch"
     INTEGRATION_DECOMMISSIONED = "integration_decommissioned"
     ACCOUNT_REVOKED = "account_revoked"
     DEVICE_DECOMMISSIONED = "device_decommissioned"
+    PAYLOAD_INVALID = "payload_invalid"
+    PAYLOAD_OWNERSHIP_FIELD = "payload_ownership_field"
 
 
 class IngressDeferReason(StrEnum):
-    """Temporary: retryable visibility, then the DLQ."""
-
     INTEGRATION_NOT_ACTIVE = "integration_not_active"
     ACCOUNT_NOT_ACTIVE = "account_not_active"
     DEVICE_NOT_ACTIVE = "device_not_active"
+    CREDENTIAL_PENDING = "credential_pending"
+    RATE_LIMITED = "rate_limited"
 
 
 class IngressAdmissionDenied(StrEnum):
@@ -226,6 +235,8 @@ class IngressFailureCategory(StrEnum):
     WRITE_PERMANENT = "write_permanent"
     CONTRACT_VIOLATION = "contract_violation"
     PROCESSED = "processed"
+    REJECTED = "rejected"
+    DUPLICATE = "duplicate"
 
 
 class IngressMessageAction(StrEnum):
@@ -239,6 +250,20 @@ class IngressMessageOutcome(StrEnum):
     FENCED = "fenced"
     RETRY = "retry"
     PERMANENT = "permanent"
+    DROPPED = "dropped"
+
+
+class IngressCompletionOutcome(StrEnum):
+    PROCESSED = "processed"
+    FENCED = "fenced"
+
+
+class IngressAcceptanceResult(StrEnum):
+    ACCEPTED = "accepted"
+    ALREADY_COMPLETED = "already_completed"
+    INTEGRATION_NOT_ACTIVE = "integration_not_active"
+    CREDENTIAL_NOT_ENABLED = "credential_not_enabled"
+    CONTENDED = "contended"
 
 
 class IngestErrorDetail(StrEnum):
@@ -299,6 +324,14 @@ class IngestSourceObservation(BaseModel):
     source_metadata: SourceMetadata = Field(default_factory=dict, validate_default=True)
 
 
+def _require_distinct_components(observations: Sequence[IngestSourceObservation]) -> None:
+    distinct = {item.component_id for item in observations} - {None}
+    if len(distinct) > MAX_INGEST_DISTINCT_COMPONENTS:
+        raise ValueError(
+            f"at most {MAX_INGEST_DISTINCT_COMPONENTS} distinct component_id values per request"
+        )
+
+
 class IngestObservationBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -311,12 +344,45 @@ class IngestObservationBatch(BaseModel):
 
     @model_validator(mode="after")
     def validate_distinct_components(self) -> "IngestObservationBatch":
-        distinct = {item.component_id for item in self.observations} - {None}
-        if len(distinct) > MAX_INGEST_DISTINCT_COMPONENTS:
-            raise ValueError(
-                f"at most {MAX_INGEST_DISTINCT_COMPONENTS} distinct component_id values per request"
-            )
+        _require_distinct_components(self.observations)
         return self
+
+
+class ProviderObservationBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observations: list[IngestSourceObservation] = Field(
+        min_length=1, max_length=MAX_INGEST_OBSERVATIONS
+    )
+
+    @model_validator(mode="after")
+    def validate_distinct_components(self) -> "ProviderObservationBatch":
+        _require_distinct_components(self.observations)
+        return self
+
+
+def _ownership_key(key: str) -> str:
+    return "".join(character for character in key.lower() if character.isalnum())
+
+
+def carries_ownership_field(document: object) -> bool:
+    pending: list[object] = [document]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if isinstance(key, str) and _ownership_key(key) in OWNERSHIP_FIELD_NAMES:
+                    return True
+                pending.append(value)
+        elif isinstance(node, list):
+            pending.extend(node)
+    return False
+
+
+def health_metric_key(metric_key: str) -> str:
+    if metric_key.startswith(HEALTH_METRIC_PREFIX):
+        return metric_key
+    return HEALTH_METRIC_PREFIX + metric_key
 
 
 # Envelope ----------------------------------------------------------------------------------------
@@ -531,6 +597,60 @@ class IngressQueueMessage(_Frozen):
     sent_at: datetime
 
 
+class CertificateGuard(_Frozen):
+    provider_key: ProviderKey
+    certificate_fingerprint: Sha256Hex
+    device_integration_id: IntegrationId
+
+
+class BoundCredential(_Frozen):
+    tenant_id: SafeId
+    device_integration_id: IntegrationId
+    status: CredentialStatus
+
+
+class ProviderAdmitted(_Frozen):
+    envelope: IngressEnvelope
+    trusted: TrustedIngress
+    certificate: CertificateGuard
+
+
+class ProviderPending(_Frozen):
+    received_at: datetime
+
+
+class ProviderRejected(_Frozen):
+    reason: IngressAdmissionDenied
+
+
+class ProviderPayloadRejection(_Frozen):
+    ingress_id: IngressId
+    tenant_id: SafeId
+    integration_account_id: SafeId
+    provider_key: ProviderKey
+    external_identity_hash: Sha256Hex
+    device_integration_id: IntegrationId
+    device_id: DeviceId
+    source_type: SourceType
+    received_at: TelemetryDatetime
+    reason: IngressFenceReason
+    excerpt_json: str
+    truncated: StrictBool
+
+    @model_validator(mode="after")
+    def validate_rejection(self) -> "ProviderPayloadRejection":
+        if self.reason not in (
+            IngressFenceReason.PAYLOAD_INVALID,
+            IngressFenceReason.PAYLOAD_OWNERSHIP_FIELD,
+        ):
+            raise ValueError("a payload rejection carries a payload fence reason")
+        _utf8_bounded(self.excerpt_json, "excerpt_json")
+        return self
+
+
+ProviderAdmission = ProviderAdmitted | ProviderPending | ProviderRejected | ProviderPayloadRejection
+
+
 def provider_keys_for(transport: SourceType) -> frozenset[str]:
     return TRANSPORT_PROVIDER_KEYS.get(transport, frozenset())
 
@@ -659,6 +779,78 @@ def trusted_integration(
     if device.status != DeviceStatus.ACTIVE:
         return IngressDefer(reason=IngressDeferReason.DEVICE_NOT_ACTIVE)
     return integration
+
+
+def admitted_provider_integration(
+    *,
+    device_integration_id: str,
+    provider_key: str,
+    client_id_matches: bool,
+    integration: DeviceIntegration | None,
+    account: IntegrationAccount | None,
+    device: DeviceV2 | None,
+    principal: str | IngressAdmissionDenied,
+    credential: BoundCredential | None,
+    received_at: datetime,
+) -> DeviceIntegration | IngressAdmissionDenied | ProviderPending:
+    if not client_id_matches:
+        return IngressAdmissionDenied.INTEGRATION_MISMATCH
+    if integration is None:
+        return IngressAdmissionDenied.IDENTITY_UNRESOLVED
+    if (integration.device_integration_id, integration.provider_key) != (
+        device_integration_id,
+        provider_key,
+    ):
+        return IngressAdmissionDenied.INTEGRATION_MISMATCH
+    if integration.status == DeviceIntegrationStatus.DECOMMISSIONED:
+        return IngressAdmissionDenied.INTEGRATION_INACTIVE
+    account_active = (
+        account is not None
+        and (account.tenant_id, account.integration_account_id, account.provider_key)
+        == (integration.tenant_id, integration.integration_account_id, provider_key)
+        and account.status == IntegrationAccountStatus.ACTIVE
+    )
+    device_active = (
+        device is not None
+        and _device_matches(device, integration)
+        and device.status == DeviceStatus.ACTIVE
+    )
+    bound = (
+        not isinstance(principal, IngressAdmissionDenied)
+        and credential is not None
+        and (credential.tenant_id, credential.device_integration_id)
+        == (integration.tenant_id, integration.device_integration_id)
+    )
+    if integration.status != DeviceIntegrationStatus.ACTIVE:
+        if (
+            account_active
+            and device_active
+            and bound
+            and credential is not None
+            and credential.status == CredentialStatus.ISSUED
+        ):
+            return ProviderPending(received_at=received_at)
+        return IngressAdmissionDenied.INTEGRATION_INACTIVE
+    if not account_active:
+        return IngressAdmissionDenied.ACCOUNT_INACTIVE
+    if not device_active:
+        return IngressAdmissionDenied.DEVICE_INACTIVE
+    if not bound or credential is None:
+        return IngressAdmissionDenied.CREDENTIAL_MISMATCH
+    if credential.status == CredentialStatus.ISSUED:
+        return ProviderPending(received_at=received_at)
+    if credential.status != CredentialStatus.ENABLED:
+        return IngressAdmissionDenied.CREDENTIAL_INACTIVE
+    return integration
+
+
+def provider_pending_may_retry(
+    pending: ProviderPending, *, now: datetime, receive_count: int
+) -> bool:
+    return (
+        receive_count < PROVIDER_PENDING_MAX_RECEIVES
+        and now - pending.received_at < PROVIDER_PENDING_ACTIVATION_WINDOW
+    )
 
 
 def classify_fence(
@@ -1007,6 +1199,39 @@ def build_quarantine_entries(
     return tuple(rows)
 
 
+def provider_rejection_quarantine_entry(
+    rejection: ProviderPayloadRejection, *, now: datetime
+) -> QuarantineEntry:
+    return QuarantineEntry(
+        tenant_id=rejection.tenant_id,
+        quarantine_id=quarantine_entry_id(rejection.ingress_id, -1, rejection.excerpt_json),
+        kind=QuarantineEntryKind.FENCED_MESSAGE,
+        reason=f"fenced_{rejection.reason.value}",
+        ingress_id=rejection.ingress_id,
+        replay_of=None,
+        integration_account_id=rejection.integration_account_id,
+        provider_key=rejection.provider_key,
+        external_identity_hash=rejection.external_identity_hash,
+        source_type=rejection.source_type,
+        connector_version=None,
+        device_integration_id=rejection.device_integration_id,
+        device_id=rejection.device_id,
+        received_at=rejection.received_at,
+        mapping_versions=NormalizationVersions(),
+        observation=None,
+        source_observation_json=None,
+        envelope_excerpt_json=rejection.excerpt_json,
+        truncated=rejection.truncated,
+        replayable=False,
+        status=QuarantineEntryStatus.OPEN,
+        replayed_ingress_id=None,
+        created_at=now,
+        updated_at=now,
+        version=1,
+        expires_at=now + QUARANTINE_TTL,
+    )
+
+
 # Audit items (D23) -----------------------------------------------------------------------------
 
 _AUDIT_RESOURCE_TYPES = {
@@ -1244,6 +1469,54 @@ def build_ingest_marks(
     )
 
 
+def provider_rejection_marks(rejection: ProviderPayloadRejection) -> IngestMarks:
+    return IngestMarks(
+        tenant_id=rejection.tenant_id,
+        device_id=None,
+        integration_account_id=rejection.integration_account_id,
+        connector_mark=ConnectorMark(
+            fenced_at=rejection.received_at, fence_reason=rejection.reason.value
+        ),
+    )
+
+
+def resolution_horizons(observations: Sequence[SourceObservation]) -> dict[str, datetime]:
+    horizons: dict[str, datetime] = {}
+    for observation in observations:
+        current = horizons.get(observation.component_id)
+        if current is None or current < observation.observed_at:
+            horizons[observation.component_id] = observation.observed_at
+    return horizons
+
+
+class IngressAcceptance(_Frozen):
+    ingress_id: IngressId
+    tenant_id: SafeId
+    outcome: IngressCompletionOutcome
+    completed_at: datetime
+    marks: IngestMarks
+    integration_guard: IntegrationId | None = None
+    certificate_guard: CertificateGuard | None = None
+
+    @model_validator(mode="after")
+    def validate_acceptance(self) -> "IngressAcceptance":
+        require_utc(self.completed_at, "completed_at")
+        if self.marks.tenant_id != self.tenant_id:
+            raise ValueError("the marks belong to the accepted tenant")
+        processed = self.outcome == IngressCompletionOutcome.PROCESSED
+        if processed != (self.integration_guard is not None):
+            raise ValueError("exactly a processed acceptance is guarded by its integration")
+        if self.certificate_guard is not None and (
+            not processed or self.certificate_guard.device_integration_id != self.integration_guard
+        ):
+            raise ValueError("a certificate guard belongs to the guarded integration")
+        return self
+
+    @property
+    def expires_at(self) -> int:
+        return math.ceil((self.completed_at + INGRESS_COMPLETION_TTL).timestamp())
+
+
 # Rate limits, failure table and metrics --------------------------------------------------------
 
 
@@ -1286,6 +1559,14 @@ INGRESS_FAILURE_TABLE: Mapping[
         IngressMessageAction.PERMANENT,
     ),
     IngressFailureCategory.PROCESSED: (
+        IngressMessageOutcome.PROCESSED,
+        IngressMessageAction.DELETE,
+    ),
+    IngressFailureCategory.REJECTED: (
+        IngressMessageOutcome.DROPPED,
+        IngressMessageAction.DELETE,
+    ),
+    IngressFailureCategory.DUPLICATE: (
         IngressMessageOutcome.PROCESSED,
         IngressMessageAction.DELETE,
     ),

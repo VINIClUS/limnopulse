@@ -240,7 +240,7 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
     },
     "ingest_observations_admitted_total": {},
     "ingress_messages_total": {
-        "outcome": frozenset({"processed", "fenced", "retry", "permanent"}),
+        "outcome": frozenset({"processed", "fenced", "retry", "permanent", "dropped"}),
         # The worker failure table's categories.
         "category": frozenset(
             {
@@ -254,6 +254,8 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
                 "write_permanent",
                 "contract_violation",
                 "processed",
+                "rejected",
+                "duplicate",
             }
         ),
     },
@@ -279,11 +281,21 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
                 "integration_decommissioned",
                 "account_revoked",
                 "device_decommissioned",
+                "payload_invalid",
+                "payload_ownership_field",
             }
         )
     },
     "ingress_deferred_total": {
-        "reason": frozenset({"integration_not_active", "account_not_active", "device_not_active"})
+        "reason": frozenset(
+            {
+                "integration_not_active",
+                "account_not_active",
+                "device_not_active",
+                "credential_pending",
+                "rate_limited",
+            }
+        )
     },
     "ingress_quality_flags_total": {
         "flag": frozenset(

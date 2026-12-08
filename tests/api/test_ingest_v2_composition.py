@@ -478,7 +478,7 @@ def test_ingress_and_worker_sqs_client_kwargs_agree_for_the_same_values() -> Non
     for app_env in ("test", "prod"):
         values = {"app_env": app_env, "aws_region": "us-east-2", "sqs_endpoint_url": SQS_ENDPOINT}
         ingress = _settings(**values)
-        worker = WorkerSettings(_env_file=None, **values)
+        worker = WorkerSettings(_env_file=None, environment_name="cloud", **values)
 
         assert sqs_client_kwargs(ingress) == worker_sqs_client_kwargs(worker)
 

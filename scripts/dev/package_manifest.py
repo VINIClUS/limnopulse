@@ -212,5 +212,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_workers.aws_iot_provisioning_loop": Package.WORKERS,
         "limnopulse_workers.services.provisioning_flows": Package.WORKERS,
         "limnopulse_workers.services.provisioning_messages": Package.WORKERS,
+        "limnopulse_workers.telemetry_ingest_limits": Package.WORKERS,
     }
 )

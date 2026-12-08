@@ -43,6 +43,7 @@ DEPLOYMENT_MARKER_ENTITY_TYPE = "deployment_marker"
 DEPLOYMENT_MARKER_SK = "DEPLOYMENT#MARKER"
 MARKER_SEQ_ATTRIBUTE = "seq"
 MARKER_LAST_ENDED_AT_ATTRIBUTE = "last_ended_at"
+RESOLUTION_HORIZON_ATTRIBUTE = "resolution_horizon"
 
 DeploymentItemForm = Literal["mirror", "history", "current"]
 
@@ -51,6 +52,7 @@ ACTIVE_DEPLOYMENT_CONFLICT = "component already has an active deployment"
 OVERLAP_CONFLICT = "deployment overlaps the previous interval"
 DEPLOYMENT_NOT_ACTIVE = "deployment is not active"
 DEPLOYMENT_VERSION_CONFLICT = "deployment version conflict"
+INGESTED_AFTER_END_CONFLICT = "observations at or after ended_at were already ingested"
 
 # Transaction action indexes used to classify a cancelled start.
 _START_MIRROR_INDEX = 0
@@ -64,6 +66,7 @@ _START_SITE_CHECK_INDEX = 7
 
 # Transaction action indexes used to classify a cancelled end.
 _END_MARKER_INDEX = 3
+_END_HORIZON_INDEX = 4
 
 _ACTIVE_TENANT_CONDITION = "attribute_exists(PK) AND #status = :active AND #tenant_id = :tenant_id"
 _KEYS = DynamoV2KeyBuilder()
@@ -133,6 +136,17 @@ def deployment_marker_advance_request(
         condition=condition,
         names=names,
         values=values,
+    )
+
+
+def resolution_horizon_check_request(
+    table_name: str, component_id: str, ended_at: datetime
+) -> dict[str, Any]:
+    return DynamoV2RepositoryBase(table_name, None).condition_check_request(
+        _KEYS.component_ingest_state(component_id),
+        condition="attribute_not_exists(#horizon) OR #horizon < :ended_at",
+        names={"#horizon": RESOLUTION_HORIZON_ATTRIBUTE},
+        values={":ended_at": canonical_timestamp_key(ended_at)},
     )
 
 
@@ -313,7 +327,6 @@ class DynamoDeploymentRepository(DynamoV2RepositoryBase):
             raise ConflictError(DEPLOYMENT_NOT_ACTIVE)
         if current.version != expected_version:
             raise ConflictError(DEPLOYMENT_VERSION_CONFLICT)
-        # Only status, end, updated_at and version change; target and start are immutable.
         ended = Deployment.model_validate(
             {
                 **current.model_dump(),
@@ -342,7 +355,6 @@ class DynamoDeploymentRepository(DynamoV2RepositoryBase):
                 )
             },
             {
-                # Delete takes the same Key/Condition shape as a ConditionCheck.
                 "Delete": self.condition_check_request(
                     deployment_item_key(current, "current"),
                     condition=(
@@ -370,11 +382,19 @@ class DynamoDeploymentRepository(DynamoV2RepositoryBase):
                     ended_at=ended_at,
                 )
             },
+            {
+                "ConditionCheck": resolution_horizon_check_request(
+                    self.table_name, current.component_id, ended_at
+                )
+            },
         ]
         try:
             await self.transact_write(actions)
         except DynamoConditionalConflict as exc:
-            if _END_MARKER_INDEX in exc.failed_indexes and len(exc.failed_indexes) == 1:
+            failed = set(exc.failed_indexes)
+            if failed == {_END_HORIZON_INDEX}:
+                raise ConflictError(INGESTED_AFTER_END_CONFLICT) from exc
+            if failed == {_END_MARKER_INDEX}:
                 raise ConflictError("deployment changed concurrently") from exc
             raise ConflictError(DEPLOYMENT_VERSION_CONFLICT) from exc
         return ended

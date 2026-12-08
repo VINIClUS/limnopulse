@@ -82,7 +82,10 @@ KITS: dict[
     "ingest_state": (
         INGEST_STATE_CONTRACT,
         fakes.ingest_state_subject,
-        (("repository", ports.IngestStateRepository),),
+        (
+            ("repository", ports.IngestStateRepository),
+            ("repository", ports.ProviderCredentialReader),
+        ),
     ),
     "entitlement": (
         ENTITLEMENT_CHECK_CONTRACT,

@@ -24,8 +24,9 @@ from limnopulse_core.domain.ingestion import (
     ingress_message_bytes,
     new_ingress_receipt,
     parse_ingest_token,
+    transport_for_provider,
 )
-from limnopulse_core.domain.telemetry_v2 import NormalizationVersions, SourceType
+from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
 from limnopulse_core.repositories.ingestion import (
     ConnectorAuthenticator,
     IngressEntitlementCheck,
@@ -276,6 +277,11 @@ class IngressService:
         receipt: IngressReceipt,
     ) -> IngressEnvelope:
         integration = admission.device_integration
+        source_type = transport_for_provider(integration.provider_key)
+        if source_type is None:
+            raise self._denied(
+                IngressAdmissionDenied.INTEGRATION_MISMATCH, IngestErrorDetail.FORBIDDEN.value, 403
+            )
         envelope = IngressEnvelope.model_validate(
             {
                 "schema": INGRESS_ENVELOPE_SCHEMA,
@@ -286,7 +292,7 @@ class IngressService:
                 "external_identity_hash": integration.external_identity_hash,
                 "device_integration_id": integration.device_integration_id,
                 "device_id": integration.device_id,
-                "source_type": SourceType.HTTPS,
+                "source_type": source_type,
                 "connector_version": connector_version,
                 "received_at": receipt.received_at,
                 "mapping_versions": receipt.mapping_versions,

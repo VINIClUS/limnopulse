@@ -933,6 +933,7 @@ def test_ingestion_queues_tf_iam_actions_per_principal_are_exact() -> None:
         ("sqs:DeleteMessage", "ingress", "Allow"),
         ("sqs:ChangeMessageVisibility", "ingress", "Allow"),
         ("sqs:GetQueueAttributes", "ingress", "Allow"),
+        ("dynamodb:ConditionCheckItem", "domain", "Allow"),
         ("dynamodb:GetItem", "domain", "Allow"),
         ("dynamodb:Query", "domain", "Allow"),
         ("dynamodb:PutItem", "domain", "Allow"),

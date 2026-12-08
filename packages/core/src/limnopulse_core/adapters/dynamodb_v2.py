@@ -299,6 +299,9 @@ class DynamoV2KeyBuilder:
             "SK": f"{canonical_timestamp_key(occurred_at)}#{_part(event_id)}",
         }
 
+    def ingress_completion(self, ingress_id: str) -> dict[str, str]:
+        return {"PK": f"INGRESS#{_part(ingress_id)}", "SK": "COMPLETION"}
+
 
 _KEYS = DynamoV2KeyBuilder()
 

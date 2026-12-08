@@ -1475,3 +1475,48 @@ async def test_allow_direct_ingress_entitlements_allows_everything() -> None:
     assert isinstance(Subject.check, IngressEntitlementCheck)
     await entitlement_default_allows(Subject())
     assert await Subject.check.allows(TENANT, ACCOUNT, 0) is True
+
+
+class ProviderKeyMapping:
+    def __init__(self, inner: FakeTrustedMapping, provider_key: str) -> None:
+        self.inner = inner
+        self.provider_key = provider_key
+
+    async def admit(self, source: AuthenticatedSource, batch: IngestObservationBatch) -> Any:
+        admission = await self.inner.admit(source, batch)
+        assert isinstance(admission, IngressAdmission)
+        integration = admission.device_integration.model_copy(
+            update={"provider_key": self.provider_key}
+        )
+        return admission.model_copy(update={"device_integration": integration})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_key", "source_type"),
+    [("https_direct", "https"), ("mqtt_direct", "mqtt")],
+)
+async def test_envelope_source_type_follows_the_admitted_provider_transport(
+    provider_key: str, source_type: str
+) -> None:
+    ingress = Ingress(mapping=lambda s: ProviderKeyMapping(s.mapping, provider_key))
+    await ingress.seed()
+
+    await ingress.admit()
+
+    (body,) = ingress.bodies()
+    assert (body["provider_key"], body["source_type"]) == (provider_key, source_type)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_without_a_transport_is_403_and_sends_nothing() -> None:
+    ingress = Ingress(mapping=lambda s: ProviderKeyMapping(s.mapping, "acme_cloud"))
+    await ingress.seed()
+
+    with pytest.raises(IngestRejected) as exc_info:
+        await ingress.admit()
+
+    assert_rejected(exc_info, FORBIDDEN)
+    assert ingress.denials() == [IngressAdmissionDenied.INTEGRATION_MISMATCH.value]
+    assert ingress.store.receipts == {}
+    assert ingress.raw_bodies() == []

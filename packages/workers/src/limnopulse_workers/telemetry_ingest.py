@@ -22,6 +22,7 @@ from influxdb_client.client.influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import ValidationError
 
+from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -30,10 +31,17 @@ from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
-from limnopulse_core.services.trusted_mapping import TrustedMappingService
+from limnopulse_core.services.trusted_mapping import (
+    ProviderIngressMapping,
+    TrustedMappingService,
+)
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_workers.services.ingest_processor import IngestMessageProcessor, RetryPolicy
+from limnopulse_workers.services.ingest_processor import (
+    IngestMessageProcessor,
+    ProviderIngress,
+    RetryPolicy,
+)
 from limnopulse_workers.services.ingest_state import IngestStateService
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
@@ -42,6 +50,7 @@ from limnopulse_workers.settings import (
     dynamodb_client_kwargs,
     sqs_client_kwargs,
 )
+from limnopulse_workers.telemetry_ingest_limits import provider_integration_limiter
 from limnopulse_workers.telemetry_ingest_liveness import (
     HEALTHCHECK,
     LivenessStamp,
@@ -182,6 +191,18 @@ def build_worker(
         write_service=ObservationWriteService(writer=writer),
     )
     metrics = StructuredLogTelemetryMetrics()
+    state = DynamoIngestStateRepository(table, dynamodb)
+    provider = ProviderIngress(
+        mapping=ProviderIngressMapping(
+            naming=AwsIotThingNaming(settings.environment_name),
+            resolver=integrations,
+            integrations=integrations,
+            devices=devices,
+            components=devices,
+            bindings=state,
+        ),
+        limiter=provider_integration_limiter(),
+    )
     processor = IngestMessageProcessor(
         mapping=TrustedMappingService(
             resolver=integrations,
@@ -191,13 +212,14 @@ def build_worker(
         ),
         pipeline=pipeline,
         quarantine=DynamoQuarantineRepository(table, dynamodb),
-        state=IngestStateService(DynamoIngestStateRepository(table, dynamodb)),
+        state=IngestStateService(state),
         metrics=metrics,
         clock=utc_now,
         retry=RetryPolicy(
             base=settings.telemetry_ingest_retry_base_seconds,
             cap=settings.telemetry_ingest_retry_cap_seconds,
         ),
+        provider=provider,
     )
     return IngestWorkerLoop(
         consumer=SqsIngressQueue(client=sqs, queue_url=settings.sqs_telemetry_ingress_queue_url),

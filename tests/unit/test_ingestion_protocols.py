@@ -2,7 +2,7 @@
 
 import inspect
 import typing
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from inspect import Parameter
 from typing import Annotated, Any
@@ -20,11 +20,14 @@ from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import DeviceV2
 from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
+    BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
     IngestCredential,
     IngestMarks,
     IngestObservationBatch,
+    IngressAcceptance,
+    IngressAcceptanceResult,
     IngressAdmission,
     IngressDefer,
     IngressDenial,
@@ -199,6 +202,24 @@ PROTOCOLS: dict[str, dict[str, tuple[list[tuple[str, Any, Any]], Any, bool]]] = 
         ),
         "apply_ingest_marks": ([("marks", P, IngestMarks)], None, True),
         "get_connector_health": ([T, IA], ConnectorHealth | None, True),
+        "advance_resolution_horizons": (
+            [T, ("device_id", P, str), ("horizons", P, Mapping[str, datetime])],
+            None,
+            True,
+        ),
+        "is_ingress_completed": ([("ingress_id", P, str)], bool, True),
+        "accept_ingress": (
+            [("acceptance", P, IngressAcceptance)],
+            IngressAcceptanceResult,
+            True,
+        ),
+    },
+    "ProviderCredentialReader": {
+        "get_bound_credential": (
+            [("provider_key", P, str), ("certificate_fingerprint", P, str)],
+            BoundCredential | None,
+            True,
+        ),
     },
     "IngressRateLimiter": {
         "try_acquire": ([("key", P, str), ("now", K, float)], float | None, False),

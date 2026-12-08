@@ -134,6 +134,7 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
 def _prod_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
     values = {
         "APP_ENV": "prod",
+        "ENVIRONMENT_NAME": "cloud",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL": PROD_QUEUE_URL,
         "AWS_ACCESS_KEY_ID": "worker-key-id",
         "AWS_SECRET_ACCESS_KEY": "worker-secret",

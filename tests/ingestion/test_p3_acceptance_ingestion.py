@@ -1127,8 +1127,24 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
 # --- G6 ------------------------------------------------------------------------------------------
 
 
-async def _reset_worker_rows(settings: Settings, world: LegacyWorld) -> None:
-    """Forget the worker's rows (state, health, quarantine) so a second run starts clean."""
+def _forget_completions(settings: Settings, bodies: Sequence[str]) -> None:
+    client = dynamodb_client()
+    subject = DynamoIngestionSubject(
+        client,
+        domain_table=settings.dynamodb_domain_table,
+        audit_table=settings.dynamodb_audit_table,
+    )
+    for body in bodies:
+        key = subject.integrations.keys.ingress_completion(
+            IngressEnvelope.model_validate_json(body).ingress_id
+        )
+        client.delete_item(
+            TableName=settings.dynamodb_domain_table, Key=subject.integrations.serialize_item(key)
+        )
+
+
+async def _reset_worker_rows(settings: Settings, world: LegacyWorld, bodies: Sequence[str]) -> None:
+    _forget_completions(settings, bodies)
     client = dynamodb_client()
     subject = DynamoIngestionSubject(
         client,
@@ -1198,7 +1214,7 @@ async def test_gate6_redelivery_and_shuffling_converge_on_points_and_state(
         await worker.wait_handled(5, outcome="processed")
     ordered = await _legacy_snapshot(ordered_settings, world)
 
-    await _reset_worker_rows(ordered_settings, world)
+    await _reset_worker_rows(ordered_settings, world, bodies)
     shuffled_settings = gate_settings(ingestion_tables, queues, control_bucket)
     deliveries = [*bodies, *bodies, bodies[1]]
     random.Random(11).shuffle(deliveries)
@@ -1272,6 +1288,7 @@ async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_ba
 
     # The no-fault baseline: the same bodies through a healthy worker into a control bucket.
     control = gate_settings(ingestion_tables, control_queues, control_bucket)
+    _forget_completions(control, dead)
     resend(control_queues.source_url, dead)
     async with running_worker(control, metric_lines) as worker:
         await worker.wait_handled(4, outcome="processed")
