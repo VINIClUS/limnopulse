@@ -33,7 +33,6 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "telemetry_ingest_retry_base_seconds": (30, 1, 900),
     "telemetry_ingest_retry_cap_seconds": (900, 1, 43_200),
     "telemetry_ingest_drain_seconds": (30, 1, 300),
-    "dynamodb_audit_table": ("LimnopulseAudit", None, None),
     "aws_account_id": ("", None, None),
     "aws_iot_device_policy_name": ("", None, None),
     "aws_iot_provisioning_max_messages": (4, 1, 10),

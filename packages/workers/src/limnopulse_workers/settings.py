@@ -34,7 +34,6 @@ class WorkerSettings(BaseSettings):
     telemetry_ingest_retry_base_seconds: int = Field(default=30, ge=1, le=900)
     telemetry_ingest_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
     telemetry_ingest_drain_seconds: int = Field(default=30, ge=1, le=300)
-    dynamodb_audit_table: str = "LimnopulseAudit"
     aws_account_id: str = Field(default="", pattern=r"^(?:[0-9]{12})?$")
     aws_iot_device_policy_name: str = Field(default="", pattern=r"^[\w+=,.@-]{0,128}$")
     aws_iot_provisioning_max_messages: int = Field(default=4, ge=1, le=10)

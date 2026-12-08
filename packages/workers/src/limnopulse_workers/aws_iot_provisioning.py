@@ -45,7 +45,7 @@ from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, 
 if TYPE_CHECKING:
     from types_boto3_iot.client import IoTClient
 
-__all__ = ["AwsClientFactory", "build_worker", "main"]
+__all__ = ["AwsClientFactory", "ProvisioningWorkerSettings", "build_worker", "main"]
 
 logger = logging.getLogger("limnopulse.provisioning")
 
@@ -70,6 +70,10 @@ _REQUIRED_SETTINGS = (
     ("aws_account_id", "AWS_ACCOUNT_ID"),
 )
 _force_exit = os._exit
+
+
+class ProvisioningWorkerSettings(WorkerSettings):
+    dynamodb_audit_table: str = "LimnopulseAudit"
 
 
 class AwsClientFactory(Protocol):
@@ -143,7 +147,7 @@ def _stall_exit_grace_seconds(settings: WorkerSettings) -> float:
 
 
 def build_worker(
-    settings: WorkerSettings,
+    settings: ProvisioningWorkerSettings,
     *,
     client_factory: AwsClientFactory = boto3.client,
     liveness: Callable[[], None] = no_liveness,
@@ -238,7 +242,7 @@ def build_worker(
     )
 
 
-async def _run(settings: WorkerSettings) -> int:
+async def _run(settings: ProvisioningWorkerSettings) -> int:
     stamp = _liveness.LivenessStamp(
         _liveness.liveness_path(), stall_after_seconds=stall_after_seconds(settings)
     )
@@ -315,7 +319,7 @@ def main(argv: Sequence[str] = ()) -> int:
         return EXIT_CONFIG
     _remove_old_stamp()
     try:
-        settings = WorkerSettings()
+        settings = ProvisioningWorkerSettings()
     except ValidationError as error:
         logger.error(
             "provisioning worker refused to start: %d invalid settings", error.error_count()

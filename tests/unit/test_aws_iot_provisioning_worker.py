@@ -475,7 +475,7 @@ async def test_messages_received_during_a_stop_are_released() -> None:
     assert processor.seen == []
 
 
-def settings(**overrides: Any) -> WorkerSettings:
+def settings(**overrides: Any) -> entrypoint.ProvisioningWorkerSettings:
     values: dict[str, Any] = {
         "provisioning_commands_queue_url": "http://sqs/commands",
         "device_connection_events_queue_url": "http://sqs/events",
@@ -484,7 +484,20 @@ def settings(**overrides: Any) -> WorkerSettings:
         "environment_name": "cloud",
     }
     values.update(overrides)
-    return WorkerSettings(_env_file=None, **values)
+    return entrypoint.ProvisioningWorkerSettings(_env_file=None, **values)
+
+
+def test_only_the_provisioning_settings_name_the_audit_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DYNAMODB_AUDIT_TABLE", raising=False)
+    assert "dynamodb_audit_table" not in WorkerSettings.model_fields
+    assert set(entrypoint.ProvisioningWorkerSettings.model_fields) - set(
+        WorkerSettings.model_fields
+    ) == {"dynamodb_audit_table"}
+    assert settings().dynamodb_audit_table == "LimnopulseAudit"
+    monkeypatch.setenv("DYNAMODB_AUDIT_TABLE", "AuditElsewhere")
+    assert settings().dynamodb_audit_table == "AuditElsewhere"
 
 
 def test_build_worker_composes_both_lanes_with_its_own_clients() -> None:
