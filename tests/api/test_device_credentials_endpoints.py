@@ -928,7 +928,7 @@ async def test_a_provisioned_integration_refuses_every_other_manual_status(targe
 
 
 @pytest.mark.asyncio
-async def test_decommissioning_without_a_provisioning_queue_changes_nothing() -> None:
+async def test_decommissioning_without_a_provisioning_queue_fences_and_stores_the_command() -> None:
     world = World()
     client = app_for(world, published=False)
 
@@ -936,9 +936,86 @@ async def test_decommissioning_without_a_provisioning_queue_changes_nothing() ->
         lifecycle_path(), json={"status": "decommissioned", "expected_version": 1}
     )
 
-    assert response.status_code == 503
-    assert (await world.integration()).status is DeviceIntegrationStatus.PROVISIONING
-    assert world.writes() == []
+    assert response.status_code == 200
+    assert response.json()["status"] == "decommissioned"
+    assert response.json()["version"] == 2
+    assert (await world.integration()).status is DeviceIntegrationStatus.DECOMMISSIONED
+    command_id = decommission_command_id(TENANT, INTEGRATION)
+    record = await world.command(command_id)
+    assert record.status is ProvisioningCommandStatus.ACCEPTED
+    assert isinstance(record.command(), DecommissionCommand)
+    assert record.command().requested_by.model_dump(mode="json") == USER
+    state = await world.provisioning.get_provisioning_state(INTEGRATION)
+    assert state is not None and state.fenced_at is not None
+    audit = client.get(audit_path()).json()["items"]
+    assert [item["action"] for item in audit] == ["device_decommissioned"]
+    assert audit[0]["evidence"] == {"command_id": command_id}
+    assert world.publisher.bodies == []
+
+
+@pytest.mark.asyncio
+async def test_a_decommission_replayed_without_a_queue_stays_stored_and_unpublished() -> None:
+    world = World()
+    client = app_for(world, published=False)
+    first = client.post(lifecycle_path(), json={"status": "decommissioned", "expected_version": 1})
+    record = await world.command(decommission_command_id(TENANT, INTEGRATION))
+
+    replays = [
+        client.post(lifecycle_path(), json={"status": "decommissioned", "expected_version": seen})
+        for seen in (1, 2)
+    ]
+
+    assert [response.status_code for response in replays] == [200, 200]
+    assert all(response.json() == first.json() for response in replays)
+    assert await world.command(record.command_id) == record
+    assert world.publisher.bodies == []
+
+
+@pytest.mark.asyncio
+async def test_a_stored_decommission_is_published_on_replay_once_a_queue_is_configured() -> None:
+    world = World()
+    unqueued = app_for(world, published=False)
+    assert (
+        unqueued.post(
+            lifecycle_path(), json={"status": "decommissioned", "expected_version": 1}
+        ).status_code
+        == 200
+    )
+    record = await world.command(decommission_command_id(TENANT, INTEGRATION))
+    queued = app_for(world)
+
+    same_version = queued.post(
+        lifecycle_path(), json={"status": "decommissioned", "expected_version": 1}
+    )
+    current_version = queued.post(
+        lifecycle_path(), json={"status": "decommissioned", "expected_version": 2}
+    )
+
+    assert same_version.status_code == current_version.status_code == 200
+    assert world.publisher.bodies == [record.command_json, record.command_json]
+    sent = parse_provisioning_command(world.publisher.bodies[-1])
+    assert isinstance(sent, DecommissionCommand)
+    assert sent == record.command()
+
+
+def test_enrolling_or_rotating_after_a_queueless_decommission_is_still_refused() -> None:
+    world = World()
+    client = app_for(world, published=False)
+    assert (
+        client.post(
+            lifecycle_path(), json={"status": "decommissioned", "expected_version": 1}
+        ).status_code
+        == 200
+    )
+    before = world.writes()
+
+    responses = [
+        enroll(client, request_pem(0)),
+        rotate(client, "cred_" + "1" * 32, request_pem(1), key="rotate-key-0001"),
+    ]
+
+    assert [response.status_code for response in responses] == [503, 503]
+    assert world.writes() == before
 
 
 def test_a_provisioned_integration_of_another_device_is_not_found() -> None:

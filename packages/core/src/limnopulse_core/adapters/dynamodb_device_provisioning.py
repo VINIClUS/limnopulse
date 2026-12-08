@@ -34,6 +34,7 @@ from limnopulse_core.repositories.device_credentials import (
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
+    ReconcileCursor,
 )
 from limnopulse_core.repositories.provider_audit import (
     ProviderAuditPage,
@@ -52,6 +53,7 @@ PUBLIC_KEY_CLAIM_ENTITY_TYPE = "public_key_claim"
 PROVISIONING_STATE_ENTITY_TYPE = "provisioning_state"
 PROVISIONING_COMMAND_ENTITY_TYPE = "provisioning_command"
 PROVIDER_AUDIT_ENTITY_TYPE = "provider_audit_event"
+RECONCILE_CURSOR_ENTITY_TYPE = "reconcile_cursor"
 AUDIT_PUT_CONDITION = "attribute_not_exists(PK) AND attribute_not_exists(SK)"
 
 Reason = ProvisioningConflictReason
@@ -175,6 +177,12 @@ def provisioning_state_from_item(item: Mapping[str, object]) -> ProvisioningStat
             "fenced_credential_ids": tuple(fenced_ids) if isinstance(fenced_ids, list) else (),
             "version": item["version"],
         }
+    )
+
+
+def reconcile_cursor_from_item(item: Mapping[str, object]) -> ReconcileCursor:
+    return ReconcileCursor.model_validate(
+        {name: item[name] for name in ("provider_key", "device_integration_id", "version")}
     )
 
 
@@ -351,6 +359,41 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
             events=events,
             next_after_sk=provider_audit_sort_key(events[-1]) if remaining else None,
         )
+
+    async def get_reconcile_cursor(self, provider_key: str) -> ReconcileCursor | None:
+        item = await self.get_item(self.keys.reconcile_cursor(provider_key), consistent=True)
+        if item is None or item.get("entity_type") != RECONCILE_CURSOR_ENTITY_TYPE:
+            return None
+        return reconcile_cursor_from_item(item)
+
+    async def advance_reconcile_cursor(self, cursor: ReconcileCursor) -> None:
+        values: dict[str, object] = {
+            ":entity_type": RECONCILE_CURSOR_ENTITY_TYPE,
+            ":provider_key": cursor.provider_key,
+            ":device_integration_id": cursor.device_integration_id,
+            ":next_version": cursor.version,
+        }
+        condition = "attribute_not_exists(PK)"
+        if cursor.version > 1:
+            condition = "attribute_exists(PK) AND #version = :version"
+            values[":version"] = cursor.version - 1
+        request = self.update_request(
+            self.keys.reconcile_cursor(cursor.provider_key),
+            update_expression="SET #entity_type = :entity_type, #provider_key = :provider_key,"
+            " #device_integration_id = :device_integration_id, #version = :next_version",
+            condition=condition,
+            names={
+                "#entity_type": "entity_type",
+                "#provider_key": "provider_key",
+                "#device_integration_id": "device_integration_id",
+                "#version": "version",
+            },
+            values=values,
+        )
+        try:
+            await self.update_item(request)
+        except DynamoConditionalConflict as exc:
+            raise ConflictError("reconcile cursor moved") from exc
 
     async def record_credential_intent(self, intent: CredentialIntent) -> None:
         credential = intent.credential

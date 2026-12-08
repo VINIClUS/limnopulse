@@ -17,7 +17,10 @@ from limnopulse_core.adapters.dynamodb_integrations import (
     external_identity_lookup_to_item,
 )
 from limnopulse_core.domain.integrations import DeviceIntegration
-from limnopulse_core.repositories.device_credentials import DeviceCredentialRepository
+from limnopulse_core.repositories.device_credentials import (
+    DeviceCredentialRepository,
+    ReconcileCursorRepository,
+)
 from limnopulse_core.repositories.provider_audit import ProviderAuditReader
 from limnopulse_core.repositories.provisioning_commands import ProvisioningCommandRepository
 from limnopulse_core.services.device_provisioning import ProvisioningStore
@@ -110,6 +113,7 @@ def test_the_adapter_and_the_fake_implement_the_three_ports() -> None:
         assert isinstance(repository, ProvisioningCommandRepository)
         assert isinstance(repository, ProviderAuditReader)
         assert isinstance(repository, ProvisioningStore)
+        assert isinstance(repository, ReconcileCursorRepository)
 
 
 @pytest.mark.asyncio

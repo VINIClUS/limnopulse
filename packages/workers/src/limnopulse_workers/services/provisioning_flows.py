@@ -1,4 +1,5 @@
 import logging
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -22,6 +23,8 @@ from limnopulse_core.repositories.device_credentials import (
     IntegrationDetailsChange,
     ProvisioningConflict,
     ProvisioningConflictReason,
+    ReconcileCursor,
+    ReconcileCursorRepository,
 )
 from limnopulse_core.repositories.provisioning_commands import (
     ProvisioningCommandRecord,
@@ -61,6 +64,7 @@ RETIRED_CERTIFICATE_STATUS = {
 @dataclass(frozen=True, slots=True)
 class ReconcilePass:
     visited: int
+    total: int
     failed: int
 
 
@@ -71,12 +75,14 @@ class ProvisioningFlows:
         provider: DeviceIdentityProvider,
         naming: ProviderIdentityNaming,
         *,
+        cursors: ReconcileCursorRepository,
         in_flight_timeout: timedelta,
         actor: ProviderAuditActor = PROVISIONING_WORKER_ACTOR,
     ) -> None:
         self.service = service
         self.provider = provider
         self.naming = naming
+        self.cursors = cursors
         self.in_flight_timeout = in_flight_timeout
         self.actor = actor
 
@@ -115,15 +121,45 @@ class ProvisioningFlows:
         await self._converge(integration)
 
     async def reconcile_all(self, directory: DeviceIdentityDirectory) -> ReconcilePass:
+        provider_key = self.provider.provider_key
+        cursor = await self.cursors.get_reconcile_cursor(provider_key)
         identities = sorted(await directory.list_device_integration_ids())
-        failed = 0
-        for device_integration_id in identities:
-            try:
-                await self.reconcile(device_integration_id)
-            except Exception as error:
-                failed += 1
-                logger.warning("provisioning reconcile failed (%s)", type(error).__name__)
-        return ReconcilePass(visited=len(identities), failed=failed)
+        if cursor is not None:
+            pivot = bisect_right(identities, cursor.device_integration_id)
+            identities = identities[pivot:] + identities[:pivot]
+        visited = failed = 0
+        try:
+            for device_integration_id in identities:
+                try:
+                    await self.reconcile(device_integration_id)
+                except Exception as error:
+                    failed += 1
+                    logger.warning("provisioning reconcile failed (%s)", type(error).__name__)
+                visited += 1
+                cursor = await self._advance_cursor(provider_key, device_integration_id, cursor)
+        finally:
+            logger.info(
+                "provisioning reconcile pass: visited=%d total=%d failed=%d",
+                visited,
+                len(identities),
+                failed,
+            )
+        return ReconcilePass(visited=visited, total=len(identities), failed=failed)
+
+    async def _advance_cursor(
+        self, provider_key: str, device_integration_id: str, cursor: ReconcileCursor | None
+    ) -> ReconcileCursor | None:
+        moved = ReconcileCursor(
+            provider_key=provider_key,
+            device_integration_id=device_integration_id,
+            version=1 if cursor is None else cursor.version + 1,
+        )
+        try:
+            await self.cursors.advance_reconcile_cursor(moved)
+        except ConflictError:
+            logger.warning("provisioning reconcile cursor moved by another pass")
+            return await self.cursors.get_reconcile_cursor(provider_key)
+        return moved
 
     async def _issue(self, record: ProvisioningCommandRecord) -> ProvisioningCommandStatus:
         command = record.command()
