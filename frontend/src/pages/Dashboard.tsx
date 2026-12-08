@@ -272,8 +272,13 @@ function TenantOverview({
   const pondAlerts = activeAlerts.filter((a) => a.asset_id === pond?.asset_id);
   const value = current[metric]?.value;
   const dataError = ponds.error || devices.error || alerts.error;
+  const metricObservedAt = current[metric]
+    ? Date.parse(current[metric].observed_at)
+    : null;
   const stale =
-    lastObservedAt === null ? true : Date.now() - lastObservedAt > 15 * 60000;
+    metricObservedAt === null
+      ? true
+      : Date.now() - metricObservedAt > 15 * 60000;
   return (
     <>
       <section className="dashboard-hero">
