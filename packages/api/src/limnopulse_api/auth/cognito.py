@@ -86,7 +86,9 @@ class JwksKeyStore:
 
 
 class CognitoJwtAuthProvider:
-    def __init__(self, settings: Settings, key_store: Any | None = None, leeway_seconds: int = 60) -> None:
+    def __init__(
+        self, settings: Settings, key_store: Any | None = None, leeway_seconds: int = 60
+    ) -> None:
         self.settings = settings
         self.key_store = key_store
         self.leeway_seconds = leeway_seconds

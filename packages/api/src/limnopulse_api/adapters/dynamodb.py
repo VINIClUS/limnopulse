@@ -116,7 +116,11 @@ class DynamoDomainRepository:
         return [self._membership_from_item(item) for item in self._response_items(response)]
 
     async def create_tenant_with_owner(
-        self, tenant_id: str, name: str, owner_sub: str, settings: Mapping[str, object] | None = None
+        self,
+        tenant_id: str,
+        name: str,
+        owner_sub: str,
+        settings: Mapping[str, object] | None = None,
     ) -> Tenant:
         now = utc_now()
         tenant_item = {

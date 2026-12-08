@@ -12,7 +12,11 @@ class DomainRepository(Protocol):
         raise NotImplementedError
 
     async def create_tenant_with_owner(
-        self, tenant_id: str, name: str, owner_sub: str, settings: Mapping[str, object] | None = None
+        self,
+        tenant_id: str,
+        name: str,
+        owner_sub: str,
+        settings: Mapping[str, object] | None = None,
     ) -> Tenant:
         raise NotImplementedError
 
