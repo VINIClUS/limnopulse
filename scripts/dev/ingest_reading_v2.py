@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, NoReturn, Required, TypedDict
+from typing import Annotated, Any, NoReturn
 
 import boto3
 from influxdb_client.client.influxdb_client import InfluxDBClient
@@ -105,15 +105,9 @@ def _read_observations(path: Path) -> list[SourceObservation]:
     return _OBSERVATIONS.validate_python(payload["observations"])
 
 
-class DynamoDBClientKwargs(TypedDict, total=False):
-    region_name: Required[str]
-    endpoint_url: str
-    aws_access_key_id: str
-    aws_secret_access_key: str
-
-
-def dynamodb_client_kwargs(settings: WorkerSettings) -> DynamoDBClientKwargs:
-    kwargs: DynamoDBClientKwargs = {"region_name": settings.aws_region}
+def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+    """Mirror of the application's DynamoDB client construction (without importing the app)."""
+    kwargs: dict[str, str] = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:

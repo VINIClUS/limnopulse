@@ -20,7 +20,7 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import NoReturn, Protocol, Required, TypedDict
+from typing import Any, NoReturn, Protocol
 
 import boto3
 
@@ -135,15 +135,9 @@ def resolve_tenants(tenants: Sequence[str], tenant_file: Path | None) -> list[st
         raise _UsageError(str(exc)) from exc
 
 
-class DynamoDBClientKwargs(TypedDict, total=False):
-    region_name: Required[str]
-    endpoint_url: str
-    aws_access_key_id: str
-    aws_secret_access_key: str
-
-
-def dynamodb_client_kwargs(settings: Settings) -> DynamoDBClientKwargs:
-    kwargs: DynamoDBClientKwargs = {"region_name": settings.aws_region}
+def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
+    """Mirror of the application's DynamoDB client construction (without importing the app)."""
+    kwargs: dict[str, str] = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:
@@ -154,7 +148,7 @@ def dynamodb_client_kwargs(settings: Settings) -> DynamoDBClientKwargs:
 
 def build_migrator() -> Migrator:
     settings = Settings()
-    client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
+    client: Any = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     return DefaultSiteAssetMigrator(client, table_name=settings.dynamodb_domain_table)
 
 

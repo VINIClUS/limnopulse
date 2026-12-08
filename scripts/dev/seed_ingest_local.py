@@ -57,14 +57,8 @@ def _status(message: str) -> None:
 
 
 async def seed(settings: Settings) -> str:
-    client_kwargs = dynamodb_client_kwargs(settings)
-    client = boto3.client(
-        "dynamodb",
-        region_name=client_kwargs["region_name"],
-        endpoint_url=client_kwargs.get("endpoint_url"),
-        aws_access_key_id=client_kwargs.get("aws_access_key_id"),
-        aws_secret_access_key=client_kwargs.get("aws_secret_access_key"),
-    )
+    # The worker's helper: dummy credentials only for a local endpoint in APP_ENV local/test.
+    client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     table = settings.dynamodb_domain_table
     audit_table = settings.dynamodb_audit_table
     integrations = DynamoIntegrationRepository(table, client, audit_table_name=audit_table)
