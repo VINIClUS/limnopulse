@@ -18,7 +18,7 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
-from influxdb_client import InfluxDBClient
+from influxdb_client.client.influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import ValidationError
 
@@ -64,21 +64,11 @@ logger = logging.getLogger("limnopulse.telemetry.ingest")
 EXIT_STOPPED = 0
 EXIT_FAILURE = 1
 EXIT_CONFIG = 78
-# Shutdown budget (A47): after SIGTERM an in-flight long poll may run `wait + 5` s, then the
-# drain gets `drain_seconds`, and the loop still waits for any boto3 call already in flight
-# (heartbeat, delete, visibility change or a DynamoDB request). Each client's worst single call
-# is bounded below, and `shutdown_call_budget_seconds(settings)` is the larger of the two, so
-# `wait + 5 + drain + shutdown_call_budget_seconds(settings)` must stay below the stop grace.
-# The retries use `total_max_attempts`, the attempts in all: botocore's `max_attempts` counts
-# retries, so `max_attempts: N` would make N + 1 attempts.
 _CONNECT_TIMEOUT_SECONDS = 3
-# SQS: no botocore retry (the loop retries a failed poll, and a failed heartbeat, delete or
-# visibility change only means a later redelivery). The read timeout must outlast the long poll.
 _SQS_READ_TIMEOUT_MARGIN_SECONDS = 5
-_SQS_RETRIES = {"mode": "standard", "total_max_attempts": 1}
-# DynamoDB: one bounded retry for throttling or a transient error.
+_SQS_TOTAL_ATTEMPTS = 1
 _DYNAMODB_READ_TIMEOUT_SECONDS = 10
-_DYNAMODB_RETRIES = {"mode": "standard", "total_max_attempts": 2}
+_DYNAMODB_TOTAL_ATTEMPTS = 2
 # InfluxDB: the client's own 10 s default (a total per request, no retry), pinned so the stall
 # threshold below can count it.
 INFLUX_TIMEOUT_SECONDS = 10
@@ -88,23 +78,21 @@ _WATCHDOG_CHECK_SECONDS = 5.0
 _force_exit = os._exit
 
 
-def _worst_call_seconds(retries: dict[str, Any], attempt_seconds: int) -> int:
-    """Every attempt timing out, plus the longest backoff botocore's standard mode sleeps before
-    each retry (at most min(2 ** (i - 1), 20) s before retry i)."""
-    attempts = retries["total_max_attempts"]
-    return attempts * attempt_seconds + sum(min(2 ** (i - 1), 20) for i in range(1, attempts))
+def _worst_call_seconds(total_attempts: int, attempt_seconds: int) -> int:
+    return total_attempts * attempt_seconds + sum(
+        min(1 << (i - 1), 20) for i in range(1, total_attempts)
+    )
 
 
 def shutdown_call_budget_seconds(settings: WorkerSettings) -> int:
-    """The longest a single in-flight SQS or DynamoDB call can take, retries included."""
     sqs = _worst_call_seconds(
-        _SQS_RETRIES,
+        _SQS_TOTAL_ATTEMPTS,
         _CONNECT_TIMEOUT_SECONDS
         + settings.telemetry_ingest_worker_wait_seconds
         + _SQS_READ_TIMEOUT_MARGIN_SECONDS,
     )
     dynamodb = _worst_call_seconds(
-        _DYNAMODB_RETRIES, _CONNECT_TIMEOUT_SECONDS + _DYNAMODB_READ_TIMEOUT_SECONDS
+        _DYNAMODB_TOTAL_ATTEMPTS, _CONNECT_TIMEOUT_SECONDS + _DYNAMODB_READ_TIMEOUT_SECONDS
     )
     return max(sqs, dynamodb)
 
@@ -158,7 +146,7 @@ def build_worker(
         config=Config(
             connect_timeout=_CONNECT_TIMEOUT_SECONDS,
             read_timeout=_DYNAMODB_READ_TIMEOUT_SECONDS,
-            retries=_DYNAMODB_RETRIES,
+            retries={"mode": "standard", "total_max_attempts": _DYNAMODB_TOTAL_ATTEMPTS},
         ),
     )
     sqs = client_factory(
@@ -168,7 +156,7 @@ def build_worker(
             connect_timeout=_CONNECT_TIMEOUT_SECONDS,
             read_timeout=settings.telemetry_ingest_worker_wait_seconds
             + _SQS_READ_TIMEOUT_MARGIN_SECONDS,
-            retries=_SQS_RETRIES,
+            retries={"mode": "standard", "total_max_attempts": _SQS_TOTAL_ATTEMPTS},
         ),
     )
     influxdb = influx_client_factory(
@@ -177,7 +165,6 @@ def build_worker(
         org=settings.influxdb_org,
         timeout=INFLUX_TIMEOUT_SECONDS * 1000,
     )
-    # A synchronous write API: the batching default would acknowledge failed writes.
     writer = InfluxObservationWriter(
         write_api=influxdb.write_api(write_options=SYNCHRONOUS),
         bucket=settings.influxdb_bucket_raw,
@@ -259,17 +246,20 @@ async def _run_worker(settings: WorkerSettings, open_influx: Callable[..., Any])
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     run = asyncio.ensure_future(worker.run(stop))
+
+    def cancel_run_from_watchdog() -> None:
+        loop.call_soon_threadsafe(run.cancel)
+
     watchdog = LivenessWatchdog(
         stamp,
-        # The clean path: from the watchdog thread, cancel the loop through the event loop.
-        on_stall=lambda: loop.call_soon_threadsafe(run.cancel),
+        on_stall=cancel_run_from_watchdog,
         exit_grace_seconds=_stall_exit_grace_seconds(settings),
         check_every_seconds=_WATCHDOG_CHECK_SECONDS,
         force_exit=_force_exit,
     )
 
     def request_stop() -> None:
-        watchdog.disarm()  # the A47 drain may outlast the stall threshold
+        watchdog.disarm()
         stop.set()
 
     signals = (signal.SIGTERM, signal.SIGINT)
@@ -278,7 +268,6 @@ async def _run_worker(settings: WorkerSettings, open_influx: Callable[..., Any])
     watchdog.start()
     try:
         logger.info("telemetry ingest worker started")
-        # Never raises for the loop's own end; its outcome is read from the task below.
         await asyncio.wait({run})
     finally:
         watchdog.close()
@@ -288,7 +277,7 @@ async def _run_worker(settings: WorkerSettings, open_influx: Callable[..., Any])
         logger.error("telemetry ingest worker loop cancelled after a stall")
         return EXIT_FAILURE
     try:
-        run.result()  # re-raises any cancellation that was not the watchdog's
+        run.result()
     except Exception as error:
         logger.error("telemetry ingest worker crashed (%s)", type(error).__name__)
         return EXIT_FAILURE

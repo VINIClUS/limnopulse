@@ -154,10 +154,8 @@ class IngestWorkerLoop:
             await self._drain(in_flight)
 
     async def _receive(
-        self, max_messages: int, stopped: asyncio.Future[bool]
+        self, max_messages: int, stopped: asyncio.Task[bool]
     ) -> list[IngressQueueMessage]:
-        """One long poll. A stop lets an in-flight poll finish (bounded) so its messages can be
-        released; a cancelled `run` cancels the poll and waits for it, leaving no orphan task."""
         receive = asyncio.ensure_future(
             self.consumer.receive(
                 max_messages=max_messages,
