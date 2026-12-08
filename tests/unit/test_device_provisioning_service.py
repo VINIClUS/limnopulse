@@ -18,7 +18,6 @@ from limnopulse_core.domain.device_credentials import (
 )
 from limnopulse_core.domain.integrations import DeviceIntegration, DeviceIntegrationStatus
 from limnopulse_core.domain.provider_audit import (
-    ProviderAuditAction,
     ProviderAuditActorKind,
     ProviderAuditOutcome,
 )
@@ -808,7 +807,9 @@ class Walk:
             pass
 
 
-def assert_invariants(walk: Walk, before: dict[str, CredentialStatus], was: DeviceIntegration) -> None:
+def assert_invariants(
+    walk: Walk, before: dict[str, CredentialStatus], was: DeviceIntegration
+) -> None:
     credentials = {item.credential_id: item for item in walk.credentials()}
     enabled = {cid for cid, item in credentials.items() if item.status is S.ENABLED}
     live = {cid for cid, item in credentials.items() if item.status in LIVE_CREDENTIAL_STATUSES}

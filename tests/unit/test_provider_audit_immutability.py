@@ -5,6 +5,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    provider_audit_event_from_item,
+    provider_audit_event_to_item,
+)
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
 from limnopulse_core.domain.provider_audit import (
     ProviderAuditAction,
     ProviderAuditActor,
@@ -13,11 +18,6 @@ from limnopulse_core.domain.provider_audit import (
     ProviderAuditOutcome,
     new_provider_audit_event_id,
 )
-from limnopulse_core.adapters.dynamodb_device_provisioning import (
-    provider_audit_event_from_item,
-    provider_audit_event_to_item,
-)
-from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
 from limnopulse_core.domain.provider_details import holds_key_material
 from limnopulse_core.repositories.device_credentials import (
     DeviceCredentialRepository,

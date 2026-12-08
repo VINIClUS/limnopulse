@@ -215,7 +215,9 @@ class FakeProvisioningStore:
             elif not _same(self.credentials.get(key), change.current):
                 failures.append(Reason.CREDENTIAL_STATUS)
         for change in transition.changes:
-            failures.append(self._binding_failure(target.provider_key, change.current, change.updated))
+            failures.append(
+                self._binding_failure(target.provider_key, change.current, change.updated)
+            )
         for held in transition.held:
             failures.append(
                 None
@@ -299,9 +301,7 @@ class FakeProvisioningStore:
         else:
             state_failure = None
         failures: list[ProvisioningConflictReason | None] = [
-            Reason.COMMAND_REUSED
-            if (owner, commit.command.command_id) in self.commands
-            else None,
+            Reason.COMMAND_REUSED if (owner, commit.command.command_id) in self.commands else None,
             None
             if stored_integration is not None
             and stored_integration.status == current.status
@@ -353,7 +353,12 @@ class FakeProvisioningStore:
             return record
         ensure_provisioning_command_transition(record.status, target)
         settled = ProvisioningCommandRecord.model_validate(
-            {**record.model_dump(), "status": target, "updated_at": at, "version": record.version + 1}
+            {
+                **record.model_dump(),
+                "status": target,
+                "updated_at": at,
+                "version": record.version + 1,
+            }
         )
         self.writes += 1
         self.commands[(device_integration_id, command_id)] = settled

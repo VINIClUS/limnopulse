@@ -67,9 +67,7 @@ def test_enroll_follows_the_spec_guard() -> None:
 def test_rotate_follows_the_spec_guard() -> None:
     body = action_body(CREDENTIAL_SPEC, "Rotate")
 
-    assert values(ROTATABLE_INTEGRATION_STATUSES) == guarded_set(
-        body, r'integration = ("[a-z]+")'
-    )
+    assert values(ROTATABLE_INTEGRATION_STATUSES) == guarded_set(body, r'integration = ("[a-z]+")')
     assert "o \\in Enabled" in body and "MarkerFree" in body
 
 

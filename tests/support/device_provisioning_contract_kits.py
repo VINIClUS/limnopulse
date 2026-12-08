@@ -788,25 +788,27 @@ async def transition_checks_held_credentials(subject: ProvisioningKitSubject) ->
 
 
 async def transition_rejects_a_foreign_marker_release(subject: ProvisioningKitSubject) -> None:
-    target = integration()
-    await subject.seed_device_integration(target)
-    intent = enroll_intent(target)
-    await subject.repository.record_credential_intent(intent)
+    active, enabled = await _enabled_credential(subject)
+    rotation = rotation_intent(active, enabled, 2, key=1)
+    await subject.repository.record_credential_intent(rotation)
 
     await _conflict(
         Reason.CREDENTIAL_STATUS,
         subject.repository.apply_credential_transition(
             transition(
-                target,
-                (intent.credential, moved(intent.credential, S.FAILED)),
-                events=[audit_event(1)],
-                released_marker=credential_id(7),
+                active,
+                (enabled, moved(enabled, S.REVOKED)),
+                events=[audit_event(1, ProviderAuditAction.CREDENTIAL_REVOKED)],
+                released_marker=enabled.credential_id,
             )
         ),
     )
-    assert await subject.repository.get_device_credential(INTEGRATION, credential_id(1)) == (
-        intent.credential
+    assert await subject.repository.get_device_credential(INTEGRATION, enabled.credential_id) == (
+        enabled
     )
+    state = await subject.repository.get_provisioning_state(INTEGRATION)
+    assert state is not None
+    assert state.in_flight_credential_id == rotation.credential.credential_id
 
 
 async def transition_rejects_a_duplicate_audit_event(subject: ProvisioningKitSubject) -> None:

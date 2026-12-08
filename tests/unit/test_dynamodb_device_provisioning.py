@@ -237,7 +237,9 @@ async def test_the_decommission_commit_marks_every_live_credential() -> None:
     assert state["fenced_credential_ids"] == [kits.credential_id(1), kits.credential_id(2)]
     commit = _transactions(subject)[-1]
     assert len(commit) <= 100
-    assert not any("Delete" in action for transaction in _transactions(subject) for action in transaction)
+    assert not any(
+        "Delete" in action for transaction in _transactions(subject) for action in transaction
+    )
 
 
 @pytest.mark.asyncio
