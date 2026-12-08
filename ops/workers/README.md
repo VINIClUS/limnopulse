@@ -50,7 +50,8 @@ enabled, so a disabled role publishes nothing.
 - **One-shot role:** healthy when its timer is active and the last run succeeded within
   `oneshot_stale_after_intervals` schedule intervals.
 - **worker-monitor:** reports itself too.
-- **Not covered:** the Compose ingest worker and the operator CLI publish no unit health.
+- **Not covered:** the Compose ingest and AWS IoT provisioning workers and the operator CLI
+  publish no unit health.
 
 **Mid-run caveat.** systemd clears `Result` and every `ExecMain*` property when a run
 starts, so a one-shot sampled while it runs reads unhealthy (`0`): its previous outcome is
@@ -71,9 +72,9 @@ Enable a role with a persistent `systemctl enable` of its service (continuous) o
 (one-shot). The gate reads `UnitFileState=enabled`: a unit that is only linked reads
 `linked`, one enabled with `--runtime` reads `enabled-runtime`, and neither publishes.
 
-The Compose ingest worker restarts `unless-stopped`. It stamps `liveness_file` on every
-loop turn, and its Compose healthcheck runs the `healthcheck` subcommand against that
-stamp. A stall exits `1` and Compose restarts it. A configuration error exits `78`, and
+The Compose ingest and AWS IoT provisioning workers restart `unless-stopped`. Each stamps
+its `liveness_file` on every loop turn, and its Compose healthcheck runs the `healthcheck`
+subcommand against that stamp. A stall exits `1` and Compose restarts it. A configuration error exits `78`, and
 the entrypoint guard then parks the container idle instead of restarting it.
 
 Unit-health alarms treat missing data as breaching. They have

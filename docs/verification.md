@@ -39,8 +39,8 @@ volumes. It never connects to the VPS.
 
 Build jobs for pull requests use read-only repository access and do not
 persist checkout credentials. Only the separate publishers, gated on a push
-to `main`, receive `packages: write`: `publish` uses the same two-image matrix
-(`api`, `frontend`) and build steps as `image`, and `workers-publish` the same
+to `main`, receive `packages: write`: `publish` uses the same four-image matrix
+(`api`, `frontend`, `ingress`, `python-workers`) and build steps as `image`, and `workers-publish` the same
 steps as `workers-bundle` (below). The parse-only production gate remains
 read-only. `tests/unit/test_build_workflow.py` pins them.
 

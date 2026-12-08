@@ -33,10 +33,11 @@ made by a person, and nothing here runs on its own. The P3 plan is
   - message bodies are the versioned `telemetry-ingress@1` envelope (schema attribute `schema`), made
     of opaque ids only: never a token, an `Idempotency-Key`, an `Authorization` header or a raw
     `external_device_id`;
-  - least privilege: the API principal may only send to the source queue; the worker runs as its
-    own `telemetry_ingest` IAM user (receive, delete, change visibility and read the attributes of the
-    source queue; `GetItem`, `PutItem`, `Query` and `UpdateItem` on the domain table, without a
-    leading-key condition); the operator policy (`<project>-<env>-telemetry-ingress-operator`,
+  - least privilege: the `ingress` IAM user may only send to the source queue, and the API holds
+    no grant on it (while `aws_iot` is on, the AWS IoT telemetry Rule's role sends to it too); the
+    worker runs as its own `telemetry_ingest` IAM user (receive, delete, change visibility and read
+    the attributes of the source queue; `ConditionCheckItem`, `GetItem`, `PutItem`, `Query` and
+    `UpdateItem` on the domain table, without a leading-key condition); the operator policy (`<project>-<env>-telemetry-ingress-operator`,
     attached to no principal by default) covers DLQ redrive and quarantine reconciliation.
 - **Alarms** exist and route to an on-call target: they publish to the module's KMS-encrypted SNS
   topic (output `telemetry_ingress_alarm_topic_arn`), `telemetry_ingress_alarm_email` subscribes the
@@ -150,7 +151,11 @@ the API-only secrets.
 - **One shared `.env`.** The API loads the same `.env` through its `env_file`, so every switch set
   there reaches the API the next time its container is recreated as well. The ingest route needs
   `INGRESS_ENABLED=true` and `SQS_TELEMETRY_INGRESS_QUEUE_URL`; operators running the CLIs also set
-  `SQS_TELEMETRY_INGRESS_DLQ_URL`.
+  `SQS_TELEMETRY_INGRESS_DLQ_URL`. The API also reads `ENVIRONMENT_NAME` and
+  `PROVISIONING_COMMANDS_QUEUE_URL` from it. Set `ENVIRONMENT_NAME` to the OpenTofu `environment`
+  before any deploy: compose refuses to render the `api` service without it, and the API refuses
+  `local` under `APP_ENV=prod`. Keep `PROVISIONING_COMMANDS_QUEUE_URL` empty while `aws_iot` is off,
+  so device credential requests fail with `503` before anything is written.
 - **Applying a change: recreate, never just restart.** Compose sets a container's environment when it
   creates the container; `docker compose restart` keeps the old values. After editing `.env`,
   recreate the affected services with the production env files, for example
@@ -163,7 +168,7 @@ the API-only secrets.
   20 + the 5 s poll grace, more than 55 s at the defaults. SIGTERM first finishes the in-flight long
   poll, then drains; a shorter grace lets Docker's SIGKILL cut the drain short. Keep some headroom for
   a boto3 call still in flight (`shutdown_call_budget_seconds(settings)` in
-  `workers/telemetry_ingest.py`, 28 s at the defaults).
+  `limnopulse_workers/telemetry_ingest.py`, 28 s at the defaults).
   `TELEMETRY_INGEST_DRAIN_SECONDS` and `TELEMETRY_INGEST_WORKER_WAIT_SECONDS` are not interpolated
   into the worker's environment in either compose file (it has no `env_file`), so setting them in
   `.env` has no effect: changing either needs a compose change, made together with the grace.
@@ -427,5 +432,5 @@ Agents do not change production. These are owner actions, recorded on #15:
 | G10 | sequence truth table, marks never pass the first receipt | `tests/ingestion/test_p3_acceptance_ingestion.py::test_gate10_truth_table_vectors_hold_end_to_end`, `tests/ingestion/test_p3_acceptance_ingestion.py::test_gate10_sequence_truth_table_end_to_end_and_marks_never_pass_the_first_receipt`; point-level flags DEFERRED → #17 |
 | G11 | limits | `tests/contracts/test_p3_acceptance_gate.py::test_gate11_limits_reject_before_any_queue_admission`, `tests/contracts/test_p3_acceptance_gate.py::test_gate11_envelope_size_guard_never_sends_an_oversized_message`; entitlement enforcement DEFERRED → #20 |
 | G12 | closed metrics, no secret anywhere | `tests/contracts/test_p3_acceptance_gate.py::test_gate12_metrics_use_the_closed_name_and_label_sets`, `tests/ingestion/test_p3_acceptance_ingestion.py::test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_rows` |
-| G13 | switch matrix, worker start guard | `tests/contracts/test_p3_acceptance_gate.py::test_gate13_switch_matrix_keeps_v1_and_mounts_exactly_the_switched_routes`, `tests/contracts/test_p3_acceptance_gate.py::test_gate13_worker_exits_78_unless_it_can_write` |
+| G13 | route split, worker start guard | `tests/contracts/test_p3_acceptance_gate.py::test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_ingest_route`, `tests/contracts/test_p3_acceptance_gate.py::test_gate13_the_ingress_mounts_only_the_ingest_route_and_health`, `tests/contracts/test_p3_acceptance_gate.py::test_gate13_worker_exits_78_unless_it_can_write` |
 | G14 | storage rules, optional cache | `tests/contracts/test_p3_acceptance_gate.py::test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency`, `tests/contracts/test_p3_acceptance_gate.py::test_gate14_the_composed_ingest_route_has_no_cache_dependency` |
