@@ -239,6 +239,18 @@ class DecommissionCommit:
             raise ValueError("the state must belong to the device integration")
 
 
+@dataclass(frozen=True, slots=True)
+class IntegrationDetailsChange:
+    current: DeviceIntegration
+    updated: DeviceIntegration
+
+    def __post_init__(self) -> None:
+        IntegrationChange(current=self.current, updated=self.updated)
+        moving = {"provider_details", "updated_at", "version"}
+        if self.current.model_dump(exclude=moving) != self.updated.model_dump(exclude=moving):
+            raise ValueError("a details change moves only the provider details")
+
+
 @runtime_checkable
 class DeviceCredentialRepository(Protocol):
     async def get_device_integration(
@@ -266,3 +278,5 @@ class DeviceCredentialRepository(Protocol):
     async def apply_credential_transition(self, transition: CredentialTransition) -> None: ...
 
     async def commit_decommission(self, commit: DecommissionCommit) -> None: ...
+
+    async def record_integration_details(self, change: IntegrationDetailsChange) -> None: ...
