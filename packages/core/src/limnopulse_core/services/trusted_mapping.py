@@ -225,7 +225,10 @@ class ProviderIngressMapping:
 
     def ingress_id(self, message: ProviderIngressMessage) -> str:
         return provider_ingress_id(
-            self.naming.provider_key, message.device_integration_id, message.payload()
+            self.naming.provider_key,
+            message.device_integration_id,
+            message.stream,
+            message.payload(),
         )
 
     async def admit(self, message: ProviderIngressMessage) -> ProviderAdmission:
@@ -290,9 +293,7 @@ class ProviderIngressMapping:
         self, message: ProviderIngressMessage, integration: DeviceIntegration, fingerprint: str
     ) -> ProviderAdmitted | ProviderPayloadRejection:
         payload = message.payload()
-        ingress_id = provider_ingress_id(
-            self.naming.provider_key, integration.device_integration_id, payload
-        )
+        ingress_id = self.ingress_id(message)
 
         def rejected(reason: IngressFenceReason, source: object) -> ProviderPayloadRejection:
             excerpt, truncated = bounded_excerpt(source)
