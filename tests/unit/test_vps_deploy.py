@@ -41,7 +41,7 @@ PREVIOUS = "main-1234567890abcdef1234567890abcdef12345678"
 CANDIDATE_SHA = "c" * 64
 PREVIOUS_SHA = "d" * 64
 WORKER = "telemetry-ingest-worker"
-SWITCH = "TELEMETRY_V2_WRITE_ENABLED"
+SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
 UNSET = "<unset>"
 WITH_BUNDLE = f"IMAGE_TAG={PREVIOUS}\nWORKERS_BUNDLE_SHA256={PREVIOUS_SHA}\n"
 # Production today: a release from before ADR-020, with no workers bundle.
@@ -121,7 +121,7 @@ if args[:1] == ["compose"]:
         if profiled:
             environment = {"APP_ENV": "prod"}
             if switch != "<unset>":
-                environment["TELEMETRY_V2_WRITE_ENABLED"] = switch
+                environment["TELEMETRY_INGEST_WORKER_ENABLED"] = switch
             services[worker] = {"profiles": ["ingestion"], "environment": environment}
         print(json.dumps({"name": "limnopulse", "services": services}))
     elif operation == "rm" and os.environ.get("FAKE_KEEP_WORKER") != "1":

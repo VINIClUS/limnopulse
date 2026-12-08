@@ -109,11 +109,11 @@ def test_the_deploy_starts_the_ingest_profile(table):
 
 def test_the_ingest_worker_has_a_host_switch_in_its_compose_environment(table):
     ingest = roles_by_name(table)["telemetry-ingest"]
-    assert ingest["host_enable_env"] == "TELEMETRY_V2_WRITE_ENABLED"
+    assert ingest["host_enable_env"] == "TELEMETRY_INGEST_WORKER_ENABLED"
     assert ingest["host_enable_env"] != ingest["enable_variable"]
     service = compose_services()[ingest["compose_service"]]
     assert service["environment"][ingest["host_enable_env"]] == (
-        "${TELEMETRY_V2_WRITE_ENABLED:-false}"
+        "${TELEMETRY_INGEST_WORKER_ENABLED:-false}"
     )
 
 
@@ -303,13 +303,13 @@ def test_a_duplicate_unit_is_rejected(table):
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(
-                host_enable_env="telemetry_v2_write_enabled"
+                host_enable_env="telemetry_ingest_worker_enabled"
             ),
             "telemetry-ingest: host_enable_env must be an environment variable name",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(
-                host_enable_env="TELEMETRY_V2_WRITE_ENABLED\n"
+                host_enable_env="TELEMETRY_INGEST_WORKER_ENABLED\n"
             ),
             "telemetry-ingest: host_enable_env must be an environment variable name",
         ),

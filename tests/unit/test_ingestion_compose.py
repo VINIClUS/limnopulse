@@ -27,6 +27,7 @@ PROFILE = "ingestion"
 REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
+HOST_SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
 ENTRYPOINT = ["python", "-m", "limnopulse_api.workers.telemetry_ingest"]
 # ADR-020: production runs the same command under the park-on-78 shell guard.
 GUARD_SHELL = ["/bin/sh", "-c"]
@@ -440,6 +441,17 @@ def test_the_worker_receives_no_removed_write_switch(compose: Path) -> None:
     environment = _environment(_services(compose)[WORKER])
 
     assert not REMOVED_WRITE_SWITCHES & environment.keys()
+
+
+def test_the_production_worker_carries_its_host_switch_off_by_default() -> None:
+    environment = _environment(_services(PRODUCTION_COMPOSE)[WORKER])
+
+    assert environment[HOST_SWITCH] == "${TELEMETRY_INGEST_WORKER_ENABLED:-false}"
+    assert HOST_SWITCH not in Settings.model_fields
+    assert HOST_SWITCH.lower() not in Settings.model_fields
+    assert _assignments(PRODUCTION_ENV_EXAMPLE)[HOST_SWITCH] == "false"
+    assert HOST_SWITCH not in _assignments(ENV_EXAMPLE)
+    assert HOST_SWITCH not in _environment(_services(COMPOSE)[WORKER])
 
 
 @requires_docker

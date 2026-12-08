@@ -36,7 +36,7 @@ HEALTH_TIMEOUT_SECONDS="${LIMNOPULSE_HEALTH_TIMEOUT_SECONDS:-120}"
 ACTIVATE=/usr/local/sbin/limnopulse-workers-activate
 FORCED_COMMAND='^main-[0-9a-f]{40} [0-9a-f]{64}$'
 PROFILES=(ingestion)
-PROFILED_WORKERS=("telemetry-ingest-worker ingestion TELEMETRY_V2_WRITE_ENABLED")
+PROFILED_WORKERS=("telemetry-ingest-worker ingestion TELEMETRY_INGEST_WORKER_ENABLED")
 
 # Reads `docker compose config --format json` and prints "<service> enabled|disabled" for
 # each PROFILED_WORKERS entry. A host switch is on or off exactly as the worker's settings

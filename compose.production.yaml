@@ -149,8 +149,8 @@ services:
       start_period: 20s
     logging: *default-logging
 
-  # V4 P3 telemetry ingest worker (D7; ADR-020). While TELEMETRY_V2_WRITE_ENABLED is on, every
-  # deploy passes the profile, so a promotion or rollback moves the API (producer) and this
+  # V4 P3 telemetry ingest worker (D7; ADR-020). While TELEMETRY_INGEST_WORKER_ENABLED is on,
+  # every deploy passes the profile, so a promotion or rollback moves the API (producer) and this
   # worker (consumer) to the same tag:
   #   docker compose ... -f compose.production.yaml --profile ingestion up -d
   # While it is off, the deploy removes this worker instead (ops/workers/README.md, "Deploy").
@@ -211,6 +211,7 @@ services:
       INFLUXDB_TOKEN: ${TELEMETRY_INGEST_INFLUXDB_TOKEN}
       INFLUXDB_ORG: ${INFLUXDB_ORG}
       INFLUXDB_BUCKET_RAW: ${INFLUXDB_BUCKET_RAW}
+      TELEMETRY_INGEST_WORKER_ENABLED: ${TELEMETRY_INGEST_WORKER_ENABLED:-false}
       AWS_EC2_METADATA_DISABLED: "true"
       # Tuning knobs, defaulted as in core/config.py. TELEMETRY_INGEST_DRAIN_SECONDS and
       # TELEMETRY_INGEST_WORKER_WAIT_SECONDS stay at their defaults on purpose: the stop grace
