@@ -149,9 +149,8 @@ def test_elasticmq_defines_each_provisioning_queue_and_dlq_exactly(queue: str, d
         "maxReceiveCount = 8",
         "}",
     ]
-    assert (
-        _elasticmq_queue_header(config, dlq).start() < _elasticmq_queue_header(config, queue).start()
-    )
+    dlq_at = _elasticmq_queue_header(config, dlq).start()
+    assert dlq_at < _elasticmq_queue_header(config, queue).start()
 
 
 def test_local_notification_processes_use_real_sdk_endpoints_and_safe_fake_sender() -> None:

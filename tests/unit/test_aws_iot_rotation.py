@@ -221,7 +221,7 @@ def stubbed_adapter() -> tuple[AwsIotDeviceIdentityProvider, Stubber, list[str]]
     )
     operations: list[str] = []
     client.meta.events.register(
-        "before-call.iot.*", lambda model, **_: operations.append(model.name)
+        "before-parameter-build.iot.*", lambda model, **_: operations.append(model.name)
     )
     adapter = AwsIotDeviceIdentityProvider(
         client,

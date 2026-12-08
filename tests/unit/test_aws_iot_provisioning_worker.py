@@ -40,8 +40,6 @@ from tests.support.device_provisioning_contract_kits import (
 )
 from tests.support.provisioning_world import ProvisioningWorld
 
-pytestmark = pytest.mark.asyncio
-
 ROOT = Path(__file__).resolve().parents[2]
 SENT = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 RETRY = RetrySchedule(base=30, cap=900, park_seconds=60, random=lambda: 1.0)
@@ -74,6 +72,7 @@ async def command_world() -> tuple[ProvisioningWorld, CommandMessageProcessor, s
     return world, CommandMessageProcessor(world.flows, retry=RETRY), record.command_json
 
 
+@pytest.mark.asyncio
 async def test_a_valid_command_is_processed_and_deleted() -> None:
     world, processor, body = await command_world()
 
@@ -87,6 +86,7 @@ async def test_a_valid_command_is_processed_and_deleted() -> None:
     "body",
     ["", "not json", "{}", json.dumps({"schema": "provisioning-command@1"}), "x" * 5000],
 )
+@pytest.mark.asyncio
 async def test_an_unparseable_command_is_parked_for_the_dlq(body: str) -> None:
     world, processor, _ = await command_world()
 
@@ -96,6 +96,7 @@ async def test_an_unparseable_command_is_parked_for_the_dlq(body: str) -> None:
     assert world.provider.calls == []
 
 
+@pytest.mark.asyncio
 async def test_a_command_without_its_stored_record_is_parked() -> None:
     world, processor, _ = await command_world()
     unknown = enroll_command(5, credential_number=5, key=3).to_json()
@@ -106,6 +107,7 @@ async def test_a_command_without_its_stored_record_is_parked() -> None:
     assert world.provider.calls == []
 
 
+@pytest.mark.asyncio
 async def test_a_message_that_differs_from_the_stored_command_is_parked() -> None:
     world, processor, body = await command_world()
     forged = json.loads(body)
@@ -118,6 +120,7 @@ async def test_a_message_that_differs_from_the_stored_command_is_parked() -> Non
     assert (await world.credential(1)).tenant_id == "tenant-a"
 
 
+@pytest.mark.asyncio
 async def test_a_settled_command_is_deleted_without_provider_calls() -> None:
     world, processor, body = await command_world()
     assert (await processor.process(message(body))).action is MessageAction.DELETE
@@ -129,6 +132,7 @@ async def test_a_settled_command_is_deleted_without_provider_calls() -> None:
     assert world.provider.calls == []
 
 
+@pytest.mark.asyncio
 async def test_a_retryable_provider_failure_backs_off() -> None:
     world, processor, body = await command_world()
     world.provider.fail_next("create_certificate", unavailable())
@@ -155,6 +159,7 @@ async def test_a_retryable_provider_failure_backs_off() -> None:
         (RuntimeError("boom"), MessageCategory.UNEXPECTED),
     ],
 )
+@pytest.mark.asyncio
 async def test_store_conflicts_and_surprises_back_off(failure: Exception, category: Any) -> None:
     world, processor, body = await command_world()
     world.store.fail_next("get_provisioning_command", failure)
@@ -164,6 +169,7 @@ async def test_store_conflicts_and_surprises_back_off(failure: Exception, catego
     assert decision == MessageDecision(MessageAction.RETRY, 30, category)
 
 
+@pytest.mark.asyncio
 async def test_a_transaction_conflict_during_a_transition_backs_off() -> None:
     world, processor, body = await command_world()
     world.store.fail_next("apply_credential_transition", transaction_conflict())
@@ -176,6 +182,7 @@ async def test_a_transaction_conflict_during_a_transition_backs_off() -> None:
     assert world.provider.provider_calls().count("create_certificate") == 2
 
 
+@pytest.mark.asyncio
 async def test_connection_events_activate_and_bad_ones_are_parked() -> None:
     world, commands, body = await command_world()
     await commands.process(message(body))
@@ -293,6 +300,7 @@ async def no_reconcile() -> None:
     return None
 
 
+@pytest.mark.asyncio
 async def test_the_loop_deletes_processed_messages_from_both_lanes() -> None:
     commands, events = FakeQueue(["c1", "c2"]), FakeQueue(["e1"])
     done = MessageDecision(MessageAction.DELETE, None, MessageCategory.COMPLETED)
@@ -311,6 +319,7 @@ async def test_the_loop_deletes_processed_messages_from_both_lanes() -> None:
     assert events.deleted == ["e1"]
 
 
+@pytest.mark.asyncio
 async def test_a_retried_message_is_redelivered_and_then_deleted() -> None:
     queue = FakeQueue(["flaky"])
 
@@ -333,6 +342,7 @@ async def test_a_retried_message_is_redelivered_and_then_deleted() -> None:
     assert queue.dlq == []
 
 
+@pytest.mark.asyncio
 async def test_a_poison_message_reaches_the_dlq_after_max_receives() -> None:
     queue = FakeQueue(["poison"], max_receive_count=8)
     processor = ScriptedProcessor(lambda _: RETRY.park(MessageCategory.INVALID))
@@ -349,6 +359,7 @@ async def test_a_poison_message_reaches_the_dlq_after_max_receives() -> None:
     assert queue.deleted == []
 
 
+@pytest.mark.asyncio
 async def test_a_processor_that_raises_or_overruns_backs_off() -> None:
     queue = FakeQueue(["raises", "slow"])
 
@@ -369,6 +380,7 @@ async def test_a_processor_that_raises_or_overruns_backs_off() -> None:
     assert sorted(queue.visibility[:2]) == [("m-0", 30), ("m-1", 30)]
 
 
+@pytest.mark.asyncio
 async def test_the_heartbeat_extends_a_long_message() -> None:
     queue = FakeQueue(["long"])
 
@@ -389,6 +401,7 @@ async def test_the_heartbeat_extends_a_long_message() -> None:
     assert all(seconds == 30 for _, seconds in queue.heartbeats)
 
 
+@pytest.mark.asyncio
 async def test_the_reconcile_pass_runs_on_schedule_and_marks_liveness() -> None:
     queue = FakeQueue([])
     passes: list[float] = []
@@ -417,6 +430,7 @@ async def test_the_reconcile_pass_runs_on_schedule_and_marks_liveness() -> None:
     assert len(marks) > len(passes)
 
 
+@pytest.mark.asyncio
 async def test_a_failing_or_stuck_reconcile_never_stops_the_loop() -> None:
     queue = FakeQueue(["after"])
     calls: list[int] = []
@@ -437,6 +451,7 @@ async def test_a_failing_or_stuck_reconcile_never_stops_the_loop() -> None:
     await run_until(worker, lambda: queue.deleted == ["after"] and len(calls) >= 2)
 
 
+@pytest.mark.asyncio
 async def test_messages_received_during_a_stop_are_released() -> None:
     stop = asyncio.Event()
 
@@ -614,8 +629,10 @@ def test_the_healthcheck_fast_path_runs_without_the_worker_imports(tmp_path: Pat
         "import sys, runpy, tempfile;"
         f"tempfile.tempdir = {str(tmp_path)!r};"
         "sys.argv = ['x', 'healthcheck'];"
-        "\ntry:\n    runpy.run_module('limnopulse_workers.aws_iot_provisioning', run_name='__main__')"
-        "\nexcept SystemExit:\n    print(sorted(m for m in ('boto3', 'pydantic') if m in sys.modules))"
+        "\ntry:\n    runpy.run_module("
+        "'limnopulse_workers.aws_iot_provisioning', run_name='__main__')"
+        "\nexcept SystemExit:\n    print(sorted("
+        "m for m in ('boto3', 'pydantic') if m in sys.modules))"
     )
     imported = subprocess.run(
         [sys.executable, "-c", probe],
@@ -630,6 +647,7 @@ def test_the_healthcheck_fast_path_runs_without_the_worker_imports(tmp_path: Pat
     assert imported.stdout.strip().endswith("[]")
 
 
+@pytest.mark.asyncio
 async def test_the_composed_worker_settles_an_enrollment_end_to_end() -> None:
     world, processor, body = await command_world()
     queue = FakeQueue([body])
