@@ -27,6 +27,7 @@ ENV_EXAMPLE = ROOT / ".env.example"
 PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
 WORKER = "telemetry-ingest-worker"
 INGRESS = "ingress"
+PROVISIONING_WORKER = "aws-iot-provisioning-worker"
 PROFILE = "ingestion"
 INGRESS_PROFILE = "ingress"
 INGRESS_SWITCH = "INGRESS_ENABLED"
@@ -209,9 +210,10 @@ def test_local_worker_depends_on_healthy_elasticmq_dynamodb_and_influxdb() -> No
 def test_local_compose_only_adds_the_worker_and_the_ingress() -> None:
     services = _services(COMPOSE)
 
-    assert set(services) == LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, INGRESS}
+    expected = LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, INGRESS, PROVISIONING_WORKER}
+    assert set(services) == expected
     for name, service in services.items():
-        if name not in {WORKER, INGRESS}:
+        if name not in {WORKER, INGRESS, PROVISIONING_WORKER}:
             assert PROFILE not in (service.get("profiles") or []), name
 
 
@@ -431,9 +433,10 @@ def test_production_influxdb_is_published_on_host_loopback_only() -> None:
 def test_production_compose_only_adds_the_worker_and_the_ingress() -> None:
     services = _services(PRODUCTION_COMPOSE)
 
-    assert set(services) == PRODUCTION_SERVICES_BEFORE_P3_10 | {WORKER, INGRESS}
+    expected = PRODUCTION_SERVICES_BEFORE_P3_10 | {WORKER, INGRESS, PROVISIONING_WORKER}
+    assert set(services) == expected
     for name, service in services.items():
-        if name not in {WORKER, INGRESS}:
+        if name not in {WORKER, INGRESS, PROVISIONING_WORKER}:
             assert "profiles" not in service, name
 
 

@@ -44,6 +44,8 @@ WORKER = "telemetry-ingest-worker"
 SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
 INGRESS = "ingress"
 INGRESS_SWITCH = "INGRESS_ENABLED"
+PROVISIONING = "aws-iot-provisioning-worker"
+PROVISIONING_SWITCH = "AWS_IOT_PROVISIONING_WORKER_ENABLED"
 UNSET = "<unset>"
 WITH_BUNDLE = f"IMAGE_TAG={PREVIOUS}\nWORKERS_BUNDLE_SHA256={PREVIOUS_SHA}\n"
 # Production today: a release from before ADR-020, with no workers bundle.
@@ -94,6 +96,13 @@ PROFILED = {
         "FAKE_INGRESS_ROLLBACK_SWITCH",
         "FAKE_INGRESS_STATE",
     ),
+    "aws-iot-provisioning-worker": (
+        "aws-iot",
+        "AWS_IOT_PROVISIONING_WORKER_ENABLED",
+        "FAKE_PROVISIONING_SWITCH",
+        "FAKE_PROVISIONING_ROLLBACK_SWITCH",
+        "FAKE_PROVISIONING_STATE",
+    ),
 }
 def state(service):
     return pathlib.Path(os.environ[PROFILED[service][4]])
@@ -104,7 +113,7 @@ if args[:1] == ["compose"]:
         sys.exit(90)
     if args[5:7] != ["-f", "compose.production.yaml"]:
         sys.exit(95)
-    if set(entry["profiles"]) - {"ingestion", "ingress"}:
+    if set(entry["profiles"]) - {"ingestion", "ingress", "aws-iot"}:
         sys.exit(95)
     chosen = ",".join(entry["profiles"]) or entry["compose_profiles"]
     if chosen is None:
@@ -176,6 +185,7 @@ class Deploy:
     log: str
     worker_exists: bool
     ingress_exists: bool
+    provisioning_exists: bool
 
 
 def steps(calls):
@@ -212,6 +222,7 @@ def deploy(tmp_path):
     log_file = tmp_path / "deploy.log"
     worker_state = tmp_path / "worker-container"
     ingress_state = tmp_path / "ingress-container"
+    provisioning_state = tmp_path / "provisioning-container"
 
     def run(
         *,
@@ -221,6 +232,7 @@ def deploy(tmp_path):
         rollback_switch=None,
         ingress_switch="false",
         ingress_rollback_switch=None,
+        provisioning_switch="false",
         fail="",
         unhealthy="",
         rollback_fail="",
@@ -240,6 +252,7 @@ def deploy(tmp_path):
         # The previous release left the worker running.
         worker_state.touch()
         ingress_state.touch()
+        provisioning_state.touch()
         host.reset_calls()
         env = {
             **host.env,
@@ -253,6 +266,8 @@ def deploy(tmp_path):
             "FAKE_INGRESS_ROLLBACK_SWITCH": (
                 ingress_switch if ingress_rollback_switch is None else ingress_rollback_switch
             ),
+            "FAKE_PROVISIONING_SWITCH": provisioning_switch,
+            "FAKE_PROVISIONING_ROLLBACK_SWITCH": provisioning_switch,
             "FAKE_FAIL_OPERATION": fail,
             "FAKE_UNHEALTHY": unhealthy,
             "FAKE_FAIL_ROLLBACK": rollback_fail,
@@ -261,6 +276,7 @@ def deploy(tmp_path):
             "FAKE_KEEP_WORKER": "1" if keep_worker else "0",
             "FAKE_WORKER_STATE": str(worker_state),
             "FAKE_INGRESS_STATE": str(ingress_state),
+            "FAKE_PROVISIONING_STATE": str(provisioning_state),
             "FAKE_ACTIVATE": str(HELPER if real_helper else fake_helper),
             **(environment or {}),
         }
@@ -282,16 +298,27 @@ def deploy(tmp_path):
             if call["tool"] == "docker" and call["argv"][0] == "compose"
         )
         return Deploy(
-            result, image_file, stack, calls, log, worker_state.exists(), ingress_state.exists()
+            result,
+            image_file,
+            stack,
+            calls,
+            log,
+            worker_state.exists(),
+            ingress_state.exists(),
+            provisioning_state.exists(),
         )
 
     run.host = host
     return run
 
 
-def start(tag, enabled, ingress=False):
+def start(tag, enabled, ingress=False, provisioning=False):
     """Compose's steps for one release: pull, remove a disabled worker, up, check it is gone."""
-    services = ((WORKER, "ingestion", enabled), (INGRESS, "ingress", ingress))
+    services = (
+        (WORKER, "ingestion", enabled),
+        (PROVISIONING, "aws-iot", provisioning),
+        (INGRESS, "ingress", ingress),
+    )
     profiles = ",".join(profile for _, profile, on in services if on)
     disabled = [service for service, _, on in services if not on]
     return [
@@ -302,15 +329,16 @@ def start(tag, enabled, ingress=False):
     ]
 
 
-def promotion(through, enabled=True, ingress=False):
+def promotion(through, enabled=True, ingress=False, provisioning=False):
     """The candidate's steps in order, up to and including `through`."""
     flow = [
         ("status",),
         ("config", CANDIDATE),
         ("stage", CANDIDATE, CANDIDATE_SHA),
-        *start(CANDIDATE, enabled, ingress),
+        *start(CANDIDATE, enabled, ingress, provisioning),
         ("ps", "api", CANDIDATE),
         *([("ps", WORKER, CANDIDATE)] if enabled else []),
+        *([("ps", PROVISIONING, CANDIDATE)] if provisioning else []),
         *([("ps", INGRESS, CANDIDATE)] if ingress else []),
         ("activate", CANDIDATE),
     ]
@@ -350,6 +378,24 @@ def test_a_disabled_worker_is_removed_not_started_and_not_waited_for(deploy):
     assert steps(run.calls) == [*promotion(("activate", CANDIDATE), enabled=False), ("prune",)]
     assert ("ps", WORKER, CANDIDATE) not in steps(run.calls)
     assert not run.worker_exists
+
+
+def test_an_enabled_provisioning_worker_is_started_and_waited_for(deploy):
+    run = deploy(provisioning_switch="true")
+    promoted(run)
+    assert steps(run.calls) == [
+        *promotion(("activate", CANDIDATE), provisioning=True),
+        ("prune",),
+    ]
+    assert run.provisioning_exists
+
+
+def test_a_disabled_provisioning_worker_is_removed_not_started_and_not_waited_for(deploy):
+    run = deploy(unhealthy=PROVISIONING)
+    promoted(run)
+    assert ("rm", PROVISIONING, CANDIDATE) in steps(run.calls)
+    assert ("ps", PROVISIONING, CANDIDATE) not in steps(run.calls)
+    assert not run.provisioning_exists
 
 
 def test_an_enabled_ingress_is_started_and_waited_for(deploy):
@@ -426,7 +472,7 @@ def test_a_disabled_worker_that_outlives_up_fails_the_deploy(deploy):
     assert steps(run.calls) == promotion(("ps-a", WORKER, CANDIDATE), enabled=False) + [
         step
         for step in rollback(WITH_BUNDLE, enabled=False, activated=False)
-        if step != ("ps-a", INGRESS, PREVIOUS)
+        if step not in {("ps-a", INGRESS, PREVIOUS), ("ps-a", PROVISIONING, PREVIOUS)}
     ]
     assert "disabled worker telemetry-ingest-worker still has a container" in run.log
     # The rollback cannot remove it either, so it is reported for a manual look.
@@ -577,13 +623,15 @@ def test_rollback_never_overrides_a_floor_refusal(deploy):
 
 
 def test_failed_rollback_is_reported_and_does_not_recurse(deploy):
-    run = deploy(fail="up", rollback_fail="all", ingress_switch="true")
+    run = deploy(fail="up", rollback_fail="all", ingress_switch="true", provisioning_switch="true")
     assert run.result.returncode == 1
-    flow = promotion(("up", CANDIDATE, "ingestion,ingress"), ingress=True)
+    flow = promotion(
+        ("up", CANDIDATE, "ingestion,aws-iot,ingress"), ingress=True, provisioning=True
+    )
     assert steps(run.calls) == flow + [
         ("config", PREVIOUS),
-        ("pull", PREVIOUS, "ingestion,ingress"),
-        ("up", PREVIOUS, "ingestion,ingress"),
+        ("pull", PREVIOUS, "ingestion,aws-iot,ingress"),
+        ("up", PREVIOUS, "ingestion,aws-iot,ingress"),
     ]
     assert run.log.count("deploy failed") == 1
     assert "rollback failed" in run.log.lower()
@@ -627,7 +675,7 @@ def test_first_deploy_failure_stops_candidate_and_deactivates(deploy, failure, e
     assert run.result.returncode == 1
     deactivation = [("deactivate",)] if last[0] == "activate" else []
     assert steps(run.calls) == promotion(last, enabled) + [
-        ("stop", CANDIDATE, "ingestion,ingress"),
+        ("stop", CANDIDATE, "ingestion,ingress,aws-iot"),
         *deactivation,
     ]
     assert not run.image_file.exists()
@@ -926,9 +974,12 @@ def _real_compose_switches(value, ingress=None):
     """Run the script's switch parser on what the real Compose renders for production."""
     parser = "\n".join(script_setup("$SWITCHES_PY"))
     entries = script_setup("${PROFILED_WORKERS[@]}")
+    (profile_line,) = script_setup("${PROFILES[*]}")
+    profiles = profile_line.split()
     env = {**os.environ, "IMAGE_TAG": "main-" + "0" * 40}
     env.pop(SWITCH, None)
     env.pop(INGRESS_SWITCH, None)
+    env.pop(PROVISIONING_SWITCH, None)
     if value is not None:
         env[SWITCH] = value
     if ingress is not None:
@@ -941,10 +992,7 @@ def _real_compose_switches(value, ingress=None):
             ".env.production.example",
             "-f",
             "compose.production.yaml",
-            "--profile",
-            "ingestion",
-            "--profile",
-            "ingress",
+            *(arg for profile in profiles for arg in ("--profile", profile)),
             "config",
             "--format",
             "json",
@@ -975,7 +1023,7 @@ def _real_compose_switches(value, ingress=None):
 def test_the_switch_parser_reads_the_real_production_compose(value, state):
     result = _real_compose_switches(value)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"{WORKER} {state}\n{INGRESS} disabled\n"
+    assert result.stdout == f"{WORKER} {state}\n{PROVISIONING} disabled\n{INGRESS} disabled\n"
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
@@ -985,7 +1033,7 @@ def test_the_switch_parser_reads_the_real_production_compose(value, state):
 def test_the_switch_parser_reads_the_real_production_ingress_switch(value, state):
     result = _real_compose_switches(None, ingress=value)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == f"{WORKER} disabled\n{INGRESS} {state}\n"
+    assert result.stdout == f"{WORKER} disabled\n{PROVISIONING} disabled\n{INGRESS} {state}\n"
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
