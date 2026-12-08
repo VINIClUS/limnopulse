@@ -101,10 +101,11 @@ resource "aws_dynamodb_table" "domain" {
 }
 
 resource "aws_dynamodb_table" "audit" {
-  name         = var.dynamodb_audit_table
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK"
-  range_key    = "SK"
+  name                        = var.dynamodb_audit_table
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "PK"
+  range_key                   = "SK"
+  deletion_protection_enabled = true
 
   attribute {
     name = "PK"
@@ -128,4 +129,29 @@ resource "aws_dynamodb_table" "audit" {
   server_side_encryption {
     enabled = false
   }
+}
+
+data "aws_iam_policy_document" "audit_table_immutability" {
+  statement {
+    sid    = "NoPrincipalUpdatesOrDeletesAuditItems"
+    effect = "Deny"
+    actions = [
+      "dynamodb:BatchWriteItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:PartiQLDelete",
+      "dynamodb:PartiQLUpdate",
+      "dynamodb:UpdateItem",
+    ]
+    resources = [aws_dynamodb_table.audit.arn]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_dynamodb_resource_policy" "audit" {
+  resource_arn = aws_dynamodb_table.audit.arn
+  policy       = data.aws_iam_policy_document.audit_table_immutability.json
 }

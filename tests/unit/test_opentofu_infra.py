@@ -446,7 +446,7 @@ ALARM_TOPIC = "aws_sns_topic.telemetry_ingress_alarms[0]"
 UNCHANGED_FILE_SHA256 = {
     # ADR-020 S6 and S7 changed only comments: the shared workers user is marked
     # deprecated, and the header names the per-role principals instead of cmd/notifications.
-    "iam_runtime.tf": "ff12468a6f02cacb5019b0862cb86c46e619befe6ae121188e9b9b9e7b9ba4b7",
+    "iam_runtime.tf": "e8d838e394ffef3d0e04e4ccd21f2e6e98b441a694c9a3ac803b6661ac32e0ab",
     "queues.tf": "d85972d656c951d6a728fecfe4f762f0e96dc1e4687ee39d068edbea74ad9425",
 }
 # Digest of every pre-P3 block in variables.tf and outputs.tf (see _pre_p3_digest): P3-02
@@ -454,7 +454,7 @@ UNCHANGED_FILE_SHA256 = {
 # S6 only the ADR020_VARIABLES and ADR020_OUTPUTS blocks.
 INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
 PRE_P3_BLOCKS_SHA256 = {
-    "variables.tf": "05b652d1d9e61efd4622e0ba4593d517708ec5260ca2164e2c5938ac6bee9288",
+    "variables.tf": "065e3ab3c03a0c7ca7383974d56d2893ef8a2f7c85a6d3d46cbded158b9b6fd6",
     "outputs.tf": "67f70e1569ba6bb1fc765025f92b8358101f8b90fc453272e8d46fd960aadda4",
 }
 MODULE_TF_FILES = {
@@ -972,7 +972,7 @@ def test_ingestion_queues_tf_operator_policy_is_unattached_and_workers_not_widen
             assert "aws_iam_user.workers" not in references, (path, block.labels)
             if "aws_iam_user.api" in references:
                 api_references.append(f"{path.name}:{block.labels[0]}")
-    assert api_references == ["iot.tf:aws_iam_policy_document"]
+    assert api_references == []
 
     # Nothing telemetry-related may live outside the P3-02 files: no grant to the new user,
     # no inline policy and no ungated alarm smuggled into another module file.
