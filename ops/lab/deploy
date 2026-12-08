@@ -29,12 +29,10 @@ cd -- "$ROOT"
 ensure_lab_uv
 UV_BIN="$(lab_uv)"
 "$UV_BIN" sync --locked --no-dev
-docker compose up -d redis dynamodb-local influxdb mqtt-broker telegraf elasticmq
-wait_for_compose_services redis dynamodb-local influxdb mqtt-broker telegraf elasticmq
+docker compose up -d redis dynamodb-local influxdb elasticmq
+wait_for_compose_services redis dynamodb-local influxdb elasticmq
 "$UV_BIN" run --locked python scripts/dev/init_dynamodb.py
 "$UV_BIN" run --locked python scripts/dev/seed_local.py
-# ADR-020: the smoke runs the evaluator as an executable (scripts/dev/run_worker.sh), not
-# in Compose. Build it once here so the verify hook only links it.
 ensure_lab_go
 "$(lab_go)" build -trimpath -o /dev/null ./cmd/alert-evaluator
 
