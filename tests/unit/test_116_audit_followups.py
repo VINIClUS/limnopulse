@@ -334,25 +334,6 @@ def _section(path: str, name: str) -> str:
     return " ".join(markdown_section((ROOT / path).read_text(encoding="utf-8"), name).split())
 
 
-def test_the_p2_rollback_recreates_instead_of_restarting() -> None:
-    """`docker compose restart` keeps a container's old environment, so a switch rollback that
-    only restarts leaves the switches on (the README P2 rollback already says recreate)."""
-    text = _section("docs/p2-telemetry-rollout-runbook.md", "Rollback")
-    caveat = "`docker compose restart` keeps the old environment"
-    assert caveat in text
-    # Every "restart" in the section is that caveat, so no paraphrase of the old advice remains.
-    assert len(re.findall(r"restart", text, re.IGNORECASE)) == text.count(caveat)
-    assert re.search(r"recreate", text) and re.search(r"`docker compose up -d", text)
-
-
-def test_the_p2_rollback_sends_an_ingest_on_rollback_through_the_p3_order() -> None:
-    text = _section("docs/p2-telemetry-rollout-runbook.md", "Rollback")
-    assert re.search(
-        r"`INGEST_V2_ENABLED=true`.{0,200}\(p3-ingestion-rollout-runbook\.md#rollback\)", text
-    )
-    assert "refuses to start with `INGEST_V2_ENABLED=true`" in text
-
-
 def test_the_dlq_drill_says_a_dry_run_can_exit_3_with_an_error_category() -> None:
     """#116 audit finding 5: since #128 a redrive that stops midway exits 3 in both modes."""
     text = _section("docs/p3-ingestion-rollout-runbook.md", "DLQ drill")

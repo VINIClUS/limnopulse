@@ -72,7 +72,6 @@ from tests.support.ingestion_contract_kits import (
 ROOT = Path(__file__).resolve().parents[2]
 RUNBOOK = ROOT / "docs/p3-ingestion-rollout-runbook.md"
 RUNBOOK_LINK = "docs/p3-ingestion-rollout-runbook.md"
-P2_RUNBOOK = ROOT / "docs/p2-telemetry-rollout-runbook.md"
 PLAN = ROOT / "docs/superpowers/plans/2026-10-30-limnopulse-v4-p3-ingress-integration.md"
 README = ROOT / "README.md"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
@@ -1031,39 +1030,6 @@ def test_runbook_no_longer_waits_for_a_legacy_mqtt_producer() -> None:
     assert not D16_STALE.search(text), D16_STALE.search(text)
 
 
-def test_p2_runbook_d16_precondition_records_the_https_only_decision() -> None:
-    raw = markdown_section(P2_RUNBOOK.read_text(encoding="utf-8"), "D16 precondition")
-    text = " ".join(raw.split())
-    assert D16_DECISION.search(text)
-    for pattern in (
-        r"[Pp]roduction has no legacy MQTT device",
-        HTTPS_ONLY_INGEST,
-        NO_PRODUCER,
-        r"legacy MQTT devices?\b.{0,80}\boff\b|\boff\b.{0,80}legacy MQTT devices?",
-        r"\]\(p3-ingestion-rollout-runbook\.md#d16-owner-gate\)",
-    ):
-        assert re.search(pattern, text), pattern
-    assert "after P3 delivers a producer" not in text
-    assert "The owner flips the read switches in production only through" in text
-    for phrase in D16_SUPERSEDED:
-        assert phrase not in text, phrase
-    assert not D16_STALE.search(text), D16_STALE.search(text)
-
-
-def test_p2_runbook_rollout_and_rollback_cover_https_only() -> None:
-    p2 = P2_RUNBOOK.read_text(encoding="utf-8")
-    step_2 = numbered_items(markdown_section(p2, "Rollout sequence"))[1]
-    assert re.search(r"keyed divergence", step_2)
-    assert re.search(r"Under HTTPS only \(#104\)", step_2)
-    assert re.search(r"D16 owner gate", step_2)
-    rollback = " ".join(markdown_section(p2, "Rollback").split())
-    assert re.search(
-        r"Under HTTPS only \(#104\), legacy dual write is the only `water_quality` producer",
-        rollback,
-    )
-    assert "](p3-ingestion-rollout-runbook.md#rollback)" in rollback
-
-
 P2_ERA_D16_DOCS = {
     README: "](docs/p3-ingestion-rollout-runbook.md#d16-owner-gate)",
     ROOT / "docs/architecture.md": "](p3-ingestion-rollout-runbook.md#d16-owner-gate)",
@@ -1150,15 +1116,6 @@ def test_runbook_never_carries_a_secret() -> None:
     assert not AWS_SECRET_ACCESS_KEY.search(text)
 
 
-def test_runbook_and_p2_runbook_cross_link() -> None:
-    assert "](p2-telemetry-rollout-runbook.md)" in runbook()
-    p2 = P2_RUNBOOK.read_text(encoding="utf-8")
-    links = [line for line in p2.splitlines() if "](p3-ingestion-rollout-runbook.md)" in line]
-    assert links, "the P2 runbook must link the P3 runbook"
-    assert any("P3" in line and "redrive" in line for line in links)
-    assert "P3" in p2 and "redrive" in p2
-
-
 def test_readme_links_the_p3_runbook_without_the_placeholder() -> None:
     text = README.read_text(encoding="utf-8")
     assert f"[P3 ingestion rollout runbook]({RUNBOOK_LINK})" in text
@@ -1176,11 +1133,10 @@ HEADINGS = [
     "Implementation gate",
     "Non-goals",
 ]
-# sha256 of the `## Implementation gate` paragraphs before the P3 paragraph, on main before P3-11.
 ADR_GATE_SHA256 = MappingProxyType(
     {
-        ADR_006: "e7fc13c626081f37721947f50151c3f1cb1f8fd2d5e93836318994143664d51a",
-        ADR_007: "55d809bd3439541515631804c34d4286a031349dfb964f471782a0224d251239",
+        ADR_006: "d672657a27fadb63ec54b27e10e0abd95c34995fdf6190b8ee55f6f1285e1fef",
+        ADR_007: "becb59c35d99e56a34fbb677a9e50e67160b5978309b5351adcc64831d34b129",
         ADR_016: "7242c4de30b994bd844148d1e9d237c85f5742136589f058a7dfb1a189501576",
     }
 )

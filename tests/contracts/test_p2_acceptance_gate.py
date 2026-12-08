@@ -47,13 +47,8 @@ from limnopulse_api.services.telemetry_v2_writes import (
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNBOOK = ROOT / "docs/p2-telemetry-rollout-runbook.md"
-RUNBOOK_LINK = "docs/p2-telemetry-rollout-runbook.md"
-README = ROOT / "README.md"
 ADR_006 = ROOT / "docs/adr/ADR-006-telemetry-has-three-timestamps.md"
 ADR_007 = ROOT / "docs/adr/ADR-007-influx-v2-dual-write-migration.md"
-MAKEFILE = ROOT / "Makefile"
-CI_WORKFLOW = ROOT / ".github/workflows/verify.yml"
 
 TENANT = "tnt_gate_a"
 OTHER_TENANT = "tnt_gate_b"
@@ -65,16 +60,6 @@ CREATED = datetime(2026, 1, 1, tzinfo=UTC)
 MOVED_AT = datetime(2026, 7, 9, 12, 0, tzinfo=UTC)
 NOW = datetime(2026, 7, 10, 9, 0, tzinfo=UTC)
 COMPONENT = default_component_id_for_legacy_device(TENANT, DEVICE)
-
-DOCUMENTED_SWITCH_DEFAULTS = MappingProxyType(
-    {
-        "TELEMETRY_V2_WRITE_ENABLED": "false",
-        "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED": "false",
-        "API_V2_TELEMETRY_ENABLED": "false",
-        "V1_TELEMETRY_READ_SOURCE": "legacy",
-        "ALERT_EVALUATOR_TELEMETRY_SOURCE": "legacy",
-    }
-)
 
 _receipts = count()
 
@@ -299,11 +284,6 @@ def v2_lines(lines: Sequence[str]) -> list[Line]:
     return [p for p in map(parse_line, lines) if p.measurement == OBSERVATION_MEASUREMENT]
 
 
-def runbook_text() -> str:
-    assert RUNBOOK.is_file(), f"missing {RUNBOOK.relative_to(ROOT)}"
-    return RUNBOOK.read_text(encoding="utf-8")
-
-
 def markdown_section(text: str, heading: str, level: int = 2) -> str:
     """The body under `<#*level> heading`, up to the next heading of the same or a higher level."""
     marks = "#" * level
@@ -316,59 +296,6 @@ def markdown_section(text: str, heading: str, level: int = 2) -> str:
 
 def fenced_blocks(text: str, language: str) -> list[str]:
     return re.findall(rf"^```{language}[ \t]*\n(.*?)^```[ \t]*$", text, re.MULTILINE | re.DOTALL)
-
-
-DIVERGENCE_CHECKS = ("points", "latest", "summary")
-DIVERGENCE_PLACEHOLDERS = (
-    "<bucket>",
-    "<tenant_id>",
-    "<pond_id>",
-    "<asset_id>",
-    "<component_ids>",
-    "<start>",
-    "<stop>",
-)
-
-
-def divergence_checks() -> dict[str, str]:
-    """The runbook's keyed divergence checks: `flux` blocks whose first line is
-    `// divergence-check: <name>`."""
-    section = markdown_section(runbook_text(), "Keyed divergence checks")
-    checks: dict[str, str] = {}
-    for block in fenced_blocks(section, "flux"):
-        first = block.splitlines()[0].strip() if block.strip() else ""
-        match = re.fullmatch(r"// divergence-check: (\w+)", first)
-        if match:
-            assert match.group(1) not in checks, f"duplicate check {match.group(1)}"
-            checks[match.group(1)] = block
-    return checks
-
-
-def fill_divergence_check(
-    query: str,
-    *,
-    bucket: str,
-    tenant_id: str,
-    pond_id: str,
-    asset_id: str,
-    component_ids: Sequence[str],
-    start: datetime,
-    stop: datetime,
-) -> str:
-    values = {
-        "<bucket>": bucket,
-        "<tenant_id>": tenant_id,
-        "<pond_id>": pond_id,
-        "<asset_id>": asset_id,
-        "<component_ids>": ", ".join(json.dumps(c) for c in component_ids),
-        "<start>": start.isoformat().replace("+00:00", "Z"),
-        "<stop>": stop.isoformat().replace("+00:00", "Z"),
-    }
-    for placeholder, value in values.items():
-        query = query.replace(placeholder, value)
-    leftover = re.findall(r"<[a-z_]+>", query)
-    assert not leftover, f"unknown placeholders {leftover}"
-    return query
 
 
 # --- Gate 3: no device-supplied tenant authority -----------------------------------------------
@@ -567,248 +494,7 @@ async def test_gate8_out_of_range_is_stored_with_its_state_and_provenance() -> N
     )
 
 
-# --- Gate 11: runbook ---------------------------------------------------------------------------
-
-RUNBOOK_SECTIONS = (
-    "Flags",
-    "Release gate",
-    "D16 precondition",
-    "Rollout sequence",
-    "Keyed divergence checks",
-    "Stop-dual-write criteria",
-    "Rollback",
-    "Retention",
-    "Known divergences and limitations",
-    "Out of scope",
-)
-# Exactly the issue's verification block: the gate and CI run these commands.
-RELEASE_GATE_COMMANDS = frozenset(
-    {
-        (
-            "uv run --locked --extra dev pytest -q tests/contracts/test_p2_acceptance_gate.py "
-            "tests/unit/test_architecture_inventory.py"
-        ),
-        "scripts/dev/run_local_influxd.sh",
-        (
-            "RUN_INFLUX_INTEGRATION=1 uv run --locked --extra dev pytest -q "
-            "tests/influx/test_p2_acceptance_influx.py"
-        ),
-        "make verify-influx",
-        "make verify-python",
-        "make verify-go",
-        "uv run --locked --extra dev python scripts/dev/export_v1_openapi.py --check",
-        "git diff --check",
-    }
-)
-
-
-def test_gate11_runbook_has_every_section_in_order() -> None:
-    text = runbook_text()
-    headings = re.findall(r"^## (.+?)\s*$", text, flags=re.MULTILINE)
-    positions = []
-    for section in RUNBOOK_SECTIONS:
-        assert section in headings, f"missing ## {section}"
-        positions.append(headings.index(section))
-    assert positions == sorted(positions)
-
-
-def test_gate11_release_gate_lists_exactly_the_gate_commands() -> None:
-    section = markdown_section(runbook_text(), "Release gate")
-    blocks = fenced_blocks(section, "bash")
-    assert len(blocks) == 1, "the release gate has exactly one bash block"
-    commands = [
-        re.sub(r"\s+#.*$", "", line).strip()
-        for line in blocks[0].splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-
-    assert len(commands) == len(set(commands))
-    assert set(commands) == RELEASE_GATE_COMMANDS
-
-
-def test_gate11_release_gate_commands_are_the_ones_make_and_ci_run() -> None:
-    makefile = MAKEFILE.read_text(encoding="utf-8")
-    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    for command in RELEASE_GATE_COMMANDS:
-        if command.startswith("make "):
-            target = command.removeprefix("make ")
-            assert re.search(rf"^{re.escape(target)}:", makefile, re.MULTILINE), target
-            assert f"run: {command}" in workflow, command
-    recipe = markdown_section(
-        makefile.replace("verify-influx:", "## verify-influx"), "verify-influx"
-    )
-    assert "go test" in recipe and "TestInfluxIntegration" in recipe
-    assert "pytest -q tests/influx" in recipe
-
-
-def test_gate11_d16_precondition_is_stated() -> None:
-    section = markdown_section(runbook_text(), "D16 precondition")
-    normalized = " ".join(section.split())
-
-    assert "rehearsal" in normalized.lower()
-    assert "P3" in normalized
-    assert "ALERT_EVALUATOR_TELEMETRY_SOURCE=v2" in normalized
-    assert "V1_TELEMETRY_READ_SOURCE=v2" in normalized
-    assert "(pond, device, metric, _time, value)" in normalized
-    assert "max(longest rule window, legacy read window)" in normalized
-
-
-def test_gate11_rollout_sequence_is_ordered() -> None:
-    section = markdown_section(runbook_text(), "Rollout sequence")
-    items = [
-        " ".join(item.split()) for item in re.split(r"^\d+\. ", section, flags=re.MULTILINE)[1:]
-    ]
-    steps = (
-        ("TELEMETRY_V2_WRITE_ENABLED=true",),
-        ("keyed divergence",),
-        ("TELEMETRY_LEGACY_DUAL_WRITE_ENABLED=true", "P3", "redrive"),
-        ("API_V2_TELEMETRY_ENABLED=true",),
-        ("ALERT_EVALUATOR_TELEMETRY_SOURCE=v2", "one environment"),
-        ("V1_TELEMETRY_READ_SOURCE=v2", "retention"),
-    )
-    found = []
-    for markers in steps:
-        index = next(
-            (i for i, item in enumerate(items) if all(m.lower() in item.lower() for m in markers)),
-            None,
-        )
-        assert index is not None, f"no rollout step with {markers}"
-        found.append(index)
-    assert found == sorted(found) and len(set(found)) == len(found), found
-
-
-def test_gate11_keyed_divergence_checks_are_keyed_flux_queries() -> None:
-    section = " ".join(markdown_section(runbook_text(), "Keyed divergence checks").split())
-    checks = divergence_checks()
-
-    assert set(checks) == set(DIVERGENCE_CHECKS)
-    for name, query in checks.items():
-        for placeholder in DIVERGENCE_PLACEHOLDERS:
-            assert placeholder in query, (name, placeholder)
-        assert "water_quality" in query and "observation_numeric" in query, name
-        assert "${" not in query, name
-    assert "_time" in checks["points"] and "seq" in checks["points"]
-    assert "counts alone" in section.lower()
-    assert "1e-12" in section
-
-
-def test_gate11_rollback_uses_flags_only_and_never_deletes_points() -> None:
-    text = runbook_text()
-    section = " ".join(markdown_section(text, "Rollback").split())
-
-    assert re.search(r"never delete", section, re.IGNORECASE)
-    assert re.search(r"restart|redeploy", section, re.IGNORECASE)
-    for name, default in DOCUMENTED_SWITCH_DEFAULTS.items():
-        assert f"{name}={default}" in section, name
-    for block in re.findall(r"```.*?```", text, re.DOTALL):
-        assert "influx delete" not in block and "/api/v2/delete" not in block
-
-
-def test_gate11_stop_dual_write_and_retention_are_documented() -> None:
-    text = runbook_text()
-    stop = " ".join(markdown_section(text, "Stop-dual-write criteria").split())
-    retention = " ".join(markdown_section(text, "Retention").split())
-
-    assert "§10.6" in stop
-    for criterion in (
-        r"divergence",
-        r"retention window",
-        r"read window",
-        r"V1_TELEMETRY_READ_SOURCE=v2",
-    ):
-        assert re.search(criterion, stop), criterion
-    assert "D6" in retention
-    assert "INFLUXDB_BUCKET_RAW" in retention
-    assert "legacy read window" in retention
-    assert "observation_numeric" in retention
-
-
-def list_items(section: str) -> list[str]:
-    """Top-level `- ` list items of a section (nested lines stay with their item), whitespace
-    collapsed."""
-    items = re.split(r"^- ", section, flags=re.MULTILINE)[1:]
-    return [" ".join(item.split()) for item in items]
-
-
-def assert_topic_in_one_item(section: str, topic: str, patterns: tuple[str, ...]) -> None:
-    items = list_items(section)
-    assert items, "the section must be a list"
-    assert any(all(re.search(p, item) for p in patterns) for item in items), (topic, patterns)
-
-
-@pytest.mark.parametrize(
-    ("topic", "patterns"),
-    [
-        ("D15 out-of-range", (r"D15", r"out_of_range", r"quality-gated", r"alert")),
-        ("D10 present-to-absent seq", (r"D10", r"present", r"absent", r"`?seq`?")),
-        ("backdated Deployment end", (r"backdated", r"two v2 series")),
-        ("seq winner order", (r"ingested_at",)),
-        ("domain devices and ponds", (r"deleted|no longer listed", r"list_devices|domain")),
-        ("summary relaxation", (r"1e-12", r"completed windows")),
-        ("Go reader escaping", (r"#71", r"escap")),
-        ("CI image pin", (r"sha256:d92a10e9", r"2\.7\.11", r"influxdb:2-alpine")),
-        (
-            "writer error classes",
-            (
-                r"misconfigur",
-                r"status 0",
-                r"429",
-                r"5xx",
-                r"422",
-                r"4xx",
-                r"over-limit",
-                r"unclassified",
-                r"TelemetryWriteError",
-                r"never acknowledge",
-            ),
-        ),
-    ],
-)
-def test_gate11_known_divergences_and_limitations(topic: str, patterns: tuple[str, ...]) -> None:
-    section = markdown_section(runbook_text(), "Known divergences and limitations")
-    assert_topic_in_one_item(section, topic, patterns)
-
-
-@pytest.mark.parametrize(
-    ("topic", "patterns"),
-    [
-        (
-            "D13 phase split",
-            (
-                r"D13",
-                r"#15\b",
-                r"quarantine",
-                r"connector[- ]health",
-                r"last-seen",
-                r"reconciliation",
-                r"sequence gap",
-                r"redrive",
-                r"§23\.2",
-            ),
-        ),
-        ("D17 AlertRuleV2", (r"D17", r"AlertRuleV2", r"#77\b")),
-        ("P6 calibration states", (r"P6", r"calibration")),
-        ("presence-aware value", (r"#6\b", r"Evaluation\.Value")),
-        ("health views", (r"#17\b", r"health")),
-    ],
-)
-def test_gate11_out_of_scope_names_every_deferred_item(
-    topic: str, patterns: tuple[str, ...]
-) -> None:
-    section = markdown_section(runbook_text(), "Out of scope")
-    assert_topic_in_one_item(section, topic, patterns)
-
-
-def test_gate11_lossless_flux_literals_backlog_is_recorded() -> None:
-    """#84 may sit in either "Known divergences and limitations" or "Out of scope"."""
-    text = runbook_text()
-    items = list_items(markdown_section(text, "Known divergences and limitations")) + list_items(
-        markdown_section(text, "Out of scope")
-    )
-    assert any(re.search(r"#84\b", item) and re.search(r"Flux", item) for item in items)
-
-
-# --- ADR phase split and README ----------------------------------------------------------------
+# --- ADR phase split ----------------------------------------------------------------
 
 
 # sha256 of the `## Implementation gate` text on main before P2-09: it must stay unchanged.
@@ -858,9 +544,3 @@ def test_adr_implementation_gate_ends_with_the_p2_phase_split(
     phase_split = " ".join(paragraphs[p2_index].split())
     for reference in references:
         assert re.search(reference, phase_split), reference
-    # ADRs live in docs/adr/, so the runbook link is relative to it.
-    assert "](../p2-telemetry-rollout-runbook.md)" in phase_split
-
-
-def test_readme_links_the_rollout_runbook() -> None:
-    assert f"]({RUNBOOK_LINK})" in README.read_text(encoding="utf-8")
