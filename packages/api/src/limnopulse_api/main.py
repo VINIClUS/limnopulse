@@ -1,9 +1,7 @@
-import logging
 from contextlib import asynccontextmanager
 
 import boto3
 import redis.asyncio as redis
-from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -15,7 +13,6 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.leads import DynamoLeadRepository
@@ -24,20 +21,11 @@ from limnopulse_api.adapters.notification_preferences import (
 )
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
-from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
 from limnopulse_api.auth.providers import build_auth_provider
-from limnopulse_api.core.config import (
-    Settings,
-    dynamodb_client_kwargs,
-    get_settings,
-    sqs_client_kwargs,
-)
+from limnopulse_api.core.config import Settings, dynamodb_client_kwargs, get_settings
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_api.services.telegram_bindings import TelegramBindingService
 from limnopulse_api.services.telegram_webhook_secret import (
@@ -49,23 +37,10 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRe
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_core.adapters.telemetry_metrics_log import (
-    METRICS_LOGGER,
-    StructuredLogTelemetryMetrics,
-)
 from limnopulse_core.core.errors import TelemetryQueryError
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
-from limnopulse_core.services.trusted_mapping import TrustedMappingService
 
-__all__ = ["app", "create_app", "dynamodb_client_kwargs", "sqs_client_kwargs"]
-
-
-# botocore's `max_attempts` counts retries: 1 is two attempts in all, so an SQS brownout costs an
-# admission at most 2 x (5 + 10) = 30 s before its 503 (the previous 3 meant 4 attempts, 60 s).
-_INGRESS_SQS_CONFIG = Config(
-    connect_timeout=5, read_timeout=10, retries={"mode": "standard", "max_attempts": 1}
-)
+__all__ = ["app", "create_app", "dynamodb_client_kwargs"]
 
 
 def _cognito_client_kwargs(settings: Settings) -> dict[str, str]:
@@ -74,61 +49,6 @@ def _cognito_client_kwargs(settings: Settings) -> dict[str, str]:
         kwargs["aws_access_key_id"] = "local"
         kwargs["aws_secret_access_key"] = "local"
     return kwargs
-
-
-def _enable_metrics_logging() -> None:
-    """Emit the INFO metric lines of `StructuredLogTelemetryMetrics` under uvicorn, which
-    configures only its own loggers (the root stays at WARNING with no handler). The lines stop
-    here: a root handler (a custom `--log-config`, gunicorn, or the worker in the same process)
-    would otherwise print each one twice."""
-    metrics_logger = logging.getLogger(METRICS_LOGGER)
-    metrics_logger.setLevel(logging.INFO)
-    metrics_logger.propagate = False
-    if not any(getattr(h, "_limnopulse_metrics", False) for h in metrics_logger.handlers):
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        handler._limnopulse_metrics = True  # type: ignore[attr-defined]
-        metrics_logger.addHandler(handler)
-
-
-def _wire_ingestion(app: FastAPI, settings: Settings, dynamodb_client: object) -> None:
-    """The frozen P3 `app.state` ports (D15); built only when `INGEST_V2_ENABLED`."""
-    _enable_metrics_logging()
-    table = settings.dynamodb_domain_table
-    audit_table = settings.dynamodb_audit_table
-    credentials = DynamoIngestCredentialRepository(
-        table, dynamodb_client, audit_table_name=audit_table
-    )
-    integrations = DynamoIntegrationRepository(table, dynamodb_client)
-    devices = DynamoDeviceComponentRepository(table, dynamodb_client)
-    limiters = ingress_rate_limiters(
-        preauth_global_per_minute=settings.ingest_preauth_global_per_minute,
-        preauth_per_minute=settings.ingest_preauth_rate_limit_per_minute,
-        account_per_minute=settings.ingest_rate_limit_per_minute,
-        account_burst=settings.ingest_rate_limit_burst,
-        max_keys=settings.ingest_rate_limiter_max_keys,
-    )
-    # Fail fast during an SQS brownout: admission answers 503 instead of holding the request.
-    sqs_client = boto3.client("sqs", **sqs_client_kwargs(settings), config=_INGRESS_SQS_CONFIG)
-    app.state.ingest_credential_repository = credentials
-    app.state.connector_authenticator = IngestCredentialAuthenticator(
-        credentials=credentials, integrations=integrations
-    )
-    app.state.integration_lifecycle_repository = DynamoIntegrationRepository(
-        table, dynamodb_client, audit_table_name=audit_table
-    )
-    app.state.trusted_mapping = TrustedMappingService(
-        resolver=integrations, integrations=integrations, devices=devices, components=devices
-    )
-    app.state.ingress_receipt_repository = DynamoIngressReceiptRepository(table, dynamodb_client)
-    app.state.ingress_queue_producer = SqsIngressQueue(
-        client=sqs_client, queue_url=settings.sqs_telemetry_ingress_queue_url
-    )
-    app.state.ingress_preauth_global_rate_limiter = limiters.preauth_global
-    app.state.ingress_preauth_rate_limiter = limiters.preauth
-    app.state.ingress_rate_limiter = limiters.account
-    app.state.ingress_entitlement_check = AllowDirectIngressEntitlements()
-    app.state.telemetry_metrics = StructuredLogTelemetryMetrics()
 
 
 async def _handle_infrastructure_error(request: Request, exc: Exception) -> JSONResponse:
@@ -164,7 +84,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "observation_reader",
                 "observation_writer",
                 "observation_write_service",
-                *INGESTION_STATE_NAMES,
+                "ingest_credential_repository",
+                "integration_lifecycle_repository",
             )
         ):
             yield
@@ -215,8 +136,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.deployment_repository = DynamoDeploymentRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client
         )
-        if resolved_settings.ingest_v2_enabled:
-            _wire_ingestion(app, resolved_settings, dynamodb_client)
+        app.state.ingest_credential_repository = DynamoIngestCredentialRepository(
+            resolved_settings.dynamodb_domain_table,
+            dynamodb_client,
+            audit_table_name=resolved_settings.dynamodb_audit_table,
+        )
+        app.state.integration_lifecycle_repository = DynamoIntegrationRepository(
+            resolved_settings.dynamodb_domain_table,
+            dynamodb_client,
+            audit_table_name=resolved_settings.dynamodb_audit_table,
+        )
         if resolved_settings.auth_mode == "dev":
             app.state.cognito_identity_verifier = DevIdentityVerifier()
         else:
@@ -292,10 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(TelemetryQueryError, _handle_infrastructure_error)
     app.add_exception_handler(RequestValidationError, v2_safe_request_validation_exception_handler)
     app.include_router(
-        build_api_router(
-            telegram_webhook_enabled=resolved_settings.telegram_webhook_enabled,
-            enable_ingest=resolved_settings.ingest_v2_enabled,
-        )
+        build_api_router(telegram_webhook_enabled=resolved_settings.telegram_webhook_enabled)
     )
     return app
 

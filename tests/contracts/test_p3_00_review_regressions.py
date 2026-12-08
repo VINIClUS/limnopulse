@@ -8,7 +8,6 @@ from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError, EndpointConnectionError
 from pydantic import ValidationError
 
-from limnopulse_api.api.redacted_validation import redacted_validation_detail
 from limnopulse_core.core.errors import IngressQueueError
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
@@ -24,6 +23,7 @@ from limnopulse_core.domain.ingestion import (
     build_quarantine_entries,
     ingest_audit_item,
 )
+from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

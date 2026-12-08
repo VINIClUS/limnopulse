@@ -71,6 +71,14 @@ def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
     return DynamoV1PondDeviceProjection(table_name=table_name, client=client)
 
 
+def get_ingest_credential_repository(request: Request) -> Any:
+    return _get_state_dependency(request, "ingest_credential_repository")
+
+
+def get_integration_lifecycle_repository(request: Request) -> Any:
+    return _get_state_dependency(request, "integration_lifecycle_repository")
+
+
 def get_membership_service(request: Request) -> MembershipService:
     return _get_state_dependency(request, "membership_service")
 

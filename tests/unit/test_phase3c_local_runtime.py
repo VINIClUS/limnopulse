@@ -157,7 +157,12 @@ def test_no_go_worker_has_a_container_image() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     for name, service in compose["services"].items():
         dockerfile = (service.get("build") or {}).get("dockerfile", "")
-        assert dockerfile in ("", "Dockerfile.api", "Dockerfile.python-workers"), name
+        assert dockerfile in (
+            "",
+            "Dockerfile.api",
+            "Dockerfile.ingress",
+            "Dockerfile.python-workers",
+        ), name
     assert "go build" not in (ROOT / "Dockerfile.python-workers").read_text(encoding="utf-8")
 
 

@@ -2,9 +2,10 @@
 
 Every test drives the merged production composition, never a hand-built stack:
 
-- the API is `create_app(settings)` with `INGEST_V2_ENABLED=true`, its lifespan run in-process and
-  requests sent over ASGI, so the route, authenticator, trusted mapping, receipts and SQS producer
-  are the `_wire_ingestion` objects over DynamoDB Local and ElasticMQ;
+- the API and the ingress are their `create_app(settings)`, their lifespans run in-process and
+  requests sent over ASGI through an edge that sends `/ingest/*` to the ingress, as Caddy does, so
+  the route, authenticator, trusted mapping, receipts and SQS producer are the ingress
+  `_wire_ingestion` objects over DynamoDB Local and ElasticMQ;
 - the worker is `build_worker(settings)` (the P3-10 entrypoint composition) over the same tables,
   queue and an InfluxDB bucket. The one test seam is the processor's permanent visibility (60 s in
   production), shortened to 1 s so a permanent failure reaches the DLQ within the test budget;
@@ -39,9 +40,9 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from influxdb_client import InfluxDBClient
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
@@ -72,6 +73,9 @@ from limnopulse_core.domain.integrations import DeviceIntegrationStatus, Integra
 from limnopulse_core.domain.roles import TenantRole
 from limnopulse_core.domain.telemetry_v2 import SourceObservation, observation_event_id
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
@@ -222,8 +226,22 @@ def metric_lines() -> Iterator[MetricLines]:
 # --- Settings, API and worker --------------------------------------------------------------------
 
 
-class GateSettings(Settings, WorkerSettings):
+class GateSettings(Settings, IngressSettings, WorkerSettings):
     pass
+
+
+@dataclass(frozen=True)
+class Runtimes:
+    api: FastAPI
+    ingress: FastAPI
+
+
+def edge(runtimes: Runtimes) -> ASGIApp:
+    async def route(scope: Scope, receive: Receive, send: Send) -> None:
+        ingest = scope["type"] == "http" and scope["path"].startswith("/ingest/")
+        await (runtimes.ingress if ingest else runtimes.api)(scope, receive, send)
+
+    return route
 
 
 def gate_settings(
@@ -249,7 +267,6 @@ def gate_settings(
         "influxdb_token": influx.token,
         "influxdb_org": influx.org,
         "influxdb_bucket_raw": bucket,
-        "ingest_v2_enabled": True,
         "ingest_rate_limit_per_minute": 6_000,
         "ingest_rate_limit_burst": 1_000,
         "ingest_preauth_rate_limit_per_minute": 6_000,
@@ -267,12 +284,17 @@ def gate_settings(
 
 
 @asynccontextmanager
-async def composed_api(settings: Settings) -> AsyncIterator[tuple[FastAPI, httpx.AsyncClient]]:
-    app = create_app(settings)
-    async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
+async def composed_api(
+    settings: GateSettings,
+) -> AsyncIterator[tuple[Runtimes, httpx.AsyncClient]]:
+    runtimes = Runtimes(api=create_app(settings), ingress=create_ingress_app(settings))
+    async with (
+        runtimes.api.router.lifespan_context(runtimes.api),
+        runtimes.ingress.router.lifespan_context(runtimes.ingress),
+    ):
+        transport = httpx.ASGITransport(app=edge(runtimes))
         async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as http:
-            yield app, http
+            yield runtimes, http
 
 
 def ingest_headers(token: str | None = TOKEN, key: str = "gate-key-0001") -> dict[str, str]:
@@ -707,36 +729,40 @@ async def test_gate1_accepted_only_after_the_queue_write(
     await kit_world(ingestion_tables)
     at = recent()
     observations = [reading(at, 21.5, sequence=1)]
-    async with composed_api(settings) as (app, http):
-        producer = app.state.ingress_queue_producer
-        receipts = app.state.ingress_receipt_repository
+    async with composed_api(settings) as (runtimes, http):
+        producer = runtimes.ingress.state.ingress_queue_producer
+        receipts = runtimes.ingress.state.ingress_receipt_repository
 
         # A failing queue: 503, the receipt stays pending and nothing is queued.
-        app.state.ingress_queue_producer = SqsIngressQueue(
+        runtimes.ingress.state.ingress_queue_producer = SqsIngressQueue(
             client=sqs_client(), queue_url=queues.source_url + "-missing"
         )
         failed = await post_batch(http, observations, key="g1-queue-down")
         assert (failed.status_code, failed.json()) == (503, {"detail": "service unavailable"})
         pending = await receipt_of(ingestion_tables, "g1-queue-down")
         assert pending is not None and pending.state == IngressReceiptState.PENDING
-        app.state.ingress_queue_producer = producer
+        runtimes.ingress.state.ingress_queue_producer = producer
 
         # A receipt store failing before the send (lookup, then claim): 503 and nothing queued.
         for operation, key in (("get_item", "g1-lookup-down"), ("put_item", "g1-claim-down")):
-            app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, operation)
+            runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+                ingestion_tables, operation
+            )
             response = await post_batch(http, observations, key=key)
             assert response.status_code == 503, (operation, response.text)
             assert await receipt_of(ingestion_tables, key) is None
         assert queue_counts(queues.source_url) == (0, 0)
 
         # A mark failure after a successful send is still 202 (route step 15).
-        app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, "update_item")
+        runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+            ingestion_tables, "update_item"
+        )
         marked = await post_batch(http, observations, key="g1-mark-down")
         assert marked.status_code == 202, marked.text
         assert queue_counts(queues.source_url)[0] == 1
         unmarked = await receipt_of(ingestion_tables, "g1-mark-down")
         assert unmarked is not None and unmarked.state == IngressReceiptState.PENDING
-        app.state.ingress_receipt_repository = receipts
+        runtimes.ingress.state.ingress_receipt_repository = receipts
 
         # After recovery the retry enqueues the first `received_at`.
         await asyncio.sleep(0.05)
@@ -860,7 +886,7 @@ async def test_gate3_no_cross_tenant_claim_and_forged_envelopes_are_fenced(
     at = recent()
     other_obs = [reading(at, 30.0, component_id=OTHER_COMPONENT, sequence=1)]
     own_obs = [reading(at, 20.0, sequence=1)]
-    async with composed_api(settings) as (app, http):
+    async with composed_api(settings) as (runtimes, http):
         # Before the other tenant maps the id, its credential cannot reach our device.
         claimed = await post_batch(http, other_obs, key="g3-claim", token=OTHER_TOKEN)
         assert (claimed.status_code, claimed.json()) == (403, {"detail": "forbidden"})
@@ -883,7 +909,7 @@ async def test_gate3_no_cross_tenant_claim_and_forged_envelopes_are_fenced(
         assert (theirs.status_code, ours.status_code) == (202, 202)
 
         # A cross-tenant credential revoke is 404 and leaves the credential working.
-        app.state.membership_service = _ConfiguredMembership()
+        runtimes.api.state.membership_service = _ConfiguredMembership()
         revoke = await http.post(
             f"/v2/tenants/{OTHER_TENANT}/integration-accounts/{OTHER_ACCOUNT}"
             f"/ingest-credentials/{CREDENTIAL}/revoke",
@@ -1049,8 +1075,8 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
     at = recent()
     lost = [reading(at, 20.0, sequence=1)]
     marked = [reading(at + timedelta(seconds=1), 21.0, sequence=2)]
-    async with composed_api(settings) as (app, http):
-        receipts = app.state.ingress_receipt_repository
+    async with composed_api(settings) as (runtimes, http):
+        receipts = runtimes.ingress.state.ingress_receipt_repository
         # Lost response: the retry is answered from the enqueued receipt, nothing new is queued.
         first = await post_batch(http, lost, key="g5-lost-response")
         await asyncio.sleep(0.05)
@@ -1060,9 +1086,11 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
         assert queue_counts(queues.source_url)[0] == 1
 
         # Send OK, mark failed: the receipt stays pending; the retry re-enqueues the same message.
-        app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, "update_item")
+        runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+            ingestion_tables, "update_item"
+        )
         sent = await post_batch(http, marked, key="g5-mark-failed")
-        app.state.ingress_receipt_repository = receipts
+        runtimes.ingress.state.ingress_receipt_repository = receipts
         assert sent.status_code == 202, sent.text
         pending = await receipt_of(ingestion_tables, "g5-mark-failed")
         assert pending is not None and pending.state == IngressReceiptState.PENDING
@@ -1631,7 +1659,7 @@ async def test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_row
     key = "g12-raw-idempotency-key-0001"
     sentinel = "SENTINEL-g12-do-not-echo"
     at = recent()
-    async with composed_api(settings) as (app, http):
+    async with composed_api(settings) as (runtimes, http):
         await post_batch(
             http,
             [reading(at, 1.0)],
@@ -1650,7 +1678,7 @@ async def test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_row
             key=key,
         )
         assert accepted.status_code == 202, accepted.text
-        app.state.ingress_queue_producer = SqsIngressQueue(
+        runtimes.ingress.state.ingress_queue_producer = SqsIngressQueue(
             client=sqs_client(), queue_url=queues.source_url + "-missing"
         )
         unavailable = await post_batch(http, [reading(at, 3.0)], key="g12-unavailable")

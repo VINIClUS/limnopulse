@@ -1,28 +1,22 @@
-"""P3-10 composition: `INGEST_V2_ENABLED` mounts exactly the D15 surface, the lifespan builds the
-frozen P3 `app.state` ports only behind that switch, and every switch off equals `main`."""
-
 import asyncio
 import inspect
 import json
+import warnings
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.api.dependencies import require_tenant_access
-from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.api.openapi_contract import iter_effective_api_routes
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import build_v2_router
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.main import create_app, sqs_client_kwargs
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
-from limnopulse_api.services.ingress_rate_limit import TokenBucketRateLimiter
+from limnopulse_api.api.v2.routers import ingest_credentials, integration_lifecycle
+from limnopulse_api.core.config import Settings
+from limnopulse_api.main import create_app as create_api_app
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -31,6 +25,13 @@ from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetr
 from limnopulse_core.domain.entities import Membership
 from limnopulse_core.domain.roles import TenantRole
 from limnopulse_core.services.trusted_mapping import TrustedMappingService
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
+from limnopulse_ingress.api.ingestion_dependencies import INGESTION_STATE_NAMES
+from limnopulse_ingress.main import create_app
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_ingress.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_ingress.services.ingress_rate_limit import TokenBucketRateLimiter
+from limnopulse_ingress.settings import IngressSettings, sqs_client_kwargs
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
@@ -41,11 +42,12 @@ SQS_ENDPOINT = "http://localhost:9324"
 DOMAIN_TABLE = "DomainUnderTest"
 AUDIT_TABLE = "AuditUnderTest"
 INGEST_PATH = "/ingest/v2/observations"
-INGEST_OPERATION = (INGEST_PATH, "post")
+HEALTH_PATH = "/health"
+INGRESS_ROUTES = {(INGEST_PATH, "POST"), (HEALTH_PATH, "GET")}
 CREDENTIALS = (
     "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
 )
-INGEST_TENANT_OPERATIONS = {
+CONTROL_PLANE_OPERATIONS = {
     (CREDENTIALS, "post"),
     (CREDENTIALS, "get"),
     (CREDENTIALS + "/{ingest_credential_id}/revoke", "post"),
@@ -56,31 +58,42 @@ INGEST_TENANT_OPERATIONS = {
     ),
 }
 ALLOWED_SCHEMA_PREFIXES = ("Ingest", "Ingress", "Quarantine", "Connector", "V2")
-FLAG_ENVIRONMENT = (
-    "INGEST_V2_ENABLED",
+INGRESS_ENVIRONMENT = (
+    "APP_ENV",
+    "AWS_REGION",
+    "DYNAMODB_DOMAIN_TABLE",
+    "DYNAMODB_AUDIT_TABLE",
+    "DYNAMODB_ENDPOINT_URL",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL",
+    "INGEST_RATE_LIMIT_PER_MINUTE",
+    "INGEST_RATE_LIMIT_BURST",
+    "INGEST_RATE_LIMITER_MAX_KEYS",
+    "INGEST_PREAUTH_RATE_LIMIT_PER_MINUTE",
+    "INGEST_PREAUTH_GLOBAL_PER_MINUTE",
 )
-INGEST_ON: dict[str, object] = {
-    "ingest_v2_enabled": True,
-    "sqs_telemetry_ingress_queue_url": QUEUE_URL,
-}
-# Every combination with `INGEST_V2_ENABLED` off, including its prerequisites switched on.
-INGEST_OFF_COMBINATIONS: tuple[dict[str, object], ...] = (
-    {},
-    {"sqs_telemetry_ingress_queue_url": QUEUE_URL},
-    {"sqs_telemetry_ingress_queue_url": QUEUE_URL, "sqs_endpoint_url": SQS_ENDPOINT},
-)
+API_CONTROL_PLANE_STATE = ("ingest_credential_repository", "integration_lifecycle_repository")
 
 
 @pytest.fixture(autouse=True)
-def _isolate_flag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in FLAG_ENVIRONMENT:
+def _isolate_ingress_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in INGRESS_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
 
 
-def _settings(**overrides: object) -> Settings:
+def _settings(**overrides: object) -> IngressSettings:
+    values: dict[str, object] = {
+        "app_env": "test",
+        "dynamodb_domain_table": DOMAIN_TABLE,
+        "dynamodb_audit_table": AUDIT_TABLE,
+        "sqs_telemetry_ingress_queue_url": QUEUE_URL,
+    }
+    values.update(overrides)
+    return IngressSettings(_env_file=None, **values)
+
+
+def _api_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "app_env": "test",
         "auth_mode": "dev",
@@ -89,6 +102,14 @@ def _settings(**overrides: object) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def _routes(app: FastAPI) -> set[tuple[str, str]]:
+    return {
+        (route.path_format, method)
+        for route in iter_effective_api_routes(app)
+        for method in route.methods
+    }
 
 
 def _operations(app: FastAPI) -> set[tuple[str, str]]:
@@ -127,173 +148,116 @@ def _schemas(app: FastAPI) -> set[str]:
     return set(app.openapi().get("components", {}).get("schemas", {}))
 
 
-# --- Route sets: D15 -----------------------------------------------------------------------------
+# --- The ingress app: its route set ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("overrides", INGEST_OFF_COMBINATIONS, ids=repr)
-def test_ingest_off_openapi_equals_the_same_switches_without_any_p3_setting(
-    overrides: dict[str, object],
-) -> None:
-    baseline_overrides = {
-        name: value
-        for name, value in overrides.items()
-        if name not in ("sqs_telemetry_ingress_queue_url", "sqs_endpoint_url")
-    }
-    baseline = create_app(_settings(**baseline_overrides)).openapi()
-    switched = create_app(_settings(**overrides)).openapi()
+def test_ingress_app_serves_only_the_ingest_route_and_health() -> None:
+    app = create_app(_settings())
 
-    assert switched == baseline
-    assert INGEST_PATH not in switched["paths"]
-    assert not any(path.startswith("/ingest") for path in switched["paths"])
+    assert _routes(app) == INGRESS_ROUTES
 
 
-@pytest.mark.parametrize("overrides", INGEST_OFF_COMBINATIONS, ids=repr)
-def test_ingest_off_mounts_none_of_the_p3_routes(overrides: dict[str, object]) -> None:
-    app = create_app(_settings(**overrides))
-    operations = _operations(app)
+def test_ingress_app_publishes_no_openapi_or_docs() -> None:
+    app = create_app(_settings())
 
-    assert INGEST_OPERATION not in operations
-    assert INGEST_TENANT_OPERATIONS.isdisjoint(operations)
-    assert not any(
-        "ingest-credentials" in path or path.endswith("/status") for path, _ in operations
-    )
+    assert (app.openapi_url, app.docs_url, app.redoc_url) == (None, None, None)
 
 
-def test_ingest_on_adds_exactly_the_d15_operations() -> None:
-    baseline = _operations(create_app(_settings()))
-    app = create_app(_settings(**INGEST_ON))
+@pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc", "/healthz", "/v2/sites"])
+def test_ingress_app_answers_404_off_its_two_routes(runtime: "Runtime", path: str) -> None:
+    app = create_app(_settings())
 
-    assert _operations(app) == baseline | {INGEST_OPERATION} | INGEST_TENANT_OPERATIONS
-    assert baseline.isdisjoint({INGEST_OPERATION} | INGEST_TENANT_OPERATIONS)
-
-
-def test_ingest_on_changes_nothing_outside_the_d15_operations() -> None:
-    baseline = create_app(_settings()).openapi()["paths"]
-    switched = create_app(_settings(**INGEST_ON)).openapi()["paths"]
-
-    for path, methods in baseline.items():
-        assert switched[path] == methods, path
+    with TestClient(app, raise_server_exceptions=False) as http:
+        assert http.get(path).status_code == 404
 
 
-def test_every_new_tenant_route_requires_tenant_membership() -> None:
-    app = create_app(_settings(**INGEST_ON))
+def test_ingress_health_is_ok_without_touching_a_store(runtime: "Runtime") -> None:
+    app = create_app(_settings())
 
-    for path, method in INGEST_TENANT_OPERATIONS:
-        route = _route(app, path, method)
-        assert require_tenant_access in set(_dependency_calls(route.dependant)), (path, method)
+    with TestClient(app) as http:
+        response = http.get(HEALTH_PATH)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert runtime.dynamo.get_item_calls == []
+    assert runtime.sqs.sent == []
 
 
 def test_ingest_route_is_not_tenant_scoped_and_has_no_user_authentication() -> None:
-    app = create_app(_settings(**INGEST_ON))
-    route = _route(app, *INGEST_OPERATION)
+    app = create_app(_settings())
+    route = _route(app, INGEST_PATH, "post")
 
     assert "{tenant_id}" not in route.path_format
-    calls = set(_dependency_calls(route.dependant))
-    assert require_tenant_access not in calls
-    # No user authentication of any kind (Cognito or dev): the ingest credential is the only
-    # authority, read by the route itself.
-    for call in calls:
+    for call in set(_dependency_calls(route.dependant)):
         module = getattr(call, "__module__", "") or ""
-        assert not module.startswith(("limnopulse_api.auth", "limnopulse_api.api.dependencies")), (
-            call
-        )
+        assert module.startswith("limnopulse_ingress."), call
 
 
-def test_no_new_component_name_collides_with_a_v1_component() -> None:
+def test_ingress_component_names_never_collide_with_a_v1_component() -> None:
     v1_schemas = set(json.loads(GOLDEN.read_text(encoding="utf-8"))["components"]["schemas"])
-    baseline = _schemas(create_app(_settings()))
-    switched = _schemas(create_app(_settings(**INGEST_ON)))
-    new = switched - baseline
+    ingress = _schemas(create_app(_settings()))
 
-    assert new, "the ingest routes must add their own component schemas"
-    assert new.isdisjoint(v1_schemas)
-    # FastAPI renames a colliding name with a module prefix, so the prefix rule also guards it.
-    for name in new:
+    assert ingress.isdisjoint(v1_schemas)
+    for name in ingress:
         assert name.startswith(ALLOWED_SCHEMA_PREFIXES), name
 
 
-def test_router_builders_default_to_ingest_off() -> None:
-    assert inspect.signature(build_api_router).parameters["enable_ingest"].default is False
-    assert inspect.signature(build_v2_router).parameters["enable_ingest"].default is False
+# --- The ingress settings ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
-def test_api_router_builder_gates_the_d15_surface_behind_enable_ingest(
-    telegram_webhook_enabled: bool,
-) -> None:
-    kwargs = {"telegram_webhook_enabled": telegram_webhook_enabled}
-    default = _router_operations(build_api_router(**kwargs))
-    explicit_off = _router_operations(build_api_router(**kwargs, enable_ingest=False))
-    on = _router_operations(build_api_router(**kwargs, enable_ingest=True))
-
-    assert explicit_off == default
-    assert on == default | {INGEST_OPERATION} | INGEST_TENANT_OPERATIONS
-
-
-def test_v2_router_builder_mounts_only_the_five_tenant_routes() -> None:
-    m1 = _router_operations(build_v2_router())
-    on = _router_operations(build_v2_router(enable_ingest=True))
-    expected = {(path.removeprefix("/v2"), method) for path, method in INGEST_TENANT_OPERATIONS}
-
-    assert _router_operations(build_v2_router(enable_ingest=False)) == m1
-    assert on == m1 | expected
-
-
-# --- Settings validator, pinned from the app side --------------------------------------------
-
-
-def test_ingest_env_without_the_queue_url_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.chdir(tmp_path)
+def test_ingress_without_the_queue_url_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("AUTH_MODE", "dev")
-    monkeypatch.setenv("INGEST_V2_ENABLED", "true")
-    get_settings.cache_clear()
-    try:
-        with pytest.raises(ValidationError) as error:
-            create_app()
-    finally:
-        get_settings.cache_clear()
 
-    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" in str(error.value)
+    with pytest.raises(ValidationError) as error:
+        create_app()
+
+    assert "sqs_telemetry_ingress_queue_url" in str(error.value)
 
 
-def test_ingest_env_with_every_prerequisite_mounts_the_ingest_route(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("AUTH_MODE", "dev")
-    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
-    monkeypatch.setenv("INGEST_V2_ENABLED", "true")
-    get_settings.cache_clear()
-    try:
-        app = create_app()
-    finally:
-        get_settings.cache_clear()
-
-    assert INGEST_OPERATION in _operations(app)
-
-
-# --- OpenAPI generation and the lifespan ---------------------------------------------------------
-
-
-def test_openapi_generation_with_ingest_on_creates_no_client(
+def test_ingress_with_an_empty_queue_url_refuses_to_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", "")
+
+    with pytest.raises(ValidationError) as error:
+        create_app()
+
+    assert "sqs_telemetry_ingress_queue_url" in str(error.value)
+
+
+def test_ingress_reads_its_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
+    monkeypatch.setenv("INGEST_RATE_LIMIT_BURST", "7")
+
+    app = create_app()
+
+    assert app.state.settings.sqs_telemetry_ingress_queue_url == QUEUE_URL
+    assert app.state.settings.ingest_rate_limit_burst == 7
+    assert _routes(app) == INGRESS_ROUTES
+
+
+def test_create_app_is_a_zero_argument_factory() -> None:
+    parameters = inspect.signature(create_app).parameters.values()
+
+    assert all(parameter.default is None for parameter in parameters)
+
+
+def test_ingress_creates_no_client_before_its_lifespan(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*args: object, **kwargs: object) -> object:
-        raise AssertionError("OpenAPI generation must not create runtime clients")
+        raise AssertionError("building the ingress app must not create runtime clients")
 
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", fail)
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", fail)
 
-    app = create_app(_settings(**INGEST_ON))
+    app = create_app(_settings())
 
-    assert INGEST_PATH in app.openapi()["paths"]
+    assert _routes(app) == INGRESS_ROUTES
     for name in INGESTION_STATE_NAMES:
         assert not hasattr(app.state, name), name
+
+
+# --- The ingress lifespan ------------------------------------------------------------------------
 
 
 class FakeRedisClient:
@@ -316,8 +280,6 @@ class FakeInfluxClient:
 
 
 class FakeDynamoClient:
-    """Answers every `GetItem` with no item and records it."""
-
     def __init__(self) -> None:
         self.get_item_calls: list[dict[str, Any]] = []
 
@@ -338,12 +300,10 @@ class FakeSqsClient:
         return {"MessageId": "msg-1"}
 
     def __getattr__(self, name: str) -> object:
-        raise AssertionError(f"the API never calls SQS {name}")
+        raise AssertionError(f"the ingress never calls SQS {name}")
 
 
 class Runtime:
-    instances: ClassVar[list["Runtime"]] = []
-
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.dynamo = FakeDynamoClient()
@@ -364,59 +324,33 @@ class Runtime:
 @pytest.fixture
 def runtime(monkeypatch: pytest.MonkeyPatch) -> Runtime:
     fake = Runtime()
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", fake.client)
     monkeypatch.setattr("limnopulse_api.main.boto3.client", fake.client)
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: FakeRedisClient())
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", FakeInfluxClient)
     return fake
 
 
-@pytest.mark.parametrize("overrides", INGEST_OFF_COMBINATIONS, ids=repr)
-def test_lifespan_with_ingest_off_builds_no_p3_port_and_no_sqs_client(
-    runtime: Runtime, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
-
-    with TestClient(app):
-        assert runtime.services() == ["dynamodb"]
-        for name in INGESTION_STATE_NAMES:
-            assert not hasattr(app.state, name), name
-
-
-def test_lifespan_with_ingest_on_builds_every_frozen_port(runtime: Runtime) -> None:
-    settings = _settings(
-        **INGEST_ON,
-        sqs_endpoint_url=SQS_ENDPOINT,
-        ingest_rate_limit_per_minute=240,
-        ingest_rate_limit_burst=7,
-        ingest_rate_limiter_max_keys=500,
-        ingest_preauth_rate_limit_per_minute=90,
-        ingest_preauth_global_per_minute=1200,
-    )
-    app = create_app(settings)
+def test_lifespan_builds_every_frozen_port(runtime: Runtime) -> None:
+    app = create_app(_settings(sqs_endpoint_url=SQS_ENDPOINT))
 
     with TestClient(app):
         assert sorted(runtime.services()) == ["dynamodb", "sqs"]
         state = app.state
         for name in INGESTION_STATE_NAMES:
             assert hasattr(state, name), name
+        for name in API_CONTROL_PLANE_STATE:
+            assert not hasattr(state, name), name
 
-        credentials = state.ingest_credential_repository
+        authenticator = state.connector_authenticator
+        assert isinstance(authenticator, IngestCredentialAuthenticator)
+        credentials = authenticator.credentials
         assert isinstance(credentials, DynamoIngestCredentialRepository)
         assert credentials.client is runtime.dynamo
         assert credentials.table_name == DOMAIN_TABLE
         assert credentials.audit_table_name == AUDIT_TABLE
-
-        authenticator = state.connector_authenticator
-        assert isinstance(authenticator, IngestCredentialAuthenticator)
-        assert authenticator.credentials is credentials
         assert isinstance(authenticator.integrations, DynamoIntegrationRepository)
         assert authenticator.integrations.client is runtime.dynamo
-
-        lifecycle = state.integration_lifecycle_repository
-        assert isinstance(lifecycle, DynamoIntegrationRepository)
-        assert lifecycle.client is runtime.dynamo
-        assert lifecycle.table_name == DOMAIN_TABLE
-        assert lifecycle.audit_table_name == AUDIT_TABLE
 
         mapping = state.trusted_mapping
         assert isinstance(mapping, TrustedMappingService)
@@ -441,14 +375,7 @@ def test_lifespan_with_ingest_on_builds_every_frozen_port(runtime: Runtime) -> N
 def test_lifespan_producer_sends_to_the_configured_queue_through_the_sqs_client(
     runtime: Runtime,
 ) -> None:
-    # The DLQ URL is set too: admission must enqueue on the ingress queue, never the DLQ.
-    app = create_app(
-        _settings(
-            **INGEST_ON,
-            sqs_endpoint_url=SQS_ENDPOINT,
-            sqs_telemetry_ingress_dlq_url=QUEUE_URL + "-dlq",
-        )
-    )
+    app = create_app(_settings(sqs_endpoint_url=SQS_ENDPOINT))
 
     with TestClient(app):
         message_id = asyncio.run(app.state.ingress_queue_producer.send_raw("{}"))
@@ -458,7 +385,7 @@ def test_lifespan_producer_sends_to_the_configured_queue_through_the_sqs_client(
 
 
 def test_lifespan_sqs_client_uses_the_sqs_client_kwargs(runtime: Runtime) -> None:
-    settings = _settings(**INGEST_ON, sqs_endpoint_url=SQS_ENDPOINT)
+    settings = _settings(sqs_endpoint_url=SQS_ENDPOINT)
     app = create_app(settings)
 
     with TestClient(app):
@@ -471,7 +398,6 @@ def test_lifespan_sqs_client_uses_the_sqs_client_kwargs(runtime: Runtime) -> Non
 def test_lifespan_builds_three_distinct_limiters_from_the_settings(runtime: Runtime) -> None:
     app = create_app(
         _settings(
-            **INGEST_ON,
             ingest_rate_limit_per_minute=240,
             ingest_rate_limit_burst=7,
             ingest_rate_limiter_max_keys=500,
@@ -488,9 +414,8 @@ def test_lifespan_builds_three_distinct_limiters_from_the_settings(runtime: Runt
     limiters = (global_limiter, preauth, account)
     assert all(isinstance(limiter, TokenBucketRateLimiter) for limiter in limiters)
     assert len({id(limiter) for limiter in limiters}) == 3
-    # Pre-auth capacity = max(1, per_minute // 10); refill = per_minute / 60 per second.
     assert (global_limiter.capacity, global_limiter.refill_per_second) == (120, 20.0)
-    assert global_limiter.max_keys == 1  # one process-global bucket, keyed "*"
+    assert global_limiter.max_keys == 1
     assert (preauth.capacity, preauth.refill_per_second, preauth.max_keys) == (9, 1.5, 500)
     assert (account.capacity, account.refill_per_second, account.max_keys) == (7, 4.0, 500)
 
@@ -502,34 +427,72 @@ def test_prewired_ingestion_state_skips_runtime_wiring(
     def fail(*args: object, **kwargs: object) -> object:
         raise AssertionError("prewired test apps must not create runtime clients")
 
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", fail)
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
-    app = create_app(_settings(**INGEST_ON))
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", fail)
+    app = create_app(_settings())
     prewired = object()
     setattr(app.state, prewired_name, prewired)
 
     with TestClient(app):
         assert getattr(app.state, prewired_name) is prewired
-        assert not hasattr(app.state, "domain_repository")
         for name in INGESTION_STATE_NAMES:
             if name != prewired_name:
                 assert not hasattr(app.state, name), name
 
 
-# --- sqs_client_kwargs -----------------------------------------------------------------------------
+def test_composed_ingest_route_rejects_a_missing_bearer_before_any_store_read(
+    runtime: Runtime,
+) -> None:
+    app = create_app(_settings())
+
+    with TestClient(app, raise_server_exceptions=False) as http:
+        response = http.post(
+            INGEST_PATH, content=b"{}", headers={"content-type": "application/json"}
+        )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "unauthorized"}
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert runtime.dynamo.get_item_calls == []
+    assert runtime.sqs.sent == []
 
 
-def test_api_and_worker_sqs_client_kwargs_agree_for_the_same_values() -> None:
+def test_composed_ingest_route_authenticates_through_the_credential_store(
+    runtime: Runtime,
+) -> None:
+    ingest_credential_id = "ic_" + "a" * 32
+    token = f"lpi_{ingest_credential_id}_" + "B" * 43
+    app = create_app(_settings())
+
+    with TestClient(app, raise_server_exceptions=False) as http:
+        response = http.post(
+            INGEST_PATH,
+            content=b"{}",
+            headers={"content-type": "application/json", "authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "unauthorized"}
+    (call,) = runtime.dynamo.get_item_calls
+    assert call["TableName"] == DOMAIN_TABLE
+    assert call["ConsistentRead"] is True
+    assert ingest_credential_id in json.dumps(call["Key"])
+    assert token not in json.dumps(call)
+    assert runtime.sqs.sent == []
+
+
+# --- sqs_client_kwargs ---------------------------------------------------------------------------
+
+
+def test_ingress_and_worker_sqs_client_kwargs_agree_for_the_same_values() -> None:
     from limnopulse_workers.settings import WorkerSettings
     from limnopulse_workers.settings import sqs_client_kwargs as worker_sqs_client_kwargs
 
     for app_env in ("test", "prod"):
         values = {"app_env": app_env, "aws_region": "us-east-2", "sqs_endpoint_url": SQS_ENDPOINT}
-        api = _settings(**values, auth_mode="cognito", telegram_webhook_enabled=False)
+        ingress = _settings(**values)
         worker = WorkerSettings(_env_file=None, **values)
 
-        assert sqs_client_kwargs(api) == worker_sqs_client_kwargs(worker)
+        assert sqs_client_kwargs(ingress) == worker_sqs_client_kwargs(worker)
 
 
 def test_sqs_client_kwargs_use_local_credentials_only_for_a_local_endpoint() -> None:
@@ -546,21 +509,96 @@ def test_sqs_client_kwargs_use_local_credentials_only_for_a_local_endpoint() -> 
 
 
 def test_sqs_client_kwargs_never_inject_dummy_credentials_outside_local_and_test() -> None:
-    settings = Settings(
-        _env_file=None,
-        app_env="prod",
-        auth_mode="cognito",
-        aws_region="us-east-2",
-        telegram_webhook_enabled=False,
-        sqs_endpoint_url=SQS_ENDPOINT,
+    settings = _settings(app_env="prod", aws_region="us-east-2", sqs_endpoint_url=SQS_ENDPOINT)
+
+    assert sqs_client_kwargs(settings) == {"region_name": "us-east-2", "endpoint_url": SQS_ENDPOINT}
+
+
+# --- The control API: no ingest route, the control-plane routes always mounted -------------------
+
+
+def test_api_app_has_no_ingest_route() -> None:
+    app = create_api_app(_api_settings())
+
+    assert not any(path.startswith("/ingest") for path, _ in _routes(app))
+    assert not any(path.startswith("/ingest") for path in app.openapi()["paths"])
+
+
+def test_api_settings_have_no_ingest_switch_or_ingress_setting() -> None:
+    fields = set(Settings.model_fields)
+
+    assert "ingest_v2_enabled" not in fields
+    assert not any(field.startswith(("ingest_", "sqs_")) for field in fields)
+
+
+def test_api_always_mounts_the_control_plane_credential_and_lifecycle_routes() -> None:
+    assert CONTROL_PLANE_OPERATIONS <= _operations(create_api_app(_api_settings()))
+
+
+def test_router_builders_take_no_ingest_switch() -> None:
+    assert set(inspect.signature(build_api_router).parameters) == {"telegram_webhook_enabled"}
+    assert set(inspect.signature(build_v2_router).parameters) == set()
+
+
+@pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
+def test_api_router_mounts_the_control_plane_and_never_the_ingest_route(
+    telegram_webhook_enabled: bool,
+) -> None:
+    operations = _router_operations(
+        build_api_router(telegram_webhook_enabled=telegram_webhook_enabled)
     )
 
-    kwargs = sqs_client_kwargs(settings)
+    assert CONTROL_PLANE_OPERATIONS <= operations
+    assert (INGEST_PATH, "post") not in operations
 
-    assert kwargs == {"region_name": "us-east-2", "endpoint_url": SQS_ENDPOINT}
+
+def test_every_control_plane_route_requires_tenant_membership() -> None:
+    app = create_api_app(_api_settings())
+
+    for path, method in CONTROL_PLANE_OPERATIONS:
+        route = _route(app, path, method)
+        assert require_tenant_access in set(_dependency_calls(route.dependant)), (path, method)
 
 
-# --- The mounted surface over the composed app -------------------------------------------------
+def test_control_plane_component_names_never_collide_with_a_v1_component() -> None:
+    v1_schemas = set(json.loads(GOLDEN.read_text(encoding="utf-8"))["components"]["schemas"])
+    control_plane_modules = {ingest_credentials.__name__, integration_lifecycle.__name__}
+    full = create_api_app(_api_settings())
+    without = FastAPI()
+    without.router.routes.extend(
+        route.original_route
+        for route in iter_effective_api_routes(full)
+        if route.original_route.endpoint.__module__ not in control_plane_modules
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Duplicate Operation ID", category=UserWarning)
+        new = _schemas(full) - _schemas(without)
+
+    assert new, "the control-plane routes must add their own component schemas"
+    assert new.isdisjoint(v1_schemas)
+    for name in new:
+        assert name.startswith(ALLOWED_SCHEMA_PREFIXES), name
+
+
+def test_api_lifespan_wires_the_control_plane_repositories_and_no_sqs_client(
+    runtime: Runtime,
+) -> None:
+    app = create_api_app(_api_settings())
+
+    with TestClient(app):
+        assert "sqs" not in runtime.services()
+        credentials = app.state.ingest_credential_repository
+        assert isinstance(credentials, DynamoIngestCredentialRepository)
+        assert credentials.client is runtime.dynamo
+        assert credentials.table_name == DOMAIN_TABLE
+        assert credentials.audit_table_name == AUDIT_TABLE
+        lifecycle = app.state.integration_lifecycle_repository
+        assert isinstance(lifecycle, DynamoIntegrationRepository)
+        assert lifecycle.client is runtime.dynamo
+        assert lifecycle.table_name == DOMAIN_TABLE
+        assert lifecycle.audit_table_name == AUDIT_TABLE
+        for name in INGESTION_STATE_NAMES:
+            assert not hasattr(app.state, name), name
 
 
 class _Membership:
@@ -590,61 +628,6 @@ class _Unreachable:
         raise AssertionError(f"must not be reached: {name}")
 
 
-def test_composed_ingest_route_rejects_a_missing_bearer_before_any_store_read(
-    runtime: Runtime,
-) -> None:
-    app = create_app(_settings(**INGEST_ON))
-
-    with TestClient(app, raise_server_exceptions=False) as http:
-        response = http.post(
-            INGEST_PATH, content=b"{}", headers={"content-type": "application/json"}
-        )
-
-    assert response.status_code == 401
-    assert response.json() == {"detail": "unauthorized"}
-    assert response.headers["www-authenticate"] == "Bearer"
-    assert runtime.dynamo.get_item_calls == []
-    assert runtime.sqs.sent == []
-
-
-def test_composed_ingest_route_authenticates_through_the_credential_store(
-    runtime: Runtime,
-) -> None:
-    ingest_credential_id = "ic_" + "a" * 32
-    token = f"lpi_{ingest_credential_id}_" + "B" * 43
-    app = create_app(_settings(**INGEST_ON))
-
-    with TestClient(app, raise_server_exceptions=False) as http:
-        response = http.post(
-            INGEST_PATH,
-            content=b"{}",
-            headers={"content-type": "application/json", "authorization": f"Bearer {token}"},
-        )
-
-    assert response.status_code == 401
-    assert response.json() == {"detail": "unauthorized"}
-    (call,) = runtime.dynamo.get_item_calls
-    assert call["TableName"] == DOMAIN_TABLE
-    assert call["ConsistentRead"] is True
-    assert ingest_credential_id in json.dumps(call["Key"])
-    assert token not in json.dumps(call)
-    assert runtime.sqs.sent == []
-
-
-@pytest.mark.parametrize("overrides", INGEST_OFF_COMBINATIONS, ids=repr)
-def test_ingest_route_is_404_while_the_switch_is_off(
-    runtime: Runtime, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
-
-    with TestClient(app, raise_server_exceptions=False) as http:
-        response = http.post(
-            INGEST_PATH, content=b"{}", headers={"content-type": "application/json"}
-        )
-
-    assert response.status_code == 404
-
-
 @pytest.mark.parametrize(
     ("method", "path"),
     [
@@ -652,10 +635,10 @@ def test_ingest_route_is_404_while_the_switch_is_off(
         ("post", f"/v2/tenants/{TENANT}/integration-accounts/ia_{'1' * 32}/status"),
     ],
 )
-def test_composed_tenant_routes_deny_a_viewer_before_any_store_read(
+def test_composed_control_plane_routes_deny_a_viewer_before_any_store_read(
     runtime: Runtime, method: str, path: str
 ) -> None:
-    app = create_app(_settings(**INGEST_ON))
+    app = create_api_app(_api_settings())
 
     with TestClient(app, raise_server_exceptions=False) as http:
         membership = _Membership(TenantRole.VIEWER)
@@ -672,23 +655,12 @@ def test_composed_tenant_routes_deny_a_viewer_before_any_store_read(
     assert membership.calls == 1
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        f"/v2/tenants/{TENANT}/integration-accounts/ia_{'1' * 32}/ingest-credentials",
-        f"/v2/tenants/{TENANT}/integration-accounts/ia_{'1' * 32}/status",
-    ],
-)
-@pytest.mark.parametrize("overrides", INGEST_OFF_COMBINATIONS, ids=repr)
-def test_tenant_routes_are_404_while_the_switch_is_off(
-    runtime: Runtime, path: str, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
+def test_api_answers_404_on_the_ingest_path(runtime: Runtime) -> None:
+    app = create_api_app(_api_settings())
 
     with TestClient(app, raise_server_exceptions=False) as http:
-        app.state.membership_service = _Membership(TenantRole.OWNER)
         response = http.post(
-            path, headers=HEADERS, json={"status": "active", "expected_version": 1}
+            INGEST_PATH, content=b"{}", headers={"content-type": "application/json"}
         )
 
     assert response.status_code == 404

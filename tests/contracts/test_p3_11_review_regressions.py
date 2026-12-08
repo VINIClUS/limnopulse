@@ -74,8 +74,9 @@ def test_runbook_production_env_is_one_shared_file() -> None:
     text = _section("Production environment")
     assert "in its own `.env`" not in text
     assert re.search(r"One shared `\.env`", text)
-    for name in ("INGEST_V2_ENABLED=true", "SQS_TELEMETRY_INGRESS_QUEUE_URL"):
+    for name in ("INGRESS_ENABLED=true", "SQS_TELEMETRY_INGRESS_QUEUE_URL"):
         assert f"`{name}`" in text, name
+    assert "INGEST_V2_ENABLED" not in text
     assert "on the worker and restart it" not in _section("Rollback")
 
 
@@ -145,20 +146,18 @@ def _readme_paragraphs(start: str) -> list[str]:
     return [" ".join(p.split()) for p in text.split("\n\n") if p.strip().startswith(start)]
 
 
-def test_readme_rollbacks_recreate_instead_of_restarting() -> None:
-    """`docker compose restart` keeps a container's old environment, so a rollback that only
-    restarts the API leaves the switch on."""
+def test_readme_rollbacks_remove_the_ingress_instead_of_restarting() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
-    assert "unset `INGEST_V2_ENABLED`" not in text
+    assert "INGEST_V2_ENABLED" not in text
     assert "restart the API" not in text
     (p3,) = _readme_paragraphs("**Rollback:**")
-    assert re.search(r"set `INGEST_V2_ENABLED=false` and recreate the API", p3)
-    assert re.search(r"`docker compose [^`]*up -d api`", p3)
+    assert re.search(r"set `INGRESS_ENABLED=false`", p3)
+    assert re.search(r"`docker compose [^`]*--profile ingress rm --stop --force ingress`", p3)
     assert "](docs/p3-ingestion-rollout-runbook.md#rollback)" in p3
     architecture = " ".join((ROOT / "docs/architecture.md").read_text(encoding="utf-8").split())
-    assert "unset `INGEST_V2_ENABLED`" not in architecture
+    assert "INGEST_V2_ENABLED" not in architecture
     assert "restart the API" not in architecture
-    assert "set `INGEST_V2_ENABLED=false` and recreate the API" in architecture
+    assert "set `INGRESS_ENABLED=false`" in architecture
     assert "defaults and restart." not in architecture
     # GitHub's `#rollback` anchor needs a heading whose text is exactly "Rollback".
     assert re.search(r"^#+ Rollback\s*$", RUNBOOK.read_text(encoding="utf-8"), re.MULTILINE)

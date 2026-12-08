@@ -107,6 +107,20 @@ def test_the_deploy_starts_the_ingest_profile(table):
     assert ingest["compose_profile"] in table["deploy"]["compose_profiles"]
 
 
+def test_the_deploy_starts_the_ingress_profile_behind_its_own_host_switch(table):
+    assert table["deploy"]["profiled_services"] == [
+        {
+            "compose_service": "ingress",
+            "compose_profile": "ingress",
+            "host_enable_env": "INGRESS_ENABLED",
+        }
+    ]
+    assert "ingress" in table["deploy"]["compose_profiles"]
+    service = compose_services()["ingress"]
+    assert service["profiles"] == ["ingress"]
+    assert service["environment"]["INGRESS_ENABLED"] == "${INGRESS_ENABLED:-false}"
+
+
 def test_the_ingest_worker_has_a_host_switch_in_its_compose_environment(table):
     ingest = roles_by_name(table)["telemetry-ingest"]
     assert ingest["host_enable_env"] == "TELEMETRY_INGEST_WORKER_ENABLED"
@@ -381,6 +395,30 @@ def test_a_duplicate_unit_is_rejected(table):
         (
             lambda t: t.update(go_unit_environment={}),
             "go_unit_environment must be exactly",
+        ),
+        (
+            lambda t: t["deploy"]["compose_profiles"].append("spare"),
+            "deploy profile spare starts no role and no profiled service",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(compose_profile="edge"),
+            "ingress: its Compose profile must be in the deploy profile list",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(compose_service="edge-ingress"),
+            "edge-ingress: compose_service edge-ingress is not in compose.production.yaml",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(host_enable_env="INGRESS_ON"),
+            "ingress: host_enable_env INGRESS_ON is not in its compose.production.yaml environment",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(host_enable_env="ingress_on"),
+            "ingress: host_enable_env must be an environment variable name",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(extra=True),
+            "ingress: a profiled service declares exactly",
         ),
     ),
 )

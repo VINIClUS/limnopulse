@@ -307,7 +307,14 @@ The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `
 - **Turning it off.** Follow the P3 runbook's
   [Rollback](p3-ingestion-rollout-runbook.md#rollback) in full:
   1. Stop the pilots.
-  2. Set `INGEST_V2_ENABLED=false` and recreate the API.
+  2. Set `INGRESS_ENABLED=false` and remove the ingress:
+
+     ```bash
+     sudo -u limnopulse-deploy env COMPOSE_PROFILES= docker compose --env-file .env \
+       --env-file .env.image -f compose.production.yaml --profile ingress \
+       rm --stop --force ingress
+     ```
+
   3. Let the worker drain the queue.
   4. Stop the worker:
 

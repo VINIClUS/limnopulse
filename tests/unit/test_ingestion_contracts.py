@@ -17,7 +17,6 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from limnopulse_api.api.redacted_validation import redacted_validation_detail
 from limnopulse_api.api.v2.schemas import integrations as integration_schemas
 from limnopulse_core.adapters.dynamodb_v2 import canonical_timestamp_key
 from limnopulse_core.core.errors import (
@@ -108,6 +107,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
+from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
 from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,

@@ -66,7 +66,28 @@ TELEMETRY_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/observations/latest", "get"),
     ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
-TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS) + len(TELEMETRY_OPERATIONS)
+CONTROL_PLANE_OPERATIONS = {
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
+        "get",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
+        "post",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
+        "/{ingest_credential_id}/revoke",
+        "post",
+    ),
+    ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status", "post"),
+    (
+        "/v2/tenants/{tenant_id}/devices/{device_id}/integrations/{device_integration_id}/status",
+        "post",
+    ),
+}
+V2_OPERATIONS = M1_V2_OPERATIONS | TELEMETRY_OPERATIONS | CONTROL_PLANE_OPERATIONS
+TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(V2_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (
     "telemetry",
     "observation",
@@ -115,7 +136,7 @@ def test_router_factory_mounts_v2_with_telemetry(telegram_webhook_enabled: bool)
         for method in methods
         if path.startswith("/v2/")
     }
-    assert v2_operations == M1_V2_OPERATIONS | TELEMETRY_OPERATIONS
+    assert v2_operations == V2_OPERATIONS
     assert ("/webhooks/telegram" in {path for path, _ in routes}) is telegram_webhook_enabled
 
 
@@ -144,9 +165,7 @@ def test_every_tenant_route_requires_membership() -> None:
     ]
 
     assert len(routes) == TENANT_ROUTE_COUNT
-    assert sum(route.path_format.startswith("/v2/") for route in routes) == len(
-        M1_V2_OPERATIONS | TELEMETRY_OPERATIONS
-    )
+    assert sum(route.path_format.startswith("/v2/") for route in routes) == len(V2_OPERATIONS)
     for route in routes:
         assert require_tenant_access in set(_dependency_calls(route.dependant))
 
@@ -275,15 +294,12 @@ def test_the_default_app_mounts_the_m1_and_telemetry_v2_routes() -> None:
     paths = create_app(_settings()).openapi()["paths"]
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
 
-    assert _operations(v2_paths) == M1_V2_OPERATIONS | TELEMETRY_OPERATIONS
+    assert _operations(v2_paths) == V2_OPERATIONS
 
 
 def test_the_router_factories_take_no_v2_or_telemetry_switch() -> None:
-    assert list(inspect.signature(build_v2_router).parameters) == ["enable_ingest"]
-    assert list(inspect.signature(build_api_router).parameters) == [
-        "telegram_webhook_enabled",
-        "enable_ingest",
-    ]
+    assert list(inspect.signature(build_v2_router).parameters) == []
+    assert list(inspect.signature(build_api_router).parameters) == ["telegram_webhook_enabled"]
 
 
 class _ProjectionTable:

@@ -92,6 +92,37 @@ services:
     stop_grace_period: 90s
     restart: "no"
 
+  ingress:
+    profiles: ["ingestion"]
+    build:
+      context: .
+      dockerfile: Dockerfile.ingress
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      dynamodb-local:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REGION: us-east-1
+      DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
+      DYNAMODB_AUDIT_TABLE: LimnopulseAudit
+      DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
+      SQS_ENDPOINT_URL: http://elasticmq:9324
+      SQS_TELEMETRY_INGRESS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-telemetry-ingress
+    ports:
+      - "127.0.0.1:8002:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: "no"
+
 volumes:
   dynamodb_data:
   influxdb_data:

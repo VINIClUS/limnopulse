@@ -16,7 +16,6 @@ from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
-from limnopulse_api.api import ingest_v2
 from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
 from limnopulse_core.core.errors import IngressQueueError
 from limnopulse_core.domain.ingestion import (
@@ -25,6 +24,7 @@ from limnopulse_core.domain.ingestion import (
     ingest_token,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_ingress.api import ingest_v2
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -248,12 +248,10 @@ def test_router_declares_no_body_or_header_parameters() -> None:
     assert seen >= 1
 
 
-def test_router_stays_unmounted_while_ingest_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """P3-10 mounts the router only behind `INGEST_V2_ENABLED` (D15); off, it is absent."""
+def test_the_api_never_mounts_the_ingest_route() -> None:
     from limnopulse_api.core.config import Settings
     from limnopulse_api.main import create_app
 
-    monkeypatch.delenv("INGEST_V2_ENABLED", raising=False)
     settings = Settings(_env_file=None, app_env="test", auth_mode="dev")
     paths = create_app(settings).openapi()["paths"]
     assert ingest_v2.INGEST_OBSERVATIONS_PATH not in paths

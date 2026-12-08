@@ -112,6 +112,7 @@ UNIT_ONLY_FIELDS = ("units", "env_file", "credentials")
 QUEUE_ALARMS = ("queue-age", "queue-depth", "queue-dlq")
 SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+PROFILED_SERVICE_KEYS = ("compose_service", "compose_profile", "host_enable_env")
 KEBAB = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -164,6 +165,7 @@ def validate_roles(table: dict[str, Any], opentofu_dir: Path = OPENTOFU_DIR) -> 
     problems += _validate_uniqueness(table["roles"], declared)
     problems += _validate_queues(table, declared, opentofu_dir)
     problems += _validate_compose(table["roles"], table.get("bundle", {}).get("oci_repository"))
+    problems += _validate_profiled_services(table)
     return problems
 
 
@@ -461,4 +463,38 @@ def _validate_compose(roles: list[dict[str, Any]], bundle_repository: str | None
                 f"{name}: host_enable_env {role.get('host_enable_env')} is not in its "
                 "compose.production.yaml environment"
             )
+    return problems
+
+
+def _validate_profiled_services(table: dict[str, Any]) -> list[str]:
+    problems: list[str] = []
+    deploy = table.get("deploy", {})
+    profiles = deploy.get("compose_profiles", [])
+    entries = deploy.get("profiled_services", [])
+    services = compose_services()
+    for entry in entries:
+        name, profile = entry.get("compose_service"), entry.get("compose_profile")
+        variable = entry.get("host_enable_env")
+        if tuple(sorted(entry)) != tuple(sorted(PROFILED_SERVICE_KEYS)):
+            problems.append(f"{name}: a profiled service declares exactly {PROFILED_SERVICE_KEYS}")
+        if profile not in profiles:
+            problems.append(f"{name}: its Compose profile must be in the deploy profile list")
+        if not ENV_NAME.fullmatch(str(variable)):
+            problems.append(f"{name}: host_enable_env must be an environment variable name")
+        service = services.get(name)
+        if service is None:
+            problems.append(f"{name}: compose_service {name} is not in compose.production.yaml")
+            continue
+        if profile not in service.get("profiles", []):
+            problems.append(f"{name}: compose.production.yaml does not put it in profile {profile}")
+        if variable not in (service.get("environment") or {}):
+            problems.append(
+                f"{name}: host_enable_env {variable} is not in its "
+                "compose.production.yaml environment"
+            )
+    started = {role.get("compose_profile") for role in table.get("roles", [])}
+    started |= {entry.get("compose_profile") for entry in entries}
+    for profile in profiles:
+        if profile not in started:
+            problems.append(f"deploy profile {profile} starts no role and no profiled service")
     return problems

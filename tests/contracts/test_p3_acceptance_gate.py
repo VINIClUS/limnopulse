@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
@@ -45,6 +46,8 @@ from limnopulse_core.domain.ingestion import (
     MAX_INGEST_OBSERVATIONS,
     MAX_INGRESS_MESSAGE_BYTES,
 )
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
 from tests.api.test_ingest_v2_route import (
@@ -148,9 +151,10 @@ async def test_gate11_limits_reject_before_any_queue_admission() -> None:
 
     # 429 with Retry-After from the real per-account limiter, before the receipt and the queue.
     limiters = settings_rate_limiters(
-        Settings(
+        IngressSettings(
             _env_file=None,
             app_env="test",
+            sqs_telemetry_ingress_queue_url=QUEUE_URL,
             ingest_rate_limit_per_minute=1,
             ingest_rate_limit_burst=1,
         )
@@ -335,19 +339,13 @@ def test_gate12_metrics_use_the_closed_name_and_label_sets(
 
 # --- G13: switch matrix --------------------------------------------------------------------------
 
-FLAG_ENVIRONMENT = (
-    "INGEST_V2_ENABLED",
-    "SQS_ENDPOINT_URL",
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL",
-)
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
 CREDENTIALS_PATH = (
     "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
 )
-D15_OPERATIONS = frozenset(
+INGEST_OPERATION = ("/ingest/v2/observations", "post")
+CONTROL_PLANE_OPERATIONS = frozenset(
     {
-        ("/ingest/v2/observations", "post"),
         (CREDENTIALS_PATH, "post"),
         (CREDENTIALS_PATH, "get"),
         (CREDENTIALS_PATH + "/{ingest_credential_id}/revoke", "post"),
@@ -371,31 +369,28 @@ def _operations(app: FastAPI) -> frozenset[tuple[str, str]]:
     )
 
 
-def _switch_app(**switches: bool) -> FastAPI:
-    values: dict[str, Any] = {"app_env": "test", "auth_mode": "dev", **switches}
-    if switches.get("ingest_v2_enabled"):
-        values["sqs_telemetry_ingress_queue_url"] = QUEUE_URL
-    return create_app(Settings(_env_file=None, **values))
+def _api_app() -> FastAPI:
+    return create_app(Settings(_env_file=None, app_env="test", auth_mode="dev"))
 
 
-def test_gate13_switch_matrix_keeps_v1_and_mounts_exactly_the_switched_routes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    for name in FLAG_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
+def _ingress_app() -> FastAPI:
+    return create_ingress_app(
+        IngressSettings(_env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL)
+    )
+
+
+def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_ingest_route() -> None:
     golden = GOLDEN.read_text(encoding="utf-8")
-    base = _operations(_switch_app())
-    ingest = _operations(_switch_app(ingest_v2_enabled=True))
+    api = _operations(_api_app())
 
-    def tenant_routes(operations: frozenset[tuple[str, str]]) -> int:
-        return len([op for op in operations if "{tenant_id}" in op[0]])
+    assert len([op for op in api if "{tenant_id}" in op[0]]) == 53 + 5
+    assert CONTROL_PLANE_OPERATIONS <= api
+    assert not any(path.startswith("/ingest") for path, _ in api)
+    assert render_v1_openapi_contract(_api_app()) == golden
 
-    assert tenant_routes(base) == 53
-    assert not D15_OPERATIONS & base
-    assert ingest == base | D15_OPERATIONS
-    assert tenant_routes(ingest) == 53 + 5
-    for app in (_switch_app(), _switch_app(ingest_v2_enabled=True)):
-        assert render_v1_openapi_contract(app) == golden
+
+def test_gate13_the_ingress_mounts_only_the_ingest_route_and_health() -> None:
+    assert _operations(_ingress_app()) == {INGEST_OPERATION, ("/health", "get")}
 
 
 @pytest.mark.parametrize(
@@ -413,7 +408,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in FLAG_ENVIRONMENT and not key.startswith(("AWS_", "INFLUXDB_"))
+        if not key.startswith(("AWS_", "INFLUXDB_", "SQS_"))
     }
     env.update({"APP_ENV": "test", "AUTH_MODE": "dev", **environment})
     completed = subprocess.run(
@@ -435,6 +430,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
 
 SRC = ROOT / "packages/api/src/limnopulse_api"
 CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
+INGRESS_SRC = ROOT / "packages/ingress/src/limnopulse_ingress"
 WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
 LISTING_PREFIXES = (
     "SITE#",
@@ -475,14 +471,14 @@ P3_MODULES = (
 
 
 def _source_module(relative: str) -> Path:
-    roots = (SRC, CORE_SRC, WORKERS_SRC)
+    roots = (SRC, CORE_SRC, INGRESS_SRC, WORKERS_SRC)
     found = [root / relative for root in roots if (root / relative).is_file()]
     assert len(found) == 1, (relative, found)
     return found[0]
 
 
 def _python_sources() -> dict[Path, str]:
-    roots = [SRC, CORE_SRC, WORKERS_SRC, ROOT / "scripts/admin"]
+    roots = [SRC, CORE_SRC, INGRESS_SRC, WORKERS_SRC, ROOT / "scripts/admin"]
     return {
         path: path.read_text(encoding="utf-8")
         for root in roots
@@ -546,7 +542,7 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
 
 
 def test_gate14_the_composed_ingest_route_has_no_cache_dependency() -> None:
-    app = _switch_app(ingest_v2_enabled=True)
+    app = _ingress_app()
     routes = [
         getattr(route, "original_route", route)
         for route in iter_effective_api_routes(app)
@@ -634,7 +630,7 @@ def test_runbook_records_the_section_21_2_queue_properties() -> None:
 ENABLEMENT_STEPS = (
     ("infrastructure flag", (r"`telemetry_ingress`", r"tofu|OpenTofu")),
     ("worker", (r"`TELEMETRY_INGEST_WORKER_ENABLED`", r"telemetry_ingest", r"principal|IAM user")),
-    ("endpoint", (r"`INGEST_V2_ENABLED`",)),
+    ("endpoint", (r"`INGRESS_ENABLED`", r"ingress")),
     ("pilot onboarding", (r"account.*credential.*DeviceIntegration.*activ", r"pilot")),
 )
 
@@ -678,6 +674,22 @@ def test_runbook_production_environment_covers_the_worker_env_and_principal() ->
         r"`--env-file`",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
+
+
+def _ingress_interpolations() -> set[str]:
+    ingress = yaml.safe_load(COMPOSE_PRODUCTION.read_text(encoding="utf-8"))["services"]["ingress"]
+    return set(re.findall(r"\$\{([A-Z0-9_]+)", json.dumps(ingress)))
+
+
+def test_runbook_production_environment_covers_the_ingress_env_and_principal() -> None:
+    text = section("Production environment")
+    names = _ingress_interpolations()
+    assert {"INGRESS_AWS_ACCESS_KEY_ID", "INGRESS_AWS_SECRET_ACCESS_KEY", "INGRESS_ENABLED"} <= names
+    for name in sorted(names - {"IMAGE_TAG"}):
+        assert f"`{name}`" in text, name
+    for pattern in (r"`ingress_iam_user_name`", r"`--profile ingress`", r"`limnopulse-ingress`"):
+        assert re.search(pattern, text), pattern
+    assert "INGEST_V2_ENABLED" not in runbook()
 
 
 def test_runbook_alarms_and_deadlines() -> None:
@@ -817,7 +829,7 @@ def test_runbook_rollback_order_keeps_the_queued_messages() -> None:
         return matches[0]
 
     pilots = first(r"pilot")
-    endpoint = first(r"`INGEST_V2_ENABLED=false`")
+    endpoint = first(r"`INGRESS_ENABLED=false`")
     worker = first(r"`TELEMETRY_INGEST_WORKER_ENABLED=false`")
     assert pilots < endpoint < worker
     text = " ".join(raw.split())

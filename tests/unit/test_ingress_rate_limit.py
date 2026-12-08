@@ -8,15 +8,23 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.ingress_rate_limit import PREAUTH_GLOBAL_KEY, TokenBucketRateLimiter
 from limnopulse_core.repositories.ingestion import IngressRateLimiter
+from limnopulse_ingress.services.ingress_rate_limit import (
+    PREAUTH_GLOBAL_KEY,
+    TokenBucketRateLimiter,
+)
+from limnopulse_ingress.settings import IngressSettings
 from tests.support.ingestion_contract_kits import RATE_LIMITER_CONTRACT, kit_ids
 from tests.support.ingress_rate_limits import settings_rate_limiters
 
 
-def _settings(**overrides: Any) -> Settings:
-    return Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
+def _settings(**overrides: Any) -> IngressSettings:
+    return IngressSettings(
+        _env_file=None,
+        app_env="test",
+        sqs_telemetry_ingress_queue_url="http://q/ingress",
+        **overrides,
+    )
 
 
 def _admitted(limiter: Any, key: str, *, attempts: int, now: float = 0.0) -> int:

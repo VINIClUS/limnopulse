@@ -17,7 +17,6 @@ from limnopulse_api.adapters.notification_preferences import (
 )
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
-from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
@@ -42,19 +41,7 @@ M1_REPOSITORY_TYPES = {
     "deployment_repository": DynamoDeploymentRepository,
 }
 P2_STATE_NAMES = ("observation_reader", "observation_writer", "observation_write_service")
-P2_FLAG_ENVIRONMENT = (
-    # P3-10: the ingest switch and its queue settings never leak in from the environment.
-    "INGEST_V2_ENABLED",
-    "SQS_ENDPOINT_URL",
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL",
-)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_p2_flag_environment(monkeypatch) -> None:
-    for name in P2_FLAG_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
+CONTROL_PLANE_STATE_NAMES = ("ingest_credential_repository", "integration_lifecycle_repository")
 
 
 class FakeRedisClient:
@@ -421,7 +408,7 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(monkeypatch) ->
 
 
 @pytest.mark.parametrize(
-    "prewired_name", [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *INGESTION_STATE_NAMES]
+    "prewired_name", [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES]
 )
 def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name: str) -> None:
     def fail(*args, **kwargs):

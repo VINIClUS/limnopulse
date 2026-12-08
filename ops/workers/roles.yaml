@@ -65,7 +65,11 @@ activation:
 
 deploy:
   forced_command: "^main-[0-9a-f]{40} [0-9a-f]{64}$"
-  compose_profiles: [ingestion]
+  compose_profiles: [ingestion, ingress]
+  profiled_services:
+    - compose_service: ingress
+      compose_profile: ingress
+      host_enable_env: INGRESS_ENABLED
 
 # Set on every Go unit. GOTRACEBACK=crash: an unrecovered panic dies by SIGABRT instead
 # of exiting 2, so it cannot pass for a partial run. LIMNOPULSE_SUPERVISOR=systemd: the

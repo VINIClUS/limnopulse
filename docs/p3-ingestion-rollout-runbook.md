@@ -49,18 +49,27 @@ made by a person, and nothing here runs on its own. The P3 plan is
 Each step is a separate change. Verify each one before moving to the next.
 
 1. **Infrastructure flag.** Set the OpenTofu variable `telemetry_ingress` to `true` and apply
-   (`tofu plan` / `tofu apply`). This creates the two queues, the alarms, the API send grant, the
-   operator policy and the dedicated worker IAM user. Record the outputs
-   `telemetry_ingress_queue_url`, `telemetry_ingress_dlq_url` and `telemetry_ingest_iam_user_name`.
+   (`tofu plan` / `tofu apply`). This creates the two queues, the alarms, the operator policy and the
+   dedicated worker and ingress IAM users. Record the outputs `telemetry_ingress_queue_url`,
+   `telemetry_ingress_dlq_url`, `telemetry_ingest_iam_user_name` and `ingress_iam_user_name`.
 2. **Worker.** Create the worker's credentials (see [Production environment](#production-environment)),
    set `TELEMETRY_INGEST_WORKER_ENABLED` to `true` and `SQS_TELEMETRY_INGRESS_QUEUE_URL`, and start the
    `telemetry-ingest-worker` service with the `ingestion` profile. It runs as its own principal, the
    `telemetry_ingest` IAM user, never the API or the shared `workers` user. It refuses to start
    (exit 78, a configuration error: the container parks) without a queue. Confirm it logs `telemetry ingest worker started`,
    `docker compose ps` shows it `healthy`, and the queue-age alarm stays green.
-3. **Endpoint.** Set `INGEST_V2_ENABLED` to `true` (it requires a non-empty
-   `SQS_TELEMETRY_INGRESS_QUEUE_URL`; the API refuses to start otherwise) and recreate the API (see **Applying a change** below). Exactly `POST /ingest/v2/observations` and the five
-   owner/admin tenant routes appear.
+3. **Endpoint.** Reinstall the deploy script from `ops/vps/limnopulse-deploy.sh` as in
+   `ops/vps/README.md` (step 7.2): the installed one predates the ingress and never starts it.
+   Flip the switch only after a deploy of a release that publishes the ingress image has
+   succeeded, so a rollback never returns to a tag without one. Replace the `api.limnopulse.com`
+   block of the host Caddyfile with the one in `ops/vps/Caddyfile.limnopulse` (back up, validate
+   and reload as in `ops/vps/README.md`, step 5), so `/ingest/*` goes to the ingress. Create the
+   ingress credentials (see
+   [Production environment](#production-environment)), set `INGRESS_ENABLED` to `true` and run the
+   deploy, which then starts the `ingress` service with `--profile ingress` and waits for its health.
+   It runs as its own principal, the `ingress` IAM user, never the API's, and it refuses to start
+   without `SQS_TELEMETRY_INGRESS_QUEUE_URL`. Exactly `POST /ingest/v2/observations` and
+   `GET /health` are served there; the five owner/admin tenant routes are always on the API.
 4. **Pilot onboarding,** one pilot at a time: create the `https_direct` integration account, issue an
    ingest credential for it (the token is shown once), create the DeviceIntegration for the pilot
    device under that account, then move the account and the DeviceIntegration to `active` through the
@@ -84,9 +93,9 @@ Each step is a separate change. Verify each one before moving to the next.
      bypasses the route's membership check.
 ## Production environment
 
-The production worker gets **no** `env_file`: compose interpolates every variable from the shared
-`--env-file` sources (`docker compose --env-file .env --env-file .env.image -f
-compose.production.yaml --profile ingestion up -d telemetry-ingest-worker`), so it never receives
+The production worker and the ingress get **no** `env_file`: compose interpolates every variable
+from the shared `--env-file` sources (`docker compose --env-file .env --env-file .env.image -f
+compose.production.yaml --profile ingestion up -d telemetry-ingest-worker`), so neither receives
 the API-only secrets.
 
 - **Worker principal.** Create an access key for the IAM user named by the OpenTofu output
@@ -103,6 +112,10 @@ the API-only secrets.
   (`INFLUX_TOKEN=$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN`) to those two commands only. Find the bucket id with
   `influx bucket list --org <org> --name <bucket> --hide-headers`. Create the token with `--json`, and
   write its `token` field straight into `.env` without printing it.
+- **Ingress principal.** Create an access key for the IAM user named by the OpenTofu output
+  `ingress_iam_user_name` and store it as `INGRESS_AWS_ACCESS_KEY_ID` /
+  `INGRESS_AWS_SECRET_ACCESS_KEY` in `.env`, the same way as the worker's. Never reuse the API or
+  worker keys.
 - **Every interpolated name must be defined.** An empty interpolation is passed to the container as
   an empty string and overrides the Settings default. Outside `local`/`test` the worker refuses to
   start with exit 78 when its AWS keys or InfluxDB token are empty, so a missing variable fails fast
@@ -123,16 +136,27 @@ the API-only secrets.
   | `TELEMETRY_INGEST_WORKER_ENABLED` | `true` (step 2) |
   | `TELEMETRY_INGEST_WORKER_CONCURRENCY`, `TELEMETRY_INGEST_WORKER_MAX_MESSAGES`, `TELEMETRY_INGEST_WORKER_VISIBILITY_SECONDS`, `TELEMETRY_INGEST_PROCESSING_DEADLINE_SECONDS`, `TELEMETRY_INGEST_RETRY_BASE_SECONDS`, `TELEMETRY_INGEST_RETRY_CAP_SECONDS` | optional tuning; compose supplies the defaults (4, 10, 60, 45, 30, 900) when unset |
 
+  The `ingress` service (profile `ingress`, edge alias `limnopulse-ingress`) interpolates:
+
+  | Variable | Value |
+  |---|---|
+  | `APP_ENV`, `AWS_REGION`, `DYNAMODB_DOMAIN_TABLE`, `DYNAMODB_AUDIT_TABLE` | as for the API |
+  | `INGRESS_AWS_ACCESS_KEY_ID`, `INGRESS_AWS_SECRET_ACCESS_KEY` | the `ingress` user's access key |
+  | `SQS_TELEMETRY_INGRESS_QUEUE_URL` | output `telemetry_ingress_queue_url` |
+  | `INGRESS_ENABLED` | `true` (step 3) |
+  | `INGEST_RATE_LIMIT_PER_MINUTE`, `INGEST_RATE_LIMIT_BURST`, `INGEST_RATE_LIMITER_MAX_KEYS`, `INGEST_PREAUTH_RATE_LIMIT_PER_MINUTE`, `INGEST_PREAUTH_GLOBAL_PER_MINUTE` | optional tuning; compose supplies the defaults (120, 20, 10000, 60, 600) when unset |
+
 - **One shared `.env`.** The API loads the same `.env` through its `env_file`, so every switch set
-  there reaches the API the next time its container is recreated as well. For the ingest route the API also needs
-  `INGEST_V2_ENABLED=true` and `SQS_TELEMETRY_INGRESS_QUEUE_URL`; operators running the CLIs also set
+  there reaches the API the next time its container is recreated as well. The ingest route needs
+  `INGRESS_ENABLED=true` and `SQS_TELEMETRY_INGRESS_QUEUE_URL`; operators running the CLIs also set
   `SQS_TELEMETRY_INGRESS_DLQ_URL`.
 - **Applying a change: recreate, never just restart.** Compose sets a container's environment when it
   creates the container; `docker compose restart` keeps the old values. After editing `.env`,
   recreate the affected services with the production env files, for example
   `docker compose --env-file .env --env-file .env.image -f compose.production.yaml up -d api` and
-  `docker compose --env-file .env --env-file .env.image -f compose.production.yaml --profile ingestion up -d telemetry-ingest-worker`.
-  Confirm the new value took effect (the route set, or the worker's start log) before the next step.
+  `docker compose --env-file .env --env-file .env.image -f compose.production.yaml --profile ingestion up -d telemetry-ingest-worker`
+  or `docker compose --env-file .env --env-file .env.image -f compose.production.yaml --profile ingress up -d ingress`.
+  Confirm the new value took effect (the ingress health, or the worker's start log) before the next step.
 - **`stop_grace_period`.** The worker's `stop_grace_period` (90 s in both compose files) must exceed
   drain + wait + 5 s (A47): `TELEMETRY_INGEST_DRAIN_SECONDS` 30 + `TELEMETRY_INGEST_WORKER_WAIT_SECONDS`
   20 + the 5 s poll grace, more than 55 s at the defaults. SIGTERM first finishes the in-flight long
@@ -145,9 +169,10 @@ the API-only secrets.
 - **Restart policy (ADR-020).** The worker restarts `unless-stopped`, so it comes back after a
   crash, a stall, a Docker daemon restart or a host reboot. Every deploy passes
   `--profile ingestion` and waits for the worker's health while `TELEMETRY_INGEST_WORKER_ENABLED=true`,
-  so a promotion or a rollback moves the API (producer) and the worker (consumer) to the same tag.
-  While the switch is off, the deploy stops and removes the worker instead of starting it or
-  waiting for it. This supersedes the P3 plan's bounded `on-failure` restart (D7) and its opt-in
+  so a promotion or a rollback moves the ingress (producer) and the worker (consumer) to the same
+  tag. While the switch is off, the deploy stops and removes the worker instead of starting it or
+  waiting for it. The ingress follows the same rule with `--profile ingress` and `INGRESS_ENABLED`;
+  while it is off, Caddy answers `502` on `/ingest/*`. This supersedes the P3 plan's bounded `on-failure` restart (D7) and its opt-in
   start (D21).
 - **Liveness and healthcheck.** The loop marks a liveness stamp
   (`/tmp/limnopulse-telemetry-ingest.liveness`) at the top of every turn and after every receive,
@@ -337,8 +362,9 @@ uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine dismiss 
 Rollback follows §24: stop the pilots, disable the endpoint, retain the queued messages.
 
 1. **Stop the pilots,** so they stop calling the HTTPS endpoint.
-2. **Disable the endpoint:** set `INGEST_V2_ENABLED=false` and recreate the API (`up -d api`). New requests get
-   `404`; everything already accepted stays queued.
+2. **Disable the endpoint:** set `INGRESS_ENABLED=false` and remove the ingress
+   (`--profile ingress rm --stop --force ingress`); later deploys keep it removed. New requests get
+   `502` from Caddy; everything already accepted stays queued.
 3. **Let the worker drain** the source queue (queue depth and age back to zero), unless the worker
    itself is the reason for the rollback.
 4. **Stop the worker:** stop the `ingestion` profile and set `TELEMETRY_INGEST_WORKER_ENABLED=false`.
@@ -358,7 +384,8 @@ processed later.
 Agents do not change production. These are owner actions, recorded on #15:
 
 - **Production switch flips.** `telemetry_ingress` in OpenTofu, `TELEMETRY_INGEST_WORKER_ENABLED`
-  and `INGEST_V2_ENABLED` in production, and pilot onboarding. P3 exits with enablement permitted
+  and `INGRESS_ENABLED` in production, the Caddy route for `/ingest/*`, reinstalling the deploy
+  script, and pilot onboarding. P3 exits with enablement permitted
   (G1–G14 green, drills executed); the flips themselves are the owner's.
 - **Required status checks.** Add the CI checks to the default-branch ruleset, with strict
   up-to-date branches and required thread resolution: `python`, `go`, `opentofu`, `compose`,

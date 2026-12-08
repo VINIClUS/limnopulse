@@ -1,14 +1,3 @@
-"""`POST /ingest/v2/observations` (P3 D3): the generic HTTPS ingress route. Unmounted here;
-P3-10 mounts it only when `INGEST_V2_ENABLED`.
-
-The route declares no FastAPI body or header parameter, because the frozen route order puts
-authentication and the three rate limits before any body read. It reads the headers itself,
-streams the body under `MAX_INGEST_BODY_BYTES` (the `api/telegram_webhook.py` pattern), parses
-with `IngestObservationBatch.model_validate_json` and builds every 422 from the redacted
-validation detail, so it never raises `RequestValidationError` and never echoes input. Steps
-1-4 and 8-16 run in `IngressService`; every rejection is a fixed body (`IngestRejected`).
-"""
-
 import re
 import time
 from datetime import UTC, datetime
@@ -19,7 +8,15 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
-from limnopulse_api.api.ingestion_dependencies import (
+from limnopulse_core.domain.ingestion import (
+    CONNECTOR_VERSION_PATTERN,
+    MAX_INGEST_BODY_BYTES,
+    MAX_VALIDATION_ERRORS,
+    IngestErrorDetail,
+    IngestObservationBatch,
+)
+from limnopulse_core.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
+from limnopulse_ingress.api.ingestion_dependencies import (
     get_connector_authenticator,
     get_ingress_entitlement_check,
     get_ingress_preauth_global_rate_limiter,
@@ -30,16 +27,8 @@ from limnopulse_api.api.ingestion_dependencies import (
     get_telemetry_metrics,
     get_trusted_mapping,
 )
-from limnopulse_api.api.redacted_validation import redacted_validation_detail
-from limnopulse_api.services.ingestion import IngestRejected, IngressService
-from limnopulse_core.domain.ingestion import (
-    CONNECTOR_VERSION_PATTERN,
-    MAX_INGEST_BODY_BYTES,
-    MAX_VALIDATION_ERRORS,
-    IngestErrorDetail,
-    IngestObservationBatch,
-)
-from limnopulse_core.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
+from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
+from limnopulse_ingress.services.ingestion import IngestRejected, IngressService
 
 INGEST_OBSERVATIONS_PATH = "/ingest/v2/observations"
 _CONTENT_LENGTH = re.compile(r"[0-9]+")

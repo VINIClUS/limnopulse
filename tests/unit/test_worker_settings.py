@@ -37,7 +37,6 @@ API_ONLY_ENVIRONMENT = {
     "TELEGRAM_WEBHOOK_ENABLED": "true",
     "TELEGRAM_WEBHOOK_SECRET": "only-local",
     "TELEGRAM_BOT_USERNAME": "limnopulse_local_bot",
-    "INGEST_V2_ENABLED": "true",
 }
 
 

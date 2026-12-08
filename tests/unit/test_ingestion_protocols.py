@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
-from limnopulse_api.api import ingestion_dependencies
+from limnopulse_api.api import dependencies as api_dependencies
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v2.routers import integrations as integrations_router
 from limnopulse_core.domain import ingestion as domain
@@ -44,6 +44,7 @@ from limnopulse_core.domain.integrations import (
     IntegrationAccountStatus,
 )
 from limnopulse_core.repositories import ingestion as ports
+from limnopulse_ingress.api import ingestion_dependencies
 
 P = Parameter.POSITIONAL_OR_KEYWORD
 K = Parameter.KEYWORD_ONLY
@@ -303,9 +304,7 @@ def test_port_value_types_are_the_domain_types(name: str) -> None:
 # FastAPI dependencies --------------------------------------------------------------------------
 
 STATE_NAMES = (
-    "ingest_credential_repository",
     "connector_authenticator",
-    "integration_lifecycle_repository",
     "trusted_mapping",
     "ingress_receipt_repository",
     "ingress_queue_producer",
@@ -315,14 +314,19 @@ STATE_NAMES = (
     "ingress_entitlement_check",
     "telemetry_metrics",
 )
+API_STATE_NAMES = ("ingest_credential_repository", "integration_lifecycle_repository")
+GETTERS = [
+    *((ingestion_dependencies, name) for name in STATE_NAMES),
+    *((api_dependencies, name) for name in API_STATE_NAMES),
+]
 
 
 def test_app_state_names_are_frozen() -> None:
     assert ingestion_dependencies.INGESTION_STATE_NAMES == STATE_NAMES
 
 
-def _client(name: str, *, present: bool) -> TestClient:
-    getter = getattr(ingestion_dependencies, f"get_{name}")
+def _client(module: Any, name: str, *, present: bool) -> TestClient:
+    getter = getattr(module, f"get_{name}")
     app = FastAPI()
 
     @app.get("/probe")
@@ -334,17 +338,17 @@ def _client(name: str, *, present: bool) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize("name", STATE_NAMES)
-def test_getters_return_503_when_state_is_missing(name: str) -> None:
-    response = _client(name, present=False).get("/probe")
+@pytest.mark.parametrize(("module", "name"), GETTERS)
+def test_getters_return_503_when_state_is_missing(module: Any, name: str) -> None:
+    response = _client(module, name, present=False).get("/probe")
 
     assert response.status_code == 503
     assert response.json() == {"detail": "service unavailable"}
 
 
-@pytest.mark.parametrize("name", STATE_NAMES)
-def test_getters_return_the_state_attribute(name: str) -> None:
-    response = _client(name, present=True).get("/probe")
+@pytest.mark.parametrize(("module", "name"), GETTERS)
+def test_getters_return_the_state_attribute(module: Any, name: str) -> None:
+    response = _client(module, name, present=True).get("/probe")
 
     assert response.status_code == 200
     assert response.json() == {"value": f"stub-{name}"}

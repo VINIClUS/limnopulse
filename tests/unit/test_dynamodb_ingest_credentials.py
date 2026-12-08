@@ -16,7 +16,6 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import (
     DynamoIntegrationRepository,
@@ -31,6 +30,7 @@ from limnopulse_core.repositories.ingestion import (
     ConnectorAuthenticator,
     IngestCredentialRepository,
 )
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

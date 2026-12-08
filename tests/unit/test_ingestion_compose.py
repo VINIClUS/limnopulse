@@ -12,8 +12,10 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from limnopulse_api.core.config import Settings
+from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest_liveness import LIVENESS_FILE_NAME, liveness_path
 from tests.support.worker_roles import load_roles, roles_by_name
@@ -24,7 +26,19 @@ PRODUCTION_COMPOSE = ROOT / "compose.production.yaml"
 ENV_EXAMPLE = ROOT / ".env.example"
 PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
 WORKER = "telemetry-ingest-worker"
+INGRESS = "ingress"
 PROFILE = "ingestion"
+INGRESS_PROFILE = "ingress"
+INGRESS_SWITCH = "INGRESS_ENABLED"
+INGRESS_IMAGE = "ghcr.io/viniclus/limnopulse/ingress:${IMAGE_TAG}"
+INGRESS_DOCKERFILE = "Dockerfile.ingress"
+INGRESS_ALIAS = "limnopulse-ingress"
+INGRESS_CREDENTIALS = {
+    "AWS_ACCESS_KEY_ID": "INGRESS_AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY": "INGRESS_AWS_SECRET_ACCESS_KEY",
+}
+HEALTH_PROBE = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+REMOVED_FLAG = "INGEST_V2_ENABLED"
 REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
@@ -60,7 +74,6 @@ PRODUCTION_SERVICES_BEFORE_P3_10 = {"api", "web", "redis", "influxdb"}
 HARDENING_KEYS = ("read_only", "tmpfs", "security_opt", "cap_drop", "logging")
 # env name -> Settings or WorkerSettings field for every P3 setting (P3-10 documents them).
 P3_SETTINGS = {
-    "INGEST_V2_ENABLED": "ingest_v2_enabled",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "sqs_telemetry_ingress_queue_url",
     "SQS_TELEMETRY_INGRESS_DLQ_URL": "sqs_telemetry_ingress_dlq_url",
     "INGEST_RATE_LIMIT_PER_MINUTE": "ingest_rate_limit_per_minute",
@@ -112,6 +125,7 @@ def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     names = {*_assignments(ENV_EXAMPLE), *_assignments(PRODUCTION_ENV_EXAMPLE)}
     names |= {field.upper() for field in Settings.model_fields}
     names |= {field.upper() for field in WorkerSettings.model_fields}
+    names |= {field.upper() for field in IngressSettings.model_fields}
     for name in names:
         monkeypatch.delenv(name, raising=False)
 
@@ -192,12 +206,12 @@ def test_local_worker_depends_on_healthy_elasticmq_dynamodb_and_influxdb() -> No
     assert depends["elasticmq"].get("condition") == "service_healthy"
 
 
-def test_local_compose_only_adds_the_worker() -> None:
+def test_local_compose_only_adds_the_worker_and_the_ingress() -> None:
     services = _services(COMPOSE)
 
-    assert set(services) == LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER}
+    assert set(services) == LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, INGRESS}
     for name, service in services.items():
-        if name != WORKER:
+        if name not in {WORKER, INGRESS}:
             assert PROFILE not in (service.get("profiles") or []), name
 
 
@@ -255,6 +269,74 @@ def test_local_compose_config_parses_with_and_without_the_ingestion_profile(
 
     assert WORKER not in default.stdout.split()
     assert WORKER in profiled.stdout.split()
+    assert INGRESS not in default.stdout.split()
+    assert INGRESS in profiled.stdout.split()
+
+
+def _ingress_settings_from(
+    environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> IngressSettings:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    return IngressSettings(_env_file=None)
+
+
+def test_local_ingress_is_built_from_its_dockerfile_in_the_ingestion_profile() -> None:
+    ingress = _services(COMPOSE)[INGRESS]
+
+    assert ingress["profiles"] == [PROFILE]
+    assert ingress["build"] == {"context": ".", "dockerfile": INGRESS_DOCKERFILE}
+    assert "image" not in ingress
+    assert "entrypoint" not in ingress
+    assert ingress["ports"] == ["127.0.0.1:8002:8000"]
+    assert ingress["restart"] == "no"
+
+
+def test_local_ingress_depends_on_healthy_elasticmq_and_dynamodb() -> None:
+    depends = _depends_on(_services(COMPOSE)[INGRESS])
+
+    assert set(depends) == {"elasticmq", "dynamodb-local"}
+    assert depends["elasticmq"].get("condition") == "service_healthy"
+
+
+def test_local_ingress_uses_dummy_credentials_and_validates_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environment = _environment(_services(COMPOSE)[INGRESS])
+
+    settings = _ingress_settings_from(environment, monkeypatch)
+
+    assert environment["AWS_ACCESS_KEY_ID"] == "local"
+    assert environment["AWS_SECRET_ACCESS_KEY"] == "local"
+    assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
+    assert settings.app_env == "local"
+    assert settings.sqs_endpoint_url == "http://elasticmq:9324"
+    assert settings.dynamodb_endpoint_url == "http://dynamodb-local:8000"
+    assert (
+        settings.sqs_telemetry_ingress_queue_url
+        == (_environment(_services(COMPOSE)[WORKER])["SQS_TELEMETRY_INGRESS_QUEUE_URL"])
+    )
+
+
+@pytest.mark.parametrize("compose", [COMPOSE, PRODUCTION_COMPOSE], ids=lambda path: path.name)
+def test_the_ingress_probes_its_health_route(compose: Path) -> None:
+    healthcheck = _services(compose)[INGRESS]["healthcheck"]
+
+    assert healthcheck["test"] == ["CMD", "python3", "-c", HEALTH_PROBE]
+    interval, timeout = _seconds(healthcheck["interval"]), _seconds(healthcheck["timeout"])
+    assert 0 < timeout < interval <= 30
+    assert healthcheck["retries"] >= 3
+
+
+@pytest.mark.parametrize("compose", [COMPOSE, PRODUCTION_COMPOSE], ids=lambda path: path.name)
+def test_the_ingress_environment_holds_only_ingress_settings(compose: Path) -> None:
+    environment = _environment(_services(compose)[INGRESS])
+    ingress_names = {field.upper() for field in IngressSettings.model_fields}
+    host_switch = {INGRESS_SWITCH} if compose == PRODUCTION_COMPOSE else set()
+
+    assert set(environment) <= ingress_names | AWS_SDK_VARIABLES | host_switch
+    assert not {"AUTH_MODE", "REDIS_URL", "INFLUXDB_TOKEN", REMOVED_FLAG} & environment.keys()
+    assert not [name for name in environment if name.startswith("TELEMETRY_INGEST_")]
 
 
 # --- Production compose ----------------------------------------------------------------------
@@ -346,13 +428,148 @@ def test_production_influxdb_is_published_on_host_loopback_only() -> None:
             assert "ports" not in service, name
 
 
-def test_production_compose_only_adds_the_worker() -> None:
+def test_production_compose_only_adds_the_worker_and_the_ingress() -> None:
     services = _services(PRODUCTION_COMPOSE)
 
-    assert set(services) == PRODUCTION_SERVICES_BEFORE_P3_10 | {WORKER}
+    assert set(services) == PRODUCTION_SERVICES_BEFORE_P3_10 | {WORKER, INGRESS}
     for name, service in services.items():
-        if name != WORKER:
+        if name not in {WORKER, INGRESS}:
             assert "profiles" not in service, name
+
+
+def test_production_ingress_is_profile_gated_and_runs_the_ingress_image() -> None:
+    ingress = _services(PRODUCTION_COMPOSE)[INGRESS]
+
+    assert ingress["profiles"] == [INGRESS_PROFILE]
+    assert ingress["image"] == INGRESS_IMAGE
+    assert "build" not in ingress
+    assert "entrypoint" not in ingress
+    assert ingress["restart"] == "unless-stopped"
+    assert "ports" not in ingress
+    assert "depends_on" not in ingress
+
+
+def test_production_ingress_joins_the_edge_under_its_caddy_alias() -> None:
+    networks = _services(PRODUCTION_COMPOSE)[INGRESS]["networks"]
+
+    assert networks == {"default": {}, "edge": {"aliases": [INGRESS_ALIAS]}}
+
+
+def test_production_ingress_has_the_api_hardening() -> None:
+    services = _services(PRODUCTION_COMPOSE)
+    ingress, api = services[INGRESS], services["api"]
+
+    for key in HARDENING_KEYS:
+        assert ingress.get(key) == api[key], key
+    limits = ingress["deploy"]["resources"]["limits"]
+    assert set(limits) == {"cpus", "memory", "pids"}
+
+
+def test_production_ingress_runs_as_its_own_principal() -> None:
+    ingress = _services(PRODUCTION_COMPOSE)[INGRESS]
+    environment = _environment(ingress)
+
+    assert "env_file" not in ingress
+    for name, variable in INGRESS_CREDENTIALS.items():
+        assert environment[name] == f"${{{variable}}}", name
+    referenced = {match.group("name") for match in INTERPOLATION.finditer(json.dumps(ingress))}
+    assert not {name for name in referenced if API_ONLY_VARIABLES.match(name)}
+    assert not {name for name in referenced if name.startswith("TELEMETRY_INGEST_")}
+    assert "SQS_ENDPOINT_URL" not in environment
+    assert "DYNAMODB_ENDPOINT_URL" not in environment
+
+
+def test_production_ingress_tuning_defaults_match_its_settings() -> None:
+    environment = _environment(_services(PRODUCTION_COMPOSE)[INGRESS])
+    defaults = IngressSettings.model_fields
+    tuned = {name: value for name, value in environment.items() if name.startswith("INGEST_")}
+
+    assert set(tuned) == {name for name in P3_SETTINGS if name.startswith("INGEST_")}
+    for name, value in tuned.items():
+        match = INTERPOLATION.fullmatch(value)
+        assert match is not None and match.group("name") == name, name
+        assert match.group("op") == ":-", name
+        assert match.group("arg") == str(defaults[name.lower()].default), name
+
+
+def test_production_ingress_environment_validates_from_the_production_example(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    variables = _assignments(PRODUCTION_ENV_EXAMPLE)
+    variables["SQS_TELEMETRY_INGRESS_QUEUE_URL"] = (
+        "https://sqs.us-east-2.amazonaws.com/000000000000/limnopulse-telemetry-ingress"
+    )
+    environment = {
+        name: _interpolate(value, variables)
+        for name, value in _environment(_services(PRODUCTION_COMPOSE)[INGRESS]).items()
+    }
+
+    settings = _ingress_settings_from(environment, monkeypatch)
+
+    assert settings.app_env == "prod"
+    assert settings.sqs_telemetry_ingress_queue_url == variables["SQS_TELEMETRY_INGRESS_QUEUE_URL"]
+    assert settings.dynamodb_domain_table == variables["DYNAMODB_DOMAIN_TABLE"]
+    assert settings.dynamodb_audit_table == variables["DYNAMODB_AUDIT_TABLE"]
+    assert settings.aws_region == variables["AWS_REGION"]
+    assert settings.dynamodb_endpoint_url is None
+    assert settings.sqs_endpoint_url is None
+    assert environment["AWS_ACCESS_KEY_ID"] == variables["INGRESS_AWS_ACCESS_KEY_ID"]
+    assert environment["AWS_ACCESS_KEY_ID"] != variables["AWS_ACCESS_KEY_ID"]
+    assert environment[INGRESS_SWITCH] == "false"
+
+
+def test_the_production_ingress_carries_its_host_switch_off_by_default() -> None:
+    environment = _environment(_services(PRODUCTION_COMPOSE)[INGRESS])
+
+    assert environment[INGRESS_SWITCH] == "${INGRESS_ENABLED:-false}"
+    for model in (Settings, IngressSettings, WorkerSettings):
+        assert INGRESS_SWITCH.lower() not in model.model_fields
+    assert _assignments(PRODUCTION_ENV_EXAMPLE)[INGRESS_SWITCH] == "false"
+    assert INGRESS_SWITCH not in _assignments(ENV_EXAMPLE)
+    assert INGRESS_SWITCH not in _environment(_services(COMPOSE)[INGRESS])
+
+
+CADDYFILE = ROOT / "ops/vps/Caddyfile.limnopulse"
+
+
+def _site_block(site: str) -> list[str]:
+    lines = [line.split("#", 1)[0].strip() for line in CADDYFILE.read_text().splitlines()]
+    start = lines.index(f"{site} {{")
+    depth, block = 0, []
+    for line in lines[start:]:
+        depth += line.count("{") - line.count("}")
+        block.append(line)
+        if depth == 0:
+            return [line for line in block if line]
+    raise AssertionError(f"unterminated site block {site}")
+
+
+def test_caddy_sends_ingest_to_the_ingress_before_the_api_catch_all() -> None:
+    block = _site_block("api.limnopulse.com")
+
+    assert block == [
+        "api.limnopulse.com {",
+        "handle /ingest/* {",
+        f"reverse_proxy {INGRESS_ALIAS}:8000",
+        "}",
+        "handle {",
+        "reverse_proxy limnopulse-api:8000",
+        "}",
+        "}",
+    ]
+
+
+def test_caddy_never_exposes_ingest_on_the_spa_host() -> None:
+    block = _site_block("limnopulse.com")
+
+    assert not [line for line in block if "/ingest" in line or INGRESS_ALIAS in line]
+
+
+@pytest.mark.parametrize(
+    "path", [COMPOSE, PRODUCTION_COMPOSE, ENV_EXAMPLE, PRODUCTION_ENV_EXAMPLE], ids=lambda p: p.name
+)
+def test_the_removed_ingest_flag_is_gone_from_compose_and_the_env_examples(path: Path) -> None:
+    assert REMOVED_FLAG not in path.read_text(encoding="utf-8")
 
 
 def test_production_worker_has_the_api_hardening() -> None:
@@ -409,7 +626,6 @@ def test_production_worker_gets_its_queue_and_a_dedicated_influx_write_token() -
     ):
         assert re.fullmatch(rf"\$\{{{variable}(:?\?[^}}]*)?\}}", environment[name]), name
     assert environment["INFLUXDB_URL"] == "http://influxdb:8086"
-    # Deliberately no INGEST_V2_ENABLED: the worker's guard is writes plus queue only (D7).
     assert "SQS_ENDPOINT_URL" not in environment
     assert "DYNAMODB_ENDPOINT_URL" not in environment
 
@@ -528,7 +744,65 @@ def test_rendered_production_worker_never_receives_the_api_credentials(tmp_path:
 
 
 @requires_docker
-@pytest.mark.parametrize("profile", [None, PROFILE])
+def test_rendered_production_ingress_never_receives_the_api_or_worker_credentials(
+    tmp_path: Path,
+) -> None:
+    variables = _assignments(PRODUCTION_ENV_EXAMPLE)
+    variables.update(
+        {
+            "AWS_ACCESS_KEY_ID": "sentinel-api-access-key",
+            "AWS_SECRET_ACCESS_KEY": "sentinel-api-secret-key",
+            "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID": "sentinel-worker-access-key",
+            "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY": "sentinel-worker-secret-key",
+            "INGRESS_AWS_ACCESS_KEY_ID": "sentinel-ingress-access-key",
+            "INGRESS_AWS_SECRET_ACCESS_KEY": "sentinel-ingress-secret-key",
+            "INFLUXDB_TOKEN": "sentinel-admin-token",
+        }
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("".join(f"{k}={v}\n" for k, v in variables.items()), encoding="utf-8")
+    environment = {
+        k: v for k, v in _compose_environment(IMAGE_TAG=IMAGE_TAG).items() if k not in variables
+    }
+
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(PRODUCTION_COMPOSE),
+            "--profile",
+            INGRESS_PROFILE,
+            "config",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=environment,
+        timeout=60,
+    )
+    ingress = json.loads(result.stdout)["services"][INGRESS]
+    rendered = json.dumps(ingress)
+
+    assert _environment(ingress)["AWS_ACCESS_KEY_ID"] == "sentinel-ingress-access-key"
+    assert _environment(ingress)["AWS_SECRET_ACCESS_KEY"] == "sentinel-ingress-secret-key"
+    for secret in (
+        "sentinel-api-access-key",
+        "sentinel-api-secret-key",
+        "sentinel-worker-access-key",
+        "sentinel-worker-secret-key",
+        "sentinel-admin-token",
+    ):
+        assert secret not in rendered
+    assert ingress["image"] == f"ghcr.io/viniclus/limnopulse/ingress:{IMAGE_TAG}"
+
+
+@requires_docker
+@pytest.mark.parametrize("profile", [None, PROFILE, INGRESS_PROFILE])
 def test_production_compose_config_parses_with_and_without_the_profile(
     profile: str | None,
 ) -> None:
@@ -553,7 +827,8 @@ def test_production_compose_config_parses_with_and_without_the_profile(
         timeout=60,
     )
 
-    assert (WORKER in result.stdout.split()) is (profile is not None)
+    assert (WORKER in result.stdout.split()) is (profile == PROFILE)
+    assert (INGRESS in result.stdout.split()) is (profile == INGRESS_PROFILE)
 
 
 def _seconds(duration: str) -> float:
@@ -586,12 +861,18 @@ def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) ->
 # --- Env examples --------------------------------------------------------------------------------
 
 
+def _p3_defaults() -> dict[str, Any]:
+    return {
+        **IngressSettings(
+            _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url="unused"
+        ).model_dump(),
+        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
+    }
+
+
 def test_env_example_lists_every_p3_setting_once_at_its_default() -> None:
     assignments = _assignments(ENV_EXAMPLE)
-    defaults = {
-        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
-        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
-    }
+    defaults = _p3_defaults()
 
     for env_name, field in P3_SETTINGS.items():
         assert env_name in assignments, env_name
@@ -600,7 +881,7 @@ def test_env_example_lists_every_p3_setting_once_at_its_default() -> None:
             assert assignments[env_name] == str(default).lower(), env_name
         else:
             assert assignments[env_name] == str(default), env_name
-    assert assignments["INGEST_V2_ENABLED"] == "false"
+    assert REMOVED_FLAG not in assignments
     for env_name in EMPTY_BY_DEFAULT:
         assert assignments[env_name] == "", env_name
 
@@ -637,15 +918,14 @@ def test_env_example_loads_with_ingestion_dark(
     for name in _assignments(ENV_EXAMPLE):
         monkeypatch.delenv(name, raising=False)
 
-    settings = Settings(_env_file=ENV_EXAMPLE)
+    Settings(_env_file=ENV_EXAMPLE)
     worker = WorkerSettings(_env_file=ENV_EXAMPLE)
-    loaded = {**worker.model_dump(), **settings.model_dump()}
-    defaults = {
-        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
-        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
-    }
+    ingress = IngressSettings(_env_file=ENV_EXAMPLE, sqs_telemetry_ingress_queue_url="unused")
+    loaded = {**ingress.model_dump(), **worker.model_dump()}
+    defaults = _p3_defaults()
 
-    assert settings.ingest_v2_enabled is False
+    with pytest.raises(ValidationError):
+        IngressSettings(_env_file=ENV_EXAMPLE)
     for field in P3_SETTINGS.values():
         assert loaded[field] == defaults[field], field
 
@@ -656,7 +936,16 @@ def test_production_env_example_documents_the_worker_principal_placeholders() ->
     for name in WORKER_PLACEHOLDERS:
         assert assignments[name].startswith("REPLACE_WITH_"), name
     assert assignments["TELEMETRY_INGEST_AWS_ACCESS_KEY_ID"] != assignments["AWS_ACCESS_KEY_ID"]
-    assert assignments["INGEST_V2_ENABLED"] == "false"
+    for variable in INGRESS_CREDENTIALS.values():
+        assert assignments[variable].startswith("REPLACE_WITH_"), variable
+        assert assignments[variable] not in {
+            assignments["AWS_ACCESS_KEY_ID"],
+            assignments["AWS_SECRET_ACCESS_KEY"],
+            assignments["TELEMETRY_INGEST_AWS_ACCESS_KEY_ID"],
+            assignments["TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY"],
+        }
+    assert assignments[INGRESS_SWITCH] == "false"
+    assert REMOVED_FLAG not in assignments
     assert assignments["SQS_TELEMETRY_INGRESS_QUEUE_URL"].startswith("REPLACE_WITH_")
     assert "SQS_ENDPOINT_URL" not in assignments
     assert "DYNAMODB_ENDPOINT_URL" not in assignments
@@ -671,7 +960,8 @@ def test_production_env_example_loads_with_ingestion_dark(
 
     settings = Settings(_env_file=PRODUCTION_ENV_EXAMPLE)
 
-    assert settings.ingest_v2_enabled is False
+    assert "ingest_v2_enabled" not in settings.model_dump()
+    assert _assignments(PRODUCTION_ENV_EXAMPLE)[INGRESS_SWITCH] == "false"
 
 
 # --- README and architecture wiring ------------------------------------------------------------
@@ -706,8 +996,10 @@ def _p3_section(text: str) -> str:
 
 
 def _assert_documents_p3_wiring(section: str) -> None:
+    assert REMOVED_FLAG not in section
     for needle in (
-        "INGEST_V2_ENABLED",
+        INGRESS_SWITCH,
+        f"--profile {INGRESS_PROFILE}",
         "TELEMETRY_INGEST_WORKER_ENABLED",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL",
         "/ingest/v2/observations",

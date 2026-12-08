@@ -451,6 +451,7 @@ UNCHANGED_FILE_SHA256 = {
 # Digest of every pre-P3 block in variables.tf and outputs.tf (see _pre_p3_digest): P3-02
 # may only append telemetry_ingress* / telemetry_ingest* blocks to those files, and ADR-020
 # S6 only the ADR020_VARIABLES and ADR020_OUTPUTS blocks.
+INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
 PRE_P3_BLOCKS_SHA256 = {
     "variables.tf": "05b652d1d9e61efd4622e0ba4593d517708ec5260ca2164e2c5938ac6bee9288",
     "outputs.tf": "67f70e1569ba6bb1fc765025f92b8358101f8b90fc453272e8d46fd960aadda4",
@@ -629,7 +630,7 @@ def _pre_p3_digest(relative_path: str) -> str:
             block.labels
             and (
                 block.labels[0].startswith(("telemetry_ingress", "telemetry_ingest"))
-                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS
+                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS
             )
         )
     ]
@@ -912,18 +913,19 @@ def test_ingestion_queues_tf_iam_actions_per_principal_are_exact() -> None:
     by_user, unattached = _principal_grants()
     users = _resources(_ingestion_blocks(), "aws_iam_user")
 
-    assert set(users) == {"telemetry_ingest"}
-    worker_user = users["telemetry_ingest"]
-    assert worker_user.attrs["name"] == '"${var.project_name}-${var.environment}-telemetry-ingest"'
-    assert worker_user.attrs["force_destroy"] == "true"
-    assert worker_user.attrs["tags"] == "local.common_tags"
+    assert set(users) == {"ingress", "telemetry_ingest"}
+    for label, name in (("telemetry_ingest", "telemetry-ingest"), ("ingress", "ingress")):
+        user = users[label]
+        assert user.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{name}"'
+        assert user.attrs["force_destroy"] == "true"
+        assert user.attrs["tags"] == "local.common_tags"
 
-    assert set(by_user) == {"api", "telemetry_ingest"}
-    assert by_user["api"] == {
+    assert set(by_user) == {"ingress", "telemetry_ingest"}
+    assert by_user["ingress"] == {
         ("sqs:SendMessage", "ingress", "Allow"),
-        ("dynamodb:DeleteItem", "domain", "Allow"),
-        ("dynamodb:ConditionCheckItem", "domain", "Allow"),
-        ("dynamodb:PutItem", "audit", "Allow"),
+        ("dynamodb:GetItem", "domain", "Allow"),
+        ("dynamodb:PutItem", "domain", "Allow"),
+        ("dynamodb:UpdateItem", "domain", "Allow"),
     }
     assert by_user["telemetry_ingest"] == {
         ("sqs:ReceiveMessage", "ingress", "Allow"),
@@ -967,8 +969,7 @@ def test_ingestion_queues_tf_operator_policy_is_unattached_and_workers_not_widen
             assert "aws_iam_user.workers" not in references, (path, block.labels)
             if "aws_iam_user.api" in references:
                 api_references.append(f"{path.name}:{block.labels[0]}")
-    assert api_references
-    assert set(api_references) == {"ingestion_queues.tf:aws_iam_user_policy_attachment"}
+    assert api_references == []
 
     # Nothing telemetry-related may live outside the P3-02 files: no grant to the new user,
     # no inline policy and no ungated alarm smuggled into another module file.
@@ -1068,6 +1069,9 @@ def test_ingestion_queues_tf_outputs_and_descriptions() -> None:
     # Like api_iam_user_name / workers_iam_user_name: access keys are created out of band.
     assert outputs["telemetry_ingest_iam_user_name"].attrs["value"] in null_safe(
         "aws_iam_user.telemetry_ingest[0]", "name"
+    )
+    assert outputs["ingress_iam_user_name"].attrs["value"] in null_safe(
+        "aws_iam_user.ingress[0]", "name"
     )
     assert outputs["telemetry_ingress_alarm_topic_arn"].attrs["value"] in null_safe(
         ALARM_TOPIC, "arn"

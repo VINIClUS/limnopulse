@@ -17,11 +17,6 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.api import ingest_v2
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
@@ -33,6 +28,11 @@ from limnopulse_core.domain.ingestion import (
 )
 from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
 from limnopulse_core.services.trusted_mapping import TrustedMappingService
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
+from limnopulse_ingress.api import ingest_v2
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_ingress.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_ingress.settings import IngressSettings
 from tests.api.test_ingest_v2_route import headers, post, reading
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -131,7 +131,11 @@ class Stack:
         self.receipts = DynamoIngressReceiptRepository(tables.domain, dynamo)
         self.queue = SqsIngressQueue(client=self.sqs, queue_url=queues.source_url)
         self.metrics = RecordingTelemetryMetrics()
-        limiters = settings_rate_limiters(Settings(_env_file=None, app_env="test", auth_mode="dev"))
+        limiters = settings_rate_limiters(
+            IngressSettings(
+                _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=queues.source_url
+            )
+        )
         self.app = FastAPI()
         self.app.include_router(ingest_v2.router)
         state = self.app.state
