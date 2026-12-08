@@ -22,7 +22,6 @@ from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCred
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.leads import DynamoLeadRepository
@@ -147,7 +146,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "auth_provider",
                 "cache_repository",
                 "redis_client",
-                "telemetry_repository",
                 "influxdb_client",
                 "site_asset_repository",
                 "device_component_repository",
@@ -260,12 +258,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query_api = influxdb_client.query_api()
         influxdb_org = resolved_settings.influxdb_org
         influxdb_bucket = resolved_settings.influxdb_bucket_raw
-        app.state.telemetry_repository = V2ProjectedTelemetryRepository(
-            query_api=query_api,
-            org=influxdb_org,
-            bucket=influxdb_bucket,
-            domain_repository=app.state.domain_repository,
-        )
         app.state.observation_reader = InfluxObservationReader(
             query_api=query_api, org=influxdb_org, bucket=influxdb_bucket
         )

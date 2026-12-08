@@ -391,7 +391,7 @@ def test_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
     )
     assert created.status_code == 201
     west = created.json()
-    assert set(west) == set(POND_1_JSON)
+    assert set(west) == {*POND_1_JSON, "asset_id"}
     assert re.fullmatch(r"pond_[0-9a-f]{32}", west["pond_id"])
     assert (west["name"], west["description"], west["version"], west["status"]) == (
         "West",
@@ -428,7 +428,7 @@ def test_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
     )
     assert device.status_code == 201
     body = device.json()
-    assert set(body) == set(DEVICE_1_JSON)
+    assert set(body) == {*DEVICE_1_JSON, "default_component_id"}
     assert re.fullmatch(r"dev_[0-9a-f]{32}", body["device_id"])
     assert (body["pond_id"], body["auth_type"], body["version"], body["status"]) == (
         west["pond_id"],
@@ -466,6 +466,45 @@ def test_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
 
     empty = client.patch(device_path, json={"expected_version": 2}, headers=HEADERS)
     assert (empty.status_code, empty.json()["version"]) == (200, 3)
+
+
+def test_ponds_expose_their_asset_and_devices_their_default_component() -> None:
+    app, _ = projection_app()
+    client = TestClient(app)
+
+    west = client.post("/v1/tenants/tnt_1/ponds", json={"name": "West"}, headers=HEADERS).json()
+    east = client.post("/v1/tenants/tnt_1/ponds", json={"name": "East"}, headers=HEADERS).json()
+    west_asset = asset_id_for_legacy_pond("tnt_1", west["pond_id"])
+    assert west["asset_id"] == west_asset
+    assert east["asset_id"] == asset_id_for_legacy_pond("tnt_1", east["pond_id"])
+    assert west_asset != east["asset_id"]
+    pond_path = f"/v1/tenants/tnt_1/ponds/{west['pond_id']}"
+    assert client.get(pond_path, headers=HEADERS).json()["asset_id"] == west_asset
+    listed = client.get("/v1/tenants/tnt_1/ponds", headers=HEADERS).json()["items"]
+    assert {item["pond_id"]: item["asset_id"] for item in listed} == {
+        west["pond_id"]: west_asset,
+        east["pond_id"]: east["asset_id"],
+    }
+    renamed = client.patch(
+        pond_path, json={"expected_version": 1, "name": "North"}, headers=HEADERS
+    ).json()
+    assert renamed["asset_id"] == west_asset
+
+    device = client.post(
+        "/v1/tenants/tnt_1/devices",
+        json={"pond_id": west["pond_id"], "name": "Gateway"},
+        headers=HEADERS,
+    ).json()
+    component_id = default_component_id_for_legacy_device("tnt_1", device["device_id"])
+    assert device["default_component_id"] == component_id
+    device_path = f"/v1/tenants/tnt_1/devices/{device['device_id']}"
+    assert client.get(device_path, headers=HEADERS).json()["default_component_id"] == component_id
+    listed_devices = client.get("/v1/tenants/tnt_1/devices", headers=HEADERS).json()["items"]
+    assert [item["default_component_id"] for item in listed_devices] == [component_id]
+    moved = client.patch(
+        device_path, json={"expected_version": 1, "pond_id": east["pond_id"]}, headers=HEADERS
+    ).json()
+    assert moved["default_component_id"] == component_id
 
 
 def test_a_dangling_pond_id_is_409() -> None:

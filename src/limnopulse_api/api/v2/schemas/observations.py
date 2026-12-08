@@ -11,6 +11,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from limnopulse_api.api.v2.schemas.common import UtcTimestamp
+from limnopulse_api.domain.ids import require_canonical_id
 from limnopulse_api.domain.metric_catalog import metric_definition
 from limnopulse_api.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
@@ -19,7 +20,11 @@ from limnopulse_api.domain.telemetry_v2 import (
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_api.repositories.telemetry_v2 import (
+    ObservationSelector,
+    ObservationSummary,
+    SummaryPeriod,
+)
 
 DEFAULT_OBSERVATION_LIMIT = 500
 MAX_OBSERVATION_LIMIT = 1000
@@ -69,6 +74,17 @@ def _require_point_state(value: str) -> str:
     if value not in _POINT_STATE_VALUES:
         raise ValueError(f"quality_state must be one of {sorted(_POINT_STATE_VALUES)}")
     return value
+
+
+def _require_asset_id(value: str) -> str:
+    return require_canonical_id(value, "ast")
+
+
+def _catalog_unit(metric_key: str) -> str:
+    definition = metric_definition(metric_key)
+    if definition is None:
+        raise ValueError(f"metric_key {metric_key!r} is not in the metric catalog")
+    return definition.canonical_unit
 
 
 QueryBound = Annotated[
@@ -186,3 +202,62 @@ class V2ObservationResponse(BaseModel):
 
 class V2ObservationListResponse(BaseModel):
     items: list[V2ObservationResponse]
+
+
+class V2ObservationSummaryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: Annotated[str, AfterValidator(_require_asset_id)]
+    metric_key: list[CatalogMetricKey] | None = None
+    period: SummaryPeriod = "24h"
+
+    def metric_keys(self) -> frozenset[str] | None:
+        return None if self.metric_key is None else frozenset(self.metric_key)
+
+
+class V2MetricSummaryResponse(BaseModel):
+    unit: str
+    count: int
+    min: float | None
+    max: float | None
+    mean: float | None
+
+
+class V2ObservationSummaryPointResponse(BaseModel):
+    observed_at: UtcTimestamp
+    metric_key: str
+    mean: float
+
+
+class V2ObservationSummaryResponse(BaseModel):
+    asset_id: str
+    period: str
+    interval: str
+    statistics: dict[str, V2MetricSummaryResponse]
+    series: list[V2ObservationSummaryPointResponse]
+
+    @classmethod
+    def from_domain(
+        cls, *, asset_id: str, period: str, summary: ObservationSummary
+    ) -> "V2ObservationSummaryResponse":
+        return cls(
+            asset_id=asset_id,
+            period=period,
+            interval=summary.interval,
+            statistics={
+                metric_key: V2MetricSummaryResponse(
+                    unit=_catalog_unit(metric_key),
+                    count=statistics.count,
+                    min=statistics.min,
+                    max=statistics.max,
+                    mean=statistics.mean,
+                )
+                for metric_key, statistics in summary.statistics.items()
+            },
+            series=[
+                V2ObservationSummaryPointResponse(
+                    observed_at=point.observed_at, metric_key=point.metric_key, mean=point.mean
+                )
+                for point in summary.series
+            ],
+        )

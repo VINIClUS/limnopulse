@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.api.dependencies import require_tenant_access
@@ -53,6 +52,7 @@ TELEMETRY_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),
     ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+    ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
 TELEMETRY_SCHEMAS = {
     "V2MetricDefinitionResponse",
@@ -60,8 +60,11 @@ TELEMETRY_SCHEMAS = {
     "V2ObservationResponse",
     "V2ObservationListResponse",
     "V2ObservationQualityResponse",
+    "V2ObservationSummaryResponse",
+    "V2MetricSummaryResponse",
+    "V2ObservationSummaryPointResponse",
 }
-TENANT_ROUTE_COUNT = 56
+TENANT_ROUTE_COUNT = 53
 INGEST_TENANT_ROUTE_COUNT = TENANT_ROUTE_COUNT + 5
 INGRESS_QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
 ISOLATED_ENVIRONMENT = (
@@ -124,7 +127,7 @@ def _router_operations(router) -> set[tuple[str, str]]:
     }
 
 
-def test_the_default_app_mounts_the_m1_paths_and_the_three_telemetry_operations() -> None:
+def test_the_default_app_mounts_the_m1_paths_and_the_telemetry_operations() -> None:
     app = create_app(_settings())
     operations = _v2_operations(app)
 
@@ -312,18 +315,20 @@ def test_lifespan_creates_one_synchronous_writer_behind_the_write_service(runtim
     assert client.close_calls == 1
 
 
-def test_v1_telemetry_reads_go_through_the_v2_projection(runtime) -> None:
+def test_no_v1_telemetry_repository_or_route_is_wired(runtime) -> None:
     app = create_app(_settings())
 
     with TestClient(app):
-        client = _single_client(runtime)
-        repository = app.state.telemetry_repository
-        assert type(repository) is V2ProjectedTelemetryRepository
-        assert repository.query_api is client.query_api_instance
-        assert repository.org == INFLUX_ORG
-        assert repository.bucket == INFLUX_BUCKET
-        assert repository.domain_repository is app.state.domain_repository
+        _single_client(runtime)
+        assert not hasattr(app.state, "telemetry_repository")
         assert isinstance(app.state.domain_repository, DynamoDomainRepository)
+
+    v1_telemetry = [
+        path
+        for path in app.openapi()["paths"]
+        if path.startswith("/v1/") and ("/metrics/" in path or path.endswith("/readings"))
+    ]
+    assert v1_telemetry == []
 
 
 # --- Mounted routes over the composed app -----------------------------------------------------

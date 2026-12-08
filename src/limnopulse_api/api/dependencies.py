@@ -18,7 +18,6 @@ from limnopulse_api.repositories.notification_preferences import (
     NotificationPreferenceRepository,
 )
 from limnopulse_api.repositories.telegram_bindings import TelegramBindingRepository
-from limnopulse_api.repositories.telemetry import TelemetryRepository
 from limnopulse_api.repositories.v1_pond_device_projection import V1PondDeviceProjection
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
@@ -72,10 +71,6 @@ def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
     return DynamoV1PondDeviceProjection(table_name=table_name, client=client)
 
 
-def get_telemetry_repository(request: Request) -> TelemetryRepository:
-    return _get_state_dependency(request, "telemetry_repository")
-
-
 def get_membership_service(request: Request) -> MembershipService:
     return _get_state_dependency(request, "membership_service")
 
@@ -112,7 +107,6 @@ V1PondDeviceProjectionDep = Annotated[
 ]
 AlertRuleRepositoryDep = Annotated[AlertRuleRepository, Depends(get_alert_rule_repository)]
 AlertEventRepositoryDep = Annotated[AlertEventRepository, Depends(get_alert_event_repository)]
-TelemetryRepositoryDep = Annotated[TelemetryRepository, Depends(get_telemetry_repository)]
 NotificationPreferenceRepositoryDep = Annotated[
     NotificationPreferenceRepository,
     Depends(get_notification_preference_repository),

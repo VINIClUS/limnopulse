@@ -51,12 +51,16 @@ test("real API: sign in, onboarding, back navigation, dashboard and logout", asy
     `/v1/tenants/${matching[0].tenant_id}/ponds`,
     { headers: { "X-Dev-User-Sub": "local-user" } },
   );
-  expect((await ponds.json()).items).toHaveLength(1);
+  const pondItems = (await ponds.json()).items;
+  expect(pondItems).toHaveLength(1);
+  expect(pondItems[0].asset_id).toMatch(/^ast_[0-9a-f]{32}$/);
   const devices = await request.get(
     `/v1/tenants/${matching[0].tenant_id}/devices`,
     { headers: { "X-Dev-User-Sub": "local-user" } },
   );
-  expect((await devices.json()).items).toHaveLength(1);
+  const deviceItems = (await devices.json()).items;
+  expect(deviceItems).toHaveLength(1);
+  expect(deviceItems[0].default_component_id).toMatch(/^cmp_[0-9a-f]{32}$/);
   await page.getByRole("button", { name: "Sair", exact: true }).click();
   await expect(page).toHaveURL("/entrar");
   await page.goto("/app");

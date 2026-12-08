@@ -59,11 +59,12 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments", "post"),
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
-V1_TENANT_ROUTE_COUNT = 28
+V1_TENANT_ROUTE_COUNT = 24
 TELEMETRY_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),
     ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+    ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
 TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS) + len(TELEMETRY_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (

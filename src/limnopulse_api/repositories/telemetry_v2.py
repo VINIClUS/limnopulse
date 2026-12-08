@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, Protocol, runtime_checkable
@@ -9,6 +9,30 @@ from limnopulse_api.domain.telemetry_v2 import (
     QualityState,
     StoredObservation,
 )
+
+SummaryPeriod = Literal["24h", "7d", "30d"]
+
+
+@dataclass(frozen=True)
+class MetricSummaryStatistics:
+    count: int
+    min: float | None
+    max: float | None
+    mean: float | None
+
+
+@dataclass(frozen=True)
+class ObservationSummaryPoint:
+    observed_at: datetime
+    metric_key: str
+    mean: float
+
+
+@dataclass(frozen=True)
+class ObservationSummary:
+    interval: str
+    statistics: Mapping[str, MetricSummaryStatistics]
+    series: tuple[ObservationSummaryPoint, ...]
 
 
 @runtime_checkable
@@ -57,3 +81,13 @@ class ObservationReader(Protocol):
         lookback: timedelta,
         now: datetime,
     ) -> list[StoredObservation]: ...
+
+    async def query_observation_summary(
+        self,
+        *,
+        tenant_id: str,
+        asset_id: str,
+        metric_keys: frozenset[str] | None,
+        period: SummaryPeriod,
+        now: datetime,
+    ) -> ObservationSummary: ...

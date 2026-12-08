@@ -14,7 +14,6 @@ from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentReposit
 from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.notification_preferences import (
@@ -251,10 +250,7 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
             }
         ]
         assert app.state.influxdb_client.query_api() is fake_query_api
-        assert app.state.telemetry_repository.query_api is fake_query_api
-        assert app.state.telemetry_repository.org == "limnopulse"
-        assert app.state.telemetry_repository.bucket == "limnopulse_raw"
-        assert type(app.state.telemetry_repository) is V2ProjectedTelemetryRepository
+        assert not hasattr(app.state, "telemetry_repository")
         assert isinstance(app.state.observation_reader, InfluxObservationReader)
         assert app.state.observation_reader.query_api is fake_query_api
         assert app.state.observation_reader.org == "limnopulse"
@@ -356,7 +352,7 @@ def test_lifespan_uses_only_official_influx_client_and_closes_it(monkeypatch) ->
             "token": "local-token",
             "org": "limnopulse",
         }
-        assert app.state.telemetry_repository.query_api is fake_query_api
+        assert app.state.observation_reader.query_api is fake_query_api
         assert not hasattr(app.state, "influx_http_client")
 
     assert influxdb_client.close_calls == 1

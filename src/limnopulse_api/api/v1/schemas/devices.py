@@ -20,6 +20,7 @@ class DeviceResponse(VersionedResponse):
     tenant_id: str
     pond_id: str
     device_id: str
+    default_component_id: str
     name: str
     auth_type: str
     firmware_version: str | None = None

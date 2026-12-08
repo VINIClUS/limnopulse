@@ -38,7 +38,7 @@ EXPECTED_INVENTORY_METADATA = {
     ),
     "Pond/Device v1 and Influx reads": (
         "implemented",
-        "Preserve `/v1`; add the generalized model behind `/v2` and retain legacy reads during telemetry migration.",
+        "Preserve `/v1` Pond/Device; serve every telemetry read from canonical `/v2` observations.",
         "Phases 1–2",
     ),
     "Alert evaluator and durable notifications": (

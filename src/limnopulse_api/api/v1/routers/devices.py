@@ -5,6 +5,7 @@ from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v1.schemas.devices import DeviceCreate, DeviceListResponse, DeviceResponse, DeviceUpdate
 from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.entities import Device, TenantAccess
+from limnopulse_api.domain.ids import default_component_id_for_legacy_device
 from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.devices import DeviceService
 
@@ -20,6 +21,9 @@ def _to_device_response(device: Device) -> DeviceResponse:
         tenant_id=device.tenant_id,
         pond_id=device.pond_id,
         device_id=device.device_id,
+        default_component_id=default_component_id_for_legacy_device(
+            device.tenant_id, device.device_id
+        ),
         name=device.name,
         auth_type=device.auth_type,
         firmware_version=device.firmware_version,

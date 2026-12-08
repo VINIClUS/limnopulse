@@ -18,6 +18,7 @@ DEVICE_ID = "dev_" + "3" * 32
 OTHER_ASSET_ID = "ast_" + "4" * 32
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 SENTINEL = [object()]
+SUMMARY_SENTINEL = object()
 
 
 class FakeReader:
@@ -36,6 +37,12 @@ class FakeReader:
         if self.error is not None:
             raise self.error
         return SENTINEL
+
+    async def query_observation_summary(self, **kwargs: object) -> object:
+        self.calls.append(("query_observation_summary", kwargs))
+        if self.error is not None:
+            raise self.error
+        return SUMMARY_SENTINEL
 
 
 class FakeEntities:
@@ -333,3 +340,78 @@ async def test_default_start_overflow_is_a_window_error_with_zero_reads() -> Non
             service, ObservationSelector("asset", ASSET_ID), stop=datetime(1, 1, 1, tzinfo=UTC)
         )
     assert reader.calls == []
+
+
+async def summarize(
+    service: ObservationReadService,
+    asset_id: str = ASSET_ID,
+    *,
+    metric_keys: frozenset[str] | None = None,
+    period: str = "24h",
+    tenant_id: str = TENANT,
+) -> object:
+    return await service.query_observation_summary(
+        tenant_id=tenant_id,
+        asset_id=asset_id,
+        metric_keys=metric_keys,
+        period=period,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("period", ["24h", "7d", "30d"])
+async def test_summary_checks_the_asset_in_the_tenant_then_reads_up_to_now(period: str) -> None:
+    service, reader, entities, _ = build()
+    metric_keys = frozenset({"water.ph", "water.dissolved_oxygen"})
+
+    result = await summarize(service, metric_keys=metric_keys, period=period)
+
+    assert result is SUMMARY_SENTINEL
+    assert entities.calls == [("get_asset", TENANT, ASSET_ID)]
+    assert reader.calls == [
+        (
+            "query_observation_summary",
+            {
+                "tenant_id": TENANT,
+                "asset_id": ASSET_ID,
+                "metric_keys": metric_keys,
+                "period": period,
+                "now": NOW,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summary_passes_absent_metric_keys_through() -> None:
+    service, reader, _, _ = build()
+    await summarize(service)
+    assert reader.calls[0][1]["metric_keys"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset_id", ["ast_" + "9" * 32, OTHER_ASSET_ID])
+async def test_summary_of_a_missing_or_foreign_asset_is_not_found_with_zero_reads(
+    asset_id: str,
+) -> None:
+    service, reader, entities, _ = build()
+    with pytest.raises(NotFoundError):
+        await summarize(service, asset_id)
+    assert reader.calls == []
+    assert entities.calls == [("get_asset", TENANT, asset_id)]
+
+
+@pytest.mark.asyncio
+async def test_summary_reads_the_clock_per_request() -> None:
+    clock = Clock(NOW)
+    service, reader, _, _ = build(clock=clock)
+    clock.now = NOW + timedelta(minutes=3)
+    await summarize(service)
+    assert reader.calls[0][1]["now"] == NOW + timedelta(minutes=3)
+
+
+@pytest.mark.asyncio
+async def test_summary_reader_errors_propagate() -> None:
+    service, _, _, _ = build(reader=FakeReader(error=TelemetryQueryError("down")))
+    with pytest.raises(TelemetryQueryError):
+        await summarize(service)
