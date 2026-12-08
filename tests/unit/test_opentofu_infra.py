@@ -1623,7 +1623,6 @@ IOT_WORKER_ALLOW = {
         [
             "iot:AttachPolicy",
             "iot:DeleteCertificate",
-            "iot:DescribeCertificate",
             "iot:DetachPolicy",
             "iot:ListPrincipalThings",
             "iot:UpdateCertificate",
@@ -1640,7 +1639,6 @@ IOT_WORKER_ALLOW = {
         [
             "sqs:ChangeMessageVisibility",
             "sqs:DeleteMessage",
-            "sqs:GetQueueAttributes",
             "sqs:ReceiveMessage",
         ],
         [
