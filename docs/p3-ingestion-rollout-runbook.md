@@ -127,6 +127,7 @@ the API-only secrets.
   |---|---|
   | `IMAGE_TAG` | the deployed image, the same as the API (written to `.env.image` by the deploy script) |
   | `APP_ENV`, `AUTH_MODE` | as for the API |
+  | `ENVIRONMENT_NAME` | the OpenTofu `environment` (default `cloud`); required, and the worker exits 78 under `APP_ENV=prod` while it is `local` |
   | `AWS_REGION` | the queues' region |
   | `TELEMETRY_INGEST_AWS_ACCESS_KEY_ID`, `TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY` | the `telemetry_ingest` user's access key |
   | `DYNAMODB_DOMAIN_TABLE`, `DYNAMODB_AUDIT_TABLE` | as for the API |
