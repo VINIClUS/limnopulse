@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from limnopulse_api.api.v2.schemas.integrations import DeviceIntegrationCreate
-from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_api.services.integrations import IntegrationInputError, IntegrationService
+from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_v2 import (
     account_scoped_identity_hash,
     external_identity_hash,
@@ -55,12 +56,15 @@ THIRD_ACCOUNT = "ia_" + "9" * 32
 _ids = iter(f"di_{index:032x}" for index in range(1, 1_000))
 
 
-def service(subject: DynamoIngestionSubject) -> IntegrationService:
+def service(
+    subject: DynamoIngestionSubject, naming: AwsIotThingNaming | None = None
+) -> IntegrationService:
     return IntegrationService(
         subject.integrations,
         subject.devices,
         clock=lambda: NOW,
         device_integration_id_factory=lambda: next(_ids),
+        identity_naming=naming,
     )
 
 
@@ -83,10 +87,11 @@ async def create(
     tenant_id: str,
     device_id: str,
     account_id: str,
-    identity: str = POND,
+    identity: str | None = POND,
     key: str = "namespace-key-01",
+    naming: AwsIotThingNaming | None = None,
 ) -> dict[str, Any]:
-    result = await service(subject).create_device_integration(
+    result = await service(subject, naming).create_device_integration(
         tenant_id,
         device_id,
         DeviceIntegrationCreate(integration_account_id=account_id, external_identity=identity),
@@ -163,14 +168,22 @@ async def test_only_providers_in_the_https_set_are_account_scoped() -> None:
 async def test_the_mqtt_provider_keeps_the_global_hash() -> None:
     subject = fake_subject()
     await seed_world(subject, provider_key=MQTT_DIRECT_PROVIDER_KEY)
+    naming = AwsIotThingNaming("cloud")
 
-    created = await create(subject, TENANT, DEVICE, ACCOUNT)
+    created = await create(subject, TENANT, DEVICE, ACCOUNT, identity=None, naming=naming)
 
     assert created["external_identity_hash"] == external_identity_hash(
-        MQTT_DIRECT_PROVIDER_KEY, POND
+        MQTT_DIRECT_PROVIDER_KEY, naming.identity_name(created["device_integration_id"])
     )
-    with pytest.raises(ConflictError, match="external identity already claimed"):
-        await create(subject, OTHER_TENANT, OTHER_DEVICE, OTHER_ACCOUNT, key="namespace-key-03")
+    with pytest.raises(IntegrationInputError, match="derived"):
+        await create(
+            subject,
+            OTHER_TENANT,
+            OTHER_DEVICE,
+            OTHER_ACCOUNT,
+            key="namespace-key-03",
+            naming=naming,
+        )
 
 
 @pytest.mark.asyncio

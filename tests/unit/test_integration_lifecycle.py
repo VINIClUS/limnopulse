@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
+from limnopulse_api.services.device_credentials import DeviceCredentialService
 from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    DynamoDeviceProvisioningRepository,
+)
 from limnopulse_core.adapters.dynamodb_integrations import (
     device_integration_from_item,
     device_integration_to_item,
@@ -24,6 +28,7 @@ from limnopulse_core.domain.integrations import (
     ensure_integration_account_transition,
 )
 from limnopulse_core.repositories import ingestion as ports
+from limnopulse_core.services.device_provisioning import DeviceProvisioningService
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -406,7 +411,14 @@ async def test_audit_items_need_the_audit_table() -> None:
 
 
 def _service(subject: DynamoIngestionSubject) -> IntegrationLifecycleService:
-    return IntegrationLifecycleService(subject.repository, clock=lambda: LATER)
+    provisioning = DynamoDeviceProvisioningRepository(
+        subject.domain_table, subject.client, audit_table_name=subject.audit_table
+    )
+    return IntegrationLifecycleService(
+        subject.repository,
+        credentials=DeviceCredentialService(DeviceProvisioningService(provisioning), None),
+        clock=lambda: LATER,
+    )
 
 
 @pytest.mark.asyncio
