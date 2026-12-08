@@ -28,6 +28,10 @@ Phase 5 must emit immutable audit events for every DeviceIntegration credential 
 
 Phase 5 AWS IoT policy fixtures must positively allow only the mapped client ID, device telemetry/health/reported publication paths, and required command/shadow subscriptions, and must negatively reject other device IDs, wildcard actions/topics, and command/system publication paths.
 
+Phase 5 status: the AWS IoT adapter is implemented and ships default-off; OpenTofu creates its rules, device policy, queues and provisioning principal only while `aws_iot` is true, and the deploy runs the provisioning worker only while `AWS_IOT_PROVISIONING_WORKER_ENABLED` is true. Cross-device policy denial is proven by `tests/formal/test_device_policy_smt.py` (z3); the tenant and ownership chain from the mapping alone by `tests/unit/test_provider_ingress_admission.py`; replay and out-of-order delivery by `tests/unit/test_provider_ingress_replay.py` and TLC on `formal/tla/IngestIdempotency.tla`; rotation by `tests/unit/test_aws_iot_rotation.py` and TLC on `formal/tla/CredentialLifecycle.tla`; the decommission fence by `tests/unit/test_aws_iot_decommission_fence.py` and TLC on `formal/tla/DecommissionFence.tla`; immutable audit by `tests/unit/test_provider_audit_immutability.py`; and CSR-only enrollment, in which LimnoPulse never generates or stores a device private key, by `tests/unit/test_aws_iot_adapter_csr_only.py`.
+
+Scoped deviation: the Phase 5 device policy grants no Subscribe or Receive, so Phase 5 allows no command or shadow subscriptions; #25 (Phase 8) adds them and closes this deviation.
+
 ## Non-goals
 
 This record does not require every deployment to use AWS IoT, define a custom broker, or place AWS identifiers on Device, Component, Deployment, or telemetry entities.

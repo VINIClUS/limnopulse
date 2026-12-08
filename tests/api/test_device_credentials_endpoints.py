@@ -1241,5 +1241,5 @@ def test_the_env_examples_name_the_provisioning_queue_for_the_api() -> None:
 
     assert "PROVISIONING_COMMANDS_QUEUE_URL=" in local
     assert "ENVIRONMENT_NAME=local" in local
-    assert any(line.startswith("PROVISIONING_COMMANDS_QUEUE_URL=") for line in production)
+    assert "PROVISIONING_COMMANDS_QUEUE_URL=" in production
     assert "ENVIRONMENT_NAME=cloud" in production

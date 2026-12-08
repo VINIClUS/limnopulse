@@ -28,8 +28,12 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 
 ```mermaid
 flowchart LR
-    Connector[Connector] -->|HTTPS ingest credential| API[FastAPI]
-    API --> Ingress[SQS Telemetry Ingress]
+    Connector[Connector] -->|HTTPS ingest credential| HttpsIngress[HTTPS Ingress]
+    HttpsIngress --> Ingress[SQS Telemetry Ingress]
+    HttpsIngress --> Dynamo
+    IotDevice[AWS IoT device] -->|X.509 certificate| IotCore[AWS IoT Core]
+    IotCore -->|telemetry Rule| Ingress
+    IotCore -->|presence Rule| ConnectionEvents[SQS Device Connection Events]
     Ingress --> IngestWorker[Telemetry Ingest Worker]
     IngestWorker --> Influx[(InfluxDB)]
     IngestWorker --> Dynamo
@@ -58,10 +62,17 @@ flowchart LR
     Feedback --> FeedbackWorker[Continuous SES Feedback Worker]
     FeedbackWorker --> Dynamo
     TelegramWebhook[Telegram Webhook] -->|secret header| API
+    API --> ProvisioningCommands[SQS Provisioning Commands]
+    ProvisioningCommands --> ProvisioningWorker[AWS IoT Provisioning Worker]
+    ConnectionEvents --> ProvisioningWorker
+    ProvisioningWorker --> IotCore
+    ProvisioningWorker --> Dynamo
+    ProvisioningWorker --> Audit
 ```
 
 All shown edges are present repository responsibilities or local/cloud
 scaffolds. Webhook registration remains environment-specific deployment work.
+The AWS IoT edges exist only while the OpenTofu variable `aws_iot` is on.
 
 ## Worker runtime
 
@@ -77,6 +88,8 @@ configuration, IAM principal and alarms
   `limnopulse-admin` is an operator CLI with no unit.
 - **The telemetry ingest worker** stays a Compose service in profile
   `ingestion`, restarted `unless-stopped` and observed through its healthcheck.
+- **The AWS IoT provisioning worker** is a Compose service in profile `aws-iot`,
+  from the same `python-workers` image and with the same restart and healthcheck rules.
 - **One release tag** moves the API image, the profiled Compose workers and the
   bundle together.
 - **worker-monitor** publishes `Limnopulse/Workers` `UnitHealthy` for each
@@ -138,6 +151,8 @@ SK = <UTC timestamp>#<audit event id>
 ```
 
 Audit records retain actor, action, resource, before/after SHA-256 hashes, IP, user agent, creation time, and 90-day expiry. They never store JWTs, credentials, or mutation payloads.
+
+The AWS IoT adapter's provider audit events use `PK = AUDIT#DEVICE_INTEGRATION#<device_integration_id>` and `SK = <UTC timestamp>#<audit event id>`. They are written only with `attribute_not_exists`, carry no expiry, and the audit table has deletion protection plus a resource policy that denies updates and deletes.
 
 ## M1 v2 domain foundation
 
@@ -202,13 +217,31 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 P3 composes the generic HTTPS ingress and the telemetry ingest worker. It ships dark (D16): the ingress service's existence is the switch. The ingress is its own process, `limnopulse_ingress` (`packages/ingress`, image `ghcr.io/viniclus/limnopulse/ingress`), and production runs it only while the host switch `INGRESS_ENABLED` is on: every deploy then passes `--profile ingress` and waits for its `GET /health`, and while it is off the deploy removes it. `IngressSettings` refuses to start without a non-empty `SQS_TELEMETRY_INGRESS_QUEUE_URL`. In production the ingress runs as the dedicated `ingress` IAM user, from `INGRESS_AWS_ACCESS_KEY_ID` / `INGRESS_AWS_SECRET_ACCESS_KEY` and with no `env_file`; it may send to the ingress queue and get, put and update items of the domain table, and the API holds no ingress grant.
 
-Composition (`limnopulse_ingress.main:create_app`, run by `uvicorn --factory`; its lifespan): one boto3 SQS client (`sqs_client_kwargs`, mirroring the DynamoDB kwargs) backs `SqsIngressQueue` as `app.state.ingress_queue_producer`; its own DynamoDB client backs the connector authenticator (over the ingest-credential and integration repositories), the receipts repository and `TrustedMappingService`. The three in-process token buckets (process-global pre-auth keyed `"*"`, per-credential pre-auth, per-account), `AllowDirectIngressEntitlements` and `StructuredLogTelemetryMetrics` complete the frozen `app.state` names of `limnopulse_ingress/api/ingestion_dependencies.py`, which are also part of the lifespan's pre-wired guard. The ingress serves no OpenAPI document. The API lifespan always wires the ingest-credential and integration-lifecycle repositories (both with the audit table for the D23 audit items) and never an SQS client.
+Composition (`limnopulse_ingress.main:create_app`, run by `uvicorn --factory`; its lifespan): one boto3 SQS client (`sqs_client_kwargs`, mirroring the DynamoDB kwargs) backs `SqsIngressQueue` as `app.state.ingress_queue_producer`; its own DynamoDB client backs the connector authenticator (over the ingest-credential and integration repositories), the receipts repository and `TrustedMappingService`. The three in-process token buckets (process-global pre-auth keyed `"*"`, per-credential pre-auth, per-account), `AllowDirectIngressEntitlements` and `StructuredLogTelemetryMetrics` complete the frozen `app.state` names of `limnopulse_ingress/api/ingestion_dependencies.py`, which are also part of the lifespan's pre-wired guard. The ingress serves no OpenAPI document. The API lifespan always wires the ingest-credential and integration-lifecycle repositories (both with the audit table for the D23 audit items) and never an SQS client for the telemetry ingress queue; its only SQS client is the P5 provisioning-commands producer.
 
-Routes (D15): the ingress serves exactly `POST /ingest/v2/observations` (not tenant-scoped; the ingest credential is its only authority) and `GET /health`, and Caddy sends `api.limnopulse.com/ingest/*` to it under the edge alias `limnopulse-ingress`. The API never mounts `/ingest` and always mounts the 5 owner/admin tenant routes: issue, list and revoke ingest credentials, and the IntegrationAccount and DeviceIntegration status transitions. It has 58 tenant routes (24 `/v1`, 34 `/v2`); `/v1` and its OpenAPI golden are unchanged.
+Routes (D15): the ingress serves exactly `POST /ingest/v2/observations` (not tenant-scoped; the ingest credential is its only authority) and `GET /health`, and Caddy sends `api.limnopulse.com/ingest/*` to it under the edge alias `limnopulse-ingress`. The API never mounts `/ingest` and always mounts the 5 owner/admin tenant routes: issue, list and revoke ingest credentials, and the IntegrationAccount and DeviceIntegration status transitions. With the five P5 device credential routes it has 63 tenant routes (24 `/v1`, 39 `/v2`); `/v1` and its OpenAPI golden are unchanged.
 
 Worker (D7; ADR-020): `python -m limnopulse_workers.telemetry_ingest` runs from its own image, not the API image (`limnopulse_workers` in `packages/workers`, `Dockerfile.python-workers`, `ghcr.io/viniclus/limnopulse/python-workers`), as the `telemetry-ingest-worker` compose service in profile `ingestion` (both compose files; `docker compose --profile ingestion` starts it, and since ADR-020 every production deploy passes the profile while `TELEMETRY_INGEST_WORKER_ENABLED` is on). `build_worker(settings)` composes the DynamoDB and SQS clients (finite botocore timeouts; the SQS read timeout outlasts the long poll), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories, `IngestMessageProcessor` and `IngestWorkerLoop`; it never calls `create_app`, so no optional cache client exists. `main()` exits 78 (a configuration error) unless the queue URL is set, and SIGTERM/SIGINT set the loop's stop for a bounded drain; it exits 0 only after that stop and 1 on a crash or a stall. The loop marks a liveness stamp every turn, a watchdog thread exits 1 when the marks stop for the stall threshold (the worst message lifetime, 111 s at the defaults), and the `healthcheck` subcommand answers from the stamp alone. In production the service restarts `unless-stopped`, its entrypoint guard parks the container on exit 78 instead of letting Docker restart it, and InfluxDB is published on host loopback (`127.0.0.1:8086`) only. In production it runs as the dedicated `telemetry_ingest` IAM user, from `TELEMETRY_INGEST_AWS_ACCESS_KEY_ID` / `TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY` and its own InfluxDB write token, and never loads the API's env file or keys.
 
 **Rollback:** set `INGRESS_ENABLED=false` and remove the ingress (`docker compose ... --profile ingress rm --stop --force ingress`; later deploys keep it removed), then stop the `ingestion` profile, in the rollback order of `docs/p3-ingestion-rollout-runbook.md` (P3-11). Queued messages are kept in the queue and the DLQ.
+
+## V4 P5 AWS IoT direct adapter (default-off)
+
+AWS IoT is an integration adapter, not the Device domain (ADR-001). AWS names appear only in `limnopulse_core.adapters.aws_iot*`, the `aws-iot-provisioning` worker and OpenTofu; the domain stores them as the opaque, bounded `provider_details` of a DeviceIntegration and its credentials, under the neutral provider key `mqtt_direct`. Every AWS IoT resource in `infra/opentofu/iot.tf` exists only while `aws_iot` is true (default `false`), and the deploy runs the worker only while `AWS_IOT_PROVISIONING_WORKER_ENABLED` is on.
+
+Provisioning (CSR only; LimnoPulse never sees a private key): the API validates the CSR, records the intent as a `COMMAND#` item idempotent by command id, and sends `provisioning-command@1` to the `provisioning_commands` queue. It holds no `iot:*` grant; its only P5 grant is `sqs:SendMessage` on that queue. The worker, as the `aws_iot_provisioning` IAM user, creates the thing `lp-<environment>-<device_integration_id>`, creates the certificate from the CSR, attaches the device policy and the thing principal (`EXCLUSIVE_THING`), and activates the certificate, persisting each provider result before the next step. Before every provider call it rechecks the DeviceIntegration and the command, so a decommission fences queued commands, and a scheduled reconcile retires orphan certificates. A second IoT Rule sends presence events as `connection-event@1` to `device_connection_events`; a matching client id and certificate moves an `issued` credential to `enabled`, and a rotation disables the old credential only after that.
+
+Ingest: the telemetry Rule sends what a device publishes on `lp/v2/<device_integration_id>/telemetry` and `/health` to the telemetry ingress queue as `provider-ingress@1`. The telemetry ingest worker admits it only when the client id is the thing name, the identity resolves through the trusted mapping, the DeviceIntegration, account and Device are active, and `principal()` is the thumbprint of an `enabled` credential of that DeviceIntegration; payload ownership fields are quarantined, never used. Admitted batches take the canonical pipeline with a deterministic ingress id. The device policy (`infra/opentofu/policies/device-policy.json`, proved by z3 in `tests/formal/test_device_policy_smt.py`) allows a device to connect only as its own thing and to publish only on its own three topics; it grants no Subscribe or Receive until Phase 8 (#25).
+
+P5 `LimnopulseDomain` keys (no Scan, no GSI):
+
+| Entity | PK | SK |
+|---|---|---|
+| Device credential | `DEVICE_INTEGRATION#<device_integration_id>` | `CREDENTIAL#<credential_id>` |
+| Provisioning command | `DEVICE_INTEGRATION#<device_integration_id>` | `COMMAND#<command_id>` |
+| Provisioning state | `DEVICE_INTEGRATION#<device_integration_id>` | `PROVISIONING#STATE` |
+| Certificate binding | `CERT#<provider_key>#<certificate_fingerprint>` | `META` |
+| Public key claim | `PUBLIC_KEY#<public_key_sha256>` | `META` |
 
 ## Authentication and tenant authorization
 

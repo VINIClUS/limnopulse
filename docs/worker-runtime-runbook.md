@@ -3,8 +3,8 @@
 This runbook covers operating the workers on the VPS after the host bootstrap. Each role runs
 as its own supervised process
 ([ADR-020](adr/ADR-020-each-worker-role-is-a-supervised-process.md)). The Go roles are
-systemd units from the workers bundle. The telemetry ingest worker is a Compose service that
-runs its own `python-workers` image.
+systemd units from the workers bundle. The telemetry ingest worker and the AWS IoT provisioning
+worker are Compose services that run their own `python-workers` image.
 The rules live elsewhere, and this page links to them instead of repeating them:
 
 | Topic | Source |
@@ -38,7 +38,8 @@ like this:
 - its alarms have `actions_enabled = false`.
 
 The ingest worker runs while its host switch, `TELEMETRY_INGEST_WORKER_ENABLED`, is on. The
-deploy removes it while the switch is off.
+deploy removes it while the switch is off. The AWS IoT provisioning worker follows
+`AWS_IOT_PROVISIONING_WORKER_ENABLED` the same way.
 
 ## Look at the workers
 
@@ -252,7 +253,7 @@ The ingest worker's keys live in `/opt/limnopulse/.env`; see the P3 runbook's
 
 A promotion is the `deploy.yml` workflow, run by hand with a `main-<40 hex>` tag. The tag's
 images and its workers bundle must already be in GHCR. One tag moves the API, the profiled
-Compose services (the ingest worker and the ingress) and the bundle together. The deploy order and its rollback are in
+Compose services (the ingest worker, the AWS IoT provisioning worker and the ingress) and the bundle together. The deploy order and its rollback are in
 `ops/workers/README.md`, "Deploy".
 
 **Automatic rollback.** Any failure after the bundle is staged rolls back to the release
@@ -260,7 +261,8 @@ that `.env.image` records: a pull, a Compose update, a health check or the activ
 
 - The API goes back to the previous tag. If the registry fails that pull, the API starts
   from the cached images and the failure is reported.
-- The ingest worker and the ingress each follow their host switch as it is at rollback time.
+- The ingest worker, the AWS IoT provisioning worker and the ingress each follow their host
+  switch as it is at rollback time.
   With the switch on, the service goes back to the previous tag; with it off, it is removed.
 - The bundle moves back only if activation started. If it never moved, the log says so.
   The helper then re-activates the previous release, which restarts the workers the failed
@@ -341,6 +343,7 @@ alarms observe it.
 | Go consumer queues | `<project>-<env>-<role>-queue-age`, `-queue-depth`, `-queue-dlq` | `worker-alarms` | `<role>_enabled` |
 | SES routing DLQ | `<project>-<env>-ses-events-routing-dlq` | `worker-alarms` | on as soon as `email_delivery` is applied |
 | Ingest worker queues | `<project>-<env>-telemetry-ingress-age`, `-depth`, `-dlq` | its own ([P3 "Alarms and deadlines"](p3-ingestion-rollout-runbook.md#alarms-and-deadlines)) | on |
+| AWS IoT provisioning queues and rule errors | `<project>-<env>-provisioning-commands-age`, `-depth`, `-dlq`; `<project>-<env>-device-connection-events-age`, `-depth`, `-dlq`; `<project>-<env>-iot-rule-errors` | `worker-alarms` | created and on only while `aws_iot` is applied |
 
 While a Go role is disabled:
 

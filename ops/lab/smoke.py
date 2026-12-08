@@ -15,8 +15,8 @@ from urllib.request import Request, urlopen
 
 DEFAULT_MARKER_PATH = "/etc/vinisantana-lab"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
+DEFAULT_INGEST_URL = "http://127.0.0.1:8002/ingest/v2/observations"
 DEFAULT_EXTERNAL_DEVICE_ID = "local-device-001"
-INGEST_OBSERVATIONS_PATH = "/ingest/v2/observations"
 INGEST_TOKEN_PREFIX = "lpi_"
 CONNECTOR_VERSION = "limnopulse-lab-smoke/1"
 REQUEST_TIMEOUT_SECONDS = 10
@@ -68,9 +68,7 @@ def ingest_credential() -> IngestCredential | None:
     if not token.startswith(INGEST_TOKEN_PREFIX):
         raise SmokeFailure("the ingest token file does not hold an ingest token")
     return IngestCredential(
-        ingest_url=os.environ.get(
-            "LIMNOPULSE_LAB_INGEST_URL", f"{api_url()}{INGEST_OBSERVATIONS_PATH}"
-        ),
+        ingest_url=os.environ.get("LIMNOPULSE_LAB_INGEST_URL", DEFAULT_INGEST_URL),
         external_device_id=os.environ.get(
             "LIMNOPULSE_LAB_EXTERNAL_DEVICE_ID", DEFAULT_EXTERNAL_DEVICE_ID
         ),

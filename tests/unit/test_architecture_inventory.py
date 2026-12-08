@@ -21,7 +21,8 @@ EXPECTED = {
     "Alert evaluator and durable notifications": "implemented",
     "OpenTofu cloud foundation": "scaffold",
     "Site/Asset/Component/Deployment": "planned",
-    "Billing/AWS IoT/Push/SMS/commands": "planned",
+    "AWS IoT direct adapter": "implemented",
+    "Billing/Push/SMS/commands": "planned",
     "Device permanently bound to a pond": "obsolete",
 }
 EXPECTED_INVENTORY_METADATA = {
@@ -56,10 +57,16 @@ EXPECTED_INVENTORY_METADATA = {
         "Add behind `/v2` with additive storage and `/v1` compatibility projection.",
         "Phase 1",
     ),
-    "Billing/AWS IoT/Push/SMS/commands": (
+    "AWS IoT direct adapter": (
+        "implemented",
+        "Keep AWS identifiers and credentials in integration records behind the adapter; "
+        "default-off until `aws_iot` and `AWS_IOT_PROVISIONING_WORKER_ENABLED` are on.",
+        "Phase 5",
+    ),
+    "Billing/Push/SMS/commands": (
         "planned",
         "Add through canonical internal contracts and replaceable provider or safety adapters.",
-        "Phases 4, 5, 7B, 7C, 8",
+        "Phases 4, 7B, 7C, 8",
     ),
     "Device permanently bound to a pond": (
         "obsolete",
@@ -1980,6 +1987,30 @@ CODEX_REVIEW_GATE_CASES += (
 )
 
 
+CODEX_REVIEW_GATE_CASES += tuple(
+    build_codex_review_gate_case(*case)
+    for case in (
+        (
+            "AWS IoT adapter ships default-off",
+            "ADR-001-aws-iot-is-an-integration-adapter.md",
+            "Phase 5 status: the AWS IoT adapter is implemented and ships default-off; OpenTofu "
+            "creates its rules, device policy, queues and provisioning principal only while "
+            "`aws_iot` is true, and the deploy runs the provisioning worker only while "
+            "`AWS_IOT_PROVISIONING_WORKER_ENABLED` is true.",
+            "Phase 5 may enable the AWS IoT adapter by default.",
+        ),
+        (
+            "AWS IoT scoped subscription deviation",
+            "ADR-001-aws-iot-is-an-integration-adapter.md",
+            "Scoped deviation: the Phase 5 device policy grants no Subscribe or Receive, so "
+            "Phase 5 allows no command or shadow subscriptions; #25 (Phase 8) adds them and "
+            "closes this deviation.",
+            "Phase 5 device policies may grant command or shadow subscriptions before #25.",
+        ),
+    )
+)
+
+
 for _case in CODEX_REVIEW_GATE_CASES:
     _filename = _case["filename"]
     REQUIRED_ADR_GATE_PATTERNS[_filename] += (_case["required_pattern"],)
@@ -2300,7 +2331,7 @@ def assert_architecture_baseline_metadata(
         "Telegram webhook behavior"
     ) in current_state
     assert (
-        "The eight rows below intentionally inventory V4 domain surfaces rather than "
+        "The nine rows below intentionally inventory V4 domain surfaces rather than "
         "every runtime feature"
     ) in current_state
     assert (
@@ -2608,6 +2639,37 @@ def assert_adr_inventory(adr_root: Path) -> None:
 
 def test_adr_index_is_complete_and_every_record_is_accepted() -> None:
     assert_adr_inventory(ROOT / "docs/adr")
+
+
+ADR_001_PHASE_5_PROOFS = frozenset(
+    {
+        "tests/formal/test_device_policy_smt.py",
+        "tests/unit/test_provider_ingress_admission.py",
+        "tests/unit/test_provider_ingress_replay.py",
+        "formal/tla/IngestIdempotency.tla",
+        "tests/unit/test_aws_iot_rotation.py",
+        "formal/tla/CredentialLifecycle.tla",
+        "tests/unit/test_aws_iot_decommission_fence.py",
+        "formal/tla/DecommissionFence.tla",
+        "tests/unit/test_provider_audit_immutability.py",
+        "tests/unit/test_aws_iot_adapter_csr_only.py",
+    }
+)
+
+
+def adr_gate_body(filename: str) -> str:
+    record = (ROOT / "docs/adr" / filename).read_text(encoding="utf-8")
+    gate = re.search(r"(?ms)^## Implementation gate\n\n(.*?)(?=^## Non-goals$)", record)
+    assert gate, f"missing implementation gate: {filename}"
+    return gate.group(1)
+
+
+def test_adr_001_gate_names_every_phase_5_proof_and_each_resolves() -> None:
+    gate = adr_gate_body("ADR-001-aws-iot-is-an-integration-adapter.md")
+    proofs = re.findall(r"`((?:tests|formal/tla)/[^`]+)`", gate)
+    assert len(proofs) == len(set(proofs))
+    assert set(proofs) == ADR_001_PHASE_5_PROOFS
+    assert sorted(proof for proof in proofs if not (ROOT / proof).is_file()) == []
 
 
 def test_adr_decision_rejects_provider_identity_inversion(tmp_path: Path) -> None:
