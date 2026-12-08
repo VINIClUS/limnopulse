@@ -20,8 +20,6 @@ from tests.support.device_identity_fakes import authority_key, pem_fingerprint, 
 from tests.support.device_provisioning_contract_kits import INTEGRATION, request_pem
 from tests.support.provisioning_world import ProvisioningWorld
 
-pytestmark = pytest.mark.asyncio
-
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = "123456789012"
 REGION = "us-east-1"
@@ -40,7 +38,7 @@ def stubbed() -> tuple[AwsIotDeviceIdentityProvider, Stubber, list[str]]:
     )
     operations: list[str] = []
     client.meta.events.register(
-        "before-call.iot.*", lambda model, **_: operations.append(model.name)
+        "before-parameter-build.iot.*", lambda model, **_: operations.append(model.name)
     )
     adapter = AwsIotDeviceIdentityProvider(
         client, naming=AwsIotThingNaming("test"), policy_name=POLICY, account_id=ACCOUNT
@@ -101,6 +99,7 @@ def enroll_responses(stub: Stubber, csr: str, pem: str) -> str:
     return fingerprint
 
 
+@pytest.mark.asyncio
 async def test_enrollment_sends_only_the_csr_and_never_creates_keys(
     no_key_generation: None, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -144,6 +143,7 @@ async def test_enrollment_sends_only_the_csr_and_never_creates_keys(
     }
 
 
+@pytest.mark.asyncio
 async def test_create_certificate_requests_an_inactive_certificate(no_key_generation: None) -> None:
     adapter, stub, operations = stubbed()
     csr = request_pem(0)
@@ -167,6 +167,7 @@ async def test_create_certificate_requests_an_inactive_certificate(no_key_genera
     assert operations == ["CreateCertificateFromCsr"]
 
 
+@pytest.mark.asyncio
 async def test_a_certificate_id_that_is_not_the_der_thumbprint_is_refused_and_deleted() -> None:
     adapter, stub, operations = stubbed()
     csr = request_pem(0)
@@ -187,6 +188,7 @@ async def test_a_certificate_id_that_is_not_the_der_thumbprint_is_refused_and_de
     assert operations == ["CreateCertificateFromCsr", "DeleteCertificate"]
 
 
+@pytest.mark.asyncio
 async def test_a_response_carrying_key_material_is_refused() -> None:
     adapter, stub, _ = stubbed()
     csr = request_pem(0)
@@ -211,6 +213,7 @@ async def test_a_response_carrying_key_material_is_refused() -> None:
     assert "PRIVATE" not in str(caught.value)
 
 
+@pytest.mark.asyncio
 async def test_a_rejected_csr_is_a_permanent_failure() -> None:
     adapter, stub, _ = stubbed()
     stub.add_client_error(

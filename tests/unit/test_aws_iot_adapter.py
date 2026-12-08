@@ -20,8 +20,6 @@ from limnopulse_core.services.device_provisioning import (
 )
 from tests.support.device_provisioning_contract_kits import INTEGRATION, OTHER_INTEGRATION
 
-pytestmark = pytest.mark.asyncio
-
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "packages/core/src/limnopulse_core"
 ACCOUNT = "123456789012"
@@ -46,7 +44,7 @@ def stubbed() -> tuple[AwsIotDeviceIdentityProvider, Stubber, list[str]]:
     )
     operations: list[str] = []
     client.meta.events.register(
-        "before-call.iot.*", lambda model, **_: operations.append(model.name)
+        "before-parameter-build.iot.*", lambda model, **_: operations.append(model.name)
     )
     adapter = AwsIotDeviceIdentityProvider(
         client, naming=NAMING, policy_name=POLICY, account_id=ACCOUNT
@@ -72,6 +70,7 @@ def test_the_adapter_refuses_a_malformed_account_or_policy() -> None:
         AwsIotDeviceIdentityProvider(client, naming=NAMING, policy_name="", account_id=ACCOUNT)
 
 
+@pytest.mark.asyncio
 async def test_create_identity_sets_the_attribute_only_at_creation() -> None:
     adapter, stub, operations = stubbed()
     arn = f"arn:aws:iot:{REGION}:{ACCOUNT}:thing/{THING}"
@@ -91,6 +90,7 @@ async def test_create_identity_sets_the_attribute_only_at_creation() -> None:
     assert operations == ["CreateThing"]
 
 
+@pytest.mark.asyncio
 async def test_an_existing_identity_with_another_configuration_is_a_conflict() -> None:
     adapter, stub, operations = stubbed()
     stub.add_client_error("create_thing", service_error_code="ResourceAlreadyExistsException")
@@ -103,6 +103,7 @@ async def test_an_existing_identity_with_another_configuration_is_a_conflict() -
     assert operations == ["CreateThing"]
 
 
+@pytest.mark.asyncio
 async def test_attach_refuses_a_certificate_attached_elsewhere() -> None:
     adapter, stub, operations = stubbed()
     stub.add_response(
@@ -118,6 +119,7 @@ async def test_attach_refuses_a_certificate_attached_elsewhere() -> None:
     assert operations == ["ListPrincipalThings"]
 
 
+@pytest.mark.asyncio
 async def test_attach_after_a_completed_attach_only_reattaches_the_policy() -> None:
     adapter, stub, operations = stubbed()
     stub.add_response(
@@ -134,6 +136,7 @@ async def test_attach_after_a_completed_attach_only_reattaches_the_policy() -> N
     assert operations == ["ListPrincipalThings", "AttachPolicy"]
 
 
+@pytest.mark.asyncio
 async def test_attach_pages_through_every_principal_thing() -> None:
     adapter, stub, operations = stubbed()
     stub.add_response(
@@ -161,6 +164,7 @@ async def test_attach_pages_through_every_principal_thing() -> None:
         (ProviderCertificateStatus.REVOKED, "REVOKED"),
     ],
 )
+@pytest.mark.asyncio
 async def test_set_certificate_status_maps_the_neutral_status(
     status: ProviderCertificateStatus, wire: str
 ) -> None:
@@ -172,6 +176,7 @@ async def test_set_certificate_status_maps_the_neutral_status(
         stub.assert_no_pending_responses()
 
 
+@pytest.mark.asyncio
 async def test_a_terminal_certificate_state_is_tolerated_only_when_deactivating() -> None:
     adapter, stub, _ = stubbed()
     stub.add_client_error("update_certificate", service_error_code="CertificateStateException")
@@ -185,6 +190,7 @@ async def test_a_terminal_certificate_state_is_tolerated_only_when_deactivating(
     assert caught.value.reason is DeviceIdentityFailureReason.CONFLICT
 
 
+@pytest.mark.asyncio
 async def test_detach_removes_the_policies_before_the_thing_principal() -> None:
     adapter, stub, operations = stubbed()
     stub.add_response(
@@ -222,6 +228,7 @@ async def test_detach_removes_the_policies_before_the_thing_principal() -> None:
     ]
 
 
+@pytest.mark.asyncio
 async def test_detach_skips_a_principal_not_attached_to_this_thing() -> None:
     adapter, stub, operations = stubbed()
     stub.add_response(
@@ -241,6 +248,7 @@ async def test_detach_skips_a_principal_not_attached_to_this_thing() -> None:
     assert operations == ["ListAttachedPolicies", "ListPrincipalThings"]
 
 
+@pytest.mark.asyncio
 async def test_delete_certificate_and_identity_tolerate_absence() -> None:
     adapter, stub, operations = stubbed()
     stub.add_client_error("delete_certificate", service_error_code="ResourceNotFoundException")
@@ -253,6 +261,7 @@ async def test_delete_certificate_and_identity_tolerate_absence() -> None:
     assert operations == ["DeleteCertificate", "DeleteThing"]
 
 
+@pytest.mark.asyncio
 async def test_list_identity_certificates_keeps_only_this_accounts_certificates() -> None:
     adapter, stub, _ = stubbed()
     stub.add_response(
@@ -279,6 +288,7 @@ async def test_list_identity_certificates_keeps_only_this_accounts_certificates(
     assert listed == frozenset({FINGERPRINT, OTHER})
 
 
+@pytest.mark.asyncio
 async def test_list_identity_certificates_of_a_missing_thing_is_empty() -> None:
     adapter, stub, _ = stubbed()
     stub.add_client_error("list_thing_principals", service_error_code="ResourceNotFoundException")
@@ -287,6 +297,7 @@ async def test_list_identity_certificates_of_a_missing_thing_is_empty() -> None:
         assert await adapter.list_identity_certificates(INTEGRATION) == frozenset()
 
 
+@pytest.mark.asyncio
 async def test_list_certificate_identities_returns_thing_names() -> None:
     adapter, stub, _ = stubbed()
     stub.add_response(
@@ -299,6 +310,7 @@ async def test_list_certificate_identities_returns_thing_names() -> None:
         assert await adapter.list_certificate_identities(FINGERPRINT) == frozenset({THING})
 
 
+@pytest.mark.asyncio
 async def test_list_device_integration_ids_filters_by_the_attribute_prefix_and_name() -> None:
     adapter, stub, operations = stubbed()
     query = {
@@ -359,6 +371,7 @@ async def test_list_device_integration_ids_filters_by_the_attribute_prefix_and_n
         ("DeleteConflictException", DeviceIdentityFailureReason.CONFLICT, False),
     ],
 )
+@pytest.mark.asyncio
 async def test_provider_errors_map_to_neutral_failures(
     code: str, reason: DeviceIdentityFailureReason, retryable: bool
 ) -> None:
@@ -381,6 +394,7 @@ async def test_provider_errors_map_to_neutral_failures(
     assert "echoed detail" not in str(caught.value)
 
 
+@pytest.mark.asyncio
 async def test_a_network_failure_is_retryable() -> None:
     adapter, _, _ = stubbed()
 

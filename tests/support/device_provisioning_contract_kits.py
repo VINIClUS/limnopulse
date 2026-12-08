@@ -1151,9 +1151,8 @@ FAULT_SCENARIOS = (
     ),
 )
 
-def details_change(
-    current: DeviceIntegration, details: dict[str, str]
-) -> IntegrationDetailsChange:
+
+def details_change(current: DeviceIntegration, details: dict[str, str]) -> IntegrationDetailsChange:
     updated = DeviceIntegration.model_validate(
         {
             **current.model_dump(),
