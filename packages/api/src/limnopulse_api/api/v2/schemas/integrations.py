@@ -1,10 +1,3 @@
-"""Strict `/v2` Integration schemas.
-
-Create bodies forbid unknown fields, so secret material (`api_key`, `secret`, `password`,
-`token`, ...) is rejected instead of silently dropped. `external_identity` is write-only:
-responses expose only `external_identity_hash`.
-"""
-
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -49,7 +42,8 @@ class DeviceIntegrationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     integration_account_id: IntegrationAccountId
-    external_identity: str = Field(
+    external_identity: str | None = Field(
+        default=None,
         min_length=1,
         max_length=EXTERNAL_IDENTITY_MAX_LENGTH,
         pattern=EXTERNAL_IDENTITY_PATTERN,

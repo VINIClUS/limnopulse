@@ -1,20 +1,3 @@
-"""Tenant-owned, provider-neutral IntegrationAccounts and DeviceIntegrations.
-
-`external_identity` is write-only. It is hashed here, together with the account's provider key,
-and only the digest is handed to persistence; the raw value is never stored, logged, echoed in
-responses or placed in exception messages. The idempotency request hash is a digest of the
-request as given, so the raw identity contributes to it without ever being stored.
-
-The external-identity lookup is global across tenants so one provider identity can be claimed
-by exactly one DeviceIntegration. Consequently a create that collides with another tenant's
-claim returns 409 "external identity already claimed": an accepted existence oracle, limited to
-authenticated tenant writers who already know the raw provider identity.
-
-Parent status is checked twice: the service reads the Device and IntegrationAccount for precise
-404/409 answers, and the repository fences both statuses at commit time with ConditionChecks in
-the same transaction, so a parent decommissioned or revoked in between still yields 409.
-"""
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,6 +29,8 @@ from limnopulse_core.domain.integrations import (
 from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.domain.v2_common import new_idempotency_receipt
 from limnopulse_core.repositories.v2_contracts import DeviceReader, IntegrationRepository
+from limnopulse_core.services.provider_identity_naming import ProviderIdentityNaming
+from limnopulse_core.services.trusted_mapping import provider_identity_hash
 
 INTEGRATION_ACCOUNT_CREATE_SCOPE = "integration-account-create"
 DEVICE_INTEGRATION_CREATE_SCOPE = "device-integration-create"
@@ -56,7 +41,11 @@ PROVISIONABLE_ACCOUNT_STATUSES = frozenset(
 
 
 class IntegrationInputError(LimnopulseError):
-    """Client input rejected by hashing; the message never contains the rejected value."""
+    pass
+
+
+class ProviderIdentityNamingUnavailable(LimnopulseError):
+    pass
 
 
 def _key_hash(idempotency_key: str) -> str:
@@ -66,7 +55,20 @@ def _key_hash(idempotency_key: str) -> str:
         raise IntegrationInputError("invalid Idempotency-Key") from exc
 
 
-def _identity_hash(account: IntegrationAccount, external_identity: str) -> str:
+def _identity_hash(
+    account: IntegrationAccount,
+    external_identity: str | None,
+    device_integration_id: str,
+    naming: ProviderIdentityNaming | None,
+) -> str:
+    if account.provider_key in TRANSPORT_PROVIDER_KEYS[SourceType.MQTT]:
+        if external_identity is not None:
+            raise IntegrationInputError("external identity is derived for this provider")
+        if naming is None or naming.provider_key != account.provider_key:
+            raise ProviderIdentityNamingUnavailable("provider identity naming is not configured")
+        return provider_identity_hash(naming, device_integration_id)
+    if external_identity is None:
+        raise IntegrationInputError("external identity is required")
     try:
         if account.provider_key in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]:
             return account_scoped_identity_hash(
@@ -79,8 +81,6 @@ def _identity_hash(account: IntegrationAccount, external_identity: str) -> str:
 
 @dataclass(frozen=True)
 class IdempotentCreateResult:
-    """The 201 body; identical for the original create and every same-key replay."""
-
     snapshot_json: str
     replayed: bool
 
@@ -94,14 +94,14 @@ class IntegrationService:
         clock: Callable[[], datetime] = utc_now,
         integration_account_id_factory: Callable[[], str] = new_integration_account_id,
         device_integration_id_factory: Callable[[], str] = new_device_integration_id,
+        identity_naming: ProviderIdentityNaming | None = None,
     ) -> None:
         self.repository = repository
         self.device_reader = device_reader
+        self.identity_naming = identity_naming
         self.clock = clock
         self.integration_account_id_factory = integration_account_id_factory
         self.device_integration_id_factory = device_integration_id_factory
-
-    # IntegrationAccount --------------------------------------------------------------------
 
     async def list_integration_accounts(self, tenant_id: str) -> list[IntegrationAccount]:
         return await self.repository.list_integration_accounts(tenant_id)
@@ -155,8 +155,6 @@ class IntegrationService:
             snapshot,
         )
 
-    # DeviceIntegration ---------------------------------------------------------------------
-
     async def list_device_integrations(
         self, tenant_id: str, device_id: str
     ) -> list[DeviceIntegration]:
@@ -172,7 +170,6 @@ class IntegrationService:
     ) -> IdempotentCreateResult:
         scope = DEVICE_INTEGRATION_CREATE_SCOPE
         key_hash = _key_hash(idempotency_key)
-        # The body includes the raw identity; only its digest is ever persisted.
         request_hash = canonical_request_hash(
             {
                 "scope": scope,
@@ -197,12 +194,14 @@ class IntegrationService:
         if account.status not in PROVISIONABLE_ACCOUNT_STATUSES:
             raise ConflictError(f"integration account is {account.status.value}")
 
-        # The provider comes from the tenant's account; the client cannot choose it.
-        identity_hash = _identity_hash(account, payload.external_identity)
+        device_integration_id = self.device_integration_id_factory()
+        identity_hash = _identity_hash(
+            account, payload.external_identity, device_integration_id, self.identity_naming
+        )
         now = self.clock()
         integration = DeviceIntegration(
             tenant_id=tenant_id,
-            device_integration_id=self.device_integration_id_factory(),
+            device_integration_id=device_integration_id,
             device_id=device_id,
             integration_account_id=account.integration_account_id,
             provider_key=account.provider_key,
@@ -230,8 +229,6 @@ class IntegrationService:
             snapshot,
         )
 
-    # Internals -----------------------------------------------------------------------------
-
     async def _require_tenant_device(self, tenant_id: str, device_id: str) -> DeviceV2:
         if self.device_reader is None:
             raise RuntimeError("device reader is required for device integrations")
@@ -252,9 +249,6 @@ class IntegrationService:
         try:
             await create()
         except ConflictError:
-            # A concurrent request with the same key may have committed first: reread the
-            # receipt. Same request -> replay; different request -> the reread raises 409;
-            # no receipt -> the original conflict (e.g. identity already claimed) stands.
             replay = await self.repository.get_idempotency_replay(
                 tenant_id, scope, key_hash, request_hash
             )

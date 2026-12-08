@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import AfterValidator
 
 from limnopulse_api.api.dependencies import (
+    DeviceCredentialServiceDep,
     get_integration_lifecycle_repository,
     require_tenant_role,
 )
@@ -19,6 +20,7 @@ from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationResponse,
     IntegrationAccountResponse,
 )
+from limnopulse_api.services.device_credentials import ProvisioningQueueUnavailable
 from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
@@ -34,7 +36,6 @@ router = APIRouter(
     route_class=_RedactedValidationRoute,
 )
 
-# Canonical ids only: a malformed id (e.g. one containing `#`) is a redacted 422, never a key error.
 IntegrationAccountPathId = Annotated[
     str, Path(), AfterValidator(lambda value: require_canonical_id(value, "ia"))
 ]
@@ -59,9 +60,13 @@ def _audit_context(request: Request, access: TenantAccess) -> AuditContext:
     )
 
 
-def _http_error(exc: NotFoundError | ConflictError) -> HTTPException:
+def _http_error(
+    exc: NotFoundError | ConflictError | ProvisioningQueueUnavailable,
+) -> HTTPException:
     if isinstance(exc, NotFoundError):
         return HTTPException(status_code=404, detail="not found")
+    if isinstance(exc, ProvisioningQueueUnavailable):
+        return HTTPException(status_code=503, detail="service unavailable")
     return HTTPException(status_code=409, detail=str(exc) or "conflict")
 
 
@@ -105,8 +110,9 @@ async def transition_device_integration(
     request: Request,
     repository: LifecycleRepositoryDep,
     access: TenantWriterDep,
+    credentials: DeviceCredentialServiceDep,
 ) -> DeviceIntegrationResponse:
-    service = IntegrationLifecycleService(repository)
+    service = IntegrationLifecycleService(repository, credentials=credentials)
     try:
         integration = await service.transition_device_integration(
             tenant_id,
@@ -116,6 +122,6 @@ async def transition_device_integration(
             expected_version=payload.expected_version,
             audit=_audit_context(request, access),
         )
-    except (NotFoundError, ConflictError) as exc:
+    except (NotFoundError, ConflictError, ProvisioningQueueUnavailable) as exc:
         raise _http_error(exc) from exc
     return DeviceIntegrationResponse.from_domain(integration)
