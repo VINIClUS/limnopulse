@@ -185,7 +185,7 @@ func (runner Runner) processCandidate(ctx context.Context, candidate Candidate, 
 		result.coalesced = 1
 	}
 	windowSpec := WindowSpec{
-		Start: slot.Add(-work.Rule.Window), End: slot, DeviceID: work.Rule.DeviceID,
+		Start: slot.Add(-work.Rule.Window), End: slot, ComponentID: work.Rule.ComponentID,
 		ExpectedSampleInterval: config.ExpectedSampleInterval,
 		EvaluationCadence:      EvaluationCadence, MinimumCoverageRatio: config.MinimumCoverageRatio,
 		MinimumPoints: config.MinimumPoints, MaximumSampleAge: config.MaximumSampleAge,

@@ -2,7 +2,6 @@ package influx
 
 import (
 	"context"
-	"fmt"
 
 	api "github.com/influxdata/influxdb-client-go/v2/api"
 )
@@ -19,29 +18,18 @@ func (querier ClientQuerier) Query(ctx context.Context, flux string) ([]Row, err
 	var rows []Row
 	for result.Next() {
 		record := result.Record()
-		value, ok := metricValue(record.Values())
+		value, ok := numeric(record.ValueByKey("value"))
 		if !ok {
 			continue
 		}
-		sequence, _ := integer(record.ValueByKey("seq"))
-		rows = append(rows, Row{
-			Time: record.Time(), DeviceID: fmt.Sprint(record.ValueByKey("device_id")),
-			Value: value, Sequence: sequence,
-		})
+		sequence, _ := integer(record.ValueByKey("sequence"))
+		componentID, _ := record.ValueByKey("component_id").(string)
+		rows = append(rows, Row{Time: record.Time(), ComponentID: componentID, Value: value, Sequence: sequence})
 	}
 	if err := result.Err(); err != nil {
 		return nil, err
 	}
 	return rows, nil
-}
-
-func metricValue(values map[string]interface{}) (float64, bool) {
-	for metric := range allowedMetrics {
-		if value, ok := numeric(values[metric]); ok {
-			return value, true
-		}
-	}
-	return 0, false
 }
 
 func numeric(value any) (float64, bool) {

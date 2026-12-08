@@ -421,7 +421,7 @@ func succeededOpeningDelivery(t *testing.T, relayTime time.Time) map[string]type
 	}
 	data, err := (eventSnapshot{
 		TenantID: "tnt_1", EventID: "event_1", RuleID: "rule_1", RuleName: "Oxigênio baixo",
-		Severity: "critical", PondID: "pond_1", DeviceID: "device_1", Metric: "do_mg_l",
+		Severity: "critical", AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen",
 		Operator: "<", Threshold: 4.5, WindowStart: relayTime.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		WindowEnd: relayTime.Format(time.RFC3339Nano), LastEvaluatedAt: relayTime.Format(time.RFC3339Nano),
 	}).templateData()

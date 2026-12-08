@@ -1270,7 +1270,7 @@ func testSnapshot(t *testing.T) notifications.DeliverySnapshot {
 	now := testNow().Add(-time.Hour)
 	content, err := renderer.Render(notifications.TemplateAlertOpeningV1, notifications.LocalePTBR,
 		notifications.EmailTemplateData{RuleName: "Rule", Severity: "critical", TenantID: "tnt_1",
-			PondID: "pond_1", DeviceID: "dev_1", Metric: "temperature", Unit: "°C", Operator: ">",
+			AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.temperature", MetricLabel: "Temperatura da água", Unit: "°C", Operator: ">",
 			Threshold: 30, EvaluationWindow: time.Minute, WindowStart: now.Add(-time.Minute), WindowEnd: now,
 			EvaluatedAt: now, EventID: "alert_1"})
 	if err != nil {

@@ -1013,8 +1013,8 @@ func validDeliverySnapshot(t *testing.T) notifications.DeliverySnapshot {
 	now := time.Date(2026, 7, 16, 14, 0, 0, 0, time.UTC)
 	content, err := renderer.Render(notifications.TemplateAlertOpeningV1, notifications.LocalePTBR,
 		notifications.EmailTemplateData{
-			RuleName: "Oxigênio baixo", Severity: "critical", TenantID: "tnt_1", PondID: "pond_1",
-			DeviceID: "dev_1", Metric: "dissolved_oxygen", Unit: "mg/L", Operator: "<",
+			RuleName: "Oxigênio baixo", Severity: "critical", TenantID: "tnt_1", AssetID: "ast_1",
+			ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen", MetricLabel: "Oxigênio dissolvido", Unit: "mg/L", Operator: "<",
 			Threshold: 4.5, EvaluationWindow: 5 * time.Minute, WindowStart: now.Add(-5 * time.Minute),
 			WindowEnd: now, EvaluatedAt: now, EventID: "alert_1",
 		})

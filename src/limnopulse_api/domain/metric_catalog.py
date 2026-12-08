@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from pydantic import BaseModel, ConfigDict
+
 from limnopulse_api.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     MetricDefinition,
@@ -86,3 +88,35 @@ def metric_for_legacy_field(
         if definition.legacy_field == field:
             return definition
     return None
+
+
+class MetricPresentation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label_pt_br: str
+    display_unit: str
+
+
+METRIC_PRESENTATIONS_PT_BR: Mapping[str, MetricPresentation] = MappingProxyType(
+    {
+        "water.temperature": MetricPresentation(
+            label_pt_br="Temperatura da água", display_unit="°C"
+        ),
+        "water.ph": MetricPresentation(label_pt_br="pH", display_unit="pH"),
+        "water.dissolved_oxygen": MetricPresentation(
+            label_pt_br="Oxigênio dissolvido", display_unit="mg/L"
+        ),
+        "water.turbidity": MetricPresentation(label_pt_br="Turbidez", display_unit="NTU"),
+        "water.salinity": MetricPresentation(label_pt_br="Salinidade", display_unit="ppt"),
+        "device.battery_voltage": MetricPresentation(
+            label_pt_br="Tensão da bateria", display_unit="V"
+        ),
+        "device.rssi": MetricPresentation(
+            label_pt_br="Intensidade do sinal (RSSI)", display_unit="dBm"
+        ),
+    }
+)
+
+
+def metric_presentation_pt_br(metric_key: str) -> MetricPresentation | None:
+    return METRIC_PRESENTATIONS_PT_BR.get(metric_key)

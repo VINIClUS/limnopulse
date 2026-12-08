@@ -2,11 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 
-from limnopulse_api.api.dependencies import (
-    AlertRuleRepositoryDep,
-    DomainRepositoryDep,
-    require_tenant_role,
-)
+from limnopulse_api.api.dependencies import AlertRuleRepositoryDep, require_tenant_role
 from limnopulse_api.api.v1.schemas.alert_rules import (
     AlertRuleCreate,
     AlertRuleListResponse,
@@ -16,6 +12,11 @@ from limnopulse_api.api.v1.schemas.alert_rules import (
     AlertRuleUpdate,
 )
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
+from limnopulse_api.api.v2.dependencies import (
+    ComponentReaderDep,
+    DeploymentRepositoryDep,
+    SiteAssetReaderDep,
+)
 from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.alerts import AlertRule, AuditContext
 from limnopulse_api.domain.entities import TenantAccess
@@ -26,11 +27,21 @@ from limnopulse_api.services.alert_rules import AlertRuleService
 router = APIRouter(prefix="/tenants/{tenant_id}/alert-rules", tags=["alert-rules"])
 
 
-def _service(
+def _alert_rule_service(
     repository: AlertRuleRepositoryDep,
-    domain_repository: DomainRepositoryDep,
+    assets: SiteAssetReaderDep,
+    components: ComponentReaderDep,
+    deployments: DeploymentRepositoryDep,
 ) -> AlertRuleService:
-    return AlertRuleService(repository, domain_repository)
+    return AlertRuleService(
+        repository,
+        assets=assets,
+        components=components,
+        deployments=deployments,
+    )
+
+
+AlertRuleServiceDep = Annotated[AlertRuleService, Depends(_alert_rule_service)]
 
 
 def _response(rule: AlertRule) -> AlertRuleResponse:
@@ -52,11 +63,10 @@ def _audit_context(request: Request, access: TenantAccess) -> AuditContext:
 )
 async def list_alert_rules(
     tenant_id: str,
-    repository: AlertRuleRepositoryDep,
-    domain_repository: DomainRepositoryDep,
+    service: AlertRuleServiceDep,
     _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
 ) -> AlertRuleListResponse:
-    rules = await _service(repository, domain_repository).list(tenant_id)
+    rules = await service.list(tenant_id)
     return AlertRuleListResponse(items=[_response(rule) for rule in rules])
 
 
@@ -75,12 +85,11 @@ async def create_alert_rule(
     tenant_id: str,
     payload: AlertRuleCreate,
     request: Request,
-    repository: AlertRuleRepositoryDep,
-    domain_repository: DomainRepositoryDep,
+    service: AlertRuleServiceDep,
     access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
 ) -> AlertRuleResponse:
     try:
-        rule = await _service(repository, domain_repository).create(
+        rule = await service.create(
             tenant_id,
             payload.model_dump(mode="python"),
             _audit_context(request, access),
@@ -107,12 +116,11 @@ async def update_alert_rule(
     rule_id: str,
     payload: AlertRuleUpdate,
     request: Request,
-    repository: AlertRuleRepositoryDep,
-    domain_repository: DomainRepositoryDep,
+    service: AlertRuleServiceDep,
     access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
 ) -> AlertRuleResponse:
     try:
-        rule = await _service(repository, domain_repository).update(
+        rule = await service.update(
             tenant_id,
             rule_id,
             payload.expected_version,
@@ -142,8 +150,7 @@ async def replace_alert_rule(
     rule_id: str,
     payload: AlertRuleReplace,
     request: Request,
-    repository: AlertRuleRepositoryDep,
-    domain_repository: DomainRepositoryDep,
+    service: AlertRuleServiceDep,
     idempotency_key: Annotated[
         str,
         Header(alias="Idempotency-Key", min_length=8, max_length=128),
@@ -155,7 +162,7 @@ async def replace_alert_rule(
         exclude={"expected_version"},
     )
     try:
-        result = await _service(repository, domain_repository).replace(
+        result = await service.replace(
             tenant_id,
             rule_id,
             payload.expected_version,

@@ -1,25 +1,41 @@
+import json
 import re
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
+
 from limnopulse_api.domain.metric_catalog import (
     METRIC_CATALOGS,
+    METRIC_PRESENTATIONS_PT_BR,
+    MetricPresentation,
     metric_catalog,
     metric_definition,
     metric_for_legacy_field,
+    metric_presentation_pt_br,
 )
 from limnopulse_api.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     MetricDefinition,
     MetricValueType,
 )
-from pydantic import ValidationError
-
-from limnopulse_api.domain.alerts import AlertMetric
 from limnopulse_api.domain.v2_common import CAPABILITY_KEY_PATTERN
+from scripts.dev import export_metric_catalog as exporter
 
 ROOT = Path(__file__).resolve().parents[2]
-GO_QUERY = ROOT / "internal/alertevaluator/influx/query.go"
+COMMITTED_JSON = ROOT / "testdata/metric_catalog.json"
+
+EXPECTED_PRESENTATIONS = [
+    ("water.temperature", "Temperatura da água", "°C"),
+    ("water.ph", "pH", "pH"),
+    ("water.dissolved_oxygen", "Oxigênio dissolvido", "mg/L"),
+    ("water.turbidity", "Turbidez", "NTU"),
+    ("water.salinity", "Salinidade", "ppt"),
+    ("device.battery_voltage", "Tensão da bateria", "V"),
+    ("device.rssi", "Intensidade do sinal (RSSI)", "dBm"),
+]
 
 EXPECTED_ROWS = [
     ("water.temperature", "Water temperature", "degC", "float", -5, 60, "temp_c"),
@@ -87,17 +103,81 @@ def test_catalog_keys_match_capability_key_pattern_and_are_unique() -> None:
         assert re.fullmatch(CAPABILITY_KEY_PATTERN, key), key
 
 
-def test_legacy_fields_equal_alert_metrics() -> None:
-    legacy_fields = {definition.legacy_field for definition in metric_catalog()}
-    assert legacy_fields == {metric.value for metric in AlertMetric}
+def test_pt_br_presentations_cover_the_catalog_in_order() -> None:
+    assert [
+        (key, presentation.label_pt_br, presentation.display_unit)
+        for key, presentation in METRIC_PRESENTATIONS_PT_BR.items()
+    ] == EXPECTED_PRESENTATIONS
+    assert list(METRIC_PRESENTATIONS_PT_BR) == [
+        definition.metric_key for definition in metric_catalog()
+    ]
 
 
-def test_legacy_fields_equal_go_allowed_metrics() -> None:
-    source = GO_QUERY.read_text(encoding="utf-8")
-    block = re.search(r"var allowedMetrics = map\[string\]struct\{\}\{(.*?)\n\}", source, re.DOTALL)
-    assert block is not None
-    go_metrics = set(re.findall(r'"([a-z_]+)"\s*:', block.group(1)))
-    assert go_metrics == {definition.legacy_field for definition in metric_catalog()}
+@pytest.mark.parametrize(
+    "row", EXPECTED_PRESENTATIONS, ids=[row[0] for row in EXPECTED_PRESENTATIONS]
+)
+def test_pt_br_presentation_lookup(row: tuple[str, str, str]) -> None:
+    assert metric_presentation_pt_br(row[0]) == MetricPresentation(
+        label_pt_br=row[1], display_unit=row[2]
+    )
+
+
+@pytest.mark.parametrize("key", ["water.chlorophyll", "temp_c", ""])
+def test_pt_br_presentation_of_unknown_key_is_none(key: str) -> None:
+    assert metric_presentation_pt_br(key) is None
+
+
+def test_pt_br_presentation_is_frozen() -> None:
+    presentation = METRIC_PRESENTATIONS_PT_BR["water.ph"]
+    with pytest.raises(ValidationError):
+        setattr(presentation, "label_pt_br", "Changed")
+
+
+def _run_exporter(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["export_metric_catalog.py", *args])
+    return exporter.main()
+
+
+def test_committed_json_equals_the_python_catalog() -> None:
+    document = json.loads(COMMITTED_JSON.read_text(encoding="utf-8"))
+    assert document == {
+        "catalog_version": METRIC_CATALOG_VERSION,
+        "metrics": [
+            {"metric_key": key, "label_pt_br": label, "display_unit": unit}
+            for key, label, unit in EXPECTED_PRESENTATIONS
+        ],
+    }
+    assert exporter.OUTPUT_PATH == COMMITTED_JSON
+    assert COMMITTED_JSON.read_text(encoding="utf-8") == exporter.render()
+
+
+def test_exporter_check_passes_on_committed_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run_exporter(monkeypatch, "--check") == 0
+
+
+def test_exporter_check_fails_on_drift(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    copy = tmp_path / "metric_catalog.json"
+    shutil.copyfile(COMMITTED_JSON, copy)
+    monkeypatch.setattr(exporter, "OUTPUT_PATH", copy)
+    assert _run_exporter(monkeypatch, "--check") == 0
+    text = copy.read_text(encoding="utf-8")
+    copy.write_text(text.replace("Turbidez", "Turbidity", 1), encoding="utf-8")
+    assert _run_exporter(monkeypatch, "--check") == 1
+    copy.unlink()
+    assert _run_exporter(monkeypatch, "--check") == 1
+
+
+def test_exporter_writes_the_rendered_catalog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "out" / "metric_catalog.json"
+    monkeypatch.setattr(exporter, "OUTPUT_PATH", target)
+    assert _run_exporter(monkeypatch) == 0
+    assert target.read_text(encoding="utf-8") == exporter.render()
+    assert exporter.render().endswith("}\n")
+    assert "Oxigênio" in exporter.render()
 
 
 @pytest.mark.parametrize("row", EXPECTED_ROWS, ids=[row[0] for row in EXPECTED_ROWS])

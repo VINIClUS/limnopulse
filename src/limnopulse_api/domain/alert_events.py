@@ -5,11 +5,12 @@ from pydantic import Field
 
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
-    AlertMetric,
+    AlertMetricKey,
     AlertOperator,
     AlertSeverity,
 )
 from limnopulse_api.domain.entities import VersionedEntity
+from limnopulse_api.domain.v2_common import SafeId
 
 
 class AlertEventStatus(StrEnum):
@@ -26,9 +27,9 @@ class AlertEvent(VersionedEntity):
     rule_version: int = Field(ge=1)
     evaluation_revision: int = Field(ge=1)
     rule_name: str
-    pond_id: str
-    device_id: str | None = None
-    metric: AlertMetric
+    asset_id: SafeId
+    component_id: SafeId | None = None
+    metric_key: AlertMetricKey
     operator: AlertOperator
     threshold: float = Field(allow_inf_nan=False)
     aggregation: AlertAggregation

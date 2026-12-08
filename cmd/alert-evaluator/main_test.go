@@ -24,85 +24,35 @@ import (
 	influxdb2 "github.com/influxdata/influxdb-client-go/v2"
 )
 
-func TestWindowReaderForSelectsLegacyReaderByDefault(t *testing.T) {
-	config, err := alertevaluator.LoadRunConfig(nil, func(string) (string, bool) { return "", false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	queryAPI := influxdb2.NewClient("http://127.0.0.1:1", "token").QueryAPI("org")
-	reader := windowReaderFor(config, queryAPI)
-	legacy, ok := reader.(influxadapter.WindowReader)
-	if !ok {
-		t.Fatalf("default reader = %T, want influx.WindowReader", reader)
-	}
-	querier, ok := legacy.Querier.(influxadapter.ClientQuerier)
-	if legacy.Bucket != config.InfluxDBBucket || !ok || querier.API != queryAPI {
-		t.Fatalf("legacy reader = %#v", legacy)
-	}
-}
-
-func TestWindowReaderForSelectsV2Reader(t *testing.T) {
-	config, err := alertevaluator.LoadRunConfig([]string{"--telemetry-source=v2"}, func(key string) (string, bool) {
-		if key == "INFLUXDB_BUCKET_RAW" {
+func TestNewRunnerWiresTheObservationWindowReader(t *testing.T) {
+	dynamoClient := dynamodb.NewFromConfig(aws.Config{Region: "us-east-1"})
+	client := influxdb2.NewClient("http://127.0.0.1:1", "token")
+	t.Cleanup(client.Close)
+	queryAPI := client.QueryAPI("org")
+	config, err := alertevaluator.LoadRunConfig(nil, func(key string) (string, bool) {
+		switch key {
+		case "INFLUXDB_BUCKET_RAW":
 			return "raw$archive", true
+		case "TELEGRAM_DELIVERY_ENABLED":
+			return "true", true
 		}
 		return "", false
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	queryAPI := influxdb2.NewClient("http://127.0.0.1:1", "token").QueryAPI("org")
-	reader := windowReaderFor(config, queryAPI)
-	v2, ok := reader.(influxadapter.V2WindowReader)
+	runner := newRunner(config, dynamoClient, queryAPI)
+	store, ok := runner.Store.(dynamoadapter.Store)
+	if !ok || store.Table != config.DynamoDBTable || store.Client != dynamoClient || !store.TelegramDeliveryEnabled {
+		t.Fatalf("store = %#v", runner.Store)
+	}
+	reader, ok := runner.Windows.(influxadapter.WindowReader)
 	if !ok {
-		t.Fatalf("v2 reader = %T, want influx.V2WindowReader", reader)
+		t.Fatalf("windows = %T, want influx.WindowReader", runner.Windows)
 	}
-	querier, ok := v2.Querier.(influxadapter.ClientV2Querier)
-	if v2.Bucket != "raw$archive" || !ok || querier.API != queryAPI {
-		t.Fatalf("v2 reader = %#v", v2)
-	}
-}
-
-func TestNewRunnerWiresTheSelectedWindowReader(t *testing.T) {
-	dynamoClient := dynamodb.NewFromConfig(aws.Config{Region: "us-east-1"})
-	client := influxdb2.NewClient("http://127.0.0.1:1", "token")
-	t.Cleanup(client.Close)
-	queryAPI := client.QueryAPI("org")
-	for _, test := range []struct {
-		args   []string
-		wantV2 bool
-	}{{args: nil}, {args: []string{"--telemetry-source=v2"}, wantV2: true}} {
-		config, err := alertevaluator.LoadRunConfig(test.args, func(key string) (string, bool) {
-			switch key {
-			case "INFLUXDB_BUCKET_RAW":
-				return "raw_bucket", true
-			case "TELEGRAM_DELIVERY_ENABLED":
-				return "true", true
-			}
-			return "", false
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runner := newRunner(config, dynamoClient, queryAPI)
-		store, ok := runner.Store.(dynamoadapter.Store)
-		if !ok || store.Table != config.DynamoDBTable || store.Client != dynamoClient || !store.TelegramDeliveryEnabled {
-			t.Fatalf("store = %#v", runner.Store)
-		}
-		switch reader := runner.Windows.(type) {
-		case influxadapter.V2WindowReader:
-			querier, ok := reader.Querier.(influxadapter.ClientV2Querier)
-			if !test.wantV2 || reader.Bucket != "raw_bucket" || !ok || querier.API != queryAPI {
-				t.Fatalf("args %v: windows = %#v", test.args, reader)
-			}
-		case influxadapter.WindowReader:
-			querier, ok := reader.Querier.(influxadapter.ClientQuerier)
-			if test.wantV2 || reader.Bucket != "raw_bucket" || !ok || querier.API != queryAPI {
-				t.Fatalf("args %v: windows = %#v", test.args, reader)
-			}
-		default:
-			t.Fatalf("args %v: windows = %T", test.args, runner.Windows)
-		}
+	querier, ok := reader.Querier.(influxadapter.ClientQuerier)
+	if reader.Bucket != "raw$archive" || !ok || querier.API != queryAPI {
+		t.Fatalf("windows = %#v", reader)
 	}
 }
 
@@ -198,24 +148,22 @@ func TestEvaluatorExitsOneWhenItCannotCompose(t *testing.T) {
 }
 
 func TestRunRejectsInvalidSettingsAsConfigurationErrors(t *testing.T) {
-	source := []string{"ALERT_EVALUATOR_TELEMETRY_SOURCE", "telemetry-source"}
 	for _, test := range []struct {
-		env      string
+		env      map[string]string
 		args     []string
 		settings []string
 	}{
-		{env: "bogus", args: []string{"run"}, settings: source},
-		{env: "legacy", args: []string{"run", "--telemetry-source=V2"}, settings: source},
-		{env: "legacy", args: []string{"run", "--no-such-flag"}, settings: []string{"no-such-flag"}},
-		{env: "legacy", args: []string{"run", "--evaluation-time=yesterday"}, settings: []string{"evaluation-time"}},
+		{env: map[string]string{"ALERT_EVALUATOR_MAX_RULES": "bogus"}, args: []string{"run"}, settings: []string{"ALERT_EVALUATOR_MAX_RULES"}},
+		{args: []string{"run", "--telemetry-source=v2"}, settings: []string{"telemetry-source"}},
+		{args: []string{"run", "--no-such-flag"}, settings: []string{"no-such-flag"}},
+		{args: []string{"run", "--evaluation-time=yesterday"}, settings: []string{"evaluation-time"}},
 	} {
-		code, captured, output := evaluateWith(t, test.args,
-			environment(map[string]string{"ALERT_EVALUATOR_TELEMETRY_SOURCE": test.env}), alertevaluator.RunSummary{}, nil)
+		code, captured, output := evaluateWith(t, test.args, environment(test.env), alertevaluator.RunSummary{}, nil)
 		line := decodeFailure(t, output)
 		if code != workerproc.ExitConfiguration || captured != nil || line.Result != "fatal_failure" || line.RetryRecommended ||
 			len(line.ErrorCategories) != 1 || line.ErrorCategories["configuration"] != 1 ||
 			!reflect.DeepEqual(line.Settings, test.settings) {
-			t.Fatalf("env %q args %v: exit %d, line %+v; want a configuration failure", test.env, test.args, code, line)
+			t.Fatalf("env %v args %v: exit %d, line %+v; want a configuration failure", test.env, test.args, code, line)
 		}
 	}
 }

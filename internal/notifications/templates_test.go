@@ -68,9 +68,9 @@ func TestTemplateRendererFormatsPtBRDataAndUTCTimesDeterministically(t *testing.
 		"Regra: Oxigênio baixo",
 		"Severidade: critical",
 		"Tenant: tnt_1",
-		"Viveiro: pond_1",
-		"Dispositivo: dev_1",
-		"Métrica: dissolved_oxygen (mg/L)",
+		"Viveiro: ast_1",
+		"Componente: cmp_1",
+		"Métrica: Oxigênio dissolvido (mg/L)",
 		"Condição: < 1.234,5 mg/L",
 		"Valor observado: 1.234,567 mg/L",
 		"Janela de avaliação: 5 min",
@@ -81,6 +81,20 @@ func TestTemplateRendererFormatsPtBRDataAndUTCTimesDeterministically(t *testing.
 	} {
 		if !strings.Contains(first.Text(), want) {
 			t.Errorf("plain text missing %q:\n%s", want, first.Text())
+		}
+	}
+	for _, want := range []string{
+		"<dt>Viveiro</dt><dd>ast_1</dd>",
+		"<dt>Componente</dt><dd>cmp_1</dd>",
+		"<dt>Métrica</dt><dd>Oxigênio dissolvido (mg/L)</dd>",
+	} {
+		if !strings.Contains(first.HTML(), want) {
+			t.Errorf("HTML missing %q:\n%s", want, first.HTML())
+		}
+	}
+	for _, legacy := range []string{"pond", "Dispositivo", "water.dissolved_oxygen"} {
+		if strings.Contains(first.Text(), legacy) || strings.Contains(first.HTML(), legacy) {
+			t.Errorf("rendered email still shows %q", legacy)
 		}
 	}
 }
@@ -117,10 +131,10 @@ func TestTemplateRendererOmitsAbsentObservedValue(t *testing.T) {
 	}
 }
 
-func TestTemplateRendererLabelsPondWideOpeningAndRecoveryWithoutEmptyDevice(t *testing.T) {
+func TestTemplateRendererLabelsAssetWideOpeningAndRecoveryWithoutEmptyComponent(t *testing.T) {
 	renderer := mustTemplateRenderer(t)
 	data := validEmailTemplateData()
-	data.DeviceID = ""
+	data.ComponentID = ""
 
 	for _, templateID := range []TemplateID{TemplateAlertOpeningV1, TemplateAlertRecoveryV1} {
 		t.Run(string(templateID), func(t *testing.T) {
@@ -141,9 +155,9 @@ func TestTemplateRendererLabelsPondWideOpeningAndRecoveryWithoutEmptyDevice(t *t
 				if !strings.Contains(rendered, "viveiro inteiro") {
 					t.Errorf("%s does not label pond-wide scope: %q", name, rendered)
 				}
-				if strings.Contains(rendered, "Dispositivo") ||
+				if strings.Contains(rendered, "Componente") ||
 					(strings.ContainsAny(rendered, "\r\n") && name == "subject") {
-					t.Errorf("%s contains empty device/control characters: %q", name, rendered)
+					t.Errorf("%s contains empty component/control characters: %q", name, rendered)
 				}
 			}
 		})
@@ -210,9 +224,10 @@ func TestTemplateRendererRejectsMissingOrNULRequiredData(t *testing.T) {
 		{name: "rule name", mutate: func(data *EmailTemplateData) { data.RuleName = "" }},
 		{name: "severity", mutate: func(data *EmailTemplateData) { data.Severity = "" }},
 		{name: "tenant ID", mutate: func(data *EmailTemplateData) { data.TenantID = "tnt\x001" }},
-		{name: "pond ID", mutate: func(data *EmailTemplateData) { data.PondID = "" }},
-		{name: "device ID NUL", mutate: func(data *EmailTemplateData) { data.DeviceID = "dev\x001" }},
-		{name: "metric", mutate: func(data *EmailTemplateData) { data.Metric = "" }},
+		{name: "asset ID", mutate: func(data *EmailTemplateData) { data.AssetID = "" }},
+		{name: "component ID NUL", mutate: func(data *EmailTemplateData) { data.ComponentID = "cmp\x001" }},
+		{name: "metric key", mutate: func(data *EmailTemplateData) { data.MetricKey = "" }},
+		{name: "metric label", mutate: func(data *EmailTemplateData) { data.MetricLabel = "" }},
 		{name: "unit", mutate: func(data *EmailTemplateData) { data.Unit = "" }},
 		{name: "operator", mutate: func(data *EmailTemplateData) { data.Operator = "" }},
 		{name: "event ID", mutate: func(data *EmailTemplateData) { data.EventID = "" }},
@@ -286,9 +301,10 @@ func validEmailTemplateData() EmailTemplateData {
 		RuleName:         "Oxigênio baixo",
 		Severity:         "critical",
 		TenantID:         "tnt_1",
-		PondID:           "pond_1",
-		DeviceID:         "dev_1",
-		Metric:           "dissolved_oxygen",
+		AssetID:          "ast_1",
+		ComponentID:      "cmp_1",
+		MetricKey:        "water.dissolved_oxygen",
+		MetricLabel:      "Oxigênio dissolvido",
 		Unit:             "mg/L",
 		Operator:         "<",
 		Threshold:        5.5,

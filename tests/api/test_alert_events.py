@@ -22,9 +22,9 @@ def make_event(status: AlertEventStatus = AlertEventStatus.OPEN, version: int = 
         rule_version=2,
         evaluation_revision=3,
         rule_name="Low oxygen",
-        pond_id="pond_1",
-        device_id="dev_1",
-        metric="do_mg_l",
+        asset_id="ast_1",
+        component_id="cmp_1",
+        metric_key="water.dissolved_oxygen",
         operator="<",
         threshold=5.0,
         aggregation="min",
@@ -125,7 +125,14 @@ def test_all_roles_can_list_and_get_events(role: TenantRole) -> None:
     client = TestClient(app)
     base = "/v1/tenants/tnt_1/alert-events"
 
-    assert client.get(base, headers=headers()).json()["items"][0]["event_id"] == "alert_1"
+    item = client.get(base, headers=headers()).json()["items"][0]
+    assert item["event_id"] == "alert_1"
+    assert (item["asset_id"], item["component_id"], item["metric_key"]) == (
+        "ast_1",
+        "cmp_1",
+        "water.dissolved_oxygen",
+    )
+    assert {"pond_id", "device_id", "metric"}.isdisjoint(item)
     assert client.get(f"{base}/alert_1", headers=headers()).status_code == 200
 
 

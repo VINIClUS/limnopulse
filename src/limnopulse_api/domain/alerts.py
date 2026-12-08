@@ -7,16 +7,8 @@ from typing import Annotated, Any, Self
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from limnopulse_api.domain.entities import VersionedEntity
-
-
-class AlertMetric(StrEnum):
-    TEMP_C = "temp_c"
-    PH = "ph"
-    DO_MG_L = "do_mg_l"
-    TURBIDITY_NTU = "turbidity_ntu"
-    SALINITY_PPT = "salinity_ppt"
-    BATTERY_V = "battery_v"
-    RSSI = "rssi"
+from limnopulse_api.domain.metric_catalog import metric_definition
+from limnopulse_api.domain.v2_common import SafeId
 
 
 class AlertOperator(StrEnum):
@@ -61,6 +53,22 @@ def _validate_alert_duration(value: str) -> str:
 
 AlertDuration = Annotated[str, AfterValidator(_validate_alert_duration)]
 
+DEVICE_METRIC_KEY_PREFIX = "device."
+
+
+def _validate_alert_metric_key(value: str) -> str:
+    if metric_definition(value) is None:
+        raise ValueError("metric_key must exist in the metric catalog")
+    return value
+
+
+AlertMetricKey = Annotated[str, AfterValidator(_validate_alert_metric_key)]
+
+
+def require_component_for_device_metric(metric_key: str, component_id: str | None) -> None:
+    if metric_key.startswith(DEVICE_METRIC_KEY_PREFIX) and component_id is None:
+        raise ValueError("component_id is required for device.* metric keys")
+
 
 def _validate_alert_rule_name(value: str) -> str:
     if any(unicodedata.category(character) == "Cc" for character in value):
@@ -78,11 +86,9 @@ AlertRuleName = Annotated[
 class AlertRule(VersionedEntity):
     tenant_id: str
     rule_id: str
-    pond_id: str
-    device_id: str | None = None
-    metric: AlertMetric
-    # Persisted rules predate the control-character boundary validation. Keep
-    # reads backwards compatible; create/update/replace schemas use AlertRuleName.
+    asset_id: SafeId
+    component_id: SafeId | None = None
+    metric_key: AlertMetricKey
     name: str = Field(min_length=1, max_length=120)
     operator: AlertOperator
     threshold: float = Field(allow_inf_nan=False)
@@ -108,9 +114,8 @@ class AlertRule(VersionedEntity):
         return value
 
     @model_validator(mode="after")
-    def device_metrics_require_device(self) -> Self:
-        if self.metric in {AlertMetric.BATTERY_V, AlertMetric.RSSI} and self.device_id is None:
-            raise ValueError("device_id is required for battery_v and rssi alert rules")
+    def device_metrics_require_component(self) -> Self:
+        require_component_for_device_metric(self.metric_key, self.component_id)
         return self
 
 
