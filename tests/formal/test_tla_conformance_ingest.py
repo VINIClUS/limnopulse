@@ -240,7 +240,7 @@ def checked_names(path: Path) -> set[str]:
 
 def constant_values(path: Path) -> dict[str, str]:
     lines = cfg_entries(path).get("CONSTANT", [])
-    pairs = re.findall(r"(\w+)\s*=\s*([^\s=]+(?:\s*\{[^}]*\})?)", " ".join(lines))
+    pairs = re.findall(r"(\w+)\s*=\s*(\{[^}]*\}|\S+)", " ".join(lines))
     return {name: value.strip() for name, value in pairs}
 
 
