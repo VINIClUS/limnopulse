@@ -148,13 +148,10 @@ def test_readme_rollbacks_recreate_instead_of_restarting() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
     assert "unset `INGEST_V2_ENABLED`" not in text
     assert "restart the API" not in text
-    p2, p3 = _readme_paragraphs("**Rollback:**")
-    assert not re.search(r"\band restart\b", p2)
-    assert re.search(r"recreate", p2) and re.search(r"up -d", p2)
+    (p3,) = _readme_paragraphs("**Rollback:**")
     assert re.search(r"set `INGEST_V2_ENABLED=false` and recreate the API", p3)
     assert re.search(r"`docker compose [^`]*up -d api`", p3)
     assert "](docs/p3-ingestion-rollout-runbook.md#rollback)" in p3
-    # The architecture overview repeats both rollbacks; it must not keep the old instruction.
     architecture = " ".join((ROOT / "docs/architecture.md").read_text(encoding="utf-8").split())
     assert "unset `INGEST_V2_ENABLED`" not in architecture
     assert "restart the API" not in architecture

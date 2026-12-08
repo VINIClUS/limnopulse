@@ -40,7 +40,7 @@ ARCHITECTURE_HEADINGS_BEFORE_P2_08 = (
     "## Delivery status",
     "## System view",
     "## Canonical names",
-    "## M1 v2 domain foundation (behind disabled rollout flags)",
+    "## M1 v2 domain foundation",
     "## Authentication and tenant authorization",
     "## Phase 3A: Alert Rule configuration",
     "## Phase 3B: evaluation",
