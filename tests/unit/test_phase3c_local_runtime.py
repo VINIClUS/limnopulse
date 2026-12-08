@@ -5,6 +5,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 import yaml
 
 from scripts.dev.publish_ses_event import build_ses_event, publish_event
@@ -23,6 +24,12 @@ REDRIVEN_QUEUES = {
     "limnopulse-telegram-notification-jobs": "limnopulse-telegram-notification-jobs-dlq",
     "limnopulse-ses-events": "limnopulse-ses-events-dlq",
     "limnopulse-telemetry-ingress": "limnopulse-telemetry-ingress-dlq",
+    "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
+    "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
+}
+PROVISIONING_QUEUES = {
+    "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
+    "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
 }
 
 
@@ -123,6 +130,27 @@ def test_elasticmq_defines_telemetry_ingress_queue_and_dlq_exactly() -> None:
         _elasticmq_queue_header(config, "limnopulse-telemetry-ingress-dlq").start()
         < _elasticmq_queue_header(config, "limnopulse-telemetry-ingress").start()
     )
+
+
+@pytest.mark.parametrize(("queue", "dlq"), sorted(PROVISIONING_QUEUES.items()))
+def test_elasticmq_defines_each_provisioning_queue_and_dlq_exactly(queue: str, dlq: str) -> None:
+    config = ELASTICMQ_CONF.read_text(encoding="utf-8")
+
+    assert _elasticmq_queue_lines(config, dlq) == [
+        *QUEUE_DEFAULTS,
+        "receiveMessageWait = 0 seconds",
+    ]
+    assert _elasticmq_queue_lines(config, queue) == [
+        "defaultVisibilityTimeout = 120 seconds",
+        "delay = 0 seconds",
+        "receiveMessageWait = 20 seconds",
+        "deadLettersQueue {",
+        f'name = "{dlq}"',
+        "maxReceiveCount = 8",
+        "}",
+    ]
+    dlq_at = _elasticmq_queue_header(config, dlq).start()
+    assert dlq_at < _elasticmq_queue_header(config, queue).start()
 
 
 def test_local_notification_processes_use_real_sdk_endpoints_and_safe_fake_sender() -> None:

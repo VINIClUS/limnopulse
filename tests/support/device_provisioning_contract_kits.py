@@ -30,6 +30,7 @@ from limnopulse_core.repositories.device_credentials import (
     CredentialTransition,
     DecommissionCommit,
     IntegrationChange,
+    IntegrationDetailsChange,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -1150,6 +1151,107 @@ FAULT_SCENARIOS = (
     ),
 )
 
+
+def details_change(current: DeviceIntegration, details: dict[str, str]) -> IntegrationDetailsChange:
+    updated = DeviceIntegration.model_validate(
+        {
+            **current.model_dump(),
+            "provider_details": details,
+            "updated_at": NOW,
+            "version": current.version + 1,
+        }
+    )
+    return IntegrationDetailsChange(current=current, updated=updated)
+
+
+async def integration_details_are_recorded_in_step_with_the_lookup(
+    subject: ProvisioningKitSubject,
+) -> None:
+    target = integration()
+    await subject.seed_device_integration(target)
+    change = details_change(target, {"identity_name": "device-a"})
+
+    await subject.repository.record_integration_details(change)
+
+    repository = subject.repository
+    assert await repository.get_device_integration(TENANT, INTEGRATION) == change.updated
+    intent = enroll_intent(change.updated)
+    await repository.record_credential_intent(intent)
+    issued = await _issue(subject, change.updated, intent.credential, 0, number=101)
+    enabled = moved(issued, S.ENABLED)
+    activation = moved_integration(change.updated, DI.ACTIVE)
+    await repository.apply_credential_transition(
+        transition(
+            change.updated,
+            (issued, enabled),
+            events=[audit_event(201, ProviderAuditAction.CREDENTIAL_ACTIVATED)],
+            integration_change=activation,
+            released_marker=enabled.credential_id,
+        )
+    )
+    stored = await repository.get_device_integration(TENANT, INTEGRATION)
+    assert stored == activation.updated
+    assert stored.provider_details == {"identity_name": "device-a"}
+
+
+async def integration_details_reject_a_stale_version(subject: ProvisioningKitSubject) -> None:
+    target = integration()
+    await subject.seed_device_integration(target)
+    await subject.repository.record_integration_details(
+        details_change(target, {"identity_name": "first"})
+    )
+
+    await _conflict(
+        Reason.INTEGRATION_VERSION,
+        subject.repository.record_integration_details(
+            details_change(target, {"identity_name": "second"})
+        ),
+    )
+
+    stored = await subject.repository.get_device_integration(TENANT, INTEGRATION)
+    assert stored is not None
+    assert stored.provider_details == {"identity_name": "first"}
+    assert stored.version == 2
+
+
+async def integration_details_require_the_integration_row(
+    subject: ProvisioningKitSubject,
+) -> None:
+    await _conflict(
+        Reason.INTEGRATION_VERSION,
+        subject.repository.record_integration_details(
+            details_change(integration(), {"identity_name": "missing"})
+        ),
+    )
+
+    assert await subject.repository.get_device_integration(TENANT, INTEGRATION) is None
+
+
+async def integration_details_reject_a_status_moved_underneath(
+    subject: ProvisioningKitSubject,
+) -> None:
+    target = integration(status=DI.ERROR)
+    await subject.seed_device_integration(target)
+    stale = integration(status=DI.PROVISIONING)
+
+    await _conflict(
+        Reason.INTEGRATION_VERSION,
+        subject.repository.record_integration_details(
+            details_change(stale, {"identity_name": "device-a"})
+        ),
+    )
+
+    assert await subject.repository.get_device_integration(TENANT, INTEGRATION) == target
+
+
+INTEGRATION_DETAILS_SCENARIOS = (
+    integration_details_are_recorded_in_step_with_the_lookup,
+    integration_details_reject_a_stale_version,
+    integration_details_require_the_integration_row,
+    integration_details_reject_a_status_moved_underneath,
+)
+
+
 DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     intent_records_the_credential_command_and_marker,
     intent_requires_an_allowed_integration_status,
@@ -1179,6 +1281,7 @@ DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     audit_pages_by_sort_key,
     reads_are_scoped,
     *FAULT_SCENARIOS,
+    *INTEGRATION_DETAILS_SCENARIOS,
 )
 
 __all__ = ["DEVICE_PROVISIONING_CONTRACT", "kit_ids"]

@@ -1688,6 +1688,17 @@ def test_telemetry_ingest_derivation_reaches_the_known_reads_and_writes() -> Non
     assert {tuple(write.site.split("::")) for write in writes} >= TELEMETRY_INGEST_WRITE_SITES
 
 
+AWS_IOT_PROVISIONING_MODULES = frozenset(
+    {
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning.py",
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning_liveness.py",
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning_loop.py",
+        "packages/workers/src/limnopulse_workers/services/provisioning_flows.py",
+        "packages/workers/src/limnopulse_workers/services/provisioning_messages.py",
+    }
+)
+
+
 def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> None:
     modules = dict(_telemetry_ingest_modules())
     sources = _telemetry_ingest_sources()
@@ -1696,8 +1707,11 @@ def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> 
     # principal, except the operator tools, which must never run in the worker.
     workers = {path.relative_to(ROOT).as_posix() for path in WORKERS_PACKAGE.rglob("*.py")}
     assert OPERATOR_MODULES <= workers
-    assert workers - OPERATOR_MODULES <= set(modules)
+    assert AWS_IOT_PROVISIONING_MODULES <= workers
+    assert OPERATOR_MODULES.isdisjoint(AWS_IOT_PROVISIONING_MODULES)
+    assert workers - OPERATOR_MODULES - AWS_IOT_PROVISIONING_MODULES <= set(modules)
     assert OPERATOR_MODULES.isdisjoint(modules)
+    assert AWS_IOT_PROVISIONING_MODULES.isdisjoint(modules)
     assert sources.stray_operations == []
     assert sources.unclassified_access == []
     assert sources.table_mutations == []

@@ -30,6 +30,7 @@ from limnopulse_core.repositories.device_credentials import (
     CredentialIntent,
     CredentialTransition,
     DecommissionCommit,
+    IntegrationDetailsChange,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -843,3 +844,60 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
             if start is None:
                 break
         return rows[:wanted]
+
+    async def record_integration_details(self, change: IntegrationDetailsChange) -> None:
+        current, updated = change.current, change.updated
+        names = {"#updated_at": "updated_at", "#version": "version", "#status": "status"}
+        values: dict[str, object] = {
+            ":updated_at": canonical_timestamp_key(updated.updated_at),
+            ":next_version": updated.version,
+            ":version": current.version,
+            ":status": current.status.value,
+        }
+        expression = "SET #updated_at = :updated_at, #version = :next_version"
+        names["#details"] = "provider_details"
+        if updated.provider_details:
+            values[":details"] = dict(updated.provider_details)
+            expression += ", #details = :details"
+        else:
+            expression += " REMOVE #details"
+        await self._transact(
+            [
+                (
+                    {
+                        "Update": self.update_request(
+                            self.keys.device_integration(
+                                current.tenant_id, current.device_integration_id
+                            ),
+                            update_expression=expression,
+                            condition=(
+                                "attribute_exists(PK) AND #version = :version AND #status = :status"
+                            ),
+                            names=names,
+                            values=values,
+                        )
+                    },
+                    Reason.INTEGRATION_VERSION,
+                ),
+                (
+                    {
+                        "Update": self.update_request(
+                            self.keys.external_identity(
+                                current.provider_key, current.external_identity_hash
+                            ),
+                            update_expression="SET #version = :next_version",
+                            condition=(
+                                "attribute_exists(PK) AND #version = :version AND #owner = :owner"
+                            ),
+                            names={"#version": "version", "#owner": "device_integration_id"},
+                            values={
+                                ":next_version": updated.version,
+                                ":version": current.version,
+                                ":owner": current.device_integration_id,
+                            },
+                        )
+                    },
+                    Reason.INTEGRATION_VERSION,
+                ),
+            ]
+        )

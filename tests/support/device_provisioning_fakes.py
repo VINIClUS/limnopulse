@@ -15,6 +15,7 @@ from limnopulse_core.repositories.device_credentials import (
     CredentialIntent,
     CredentialTransition,
     DecommissionCommit,
+    IntegrationDetailsChange,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -363,6 +364,16 @@ class FakeProvisioningStore:
         self.writes += 1
         self.commands[(device_integration_id, command_id)] = settled
         return settled
+
+    async def record_integration_details(self, change: IntegrationDetailsChange) -> None:
+        self._check("record_integration_details")
+        current = change.current
+        key = (current.tenant_id, current.device_integration_id)
+        stored = self.integrations.get(key)
+        if stored is None or stored.version != current.version or stored.status != current.status:
+            raise ProvisioningConflict(Reason.INTEGRATION_VERSION)
+        self.writes += 1
+        self.integrations[key] = change.updated
 
 
 class FakeProvisioningSubject:

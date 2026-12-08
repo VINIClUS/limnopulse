@@ -34,6 +34,20 @@ class WorkerSettings(BaseSettings):
     telemetry_ingest_retry_base_seconds: int = Field(default=30, ge=1, le=900)
     telemetry_ingest_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
     telemetry_ingest_drain_seconds: int = Field(default=30, ge=1, le=300)
+    aws_account_id: str = Field(default="", pattern=r"^(?:[0-9]{12})?$")
+    aws_iot_device_policy_name: str = Field(default="", pattern=r"^[\w+=,.@-]{0,128}$")
+    aws_iot_provisioning_max_messages: int = Field(default=4, ge=1, le=10)
+    aws_iot_provisioning_wait_seconds: int = Field(default=20, ge=0, le=20)
+    aws_iot_provisioning_visibility_seconds: int = Field(default=120, ge=30, le=43_200)
+    aws_iot_provisioning_processing_deadline_seconds: int = Field(default=90, ge=10, le=900)
+    aws_iot_provisioning_retry_base_seconds: int = Field(default=30, ge=1, le=900)
+    aws_iot_provisioning_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
+    aws_iot_provisioning_drain_seconds: int = Field(default=30, ge=1, le=300)
+    aws_iot_provisioning_in_flight_timeout_seconds: int = Field(
+        default=259_200, ge=21_600, le=1_209_600
+    )
+    aws_iot_reconcile_interval_seconds: int = Field(default=3_600, ge=300, le=86_400)
+    aws_iot_reconcile_deadline_seconds: int = Field(default=300, ge=30, le=3_600)
 
     @model_validator(mode="after")
     def validate_retry_base_within_cap(self) -> "WorkerSettings":
@@ -41,6 +55,18 @@ class WorkerSettings(BaseSettings):
             raise ValueError(
                 "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed "
                 "TELEMETRY_INGEST_RETRY_CAP_SECONDS"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_provisioning_retry_base_within_cap(self) -> "WorkerSettings":
+        if (
+            self.aws_iot_provisioning_retry_base_seconds
+            > self.aws_iot_provisioning_retry_cap_seconds
+        ):
+            raise ValueError(
+                "AWS_IOT_PROVISIONING_RETRY_BASE_SECONDS must not exceed "
+                "AWS_IOT_PROVISIONING_RETRY_CAP_SECONDS"
             )
         return self
 

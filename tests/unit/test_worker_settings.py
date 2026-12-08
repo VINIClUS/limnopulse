@@ -33,6 +33,18 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "telemetry_ingest_retry_base_seconds": (30, 1, 900),
     "telemetry_ingest_retry_cap_seconds": (900, 1, 43_200),
     "telemetry_ingest_drain_seconds": (30, 1, 300),
+    "aws_account_id": ("", None, None),
+    "aws_iot_device_policy_name": ("", None, None),
+    "aws_iot_provisioning_max_messages": (4, 1, 10),
+    "aws_iot_provisioning_wait_seconds": (20, 0, 20),
+    "aws_iot_provisioning_visibility_seconds": (120, 30, 43_200),
+    "aws_iot_provisioning_processing_deadline_seconds": (90, 10, 900),
+    "aws_iot_provisioning_retry_base_seconds": (30, 1, 900),
+    "aws_iot_provisioning_retry_cap_seconds": (900, 1, 43_200),
+    "aws_iot_provisioning_drain_seconds": (30, 1, 300),
+    "aws_iot_provisioning_in_flight_timeout_seconds": (259_200, 21_600, 1_209_600),
+    "aws_iot_reconcile_interval_seconds": (3_600, 300, 86_400),
+    "aws_iot_reconcile_deadline_seconds": (300, 30, 3_600),
 }
 BOUNDED = [(name, low, high) for name, (_, low, high) in WORKER_FIELDS.items() if low is not None]
 API_ONLY_ENVIRONMENT = {
@@ -71,6 +83,10 @@ def test_integer_bounds_accept_the_edges_and_reject_beyond(name: str, low: int, 
         extra["telemetry_ingest_retry_base_seconds"] = 1
     if name == "telemetry_ingest_retry_base_seconds":
         extra["telemetry_ingest_retry_cap_seconds"] = 43_200
+    if name == "aws_iot_provisioning_retry_cap_seconds":
+        extra["aws_iot_provisioning_retry_base_seconds"] = 1
+    if name == "aws_iot_provisioning_retry_base_seconds":
+        extra["aws_iot_provisioning_retry_cap_seconds"] = 43_200
 
     assert getattr(_settings(**{name: low}, **extra), name) == low
     assert getattr(_settings(**{name: high}, **extra), name) == high
@@ -87,6 +103,7 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
         str: {
             "app_env": ("prod", "prod"),
             "environment_name": ("cloud", "cloud"),
+            "aws_account_id": ("123456789012", "123456789012"),
         }.get(name, ("value-from-env", "value-from-env")),
         type(None): ("http://127.0.0.1:1", "http://127.0.0.1:1"),
     }[type(default)]
@@ -96,6 +113,18 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
         raw, expected = "70", 70
     if name == "app_env":
         monkeypatch.setenv("ENVIRONMENT_NAME", "cloud")
+    if name == "aws_iot_provisioning_retry_cap_seconds":
+        monkeypatch.setenv("AWS_IOT_PROVISIONING_RETRY_BASE_SECONDS", "7")
+    if name in {
+        "aws_iot_provisioning_visibility_seconds",
+        "aws_iot_provisioning_processing_deadline_seconds",
+        "aws_iot_reconcile_deadline_seconds",
+    }:
+        raw, expected = "70", 70
+    if name == "aws_iot_reconcile_interval_seconds":
+        raw, expected = "700", 700
+    if name == "aws_iot_provisioning_in_flight_timeout_seconds":
+        raw, expected = "30000", 30000
     monkeypatch.setenv(name.upper(), raw)
 
     assert getattr(_settings(), name) == expected
@@ -202,6 +231,30 @@ def test_operator_tools_ignore_api_only_settings(
 
     assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
     assert json.loads(out.getvalue()) == {"error": "queue_not_configured"}
+
+
+def test_the_provisioning_retry_base_must_not_exceed_its_cap() -> None:
+    with pytest.raises(ValidationError):
+        _settings(
+            aws_iot_provisioning_retry_base_seconds=600,
+            aws_iot_provisioning_retry_cap_seconds=300,
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("aws_account_id", "12345678901"),
+        ("aws_account_id", "abcdefghijkl"),
+        ("aws_iot_device_policy_name", "has space"),
+        ("aws_iot_device_policy_name", "p" * 129),
+    ],
+)
+def test_the_provisioning_identifiers_are_validated(name: str, value: str) -> None:
+    with pytest.raises(ValidationError):
+        _settings(**{name: value})
+    accepted = {"aws_account_id": "123456789012", "aws_iot_device_policy_name": "lp-cloud_device"}
+    assert getattr(_settings(**{name: accepted[name]}), name) == accepted[name]
 
 
 @pytest.mark.parametrize("environment_name", [None, "local"], ids=["default", "explicit"])
