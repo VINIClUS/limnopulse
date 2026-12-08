@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 from limnopulse_api.repositories.domain import DomainRepository
 from limnopulse_core.domain.entities import Tenant
 from limnopulse_core.domain.ids import new_tenant_id
@@ -28,7 +30,7 @@ class TenantService:
         tenant_id: str,
         expected_version: int,
         name: str | None,
-        settings_patch: dict | None = None,
+        settings_patch: Mapping[str, object] | None = None,
     ) -> Tenant:
         kwargs = {"settings_patch": settings_patch} if settings_patch is not None else {}
         return await self.repository.update_tenant(tenant_id, expected_version, name, **kwargs)

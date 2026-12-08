@@ -21,31 +21,40 @@ def _get_state_dependency(request: Request, attribute_name: str) -> Any:
 
 
 def get_site_asset_repository(request: Request) -> SiteAssetRepository:
-    return _get_state_dependency(request, "site_asset_repository")
+    repository: SiteAssetRepository = _get_state_dependency(request, "site_asset_repository")
+    return repository
 
 
 def get_site_asset_reader(request: Request) -> SiteAssetReader:
-    return _get_state_dependency(request, "site_asset_repository")
+    reader: SiteAssetReader = _get_state_dependency(request, "site_asset_repository")
+    return reader
 
 
 def get_device_component_repository(request: Request) -> DeviceComponentRepository:
-    return _get_state_dependency(request, "device_component_repository")
+    repository: DeviceComponentRepository = _get_state_dependency(
+        request, "device_component_repository"
+    )
+    return repository
 
 
 def get_device_reader(request: Request) -> DeviceReader:
-    return _get_state_dependency(request, "device_component_repository")
+    reader: DeviceReader = _get_state_dependency(request, "device_component_repository")
+    return reader
 
 
 def get_component_reader(request: Request) -> ComponentReader:
-    return _get_state_dependency(request, "device_component_repository")
+    reader: ComponentReader = _get_state_dependency(request, "device_component_repository")
+    return reader
 
 
 def get_integration_repository(request: Request) -> IntegrationRepository:
-    return _get_state_dependency(request, "integration_repository")
+    repository: IntegrationRepository = _get_state_dependency(request, "integration_repository")
+    return repository
 
 
 def get_deployment_repository(request: Request) -> DeploymentRepository:
-    return _get_state_dependency(request, "deployment_repository")
+    repository: DeploymentRepository = _get_state_dependency(request, "deployment_repository")
+    return repository
 
 
 SiteAssetRepositoryDep = Annotated[SiteAssetRepository, Depends(get_site_asset_repository)]

@@ -55,7 +55,9 @@ class CapabilityCreateCommand(BaseModel):
 
     @field_validator("parameter_schema", "result_schema", mode="after")
     @classmethod
-    def require_bounded_json_object(cls, value: dict[str, object] | None) -> dict | None:
+    def require_bounded_json_object(
+        cls, value: dict[str, object] | None
+    ) -> dict[str, object] | None:
         if value is None:
             return None
         try:

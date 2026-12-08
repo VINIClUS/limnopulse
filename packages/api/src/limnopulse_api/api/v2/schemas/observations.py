@@ -6,7 +6,7 @@ the `V2` prefix and never collides with a `/v1` component name.
 
 import re
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -31,6 +31,7 @@ MAX_OBSERVATION_LIMIT = 1000
 _POINT_STATE_VALUES = frozenset(str(state) for state in POINT_QUALITY_STATES)
 _ISO_DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T.+")
 _DIGITS = re.compile(r"\d+")
+_SelectorKind = Literal["asset", "component", "device"]
 
 
 def _require_integer_text(value: object) -> object:
@@ -110,19 +111,16 @@ class _V2SelectorQuery(BaseModel):
         return self
 
     def selector(self) -> ObservationSelector:
-        chosen = [
-            (kind, entity_id)
-            for kind, entity_id in (
-                ("asset", self.asset_id),
-                ("component", self.component_id),
-                ("device", self.device_id),
-            )
-            if entity_id is not None
-        ]
+        candidates: tuple[tuple[_SelectorKind, str | None], ...] = (
+            ("asset", self.asset_id),
+            ("component", self.component_id),
+            ("device", self.device_id),
+        )
+        chosen = [(kind, entity_id) for kind, entity_id in candidates if entity_id is not None]
         if len(chosen) != 1:
             raise ValueError("exactly one of asset_id, component_id or device_id is required")
         kind, entity_id = chosen[0]
-        return ObservationSelector(kind, entity_id)  # type: ignore[arg-type]
+        return ObservationSelector(kind, entity_id)
 
     def metric_keys(self) -> frozenset[str] | None:
         return None if self.metric_key is None else frozenset(self.metric_key)

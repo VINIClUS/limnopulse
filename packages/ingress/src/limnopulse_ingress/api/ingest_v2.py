@@ -62,8 +62,8 @@ def get_ingress_service(request: Request) -> IngressService:
 
 def _require_json_media_type(service: IngressService, headers: Headers) -> None:
     content_type = headers.get("content-type")
-    supported = content_type is not None
-    if supported:
+    supported = False
+    if content_type is not None:
         media_type, *parameters = (part.strip() for part in content_type.split(";"))
         supported = media_type.lower() == "application/json" and all(
             parameter.lower().replace('"', "") == "charset=utf-8"

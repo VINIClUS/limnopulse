@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -53,6 +53,8 @@ class V2JsonSafeRoute(APIRoute):
 router = APIRouter(
     prefix="/tenants/{tenant_id}/devices", tags=["v2-devices"], route_class=V2JsonSafeRoute
 )
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_role(*READ_ROLES))]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*WRITE_ROLES))]
 
 _RESPONSES: dict[int | str, dict[str, object]] = {
     403: {"model": ErrorResponse},
@@ -64,7 +66,7 @@ _RESPONSES: dict[int | str, dict[str, object]] = {
 async def list_devices(
     tenant_id: str,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*READ_ROLES)),
+    _access: ReadAccess,
 ) -> V2DeviceListResponse:
     devices = await DeviceV2Service(repository).list(tenant_id)
     return V2DeviceListResponse(items=[V2DeviceResponse.from_domain(item) for item in devices])
@@ -81,7 +83,7 @@ async def create_device(
     payload: V2DeviceCreateRequest,
     idempotency_key: IdempotencyKeyHeader,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*WRITE_ROLES)),
+    _access: WriteAccess,
 ) -> Response:
     try:
         outcome = await DeviceV2Service(repository).create(tenant_id, payload, idempotency_key)
@@ -101,7 +103,7 @@ async def get_device(
     tenant_id: str,
     device_id: V2DevicePathId,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*READ_ROLES)),
+    _access: ReadAccess,
 ) -> V2DeviceResponse:
     device = await DeviceV2Service(repository).get(tenant_id, device_id)
     if device is None:
@@ -115,7 +117,7 @@ async def update_device(
     device_id: V2DevicePathId,
     payload: V2DeviceUpdateRequest,
     repository: DeviceComponentRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*WRITE_ROLES)),
+    _access: WriteAccess,
 ) -> V2DeviceResponse:
     try:
         device = await DeviceV2Service(repository).update(tenant_id, device_id, payload)

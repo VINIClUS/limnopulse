@@ -25,6 +25,8 @@ from limnopulse_core.domain.entities import TenantAccess
 from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/alert-rules", tags=["alert-rules"])
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(READ_ROLES)))]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRITE_ROLES)))]
 
 
 def _alert_rule_service(
@@ -64,7 +66,7 @@ def _audit_context(request: Request, access: TenantAccess) -> AuditContext:
 async def list_alert_rules(
     tenant_id: str,
     service: AlertRuleServiceDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
 ) -> AlertRuleListResponse:
     rules = await service.list(tenant_id)
     return AlertRuleListResponse(items=[_response(rule) for rule in rules])
@@ -86,7 +88,7 @@ async def create_alert_rule(
     payload: AlertRuleCreate,
     request: Request,
     service: AlertRuleServiceDep,
-    access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    access: WriteAccess,
 ) -> AlertRuleResponse:
     try:
         rule = await service.create(
@@ -117,7 +119,7 @@ async def update_alert_rule(
     payload: AlertRuleUpdate,
     request: Request,
     service: AlertRuleServiceDep,
-    access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    access: WriteAccess,
 ) -> AlertRuleResponse:
     try:
         rule = await service.update(
@@ -155,7 +157,7 @@ async def replace_alert_rule(
         str,
         Header(alias="Idempotency-Key", min_length=8, max_length=128),
     ],
-    access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    access: WriteAccess,
 ) -> AlertRuleReplacementResponse:
     definition = payload.model_dump(
         mode="python",

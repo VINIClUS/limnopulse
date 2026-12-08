@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 
@@ -41,7 +41,7 @@ class WorkerSettings(BaseSettings):
         return self
 
 
-def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,
@@ -49,7 +49,7 @@ def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
     )
 
 
-def sqs_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+def sqs_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,

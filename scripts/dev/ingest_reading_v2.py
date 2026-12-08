@@ -13,6 +13,7 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import Field, TypeAdapter, ValidationError
 
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -104,9 +105,9 @@ def _read_observations(path: Path) -> list[SourceObservation]:
     return _OBSERVATIONS.validate_python(payload["observations"])
 
 
-def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     """Mirror of the application's DynamoDB client construction (without importing the app)."""
-    kwargs: dict[str, str] = {"region_name": settings.aws_region}
+    kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:

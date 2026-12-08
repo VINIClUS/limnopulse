@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import builtins
+
 from limnopulse_api.domain.alert_events import AlertEvent
 from limnopulse_api.repositories.alert_events import AlertEventRepository
 from limnopulse_core.core.errors import NotFoundError
@@ -13,7 +15,9 @@ class AlertEventService:
     async def list(self, tenant_id: str) -> list[AlertEvent]:
         return await self.repository.list_events(tenant_id)
 
-    async def list_active(self, tenant_id: str, limit: int) -> tuple[list[AlertEvent], bool]:
+    async def list_active(
+        self, tenant_id: str, limit: int
+    ) -> tuple[builtins.list[AlertEvent], bool]:
         return await self.repository.list_active_events(tenant_id, limit)
 
     async def get(self, tenant_id: str, event_id: str) -> AlertEvent:

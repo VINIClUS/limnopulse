@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from limnopulse_api.api.dependencies import (
@@ -13,15 +15,18 @@ from limnopulse_api.api.v1.schemas import (
     TenantResponse,
     TenantUpdate,
 )
+from limnopulse_api.repositories.domain import DomainRepository
 from limnopulse_api.services.tenants import TenantService
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.entities import Tenant, TenantAccess
 from limnopulse_core.domain.roles import WRITE_ROLES
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_read_access())]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRITE_ROLES)))]
 
 
-def _tenant_service(repository) -> TenantService:
+def _tenant_service(repository: DomainRepository) -> TenantService:
     return TenantService(repository)
 
 
@@ -78,7 +83,7 @@ async def create_tenant(
 async def get_tenant(
     tenant_id: str,
     repository: DomainRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_read_access()),
+    _access: ReadAccess,
 ) -> TenantResponse:
     service = _tenant_service(repository)
     try:
@@ -104,7 +109,7 @@ async def update_tenant(
     tenant_id: str,
     payload: TenantUpdate,
     repository: DomainRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    _access: WriteAccess,
 ) -> TenantResponse:
     service = _tenant_service(repository)
     try:

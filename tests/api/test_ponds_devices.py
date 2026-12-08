@@ -53,7 +53,11 @@ class FakeDomainRepository:
         return tenant
 
     async def list_tenants_for_memberships(self, memberships: list[Membership]) -> list[Tenant]:
-        return [self.tenants[membership.tenant_id] for membership in memberships if membership.tenant_id in self.tenants]
+        return [
+            self.tenants[membership.tenant_id]
+            for membership in memberships
+            if membership.tenant_id in self.tenants
+        ]
 
     async def get_tenant(self, tenant_id: str) -> Tenant | None:
         return self.tenants.get(tenant_id)
@@ -66,7 +70,11 @@ class FakeDomainRepository:
     ) -> Tenant:
         current = self.tenants[tenant_id]
         tenant = current.model_copy(
-            update={"name": name or current.name, "version": expected_version + 1, "updated_at": datetime.now(UTC)}
+            update={
+                "name": name or current.name,
+                "version": expected_version + 1,
+                "updated_at": datetime.now(UTC),
+            }
         )
         self.tenants[tenant_id] = tenant
         return tenant
@@ -154,7 +162,9 @@ class FakeDomainRepository:
                 "tenant_id": tenant_id,
                 "pond_id": pond_id or current.pond_id,
                 "name": name or current.name,
-                "firmware_version": firmware_version if firmware_version is not None else current.firmware_version,
+                "firmware_version": (
+                    firmware_version if firmware_version is not None else current.firmware_version
+                ),
                 "version": expected_version + 1,
                 "updated_at": datetime.now(UTC),
             }
