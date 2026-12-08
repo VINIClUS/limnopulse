@@ -261,7 +261,7 @@ The API never calls AWS IoT: it records each enrollment, rotation or decommissio
 | `aws_iot` | `false` | OpenTofu variable that creates every AWS IoT resource. |
 | `AWS_IOT_PROVISIONING_WORKER_ENABLED` | `false` | Production host switch: the deploy starts the worker (`--profile aws-iot`) only while it is true, and removes it otherwise. |
 | `ENVIRONMENT_NAME` | `local` | Must equal the OpenTofu `environment` for the API and every worker, because thing names are `lp-<environment>-<device_integration_id>`. Production compose requires it, and the API and workers refuse `local` under `APP_ENV=prod`. |
-| `PROVISIONING_COMMANDS_QUEUE_URL` | empty | Read by the API and the worker. Keep it empty while `aws_iot` is off: the API then answers `503` to credential requests before writing anything. |
+| `PROVISIONING_COMMANDS_QUEUE_URL` | empty | Read by the API and the worker. Keep it empty while `aws_iot` is off: the API then answers `503` to credential requests before writing anything. Once `aws_iot` is on, set it to the `provisioning_commands_queue_url` output. |
 | `DEVICE_CONNECTION_EVENTS_QUEUE_URL`, `AWS_IOT_DEVICE_POLICY_NAME`, `AWS_ACCOUNT_ID` | empty | The worker's presence queue, the device policy name and the account id, from the OpenTofu outputs. |
 | `AWS_IOT_PROVISIONING_AWS_ACCESS_KEY_ID`, `AWS_IOT_PROVISIONING_AWS_SECRET_ACCESS_KEY` | empty | The worker's own access key, interpolated into its environment only, never the API keys. |
 
