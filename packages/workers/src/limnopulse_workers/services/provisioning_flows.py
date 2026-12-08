@@ -4,6 +4,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 
+from botocore.exceptions import ClientError
+
 from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.device_credentials import (
     BACKING_CREDENTIAL_STATUSES,
@@ -59,6 +61,13 @@ RETIRED_CERTIFICATE_STATUS = {
     Credential.REVOKED: Certificate.REVOKED,
     Credential.FAILED: Certificate.REVOKED,
 }
+UNWRITTEN_ERROR_CODES = frozenset({"TransactionCanceledException"})
+
+
+def _definitely_unwritten(error: Exception) -> bool:
+    if not isinstance(error, ClientError):
+        return False
+    return str(error.response.get("Error", {}).get("Code", "")) in UNWRITTEN_ERROR_CODES
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,16 +220,24 @@ class ProvisioningFlows:
         self, record: ProvisioningCommandRecord, credential_id: str, issued: IssuedCertificate
     ) -> str | None:
         owner = record.device_integration_id
+        fingerprint = issued.certificate_fingerprint
         try:
             result = await self.service.record_issued(
                 owner, credential_id, issued, actor=self.actor
             )
         except ProvisioningConflict as conflict:
+            await self._discard(fingerprint)
             if conflict.reason is not ProvisioningConflictReason.CERTIFICATE_CLAIMED:
                 raise
-            await self._discard(issued.certificate_fingerprint)
             await self.service.fail_credential(owner, credential_id, actor=self.actor)
             return None
+        except Exception as error:
+            if not _definitely_unwritten(error) and await self._recorded(
+                owner, credential_id, fingerprint
+            ):
+                return fingerprint
+            await self._discard(fingerprint)
+            raise
         if result.outcome in {TransitionOutcome.APPLIED, TransitionOutcome.UNCHANGED}:
             return issued.certificate_fingerprint
         await self._discard(issued.certificate_fingerprint)
@@ -323,7 +340,19 @@ class ProvisioningFlows:
         try:
             await self.provider.delete_certificate(fingerprint)
         except DeviceIdentityFailure as failure:
-            logger.warning("provisioning discard failed: reason=%s", failure.reason.value)
+            logger.warning(
+                "provisioning discard failed: certificate=%s reason=%s",
+                fingerprint,
+                failure.reason.value,
+            )
+
+    async def _recorded(
+        self, device_integration_id: str, credential_id: str, fingerprint: str
+    ) -> bool:
+        current = await self.service.store.get_device_credential(
+            device_integration_id, credential_id
+        )
+        return current is not None and current.certificate_fingerprint == fingerprint
 
     async def _record_details(
         self, tenant_id: str, device_integration_id: str, details: Mapping[str, str]
