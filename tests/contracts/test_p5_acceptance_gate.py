@@ -322,7 +322,7 @@ def test_make_formal_model_checks_every_config_under_formal_tla() -> None:
     runner = TLC_RUNNER.read_text(encoding="utf-8")
     assert 'passing_cfgs=("${TLA_DIR}"/*.cfg)' in runner
     assert 'echo "${TLA_DIR}/${stem%%.*}.tla"' in runner
-    assert 'tlc: FAIL ${label} (exit ${TLC_STATUS}, expected a clean run)' in runner
+    assert "tlc: FAIL ${label} (exit ${TLC_STATUS}, expected a clean run)" in runner
 
 
 @pytest.mark.parametrize("proof", TLC_PROOFS, ids=_tlc_id)
