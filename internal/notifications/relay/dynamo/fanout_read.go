@@ -229,7 +229,7 @@ func (store Store) loadTelegramDestination(
 		destination.RecipientID != recipientID || destination.ChatID <= 0 ||
 		destination.Version < 1 ||
 		(destination.Status != "active" && destination.Status != "suppressed") {
-		return nil, fmt.Errorf("Telegram destination is malformed")
+		return nil, fmt.Errorf("telegram destination is malformed")
 	}
 	return &destination, nil
 }

@@ -406,10 +406,10 @@ func (delivery Delivery) Validate() error {
 			return err
 		}
 		if delivery.TelegramChatID <= 0 {
-			return fmt.Errorf("Telegram delivery requires a positive private chat ID")
+			return fmt.Errorf("telegram delivery requires a positive private chat ID")
 		}
 		if delivery.NormalizedEmail != "" || delivery.Content != (RenderedContent{}) {
-			return fmt.Errorf("Telegram delivery must not contain email destination or content")
+			return fmt.Errorf("telegram delivery must not contain email destination or content")
 		}
 	}
 	if err := delivery.state.Validate(); err != nil {

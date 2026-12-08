@@ -51,14 +51,14 @@ type telegramResponse struct {
 func (sender Sender) Preflight(request worker.SendRequest) error {
 	if sender.Client == nil || sender.Timeout <= 0 || strings.TrimSpace(sender.BotToken) == "" ||
 		strings.ContainsAny(sender.BotToken, "/?#") {
-		return worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("Telegram sender configuration is invalid"))
+		return worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("telegram sender configuration is invalid"))
 	}
 	if _, err := sender.apiBaseURL(); err != nil {
 		return worker.NewSendError(worker.ErrorTelegramCredentials, err)
 	}
 	if request.Delivery.Channel != notifications.ChannelTelegram ||
 		request.Delivery.TelegramChatID <= 0 || request.Delivery.DestinationID == "" {
-		return worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("Telegram destination is invalid"))
+		return worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("telegram destination is invalid"))
 	}
 	if _, err := notifications.RestoreTelegramRenderedContent(request.Delivery.TelegramContent); err != nil {
 		return worker.NewSendError(worker.ErrorFatalConfigurationSet, err)
@@ -102,32 +102,32 @@ func (sender Sender) Send(
 	defer response.Body.Close()
 	switch {
 	case response.StatusCode == http.StatusUnauthorized:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("Telegram credentials rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("telegram credentials rejected"))
 	case response.StatusCode == http.StatusForbidden:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("Telegram destination rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("telegram destination rejected"))
 	case response.StatusCode >= 500:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorRetryableService, errors.New("Telegram service unavailable"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorRetryableService, errors.New("telegram service unavailable"))
 	case response.StatusCode >= 400 && response.StatusCode < 500 &&
 		response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusBadRequest:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("Telegram request rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("telegram request rejected"))
 	}
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if response.StatusCode == http.StatusBadRequest {
 		if readErr != nil || len(responseBody) > maxResponseBytes {
-			return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("Telegram request rejected"))
+			return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("telegram request rejected"))
 		}
 		var decoded telegramResponse
 		if json.Unmarshal(responseBody, &decoded) == nil &&
 			isTelegramDestinationRejection(decoded.Description) {
 			return worker.SendResult{}, worker.NewSendError(
 				worker.ErrorTelegramDestinationUnavailable,
-				errors.New("Telegram destination rejected"),
+				errors.New("telegram destination rejected"),
 			)
 		}
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("Telegram request rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorFatalConfigurationSet, errors.New("telegram request rejected"))
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
-		sendErr := worker.NewSendError(worker.ErrorTelegramRateLimited, errors.New("Telegram rate limit"))
+		sendErr := worker.NewSendError(worker.ErrorTelegramRateLimited, errors.New("telegram rate limit"))
 		var decoded telegramResponse
 		if readErr == nil && len(responseBody) <= maxResponseBytes && json.Unmarshal(responseBody, &decoded) == nil &&
 			decoded.Parameters.RetryAfter > 0 {
@@ -136,14 +136,14 @@ func (sender Sender) Send(
 		return worker.SendResult{}, sendErr
 	}
 	if readErr != nil || len(responseBody) > maxResponseBytes {
-		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, errors.New("Telegram response could not be read"))
+		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, errors.New("telegram response could not be read"))
 		sendErr.NoAutomaticRetry = true
 		return worker.SendResult{}, sendErr
 	}
 	var decoded telegramResponse
 	decodeErr := json.Unmarshal(responseBody, &decoded)
 	if decodeErr != nil {
-		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, errors.New("Telegram response was malformed"))
+		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, errors.New("telegram response was malformed"))
 		sendErr.NoAutomaticRetry = true
 		return worker.SendResult{}, sendErr
 	}
@@ -152,17 +152,17 @@ func (sender Sender) Send(
 	}
 	switch {
 	case decoded.ErrorCode == http.StatusTooManyRequests:
-		sendErr := worker.NewSendError(worker.ErrorTelegramRateLimited, errors.New("Telegram rate limit"))
+		sendErr := worker.NewSendError(worker.ErrorTelegramRateLimited, errors.New("telegram rate limit"))
 		if decoded.Parameters.RetryAfter > 0 {
 			sendErr.RetryAfter = time.Duration(decoded.Parameters.RetryAfter) * time.Second
 		}
 		return worker.SendResult{}, sendErr
 	case decoded.ErrorCode == http.StatusUnauthorized:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("Telegram credentials rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramCredentials, errors.New("telegram credentials rejected"))
 	case decoded.ErrorCode == http.StatusForbidden:
-		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("Telegram destination rejected"))
+		return worker.SendResult{}, worker.NewSendError(worker.ErrorTelegramDestinationUnavailable, errors.New("telegram destination rejected"))
 	default:
-		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, fmt.Errorf("Telegram send was not confirmed"))
+		sendErr := worker.NewSendError(worker.ErrorTelegramAmbiguous, fmt.Errorf("telegram send was not confirmed"))
 		sendErr.NoAutomaticRetry = true
 		return worker.SendResult{}, sendErr
 	}
@@ -183,7 +183,7 @@ func (sender Sender) apiBaseURL() (string, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", errors.New("Telegram Bot API base URL is invalid")
+		return "", errors.New("telegram Bot API base URL is invalid")
 	}
 	return base, nil
 }
