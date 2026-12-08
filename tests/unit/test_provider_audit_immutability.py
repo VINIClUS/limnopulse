@@ -13,11 +13,28 @@ from limnopulse_core.domain.provider_audit import (
     ProviderAuditOutcome,
     new_provider_audit_event_id,
 )
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    provider_audit_event_from_item,
+    provider_audit_event_to_item,
+)
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.domain.provider_details import holds_key_material
+from limnopulse_core.repositories.device_credentials import (
+    DeviceCredentialRepository,
+    ProvisioningConflict,
+    ProvisioningConflictReason,
+)
+from limnopulse_core.repositories.provider_audit import ProviderAuditReader
+from limnopulse_core.repositories.provisioning_commands import ProvisioningCommandRepository
+from tests.support import device_provisioning_contract_kits as kits
 from tests.support.provider_certificates import ec_key, private_key_pem
+from tests.unit.test_dynamodb_device_provisioning import dynamo_subject
+from tests.unit.test_dynamodb_integration_resolver import AUDIT_TABLE
 
 OCCURRED = datetime(2026, 12, 8, 12, 0, 0, 123456, tzinfo=UTC)
 EVENT = "audit_" + "5" * 32
 INTEGRATION = "di_" + "3" * 32
+INTEGRATION_ID = kits.INTEGRATION
 
 
 def event(**overrides: Any) -> ProviderAuditEvent:
@@ -191,3 +208,95 @@ def test_unknown_fields_are_refused() -> None:
         event(tenant_override="tenant-b")
     with pytest.raises(ValidationError):
         event(device_integration_id="di_1")
+
+
+def test_the_audit_port_only_reads() -> None:
+    public = {name for name in dir(ProviderAuditReader) if not name.startswith("_")}
+
+    assert public == {"list_provider_audit_events"}
+    for port in (DeviceCredentialRepository, ProvisioningCommandRepository):
+        assert not {name for name in dir(port) if "audit" in name}
+
+
+def test_audit_items_round_trip_without_ttl_or_key_material() -> None:
+    recorded = event()
+
+    item = provider_audit_event_to_item(recorded, DynamoV2KeyBuilder())
+
+    assert item["PK"] == f"AUDIT#DEVICE_INTEGRATION#{INTEGRATION}"
+    assert item["SK"] == f"2026-12-08T12:00:00.123456Z#{EVENT}"
+    assert item["provider_evidence"] == {"certificate_id": "f" * 64}
+    assert "expires_at" not in item
+    assert provider_audit_event_from_item(item) == recorded
+    assert not any(holds_key_material(str(value)) for value in item.values())
+
+
+async def _audited_subject() -> Any:
+    subject = dynamo_subject()
+    target = kits.integration()
+    await subject.seed_device_integration(target)
+    intent = kits.enroll_intent(target)
+    await subject.repository.record_credential_intent(intent)
+    issued = await kits._issue(subject, target, intent.credential, 0, number=1)
+    return subject, target, issued
+
+
+@pytest.mark.asyncio
+async def test_audit_rows_are_only_ever_put_into_the_audit_table() -> None:
+    issued, _, _ = await _audited_subject()
+    fenced = dynamo_subject()
+    await kits.decommission_commits_the_fence(fenced)
+    audit_writes = 0
+
+    for subject in (issued, fenced):
+        for call in subject.client.calls:
+            if call.operation in {"get_item", "query"}:
+                continue
+            bodies = (
+                [body for action in call.request["TransactItems"] for body in action.items()]
+                if call.operation == "transact_write_items"
+                else [(call.operation, call.request)]
+            )
+            for kind, body in bodies:
+                if body.get("TableName") != AUDIT_TABLE:
+                    continue
+                audit_writes += 1
+                assert kind == "Put", kind
+                assert body["ConditionExpression"] == (
+                    "attribute_not_exists(PK) AND attribute_not_exists(SK)"
+                )
+                assert subject.repository.deserialize_item(body["Item"])["PK"].startswith(
+                    "AUDIT#DEVICE_INTEGRATION#"
+                )
+
+    assert audit_writes == 4
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_audit_row_is_never_overwritten() -> None:
+    subject, target, issued = await _audited_subject()
+    original = kits.audit_event(1)
+    key = subject.repository.keys.provider_audit_event(
+        INTEGRATION_ID, original.occurred_at, original.event_id
+    )
+    before = subject.item(key, table=AUDIT_TABLE)
+    rewritten = ProviderAuditEvent.model_validate(
+        {**original.model_dump(), "outcome": ProviderAuditOutcome.FAILED}
+    )
+
+    with pytest.raises(ProvisioningConflict) as caught:
+        await subject.repository.apply_credential_transition(
+            kits.transition(
+                target,
+                (issued, kits.moved(issued, kits.S.REVOKED)),
+                events=[rewritten],
+            )
+        )
+
+    assert caught.value.reason is ProvisioningConflictReason.AUDIT_EVENT_REUSED
+    assert subject.item(key, table=AUDIT_TABLE) == before
+    assert before is not None and before["outcome"] == "succeeded"
+    page = await subject.repository.list_provider_audit_events(
+        INTEGRATION_ID, after_sk=None, limit=10
+    )
+    assert page.events == (original,)
