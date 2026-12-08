@@ -31,7 +31,7 @@ influxdb_url = ""
 
 # Feature boundaries (see variables.tf and design spec §16). All three stay
 # false for the Fase 1 core deploy (API + frontend + Redis + InfluxDB, no
-# Telegram at all): src/limnopulse_api/core/config.py's TELEGRAM_WEBHOOK_ENABLED
+# Telegram at all): packages/api/src/limnopulse_api/core/config.py's TELEGRAM_WEBHOOK_ENABLED
 # now independently gates the /webhooks/telegram route and its
 # APP_ENV=prod secret-ARN requirement, so this profile really does apply
 # zero Telegram resources and boots with zero Telegram configuration. Flip

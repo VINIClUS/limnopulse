@@ -152,7 +152,7 @@ variable "telegram_webhook" {
     (telegram.tf). Independent of var.telegram_delivery. Both false (the
     default) is the zero-Telegram-resources profile from §16/§3 of the
     design spec, and is fully bootable in APP_ENV=prod:
-    src/limnopulse_api/core/config.py's TELEGRAM_WEBHOOK_ENABLED (default
+    packages/api/src/limnopulse_api/core/config.py's TELEGRAM_WEBHOOK_ENABLED (default
     true, set to false in that profile) independently gates both the
     inbound POST /webhooks/telegram route and the APP_ENV=prod requirement
     for TELEGRAM_WEBHOOK_SECRET_ARN. Set both this flag and

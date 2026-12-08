@@ -1,4 +1,4 @@
-# Least-privilege runtime credentials for the FastAPI API (src/limnopulse_api)
+# Least-privilege runtime credentials for the FastAPI API (packages/api/src/limnopulse_api)
 # and the deprecated shared Go workers user. Since ADR-020 every Go worker
 # role (cmd/<role>) has its own principal in workers.tf. Every runtime
 # principal is an aws_iam_user, not a role; the one role, limnopulse_admin,
@@ -49,7 +49,7 @@ resource "aws_iam_user" "workers" {
 # transaction item and standalone write from the API and worker sources and
 # checks it against the grants below.
 #
-# API (src/limnopulse_api/adapters/*.py): GetItem, PutItem, Query and
+# API (packages/api/src/limnopulse_api/adapters/*.py): GetItem, PutItem, Query and
 # UpdateItem on the domain table, plus the ConditionCheckItem and
 # DeleteItem items its transactions carry (ending a deployment and revoking
 # an ingest credential each delete a row inside their transaction).
