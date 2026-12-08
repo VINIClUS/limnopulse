@@ -3723,6 +3723,7 @@ AWS_IOT_PROVISIONING_QUEUES = frozenset(
 )
 AWS_IOT_PROVISIONING_FLOOR = {
     ("dynamodb:ConditionCheckItem", "table", ()),
+    ("dynamodb:DeleteItem", "table", ()),
     ("dynamodb:GetItem", "table", ()),
     ("dynamodb:PutItem", "table", ()),
     ("dynamodb:Query", "table", ()),
@@ -3756,6 +3757,10 @@ AWS_IOT_PROVISIONING_REACHED = {
     (
         "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
         "DynamoDeviceProvisioningRepository.advance_reconcile_cursor",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.list_pending_provisioning",
     ),
 }
 AWS_IOT_PROVISIONING_DYNAMIC_ATTRIBUTE_SITES = {
