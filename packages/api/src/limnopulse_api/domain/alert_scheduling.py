@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-
 EVALUATION_BUCKET_COUNT = 64
 EVALUATION_CADENCE = timedelta(seconds=60)
 DEFAULT_ALLOWED_LATENESS = timedelta(seconds=15)

@@ -165,7 +165,7 @@ async def run(
     )
     try:
         return await _COMMANDS[args.command](args, context)
-    except Exception as error:  # noqa: BLE001 - reported as a category, never as its text
+    except Exception as error:
         _emit(out, {"error": _error_category(error)})
         return EXIT_ERROR
 
@@ -404,7 +404,7 @@ def main(
             producer = SqsIngressQueue(
                 client=sqs, queue_url=settings.sqs_telemetry_ingress_queue_url
             )
-    except Exception:  # noqa: BLE001 - a bad endpoint error quotes the URL, which may hold a secret
+    except Exception:
         _emit(out, {"error": "settings"})
         return EXIT_ERROR
     table = settings.dynamodb_domain_table

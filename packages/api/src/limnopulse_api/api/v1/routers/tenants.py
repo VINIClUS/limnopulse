@@ -16,7 +16,7 @@ from limnopulse_api.api.v1.schemas import (
 from limnopulse_api.services.tenants import TenantService
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.entities import Tenant, TenantAccess
-from limnopulse_core.domain.roles import WRITE_ROLES, TenantRole
+from limnopulse_core.domain.roles import WRITE_ROLES
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
 

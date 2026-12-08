@@ -1,8 +1,8 @@
+import stat
+import sys
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
-import stat
-import sys
 
 import pytest
 from boto3.dynamodb.types import TypeSerializer

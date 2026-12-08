@@ -187,7 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_ERROR
     try:
         outcome = asyncio.run(_ingest(settings, context, observations))
-    except Exception as exc:  # noqa: BLE001 - every failure maps to exit 1; nothing was written.
+    except Exception as exc:
         sys.stderr.write(f"{parser.prog}: ingest failed: {type(exc).__name__}\n")
         return EXIT_ERROR
     sys.stdout.write(json.dumps(_summary(outcome)) + "\n")

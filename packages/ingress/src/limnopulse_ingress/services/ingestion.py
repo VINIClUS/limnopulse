@@ -199,7 +199,7 @@ class IngressService:
         self._limit(self.preauth_limiter, parsed[0], now)
         try:
             source = await self.authenticator.authenticate(token)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("authentication", error) from None
         if source is None:
             raise self._unauthorized()
@@ -224,7 +224,7 @@ class IngressService:
         count = len(batch.observations)
         try:
             receipt = await self.receipts.get_ingress_receipt(account_id, key_sha256)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("receipt lookup", error) from None
         action = decide_receipt_replay(receipt, request_sha256=request_sha256, now=now)
         if action == IngressReceiptAction.CONFLICT:
@@ -253,7 +253,7 @@ class IngressService:
         for _ in range(_CLAIM_ATTEMPTS):
             try:
                 winner = await self.receipts.claim_ingress_receipt(claim, now=now)
-            except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+            except Exception as error:
                 raise self._unavailable("receipt claim", error) from None
             if winner.ingress_id == claim.ingress_id:
                 return await self._send(envelope, key_sha256, count, now=now, replayed=False)
@@ -280,7 +280,7 @@ class IngressService:
     ) -> IngressAdmission:
         try:
             result = await self.trusted_mapping.admit(source, batch)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("admission", error) from None
         if isinstance(result, IngressDenial):
             if result.reason in _COMPONENT_DENIALS:
@@ -293,7 +293,7 @@ class IngressService:
             allowed = await self.entitlements.allows(
                 source.tenant_id, source.integration_account_id, count
             )
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("entitlement check", error) from None
         if not allowed:
             raise self._denied(
@@ -341,13 +341,13 @@ class IngressService:
     ) -> IngestAccepted:
         try:
             await self.producer.send(envelope)
-        except Exception as error:  # noqa: BLE001 - never 202 without the write; stays pending
+        except Exception as error:
             raise self._unavailable("queue send", error) from None
         try:
             await self.receipts.mark_ingress_receipt_enqueued(
                 envelope.integration_account_id, key_sha256, envelope.ingress_id, at=now
             )
-        except Exception as error:  # noqa: BLE001 - the message is durable: still 202 (G1)
+        except Exception as error:
             logger.warning("ingest receipt mark failed after the send: %s", type(error).__name__)
         self.metrics.increment(_REQUESTS, outcome="replayed" if replayed else "accepted")
         self.metrics.increment(_ADMITTED, count)

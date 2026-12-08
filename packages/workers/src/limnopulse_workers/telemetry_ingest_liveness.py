@@ -170,7 +170,7 @@ class LivenessWatchdog:
             )
             try:
                 self._on_stall()
-            except Exception:  # noqa: BLE001, S110 - the forced exit below still runs.
+            except Exception:
                 pass
             time.sleep(self._exit_grace)
             _say("telemetry ingest worker did not exit after the stall; forcing exit 1")

@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 # The healthcheck fast path below must run before the worker's imports.
 
 import sys
@@ -246,7 +245,7 @@ async def _run(settings: WorkerSettings) -> int:
         for client in influx_clients:
             try:
                 client.close()
-            except Exception as error:  # noqa: BLE001 - closing must not mask the exit code
+            except Exception as error:
                 logger.warning("influx client close failed (%s)", type(error).__name__)
 
 
@@ -254,7 +253,7 @@ async def _run_worker(settings: WorkerSettings, open_influx: Callable[..., Any])
     stamp = LivenessStamp(liveness_path(), stall_after_seconds=stall_after_seconds(settings))
     try:
         worker = build_worker(settings, influx_client_factory=open_influx, liveness=stamp.mark)
-    except Exception as error:  # noqa: BLE001 - by category only, never the message
+    except Exception as error:
         logger.error("telemetry ingest worker could not be composed (%s)", type(error).__name__)
         return EXIT_FAILURE
     stop = asyncio.Event()
@@ -290,7 +289,7 @@ async def _run_worker(settings: WorkerSettings, open_influx: Callable[..., Any])
         return EXIT_FAILURE
     try:
         run.result()  # re-raises any cancellation that was not the watchdog's
-    except Exception as error:  # noqa: BLE001 - a crash exits non-zero, by category only
+    except Exception as error:
         logger.error("telemetry ingest worker crashed (%s)", type(error).__name__)
         return EXIT_FAILURE
     if not stop.is_set():
