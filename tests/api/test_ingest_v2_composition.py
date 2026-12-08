@@ -57,35 +57,20 @@ INGEST_TENANT_OPERATIONS = {
 }
 ALLOWED_SCHEMA_PREFIXES = ("Ingest", "Ingress", "Quarantine", "Connector", "V2")
 FLAG_ENVIRONMENT = (
-    "API_V2_ENABLED",
-    "V1_POND_DEVICE_PROJECTION_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
-    "API_V2_TELEMETRY_ENABLED",
-    "V1_TELEMETRY_READ_SOURCE",
     "INGEST_V2_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "SQS_TELEMETRY_INGRESS_DLQ_URL",
 )
 INGEST_ON: dict[str, object] = {
-    "api_v2_enabled": True,
-    "telemetry_v2_write_enabled": True,
     "ingest_v2_enabled": True,
     "sqs_telemetry_ingress_queue_url": QUEUE_URL,
 }
 # Every combination with `INGEST_V2_ENABLED` off, including its prerequisites switched on.
 INGEST_OFF_COMBINATIONS: tuple[dict[str, object], ...] = (
     {},
-    {"api_v2_enabled": True},
-    {"api_v2_enabled": True, "api_v2_telemetry_enabled": True},
-    {"api_v2_enabled": True, "telemetry_v2_write_enabled": True},
-    {
-        "api_v2_enabled": True,
-        "telemetry_v2_write_enabled": True,
-        "sqs_telemetry_ingress_queue_url": QUEUE_URL,
-        "sqs_endpoint_url": SQS_ENDPOINT,
-    },
+    {"sqs_telemetry_ingress_queue_url": QUEUE_URL},
+    {"sqs_telemetry_ingress_queue_url": QUEUE_URL, "sqs_endpoint_url": SQS_ENDPOINT},
 )
 
 
@@ -175,7 +160,7 @@ def test_ingest_off_mounts_none_of_the_p3_routes(overrides: dict[str, object]) -
 
 
 def test_ingest_on_adds_exactly_the_d15_operations() -> None:
-    baseline = _operations(create_app(_settings(api_v2_enabled=True)))
+    baseline = _operations(create_app(_settings()))
     app = create_app(_settings(**INGEST_ON))
 
     assert _operations(app) == baseline | {INGEST_OPERATION} | INGEST_TENANT_OPERATIONS
@@ -183,7 +168,7 @@ def test_ingest_on_adds_exactly_the_d15_operations() -> None:
 
 
 def test_ingest_on_changes_nothing_outside_the_d15_operations() -> None:
-    baseline = create_app(_settings(api_v2_enabled=True)).openapi()["paths"]
+    baseline = create_app(_settings()).openapi()["paths"]
     switched = create_app(_settings(**INGEST_ON)).openapi()["paths"]
 
     for path, methods in baseline.items():
@@ -216,8 +201,8 @@ def test_ingest_route_is_not_tenant_scoped_and_has_no_user_authentication() -> N
 
 def test_no_new_component_name_collides_with_a_v1_component() -> None:
     v1_schemas = set(json.loads(GOLDEN.read_text(encoding="utf-8"))["components"]["schemas"])
-    baseline = _schemas(create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True)))
-    switched = _schemas(create_app(_settings(**INGEST_ON, api_v2_telemetry_enabled=True)))
+    baseline = _schemas(create_app(_settings()))
+    switched = _schemas(create_app(_settings(**INGEST_ON)))
     new = switched - baseline
 
     assert new, "the ingest routes must add their own component schemas"
@@ -233,15 +218,10 @@ def test_router_builders_default_to_ingest_off() -> None:
 
 
 @pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
-@pytest.mark.parametrize("telemetry", [False, True])
 def test_api_router_builder_gates_the_d15_surface_behind_enable_ingest(
-    telegram_webhook_enabled: bool, telemetry: bool
+    telegram_webhook_enabled: bool,
 ) -> None:
-    kwargs = {
-        "telegram_webhook_enabled": telegram_webhook_enabled,
-        "enable_v2": True,
-        "enable_v2_telemetry": telemetry,
-    }
+    kwargs = {"telegram_webhook_enabled": telegram_webhook_enabled}
     default = _router_operations(build_api_router(**kwargs))
     explicit_off = _router_operations(build_api_router(**kwargs, enable_ingest=False))
     on = _router_operations(build_api_router(**kwargs, enable_ingest=True))
@@ -262,26 +242,13 @@ def test_v2_router_builder_mounts_only_the_five_tenant_routes() -> None:
 # --- Settings validator, pinned from the app side --------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "missing",
-    ["API_V2_ENABLED", "TELEMETRY_V2_WRITE_ENABLED", "SQS_TELEMETRY_INGRESS_QUEUE_URL"],
-)
-def test_ingest_env_without_a_prerequisite_env_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
+def test_ingest_env_without_the_queue_url_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`create_app()` reads the settings from the environment; it must refuse the switch."""
-    monkeypatch.chdir(tmp_path)  # no stray `.env`
-    environment = {
-        "APP_ENV": "test",
-        "AUTH_MODE": "dev",
-        "API_V2_ENABLED": "true",
-        "TELEMETRY_V2_WRITE_ENABLED": "true",
-        "SQS_TELEMETRY_INGRESS_QUEUE_URL": QUEUE_URL,
-        "INGEST_V2_ENABLED": "true",
-    }
-    for name, value in environment.items():
-        if name != missing:
-            monkeypatch.setenv(name, value)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("INGEST_V2_ENABLED", "true")
     get_settings.cache_clear()
     try:
         with pytest.raises(ValidationError) as error:
@@ -289,7 +256,7 @@ def test_ingest_env_without_a_prerequisite_env_is_rejected(
     finally:
         get_settings.cache_clear()
 
-    assert QUEUE_URL not in str(error.value)
+    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" in str(error.value)
 
 
 def test_ingest_env_with_every_prerequisite_mounts_the_ingest_route(
@@ -298,8 +265,6 @@ def test_ingest_env_with_every_prerequisite_mounts_the_ingest_route(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("AUTH_MODE", "dev")
-    monkeypatch.setenv("API_V2_ENABLED", "true")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
     monkeypatch.setenv("INGEST_V2_ENABLED", "true")
     get_settings.cache_clear()
@@ -324,7 +289,7 @@ def test_openapi_generation_with_ingest_on_creates_no_client(
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
 
-    app = create_app(_settings(**INGEST_ON, api_v2_telemetry_enabled=True))
+    app = create_app(_settings(**INGEST_ON))
 
     assert INGEST_PATH in app.openapi()["paths"]
     for name in INGESTION_STATE_NAMES:

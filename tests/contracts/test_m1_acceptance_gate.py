@@ -139,6 +139,11 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
 V1_TENANT_ROUTE_COUNT = 28
+TELEMETRY_V2_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
+    ("/v2/tenants/{tenant_id}/observations", "get"),
+    ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+}
 FORBIDDEN_CORE_WORDS = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
 M1_MODULES = (
     "repositories/v2_contracts.py",
@@ -184,12 +189,6 @@ class FakeUnreachableLegacyRepository:
 
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"legacy repository reached with the projection flag on: {name}")
-
-
-@pytest.fixture(autouse=True)
-def _isolate_flag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
 
 
 class Clock:
@@ -309,7 +308,7 @@ def tenant_routes(app) -> list:
 
 
 def projection_app(client: ConditionalDynamoClient, *, missing: str | None = None):
-    app = create_app(settings(api_v2_enabled=True, v1_pond_device_projection_enabled=True))
+    app = create_app(settings())
     app.state.membership_service = FakeViewerMembershipService()
     app.state.domain_repository = FakeUnreachableLegacyRepository()
     for name, repository in (
@@ -1928,57 +1927,29 @@ def test_projection_flag_with_incomplete_state_returns_503(missing: str) -> None
     assert client.snapshot() == before
 
 
-# 8) v2 off has no /v2 path; v2 on mounts exactly the M1 groups --------------------------------------
-
-
-def test_v2_flag_off_mounts_no_v2_path() -> None:
-    for app_settings in (settings(), settings(v1_pond_device_projection_enabled=True)):
-        paths = create_app(app_settings).openapi()["paths"]
-        assert not any(path == "/v2" or path.startswith("/v2/") for path in paths)
-
-
-def test_v2_flag_on_mounts_exactly_the_m1_groups() -> None:
-    paths = create_app(settings(api_v2_enabled=True)).openapi()["paths"]
+def test_v2_mounts_exactly_the_m1_and_telemetry_groups() -> None:
+    paths = create_app(settings()).openapi()["paths"]
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
     operations = {(path, method) for path, methods in v2_paths.items() for method in methods}
 
-    assert len(v2_paths) == 13
-    assert len(operations) == 25
-    assert operations == M1_V2_OPERATIONS
+    assert len(v2_paths) == 16
+    assert len(operations) == 28
+    assert operations == M1_V2_OPERATIONS | TELEMETRY_V2_OPERATIONS
 
 
 # 9) Contract and guard coverage --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "flags",
-    [
-        {},
-        {"api_v2_enabled": True},
-        {"v1_pond_device_projection_enabled": True},
-        {"api_v2_enabled": True, "v1_pond_device_projection_enabled": True},
-    ],
-)
-def test_v1_contract_matches_the_p0_golden(flags: dict[str, bool]) -> None:
+def test_v1_contract_matches_the_p0_golden() -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert build_v1_openapi_contract(create_app(settings(**flags))) == golden
+    assert build_v1_openapi_contract(create_app(settings())) == golden
 
 
-@pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        ({}, V1_TENANT_ROUTE_COUNT),
-        ({"api_v2_enabled": True}, V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS)),
-        ({"v1_pond_device_projection_enabled": True}, V1_TENANT_ROUTE_COUNT),
-        (
-            {"api_v2_enabled": True, "v1_pond_device_projection_enabled": True},
-            V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS),
-        ),
-    ],
-)
-def test_every_tenant_route_requires_membership(flags: dict[str, bool], expected: int) -> None:
-    routes = tenant_routes(create_app(settings(**flags)))
-    assert len(routes) == expected
+def test_every_tenant_route_requires_membership() -> None:
+    routes = tenant_routes(create_app(settings()))
+    assert len(routes) == (
+        V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS) + len(TELEMETRY_V2_OPERATIONS)
+    )
     for route in routes:
         assert require_tenant_access in set(dependency_calls(route.dependant))
 

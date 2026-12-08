@@ -1,45 +1,18 @@
-"""P2 acceptance gate (P2-09): the Epic #22 exit invariants that need no InfluxDB, plus the
-rollout runbook, the ADR phase-split paragraphs and the README link.
-
-The real-InfluxDB invariants (gates 1, 2, 4, 6, 7, 8, 9 and the runbook's keyed divergence
-checks) live in `tests/influx/test_p2_acceptance_influx.py`, which reuses the helpers below.
-Every test here drives the code merged by P2-00 … P2-08; nothing is re-implemented.
-
-Gate map (plan Task 10): 3 trusted tenant, 5 Deployment at event time, 6 unit conversion and
-persisted versions (encoded line), 8 out-of-range (encoded line), 10 flag matrix, 11 runbook.
-
-Machine-readable runbook contract (`docs/p2-telemetry-rollout-runbook.md`):
-- `## ` sections in this order: `RUNBOOK_SECTIONS`; topic sections are `- ` lists, and each
-  topic's patterns must match inside one top-level item.
-- `## Flags`: a table whose rows start with `` `ENV` | `default` ``.
-- `## Release gate`: exactly one `bash` block with exactly `RELEASE_GATE_COMMANDS` (one command
-  per line, `#` comments allowed), and a `### ADR gate map` table whose first column is each
-  `ADR_REQUIREMENTS` label and whose proofs are test ids written as `` `path::name` `` or
-  `DEFERRED → #15|#17` with a reason.
-- `## Keyed divergence checks`: three `flux` blocks whose first line is
-  `// divergence-check: points|latest|summary`, using the `DIVERGENCE_PLACEHOLDERS`. Each
-  returns only divergent rows: `_time`, `device_id`, `field` (points, legacy field names plus
-  `seq`); `device_id`, `field` (latest); `field` (summary: `temp_c`, `ph`, `do_mg_l`).
-"""
-
 import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import count, product
+from itertools import count
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from pydantic import ValidationError
 
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.api.openapi_contract import build_v1_openapi_contract, iter_effective_api_routes
-from limnopulse_api.core.config import Settings
 from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
 from limnopulse_api.domain.entities import Device, Pond, Tenant
 from limnopulse_api.domain.ids import (
@@ -54,7 +27,6 @@ from limnopulse_api.domain.legacy_projection import (
     deployment_for_legacy_device,
     device_v2_from_legacy,
 )
-from limnopulse_api.domain.legacy_telemetry_mapping import map_legacy_reading
 from limnopulse_api.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
@@ -64,20 +36,17 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.domain.telemetry_v2_schema import LEGACY_MEASUREMENT, OBSERVATION_MEASUREMENT
+from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from limnopulse_api.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
-from limnopulse_api.main import create_app
 from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from limnopulse_api.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )
-from scripts.dev import ingest_reading_v2
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 
 ROOT = Path(__file__).resolve().parents[2]
-GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 RUNBOOK = ROOT / "docs/p2-telemetry-rollout-runbook.md"
 RUNBOOK_LINK = "docs/p2-telemetry-rollout-runbook.md"
 README = ROOT / "README.md"
@@ -85,11 +54,6 @@ ADR_006 = ROOT / "docs/adr/ADR-006-telemetry-has-three-timestamps.md"
 ADR_007 = ROOT / "docs/adr/ADR-007-influx-v2-dual-write-migration.md"
 MAKEFILE = ROOT / "Makefile"
 CI_WORKFLOW = ROOT / ".github/workflows/verify.yml"
-EXAMPLE_READING = ROOT / "examples/telemetry/reading.local.json"
-GATE_FILES = (
-    "tests/contracts/test_p2_acceptance_gate.py",
-    "tests/influx/test_p2_acceptance_influx.py",
-)
 
 TENANT = "tnt_gate_a"
 OTHER_TENANT = "tnt_gate_b"
@@ -102,48 +66,15 @@ MOVED_AT = datetime(2026, 7, 9, 12, 0, tzinfo=UTC)
 NOW = datetime(2026, 7, 10, 9, 0, tzinfo=UTC)
 COMPONENT = default_component_id_for_legacy_device(TENANT, DEVICE)
 
-# The five P2 switches: env name -> (Settings field or None for the Go evaluator, default).
-SWITCHES: Mapping[str, tuple[str | None, str]] = MappingProxyType(
+DOCUMENTED_SWITCH_DEFAULTS = MappingProxyType(
     {
-        "TELEMETRY_V2_WRITE_ENABLED": ("telemetry_v2_write_enabled", "false"),
-        "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED": ("telemetry_legacy_dual_write_enabled", "false"),
-        "API_V2_TELEMETRY_ENABLED": ("api_v2_telemetry_enabled", "false"),
-        "V1_TELEMETRY_READ_SOURCE": ("v1_telemetry_read_source", "legacy"),
-        "ALERT_EVALUATOR_TELEMETRY_SOURCE": (None, "legacy"),
+        "TELEMETRY_V2_WRITE_ENABLED": "false",
+        "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED": "false",
+        "API_V2_TELEMETRY_ENABLED": "false",
+        "V1_TELEMETRY_READ_SOURCE": "legacy",
+        "ALERT_EVALUATOR_TELEMETRY_SOURCE": "legacy",
     }
 )
-FLAG_ENVIRONMENT = (
-    "API_V2_ENABLED",
-    "V1_POND_DEVICE_PROJECTION_ENABLED",
-    *(name for name, (setting, _default) in SWITCHES.items() if setting is not None),
-)
-M1_V2_PATHS = frozenset(
-    {
-        "/v2/tenants/{tenant_id}/sites",
-        "/v2/tenants/{tenant_id}/sites/{site_id}",
-        "/v2/tenants/{tenant_id}/assets",
-        "/v2/tenants/{tenant_id}/assets/{asset_id}",
-        "/v2/tenants/{tenant_id}/devices",
-        "/v2/tenants/{tenant_id}/devices/{device_id}",
-        "/v2/tenants/{tenant_id}/devices/{device_id}/components",
-        "/v2/tenants/{tenant_id}/devices/{device_id}/integrations",
-        "/v2/tenants/{tenant_id}/components/{component_id}",
-        "/v2/tenants/{tenant_id}/components/{component_id}/capabilities",
-        "/v2/tenants/{tenant_id}/integration-accounts",
-        "/v2/tenants/{tenant_id}/deployments",
-        "/v2/tenants/{tenant_id}/deployments/{deployment_id}/end",
-    }
-)
-TELEMETRY_OPERATIONS = frozenset(
-    {
-        ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
-        ("/v2/tenants/{tenant_id}/observations", "get"),
-        ("/v2/tenants/{tenant_id}/observations/latest", "get"),
-    }
-)
-V1_TENANT_ROUTE_COUNT = 28
-M1_TENANT_ROUTE_COUNT = 53
-TELEMETRY_TENANT_ROUTE_COUNT = 56
 
 _receipts = count()
 
@@ -264,14 +195,14 @@ def legacy_context(
     *,
     received_at: datetime = NOW,
     replay: bool = False,
-    source_type: SourceType = SourceType.LEGACY_MQTT,
+    source_type: SourceType = SourceType.MQTT,
     integration_id: str | None = None,
 ) -> TrustedSourceContext:
     return TrustedSourceContext(
         tenant_id=tenant_id,
         device_id=device_id,
         integration_id=integration_id,
-        integration_type="legacy_mqtt",
+        integration_type="local.mqtt",
         source_type=source_type,
         connector_version=None,
         received_at=received_at,
@@ -284,32 +215,41 @@ def build_pipeline(
     write_api: Any,
     *,
     clock: Any = lambda: NOW,
-    v2_write_enabled: bool = True,
-    legacy_dual_write_enabled: bool = True,
     bucket: str = "raw",
     org: str = "org",
 ) -> TelemetryPipeline:
-    """The production pipeline (mapper, normalizer, write service, Influx writer) over fakes."""
     writer = InfluxObservationWriter(write_api=write_api, bucket=bucket, org=org)
     return TelemetryPipeline(
         normalizer=TelemetryNormalizer(components=repos, deployments=repos, clock=clock),
-        write_service=ObservationWriteService(
-            writer=writer,
-            legacy_writer=writer,
-            site_assets=repos,
-            v2_write_enabled=v2_write_enabled,
-            legacy_dual_write_enabled=legacy_dual_write_enabled,
-        ),
+        write_service=ObservationWriteService(writer=writer),
     )
 
 
-def example_payload(observed_at: datetime | str, **overrides: Any) -> dict[str, Any]:
-    payload = json.loads(EXAMPLE_READING.read_text(encoding="utf-8"))
-    if isinstance(observed_at, datetime):
-        observed_at = observed_at.isoformat().replace("+00:00", "Z")
-    payload["ts"] = observed_at
-    payload.update(overrides)
-    return payload
+SAMPLE_READING = (
+    ("water.temperature", 25.1, "degC"),
+    ("water.ph", 7.2, "pH"),
+    ("water.dissolved_oxygen", 6.4, "mg/L"),
+    ("water.turbidity", 3.1, "NTU"),
+    ("water.salinity", 11.8, "ppt"),
+    ("device.battery_voltage", 3.82, "V"),
+    ("device.rssi", -67, "dBm"),
+)
+
+
+def sample_observations(
+    observed_at: datetime, *, component_id: str = COMPONENT, sequence: int = 1
+) -> list[SourceObservation]:
+    return [
+        SourceObservation(
+            component_id=component_id,
+            metric_key=metric_key,
+            value=value,
+            source_unit=source_unit,
+            observed_at=observed_at,
+            sequence=sequence,
+        )
+        for metric_key, value, source_unit in SAMPLE_READING
+    ]
 
 
 @dataclass(frozen=True)
@@ -357,10 +297,6 @@ def string_field(value: str) -> str:
 
 def v2_lines(lines: Sequence[str]) -> list[Line]:
     return [p for p in map(parse_line, lines) if p.measurement == OBSERVATION_MEASUREMENT]
-
-
-def legacy_lines(lines: Sequence[str]) -> list[Line]:
-    return [p for p in map(parse_line, lines) if p.measurement == LEGACY_MEASUREMENT]
 
 
 def runbook_text() -> str:
@@ -456,94 +392,6 @@ def test_gate3_source_observation_rejects_every_ownership_field(claim: str) -> N
         SourceObservation.model_validate({**valid, claim: "tnt_attacker"})
 
 
-@pytest.mark.asyncio
-async def test_gate3_payload_ownership_claims_never_reach_stored_points() -> None:
-    repos = InMemoryM1Repositories(clock=lambda: NOW)
-    assets = await seed_legacy_device(repos, tenant_id=TENANT, device_id=DEVICE, pond_id=WEST)
-    # The claimed tenant exists and owns a Device and Pond of the claimed IDs, so a mapper that
-    # honored the payload would write there instead of quarantining.
-    other_assets = await seed_legacy_device(
-        repos, tenant_id=OTHER_TENANT, device_id="claimed-device", pond_id=EAST
-    )
-    write_api = RecordingWriteApi()
-    payload = example_payload(
-        MOVED_AT,
-        tenant_id=OTHER_TENANT,
-        pond_id=EAST,
-        device_id="claimed-device",
-        site_id="site_claimed",
-        asset_id=other_assets[EAST],
-        deployment_id=deployment_id_for_legacy_device(OTHER_TENANT, "claimed-device"),
-        component_id=default_component_id_for_legacy_device(OTHER_TENANT, "claimed-device"),
-    )
-
-    outcome = await build_pipeline(repos, write_api).ingest_legacy_reading(
-        legacy_context(), payload
-    )
-
-    assert outcome.quarantined == ()
-    stored = v2_lines(write_api.lines)
-    assert len(stored) == 7
-    for point in stored:
-        assert point.tags["tenant_id"] == TENANT
-        assert point.tags["device_id"] == DEVICE
-        assert point.tags["component_id"] == COMPONENT
-        assert point.tags["asset_id"] == assets[WEST]
-        assert point.tags["deployment_id"] == deployment_id_for_legacy_device(TENANT, DEVICE)
-    [legacy] = legacy_lines(write_api.lines)
-    assert (legacy.tags["tenant_id"], legacy.tags["pond_id"], legacy.tags["device_id"]) == (
-        TENANT,
-        WEST,
-        DEVICE,
-    )
-    assert OTHER_TENANT not in "\n".join(write_api.lines)
-    assert "claimed-device" not in "\n".join(write_api.lines)
-
-
-def test_gate3_mapper_derives_the_component_from_the_trusted_context_only() -> None:
-    payload = example_payload(MOVED_AT, tenant_id=OTHER_TENANT, device_id="claimed-device")
-
-    mapped = map_legacy_reading(legacy_context(), payload)
-
-    assert mapped.quarantined == ()
-    assert {o.component_id for o in mapped.observations} == {COMPONENT}
-    assert len(mapped.observations) == 7
-
-
-def test_gate3_dev_cli_takes_the_tenant_only_from_its_arguments(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    for name in FLAG_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.chdir(tmp_path)
-    reading = tmp_path / "reading.json"
-    reading.write_text(
-        json.dumps(example_payload(MOVED_AT, tenant_id=OTHER_TENANT, device_id="claimed")),
-        encoding="utf-8",
-    )
-    calls: list[tuple[TrustedSourceContext, Mapping[str, Any]]] = []
-
-    async def fake_ingest(settings, context, payload):
-        calls.append((context, payload))
-        return PipelineOutcome(
-            written=TelemetryWriteOutcome(v2_points=7, legacy_points=1, legacy_excluded=0),
-            quarantined=(),
-            counts=MappingProxyType({"accepted": 7}),
-        )
-
-    monkeypatch.setattr(ingest_reading_v2, "_ingest", fake_ingest)
-
-    code = ingest_reading_v2.main(
-        ["--tenant", TENANT, "--device", DEVICE, "--file", "reading.json"]
-    )
-
-    assert code == 0
-    [(context, payload)] = calls
-    assert (context.tenant_id, context.device_id) == (TENANT, DEVICE)
-    mapped = map_legacy_reading(context, payload)
-    assert {o.component_id for o in mapped.observations} == {COMPONENT}
-
-
 # --- Gate 5: Deployment at event time, relocation, replay; no fallback --------------------------
 
 
@@ -590,19 +438,16 @@ async def test_gate5_each_reading_resolves_the_deployment_of_its_event_time() ->
     state = await relocated()
     pipeline = state.pipeline()
 
-    before = await pipeline.ingest_legacy_reading(
-        legacy_context(), example_payload(MOVED_AT - timedelta(hours=1))
+    before = await pipeline.ingest(
+        legacy_context(), sample_observations(MOVED_AT - timedelta(hours=1))
     )
     before_lines = list(state.write_api.lines)
-    at_move = await pipeline.ingest_legacy_reading(legacy_context(), example_payload(MOVED_AT))
+    at_move = await pipeline.ingest(legacy_context(), sample_observations(MOVED_AT))
     at_move_lines = state.write_api.lines[len(before_lines) :]
 
     assert before.quarantined == () and at_move.quarantined == ()
     assert _owners(before_lines) == {(state.assets[WEST], state.west_deployment)}
-    assert [p.tags["pond_id"] for p in legacy_lines(before_lines)] == [WEST]
-    # The interval is half-open: the move instant belongs to the new Deployment.
     assert _owners(at_move_lines) == {(state.assets[EAST], state.east_deployment)}
-    assert [p.tags["pond_id"] for p in legacy_lines(at_move_lines)] == [EAST]
 
 
 @pytest.mark.asyncio
@@ -610,10 +455,9 @@ async def test_gate5_replay_after_the_move_keeps_the_original_deployment() -> No
     state = await relocated()
     observed_at = MOVED_AT - timedelta(minutes=30)
     first_receipt = observed_at + timedelta(seconds=2)
-    # A replay carries the first-receipt context (D5): same received_at, replay=True.
     context = legacy_context(received_at=first_receipt, replay=True)
 
-    outcome = await state.pipeline().ingest_legacy_reading(context, example_payload(observed_at))
+    outcome = await state.pipeline().ingest(context, sample_observations(observed_at))
 
     assert outcome.quarantined == ()
     stored = v2_lines(state.write_api.lines)
@@ -622,7 +466,6 @@ async def test_gate5_replay_after_the_move_keeps_the_original_deployment() -> No
     assert all(
         json.loads(string_field(p.fields["quality_flags_json"])) == ["replay"] for p in stored
     )
-    assert [p.tags["pond_id"] for p in legacy_lines(state.write_api.lines)] == [WEST]
 
 
 @pytest.mark.asyncio
@@ -648,7 +491,7 @@ async def test_gate5_unresolved_deployment_is_quarantined_without_fallback() -> 
     assert [q.reason for q in outcome.quarantined] == [QuarantineReason.DEPLOYMENT_UNRESOLVED] * 2
     assert [q.observed_at for q in outcome.quarantined] == [in_gap, before_first]
     assert all(q.tenant_id == TENANT and q.device_id == DEVICE for q in outcome.quarantined)
-    assert outcome.written == TelemetryWriteOutcome(v2_points=0, legacy_points=0, legacy_excluded=0)
+    assert outcome.written == TelemetryWriteOutcome(v2_points=0)
     assert state.write_api.lines == []
     assert outcome.counts["quarantined.deployment_unresolved"] == 2
 
@@ -698,9 +541,6 @@ async def test_gate6_unit_conversion_is_applied_and_versions_are_persisted() -> 
         assert string_field(point.fields["unit_mapping_version"]) == UNIT_MAPPING_VERSION
         assert string_field(point.fields["quality_policy_version"]) == QUALITY_POLICY_VERSION
         assert "source_unit" not in point.tags
-    [legacy] = legacy_lines(lines)
-    assert float(legacy.fields["temp_c"]) == pytest.approx(25.0, rel=1e-12, abs=1e-12)
-    assert float(legacy.fields["do_mg_l"]) == pytest.approx(6.4, rel=1e-12, abs=1e-12)
 
 
 @pytest.mark.asyncio
@@ -725,134 +565,6 @@ async def test_gate8_out_of_range_is_stored_with_its_state_and_provenance() -> N
     assert "plausible_range" not in json.loads(
         string_field(by_metric["water.ph"].fields["quality_provenance_json"])
     )
-    # D15: the value still reaches legacy reads.
-    [legacy] = legacy_lines(lines)
-    assert float(legacy.fields["do_mg_l"]) == 75.0
-
-
-# --- Gate 10: flag matrix --------------------------------------------------------------------
-
-
-def _settings(**overrides: object) -> Settings:
-    return Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
-
-
-def _v2_operations(app: FastAPI) -> set[tuple[str, str]]:
-    paths = app.openapi()["paths"]
-    return {
-        (path, method)
-        for path, methods in paths.items()
-        if path == "/v2" or path.startswith("/v2/")
-        for method in methods
-    }
-
-
-def _tenant_route_count(app: FastAPI) -> int:
-    return sum("{tenant_id}" in r.path_format for r in iter_effective_api_routes(app))
-
-
-VALID_V2_COMBINATIONS = ((False, False), (True, False), (True, True))
-FLAG_MATRIX = [
-    {
-        "api_v2_enabled": api_v2,
-        "api_v2_telemetry_enabled": telemetry,
-        "telemetry_v2_write_enabled": v2_write,
-        "telemetry_legacy_dual_write_enabled": legacy_write,
-        "v1_telemetry_read_source": read_source,
-    }
-    for (api_v2, telemetry), v2_write, legacy_write, read_source in product(
-        VALID_V2_COMBINATIONS, (False, True), (False, True), ("legacy", "v2")
-    )
-]
-
-
-@pytest.fixture
-def isolated_flags(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    for name in FLAG_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
-    return monkeypatch
-
-
-def test_gate10_flag_matrix_covers_every_valid_combination() -> None:
-    assert len(FLAG_MATRIX) == 24
-    assert len({tuple(sorted(flags.items())) for flags in FLAG_MATRIX}) == 24
-
-
-@pytest.mark.parametrize(
-    "flags", FLAG_MATRIX, ids=lambda flags: ",".join(f"{k}={v}" for k, v in flags.items())
-)
-def test_gate10_every_valid_combination_keeps_the_v1_golden_and_exact_routes(
-    isolated_flags: pytest.MonkeyPatch, flags: dict[str, object]
-) -> None:
-    app = create_app(_settings(**flags))
-
-    assert build_v1_openapi_contract(app) == json.loads(GOLDEN.read_text(encoding="utf-8"))
-    operations = _v2_operations(app)
-    if not flags["api_v2_enabled"]:
-        assert operations == set()
-        assert _tenant_route_count(app) == V1_TENANT_ROUTE_COUNT
-    elif not flags["api_v2_telemetry_enabled"]:
-        assert {path for path, _method in operations} == M1_V2_PATHS
-        assert not operations & TELEMETRY_OPERATIONS
-        assert _tenant_route_count(app) == M1_TENANT_ROUTE_COUNT
-    else:
-        assert {path for path, _method in operations} == M1_V2_PATHS | {
-            path for path, _method in TELEMETRY_OPERATIONS
-        }
-        assert TELEMETRY_OPERATIONS <= operations
-        assert _tenant_route_count(app) == TELEMETRY_TENANT_ROUTE_COUNT
-
-
-@pytest.mark.parametrize(
-    ("v2_write", "legacy_write", "read_source"),
-    list(product((False, True), (False, True), ("legacy", "v2"))),
-)
-def test_gate10_telemetry_routes_without_api_v2_are_a_validation_error(
-    isolated_flags: pytest.MonkeyPatch, v2_write: bool, legacy_write: bool, read_source: str
-) -> None:
-    with pytest.raises(ValidationError) as excinfo:
-        _settings(
-            api_v2_enabled=False,
-            api_v2_telemetry_enabled=True,
-            telemetry_v2_write_enabled=v2_write,
-            telemetry_legacy_dual_write_enabled=legacy_write,
-            v1_telemetry_read_source=read_source,
-        )
-
-    assert "API_V2_TELEMETRY_ENABLED requires API_V2_ENABLED" in str(excinfo.value)
-
-
-def test_gate10_switch_env_names_and_defaults(isolated_flags: pytest.MonkeyPatch) -> None:
-    defaults = _settings()
-    for name, (setting, default) in SWITCHES.items():
-        if setting is None:
-            continue
-        assert str(getattr(defaults, setting)).lower() == default, name
-        assert str(Settings.model_fields[setting].default).lower() == default, name
-
-    isolated_flags.setenv("API_V2_ENABLED", "true")
-    isolated_flags.setenv("API_V2_TELEMETRY_ENABLED", "true")
-    isolated_flags.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
-    isolated_flags.setenv("TELEMETRY_LEGACY_DUAL_WRITE_ENABLED", "true")
-    isolated_flags.setenv("V1_TELEMETRY_READ_SOURCE", "v2")
-    switched = _settings()
-
-    assert switched.api_v2_telemetry_enabled is True
-    assert switched.telemetry_v2_write_enabled is True
-    assert switched.telemetry_legacy_dual_write_enabled is True
-    assert switched.v1_telemetry_read_source == "v2"
-
-
-def test_gate10_invalid_combination_from_env_never_echoes_input(
-    isolated_flags: pytest.MonkeyPatch,
-) -> None:
-    isolated_flags.setenv("API_V2_TELEMETRY_ENABLED", "true")
-    isolated_flags.setenv("V1_TELEMETRY_READ_SOURCE", "v2-secret-looking-value")
-
-    with pytest.raises(ValidationError) as excinfo:
-        _settings()
-
-    assert "v2-secret-looking-value" not in str(excinfo.value)
 
 
 # --- Gate 11: runbook ---------------------------------------------------------------------------
@@ -888,76 +600,6 @@ RELEASE_GATE_COMMANDS = frozenset(
         "git diff --check",
     }
 )
-# Plan "Final Acceptance Matrix" requirements, verbatim (backticks dropped).
-ADR_REQUIREMENTS = (
-    "ADR-005 unit conversion",
-    "ADR-005 two probes for one metric",
-    "ADR-005 trusted tenant mapping",
-    "ADR-005 /v1 pivot equivalence",
-    "ADR-005 bounded tag cardinality",
-    "ADR-005 out-of-range never valid, with provenance",
-    "ADR-005 mapping versions persisted; replay after revision keeps version and identity",
-    "ADR-006 delayed/duplicated/replayed/out-of-order",
-    "ADR-006 clock-skew flag",
-    "ADR-006 deployment at event time; no fallback",
-    "ADR-006 quarantine persistence + connector health",
-    "ADR-006 current health uses receive/ingest time",
-    "ADR-006 event-time alert windows, completeness delay, order independence",
-    (
-        "ADR-007 duplicate/ordering/conversion/cardinality/evaluator parity/visibility before "
-        "enabling v2 reads"
-    ),
-    "ADR-007 outage after durable acceptance: no ack, recovery without loss",
-    "ADR-007 each write path disabled independently",
-)
-# Requirements the plan proves with a P2-09 gate: the row must cite that gate's test(s).
-GATE_PROVEN = MappingProxyType(
-    {
-        "ADR-005 unit conversion": ("test_gate6_",),
-        "ADR-005 two probes for one metric": ("test_gate2_",),
-        "ADR-005 trusted tenant mapping": ("test_gate3_",),
-        "ADR-005 /v1 pivot equivalence": ("test_gate1_",),
-        "ADR-005 bounded tag cardinality": ("test_gate7_",),
-        "ADR-005 out-of-range never valid, with provenance": ("test_gate8_",),
-        "ADR-006 delayed/duplicated/replayed/out-of-order": ("test_gate4_",),
-        "ADR-006 deployment at event time; no fallback": ("test_gate5_",),
-        (
-            "ADR-007 duplicate/ordering/conversion/cardinality/evaluator parity/visibility before "
-            "enabling v2 reads"
-        ): ("test_gate4_", "test_gate6_", "test_gate7_", "test_gate1_"),
-        "ADR-007 outage after durable acceptance: no ack, recovery without loss": ("test_gate9_",),
-    }
-)
-DEFERRED = MappingProxyType(
-    {
-        "ADR-006 quarantine persistence + connector health": "#15",
-        "ADR-006 current health uses receive/ingest time": "#17",
-        "ADR-007 outage after durable acceptance: no ack, recovery without loss": "#15",
-    }
-)
-# Rows with no P2 test at all: only the deferral.
-DEFERRED_ONLY = frozenset({"ADR-006 quarantine persistence + connector health"})
-TEST_ID = re.compile(r"`((?:tests|internal|cmd)/[\w./-]+\.(?:py|go))::(\w+)`")
-
-
-def _table_rows(section: str) -> list[list[str]]:
-    rows = []
-    for line in section.splitlines():
-        line = line.strip()
-        if not line.startswith("|") or re.fullmatch(r"\|[\s:|-]+\|", line):
-            continue
-        rows.append([cell.strip() for cell in line.strip("|").split("|")])
-    return rows
-
-
-def _test_exists(path: str, name: str) -> bool:
-    source = ROOT / path
-    if not source.is_file():
-        return False
-    text = source.read_text(encoding="utf-8")
-    if path.endswith(".go"):
-        return re.search(rf"^func {re.escape(name)}\(", text, re.MULTILINE) is not None
-    return re.search(rf"^(?:async )?def {re.escape(name)}\(", text, re.MULTILINE) is not None
 
 
 def test_gate11_runbook_has_every_section_in_order() -> None:
@@ -968,21 +610,6 @@ def test_gate11_runbook_has_every_section_in_order() -> None:
         assert section in headings, f"missing ## {section}"
         positions.append(headings.index(section))
     assert positions == sorted(positions)
-
-
-def test_gate11_flags_table_lists_the_five_switches_with_their_defaults() -> None:
-    rows = _table_rows(markdown_section(runbook_text(), "Flags"))
-    documented = {}
-    for row in rows:
-        name = re.fullmatch(r"`([A-Z0-9_]+)`", row[0])
-        if name:
-            documented[name.group(1)] = row
-    for name, (setting, default) in SWITCHES.items():
-        assert name in documented, f"flags table misses {name}"
-        assert documented[name][1] == f"`{default}`", (name, documented[name][1])
-        if setting is not None:
-            assert str(Settings.model_fields[setting].default).lower() == default
-    assert "API_V2_ENABLED" in " ".join(documented["API_V2_TELEMETRY_ENABLED"][2:])
 
 
 def test_gate11_release_gate_lists_exactly_the_gate_commands() -> None:
@@ -1015,32 +642,6 @@ def test_gate11_release_gate_commands_are_the_ones_make_and_ci_run() -> None:
     # Go parity runs inside `make verify-influx`.
     assert "go test" in recipe and "TestInfluxIntegration" in recipe
     assert "pytest -q tests/influx" in recipe
-
-
-def test_gate11_every_adr_gate_maps_to_a_proving_test_or_a_deferral() -> None:
-    section = markdown_section(runbook_text(), "ADR gate map", level=3)
-    rows = {row[0].replace("`", ""): " | ".join(row[1:]) for row in _table_rows(section)}
-
-    for requirement in ADR_REQUIREMENTS:
-        assert requirement in rows, f"ADR gate map misses: {requirement}"
-        proof = rows[requirement]
-        ids = TEST_ID.findall(proof)
-        for path, name in ids:
-            assert _test_exists(path, name), f"{requirement}: no test {path}::{name}"
-        if requirement in DEFERRED_ONLY:
-            assert not ids or all(_test_exists(p, n) for p, n in ids)
-        else:
-            assert ids, f"{requirement}: no proving test"
-        for prefix in GATE_PROVEN.get(requirement, ()):
-            assert any(path in GATE_FILES and name.startswith(prefix) for path, name in ids), (
-                requirement,
-                prefix,
-            )
-        if requirement in DEFERRED:
-            marker = f"DEFERRED → {DEFERRED[requirement]}"
-            assert marker in proof, (requirement, proof)
-            reason = TEST_ID.sub("", proof).replace(marker, "")
-            assert len(re.sub(r"[\W_]+", "", reason)) >= 20, f"{requirement}: no reason"
 
 
 def test_gate11_d16_precondition_is_stated() -> None:
@@ -1100,7 +701,7 @@ def test_gate11_rollback_uses_flags_only_and_never_deletes_points() -> None:
 
     assert re.search(r"never delete", section, re.IGNORECASE)
     assert re.search(r"restart|redeploy", section, re.IGNORECASE)
-    for name, (_setting, default) in SWITCHES.items():
+    for name, default in DOCUMENTED_SWITCH_DEFAULTS.items():
         assert f"{name}={default}" in section, name
     for block in re.findall(r"```.*?```", text, re.DOTALL):
         assert "influx delete" not in block and "/api/v2/delete" not in block

@@ -129,7 +129,6 @@ def _run_worker(
 ) -> int:
     monkeypatch.chdir(tmp_path)  # no developer `.env`
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
     monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _Influx)
     monkeypatch.setattr(_Influx, "instances", [])
@@ -347,8 +346,6 @@ def test_the_p2_rollback_recreates_instead_of_restarting() -> None:
 
 
 def test_the_p2_rollback_sends_an_ingest_on_rollback_through_the_p3_order() -> None:
-    """Now that the rollback really recreates, `TELEMETRY_V2_WRITE_ENABLED=false` with P3 ingest on
-    stops the API from starting (`INGEST_V2_ENABLED requires TELEMETRY_V2_WRITE_ENABLED=true`)."""
     text = _section("docs/p2-telemetry-rollout-runbook.md", "Rollback")
     assert re.search(
         r"`INGEST_V2_ENABLED=true`.{0,200}\(p3-ingestion-rollout-runbook\.md#rollback\)", text

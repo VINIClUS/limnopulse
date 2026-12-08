@@ -36,9 +36,7 @@ ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
     "TELEGRAM_WEBHOOK_ENABLED",
-    "API_V2_ENABLED",
     "INGEST_V2_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "DYNAMODB_ENDPOINT_URL",
@@ -81,7 +79,6 @@ def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
         _env_file=None,
         app_env="test",
         auth_mode="dev",
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -124,8 +121,6 @@ def test_api_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
             _env_file=None,
             app_env="test",
             auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
             ingest_v2_enabled=True,
             sqs_telemetry_ingress_queue_url=QUEUE_URL,
         )
@@ -146,7 +141,6 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
 
     def fail(settings: Settings, **kwargs: object) -> object:
@@ -167,7 +161,6 @@ def _prod_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None
         "APP_ENV": "prod",
         "AUTH_MODE": "cognito",
         "TELEGRAM_WEBHOOK_ENABLED": "false",
-        "TELEMETRY_V2_WRITE_ENABLED": "true",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL": PROD_QUEUE_URL,
         "AWS_ACCESS_KEY_ID": "worker-key-id",
         "AWS_SECRET_ACCESS_KEY": "worker-secret",
@@ -253,7 +246,6 @@ def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> No
         _env_file=None,
         app_env="test",
         auth_mode="dev",
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -294,8 +286,6 @@ def test_api_emits_info_ingest_metrics_when_ingest_is_on(monkeypatch: pytest.Mon
             _env_file=None,
             app_env="test",
             auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
             ingest_v2_enabled=True,
             sqs_telemetry_ingress_queue_url=QUEUE_URL,
         )

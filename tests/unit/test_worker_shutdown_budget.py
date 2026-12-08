@@ -75,7 +75,6 @@ def _defaults() -> Settings:
         _env_file=None,
         app_env="test",
         auth_mode="dev",
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 

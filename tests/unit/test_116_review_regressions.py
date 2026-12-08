@@ -1042,7 +1042,7 @@ def _ingest_app(monkeypatch: pytest.MonkeyPatch, clients: dict[str, dict[str, An
         clients[service_name] = kwargs
         return object()
 
-    for name in ("API_V2_ENABLED", "INGEST_V2_ENABLED", "TELEMETRY_V2_WRITE_ENABLED"):
+    for name in ("INGEST_V2_ENABLED",):
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
@@ -1053,8 +1053,6 @@ def _ingest_app(monkeypatch: pytest.MonkeyPatch, clients: dict[str, dict[str, An
             _env_file=None,
             app_env="test",
             auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
             ingest_v2_enabled=True,
             sqs_telemetry_ingress_queue_url=QUEUE_URL,
         )
@@ -1224,7 +1222,6 @@ def test_the_worker_closes_its_influx_client_on_every_exit(
     closes each client it created when the run ends, however it ends."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
     monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _WorkerInflux)
     _WorkerInflux.instances = []

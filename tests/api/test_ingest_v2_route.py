@@ -254,10 +254,9 @@ def test_router_stays_unmounted_while_ingest_is_off(monkeypatch: pytest.MonkeyPa
     from limnopulse_api.main import create_app
 
     monkeypatch.delenv("INGEST_V2_ENABLED", raising=False)
-    for overrides in ({}, {"api_v2_enabled": True}):
-        settings = Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
-        paths = create_app(settings).openapi()["paths"]
-        assert ingest_v2.INGEST_OBSERVATIONS_PATH not in paths, overrides
+    settings = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    paths = create_app(settings).openapi()["paths"]
+    assert ingest_v2.INGEST_OBSERVATIONS_PATH not in paths
 
 
 # Step 16 and the receipt replay table ------------------------------------------------------
