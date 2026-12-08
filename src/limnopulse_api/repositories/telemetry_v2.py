@@ -9,17 +9,11 @@ from limnopulse_api.domain.telemetry_v2 import (
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import LegacyPoint
 
 
 @runtime_checkable
 class ObservationWriter(Protocol):
     async def write_observations(self, observations: Sequence[CanonicalObservation]) -> None: ...
-
-
-@runtime_checkable
-class LegacyObservationWriter(Protocol):
-    async def write_legacy_points(self, points: Sequence[LegacyPoint]) -> None: ...
 
 
 @dataclass(frozen=True)

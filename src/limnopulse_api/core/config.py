@@ -6,7 +6,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 AuthMode = Literal["dev", "cognito"]
-TelemetryReadSource = Literal["legacy", "v2"]
 
 
 class Settings(BaseSettings):
@@ -47,12 +46,6 @@ class Settings(BaseSettings):
     )
     telegram_webhook_secret_arn: str | None = None
     telegram_webhook_secret_cache_ttl_seconds: int = Field(default=60, ge=5, le=300)
-    api_v2_enabled: bool = False
-    v1_pond_device_projection_enabled: bool = False
-    telemetry_v2_write_enabled: bool = False
-    telemetry_legacy_dual_write_enabled: bool = False
-    api_v2_telemetry_enabled: bool = False
-    v1_telemetry_read_source: TelemetryReadSource = "legacy"
     # P3 ingestion (dark by default; P3-10 wires the composition).
     ingest_v2_enabled: bool = False
     sqs_endpoint_url: str | None = None
@@ -86,15 +79,8 @@ class Settings(BaseSettings):
                 raise ValueError("TELEGRAM_WEBHOOK_SECRET_ARN is required")
             if self.telegram_bot_username == "limnopulse_local_bot":
                 raise ValueError("TELEGRAM_BOT_USERNAME must be configured")
-        if self.api_v2_telemetry_enabled and not self.api_v2_enabled:
-            raise ValueError("API_V2_TELEMETRY_ENABLED requires API_V2_ENABLED=true")
-        if self.ingest_v2_enabled:
-            if not self.api_v2_enabled:
-                raise ValueError("INGEST_V2_ENABLED requires API_V2_ENABLED=true")
-            if not self.telemetry_v2_write_enabled:
-                raise ValueError("INGEST_V2_ENABLED requires TELEMETRY_V2_WRITE_ENABLED=true")
-            if not self.sqs_telemetry_ingress_queue_url:
-                raise ValueError("INGEST_V2_ENABLED requires SQS_TELEMETRY_INGRESS_QUEUE_URL")
+        if self.ingest_v2_enabled and not self.sqs_telemetry_ingress_queue_url:
+            raise ValueError("INGEST_V2_ENABLED requires SQS_TELEMETRY_INGRESS_QUEUE_URL")
         if self.telemetry_ingest_retry_base_seconds > self.telemetry_ingest_retry_cap_seconds:
             raise ValueError(
                 "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed "

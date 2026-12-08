@@ -20,8 +20,6 @@ from limnopulse_api.api.v2.router import V2_PREFIX, build_v2_router
 def build_api_router(
     *,
     telegram_webhook_enabled: bool = True,
-    enable_v2: bool = False,
-    enable_v2_telemetry: bool = False,
     enable_ingest: bool = False,
 ) -> APIRouter:
     api_router = APIRouter()
@@ -39,11 +37,7 @@ def build_api_router(
     api_router.include_router(alert_rules.router, prefix="/v1")
     api_router.include_router(alert_events.router, prefix="/v1")
     api_router.include_router(leads.router, prefix="/v1")
-    if enable_v2:
-        api_router.include_router(
-            build_v2_router(enable_telemetry=enable_v2_telemetry, enable_ingest=enable_ingest),
-            prefix=V2_PREFIX,
-        )
+    api_router.include_router(build_v2_router(enable_ingest=enable_ingest), prefix=V2_PREFIX)
     if enable_ingest:
         # Not tenant-scoped: the ingest credential is the route's only authority (D15).
         api_router.include_router(ingest_v2.router)

@@ -1,9 +1,3 @@
-"""Aggregate of the `/v2` routers; mounted under `/v2` only when `API_V2_ENABLED`.
-
-The P2 telemetry routers join only with `enable_telemetry` (`API_V2_TELEMETRY_ENABLED`); the P3
-ingest-credential and integration-lifecycle routers only with `enable_ingest` (`INGEST_V2_ENABLED`).
-"""
-
 import math
 from typing import Any
 
@@ -30,7 +24,7 @@ from limnopulse_api.api.v2.routers import (
 V2_PREFIX = "/v2"
 
 
-def build_v2_router(enable_telemetry: bool = False, enable_ingest: bool = False) -> APIRouter:
+def build_v2_router(enable_ingest: bool = False) -> APIRouter:
     v2_router = APIRouter()
     v2_router.include_router(sites.router)
     v2_router.include_router(assets.router)
@@ -38,9 +32,8 @@ def build_v2_router(enable_telemetry: bool = False, enable_ingest: bool = False)
     v2_router.include_router(components.router)
     v2_router.include_router(integrations.router)
     v2_router.include_router(deployments.router)
-    if enable_telemetry:
-        v2_router.include_router(metric_definitions.router)
-        v2_router.include_router(observations.router)
+    v2_router.include_router(metric_definitions.router)
+    v2_router.include_router(observations.router)
     if enable_ingest:
         v2_router.include_router(ingest_credentials.router)
         v2_router.include_router(integration_lifecycle.router)

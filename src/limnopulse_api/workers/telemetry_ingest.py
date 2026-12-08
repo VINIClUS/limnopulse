@@ -7,8 +7,7 @@ cache client is never built, and it runs as the dedicated `telemetry_ingest` pri
 - **Exit codes (ADR-020).** 0 only after a stop signal; 1 for a runtime failure (a composition
   failure, a crash, a loop that ends without a stop, or a stall); 78 for a configuration error.
   Compose parks the container on 78 instead of restarting it.
-- **Start guard.** `main()` exits 78 unless `TELEMETRY_V2_WRITE_ENABLED=true` and
-  `SQS_TELEMETRY_INGRESS_QUEUE_URL` is set: a worker that cannot write must never delete. Outside
+- **Start guard.** `main()` exits 78 unless `SQS_TELEMETRY_INGRESS_QUEUE_URL` is set. Outside
   local/test it also exits 78 when its own AWS keys or InfluxDB write token are empty. Invalid
   settings and unknown arguments exit 78 too.
 - **Liveness (ADR-020).** The loop marks a stamp (`telemetry_ingest_liveness`) every turn. A
@@ -56,7 +55,6 @@ from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRep
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.dynamodb_v2 import utc_now
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
@@ -176,8 +174,8 @@ def build_worker(
     influx_client_factory: Callable[..., Any] = InfluxDBClient,
     liveness: Callable[[], None] = no_liveness,
 ) -> IngestWorkerLoop:
-    if not settings.telemetry_v2_write_enabled or not settings.sqs_telemetry_ingress_queue_url:
-        raise ValueError("the telemetry ingest worker needs v2 writes and the ingress queue")
+    if not settings.sqs_telemetry_ingress_queue_url:
+        raise ValueError("the telemetry ingest worker needs the ingress queue")
     dynamodb = client_factory(
         "dynamodb",
         **dynamodb_client_kwargs(settings),
@@ -212,20 +210,13 @@ def build_worker(
     table = settings.dynamodb_domain_table
     devices = DynamoDeviceComponentRepository(table, dynamodb)
     integrations = DynamoIntegrationRepository(table, dynamodb)
-    legacy_dual_write = settings.telemetry_legacy_dual_write_enabled
     pipeline = TelemetryPipeline(
         normalizer=TelemetryNormalizer(
             components=devices,
             deployments=DynamoDeploymentRepository(table, dynamodb),
             clock=utc_now,
         ),
-        write_service=ObservationWriteService(
-            writer=writer,
-            legacy_writer=writer if legacy_dual_write else None,
-            site_assets=DynamoSiteAssetRepository(table, dynamodb),
-            v2_write_enabled=settings.telemetry_v2_write_enabled,
-            legacy_dual_write_enabled=legacy_dual_write,
-        ),
+        write_service=ObservationWriteService(writer=writer),
     )
     metrics = StructuredLogTelemetryMetrics()
     processor = IngestMessageProcessor(
@@ -367,9 +358,6 @@ def main(argv: Sequence[str] = ()) -> int:
         logger.error(
             "telemetry ingest worker refused to start: %d invalid settings", error.error_count()
         )
-        return EXIT_CONFIG
-    if not settings.telemetry_v2_write_enabled:
-        logger.error("telemetry ingest worker refused to start: TELEMETRY_V2_WRITE_ENABLED is off")
         return EXIT_CONFIG
     if not settings.sqs_telemetry_ingress_queue_url:
         logger.error(

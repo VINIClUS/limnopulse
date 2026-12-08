@@ -1,18 +1,10 @@
-"""InfluxDB schema and canonical line protocol for `observation_numeric` and legacy dual-write.
-
-The series key holds identity and resolved-ownership tags only (D5); everything else is a field,
-and every point carries the complete field set so a rewrite replaces every field.
-"""
-
 import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from limnopulse_api.domain.ids import (
-    default_component_id_for_legacy_device,
     require_canonical_id,
     require_device_id,
     require_safe_id,
@@ -21,7 +13,6 @@ from limnopulse_api.domain.metric_catalog import metric_definition
 from limnopulse_api.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
-    LEGACY_MQTT_TOPIC_TEMPLATE,
     MAX_QUALITY_JSON_FIELD_BYTES,
     TELEMETRY_SCHEMA_VERSION,
     CanonicalObservation,
@@ -29,7 +20,6 @@ from limnopulse_api.domain.telemetry_v2 import (
 )
 
 OBSERVATION_MEASUREMENT = "observation_numeric"
-LEGACY_MEASUREMENT = "water_quality"
 OBSERVATION_TAG_KEYS = frozenset(
     {
         "asset_id",
@@ -64,14 +54,6 @@ OBSERVATION_FIELD_KEYS = frozenset(
         "value",
     }
 )
-LEGACY_TAG_KEYS = frozenset(
-    {"device_id", "pond_id", "schema_version", "source", "tenant_id", "topic"}
-)
-LEGACY_INTEGER_FIELDS = frozenset({"rssi", "seq"})
-
-# D8: the stored Telegraf identity, whatever the canonical source type.
-LEGACY_SOURCE = "mqtt"
-LEGACY_SCHEMA_VERSION = "1"
 OBSERVATION_SCHEMA_VERSION = str(TELEMETRY_SCHEMA_VERSION)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -93,17 +75,6 @@ _TAG_ID_VALIDATORS: Mapping[str, Callable[[str], str]] = {
     "site_id": _canonical_validator("site"),
     "tenant_id": require_safe_id,
 }
-
-
-@dataclass(frozen=True)
-class LegacyPoint:
-    """One `water_quality` point; `source` and `topic` are derived constants (D8)."""
-
-    tenant_id: str
-    pond_id: str
-    device_id: str
-    observed_at: datetime
-    fields: Mapping[str, float | int]
 
 
 def observation_tags(o: CanonicalObservation) -> dict[str, str]:
@@ -218,115 +189,6 @@ def encode_observation_line(o: CanonicalObservation) -> str:
         "value": _format_float(measurement.value),
     }
     return _line(OBSERVATION_MEASUREMENT, tags, fields, observed_us * 1000)
-
-
-def _encodable_integer(value: float) -> bool:
-    return float(value).is_integer() and _INT64_MIN <= int(value) <= _INT64_MAX
-
-
-def _legacy_integer(value: float | int) -> int:
-    if isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            raise ValueError("legacy integer fields must be integral")
-        return int(value)
-    return value
-
-
-def encode_legacy_line(p: LegacyPoint) -> str:
-    if not p.fields:
-        raise ValueError("a legacy point needs at least one field")
-    tags = {
-        "device_id": p.device_id,
-        "pond_id": p.pond_id,
-        "schema_version": LEGACY_SCHEMA_VERSION,
-        "source": LEGACY_SOURCE,
-        "tenant_id": p.tenant_id,
-        "topic": LEGACY_MQTT_TOPIC_TEMPLATE.format(device_id=p.device_id),
-    }
-    fields = {
-        key: (
-            _format_integer(_legacy_integer(value))
-            if key in LEGACY_INTEGER_FIELDS
-            else _format_float(value)
-        )
-        for key, value in p.fields.items()
-    }
-    return _line(LEGACY_MEASUREMENT, tags, fields, _epoch_microseconds(p.observed_at) * 1000)
-
-
-def _rank(o: CanonicalObservation) -> tuple[datetime, str]:
-    return (o.delivery.ingested_at, o.event_id)
-
-
-def _legacy_field(o: CanonicalObservation, legacy_pond_by_asset: Mapping[str, str]) -> str | None:
-    resolved = o.resolved
-    if resolved.component_id != default_component_id_for_legacy_device(
-        resolved.tenant_id, resolved.device_id
-    ):
-        return None
-    if resolved.asset_id not in legacy_pond_by_asset:
-        return None
-    definition = metric_definition(o.observation.metric_key)
-    if definition is None or definition.legacy_field is None:
-        return None
-    if definition.legacy_field in LEGACY_INTEGER_FIELDS and not _encodable_integer(
-        o.observation.value
-    ):
-        return None
-    return definition.legacy_field
-
-
-def is_legacy_eligible(o: CanonicalObservation, legacy_pond_by_asset: Mapping[str, str]) -> bool:
-    """D7 eligibility plus legacy integer encodability; callers count the exclusions."""
-    return _legacy_field(o, legacy_pond_by_asset) is not None
-
-
-def build_legacy_points(
-    observations: Iterable[CanonicalObservation], legacy_pond_by_asset: Mapping[str, str]
-) -> tuple[LegacyPoint, ...]:
-    """Group D7-eligible observations into Telegraf-identical points (D8).
-
-    Ineligible observations are skipped, never raised: the caller counts them. A non-integral or
-    out-of-int64 value for an integer legacy field (unreachable after `unit-mapping@1`) is
-    ineligible too.
-    """
-    groups: dict[tuple[str, str, str, datetime], list[tuple[str, CanonicalObservation]]] = {}
-    for o in observations:
-        legacy_field = _legacy_field(o, legacy_pond_by_asset)
-        if legacy_field is None:
-            continue
-        resolved = o.resolved
-        pond_id = legacy_pond_by_asset[resolved.asset_id]
-        key = (resolved.tenant_id, pond_id, resolved.device_id, o.observation.observed_at)
-        groups.setdefault(key, []).append((legacy_field, o))
-
-    points = []
-    for (tenant_id, pond_id, device_id, observed_at), members in groups.items():
-        winners: dict[str, CanonicalObservation] = {}
-        for legacy_field, o in members:
-            current = winners.get(legacy_field)
-            # `>=`: on a full tie the later entry wins, as InfluxDB keeps the last write.
-            if current is None or _rank(o) >= _rank(current):
-                winners[legacy_field] = o
-        fields: dict[str, float | int] = {}
-        for legacy_field, o in winners.items():
-            value = o.observation.value
-            fields[legacy_field] = (
-                _legacy_integer(value) if legacy_field in LEGACY_INTEGER_FIELDS else float(value)
-            )
-        sequenced = [o for _, o in members if o.observation.sequence is not None]
-        if sequenced:
-            fields["seq"] = max(reversed(sequenced), key=_rank).observation.sequence
-        points.append(
-            LegacyPoint(
-                tenant_id=tenant_id,
-                pond_id=pond_id,
-                device_id=device_id,
-                observed_at=observed_at,
-                fields=dict(sorted(fields.items())),
-            )
-        )
-    return tuple(sorted(points, key=lambda p: (p.tenant_id, p.pond_id, p.device_id, p.observed_at)))
 
 
 # C0 controls other than \n, \r and \t: JSON writes them as `\b`, `\f` or `\u00XX`, and
