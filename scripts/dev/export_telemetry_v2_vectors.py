@@ -94,6 +94,8 @@ def _observation(
     if legacy:
         probe_id = default_probe_profile_id_for_legacy_device(tenant_id, device_id)
         deployment_id = deployment_id or deployment_id_for_legacy_device(tenant_id, device_id)
+    if deployment_id is None:
+        raise ValueError("a native Component observation needs its deployment_id")
     integration_type = (
         DEFAULT_COMPONENT_INTEGRATION_TYPE
         if source_type is SourceType.MQTT
