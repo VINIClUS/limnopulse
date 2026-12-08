@@ -154,9 +154,10 @@ class CapabilityDeclaration(V2VersionedEntity):
         if value is None:
             return None
         try:
-            return json.loads(json.dumps(value, allow_nan=False))
+            copied: dict[str, object] = json.loads(json.dumps(value, allow_nan=False))
         except (TypeError, ValueError) as exc:
             raise ValueError("schema must be a JSON object") from exc
+        return copied
 
     @model_validator(mode="after")
     def validate_risk_and_verification(self) -> "CapabilityDeclaration":
