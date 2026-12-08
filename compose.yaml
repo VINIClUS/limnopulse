@@ -48,28 +48,6 @@ services:
     ports:
       - "8086:8086"
 
-  mqtt-broker:
-    image: eclipse-mosquitto:2
-    volumes:
-      - ./infra/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-    ports:
-      - "127.0.0.1:1883:1883"
-
-  telegraf:
-    image: telegraf:1.32-alpine
-    restart: unless-stopped
-    depends_on:
-      - mqtt-broker
-      - influxdb
-    environment:
-      INFLUXDB_URL: http://influxdb:8086
-      INFLUXDB_TOKEN: local-dev-token
-      INFLUXDB_ORG: limnopulse
-      INFLUXDB_BUCKET_RAW: limnopulse_raw
-    volumes:
-      - ./infra/telegraf/telegraf.conf:/etc/telegraf/telegraf.conf:ro
-      - ./infra/telegraf/device_registry.star:/etc/telegraf/device_registry.star:ro
-
   # The Telegram Bot API fake for the local Telegram worker and the notification
   # integration test. ADR-020: the Go workers themselves run as executables, not in
   # Compose (scripts/dev/run_worker.sh).

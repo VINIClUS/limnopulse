@@ -42,15 +42,11 @@ WORKER_PLACEHOLDERS = (
     "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
     "TELEMETRY_INGEST_INFLUXDB_TOKEN",
 )
-# Services on main before P3-10, less the Go workers ADR-020 moved out of Compose
-# (scripts/dev/run_worker.sh runs them); P3-10 only adds the worker.
-LOCAL_SERVICES_BEFORE_P3_10 = {
+LOCAL_SERVICES_BESIDES_THE_WORKER = {
     "redis",
     "dynamodb-local",
     "elasticmq",
     "influxdb",
-    "mqtt-broker",
-    "telegraf",
     "telegram-bot-api-fake",
 }
 PRODUCTION_SERVICES_BEFORE_P3_10 = {"api", "web", "redis", "influxdb"}
@@ -190,7 +186,7 @@ def test_local_worker_depends_on_healthy_elasticmq_dynamodb_and_influxdb() -> No
 def test_local_compose_only_adds_the_worker() -> None:
     services = _services(COMPOSE)
 
-    assert set(services) == LOCAL_SERVICES_BEFORE_P3_10 | {WORKER}
+    assert set(services) == LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER}
     for name, service in services.items():
         if name != WORKER:
             assert PROFILE not in (service.get("profiles") or []), name
