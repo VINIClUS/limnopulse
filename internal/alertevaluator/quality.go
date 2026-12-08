@@ -16,16 +16,16 @@ const (
 )
 
 type Sample struct {
-	Time     time.Time
-	DeviceID string
-	Value    float64
-	Seq      int64
+	Time        time.Time
+	ComponentID string
+	Value       float64
+	Seq         int64
 }
 
 type WindowSpec struct {
 	Start                  time.Time
 	End                    time.Time
-	DeviceID               string
+	ComponentID            string
 	ExpectedSampleInterval time.Duration
 	EvaluationCadence      time.Duration
 	MinimumCoverageRatio   float64
@@ -38,19 +38,19 @@ type WindowSpec struct {
 // meaningful only when Quality is sufficient (stale windows fill it too); read
 // the evaluation value through Measurement.
 type WindowResult struct {
-	Quality                 Quality
-	Value                   float64
-	CoverageRatio           float64
-	ExpectedBucketCount     int
-	OccupiedBucketCount     int
-	ValidPointCount         int
-	ContributingDeviceCount int
-	LatestSampleAt          time.Time
+	Quality                    Quality
+	Value                      float64
+	CoverageRatio              float64
+	ExpectedBucketCount        int
+	OccupiedBucketCount        int
+	ValidPointCount            int
+	ContributingComponentCount int
+	LatestSampleAt             time.Time
 }
 
 type sampleKey struct {
-	device string
-	bucket int
+	component string
+	bucket    int
 }
 
 func EvaluateSamples(spec WindowSpec, samples []Sample) WindowResult {
@@ -65,14 +65,14 @@ func EvaluateSamples(spec WindowSpec, samples []Sample) WindowResult {
 		if sample.Time.Before(spec.Start) || !sample.Time.Before(spec.End) {
 			continue
 		}
-		if spec.DeviceID != "" && sample.DeviceID != spec.DeviceID {
+		if spec.ComponentID != "" && sample.ComponentID != spec.ComponentID {
 			continue
 		}
 		if math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) {
 			continue
 		}
 		bucket := int(sample.Time.Sub(spec.Start) / spec.ExpectedSampleInterval)
-		key := sampleKey{device: sample.DeviceID, bucket: bucket}
+		key := sampleKey{component: sample.ComponentID, bucket: bucket}
 		previous, exists := canonical[key]
 		if !exists || sample.Time.After(previous.Time) ||
 			(sample.Time.Equal(previous.Time) && sample.Seq > previous.Seq) {
@@ -81,11 +81,11 @@ func EvaluateSamples(spec WindowSpec, samples []Sample) WindowResult {
 	}
 
 	occupied := make(map[int]struct{})
-	devices := make(map[string]struct{})
+	components := make(map[string]struct{})
 	values := make([]Sample, 0, len(canonical))
 	for key, sample := range canonical {
 		occupied[key.bucket] = struct{}{}
-		devices[key.device] = struct{}{}
+		components[key.component] = struct{}{}
 		values = append(values, sample)
 		if result.LatestSampleAt.IsZero() || sample.Time.After(result.LatestSampleAt) {
 			result.LatestSampleAt = sample.Time
@@ -93,7 +93,7 @@ func EvaluateSamples(spec WindowSpec, samples []Sample) WindowResult {
 	}
 	result.ValidPointCount = len(canonical)
 	result.OccupiedBucketCount = len(occupied)
-	result.ContributingDeviceCount = len(devices)
+	result.ContributingComponentCount = len(components)
 	result.CoverageRatio = math.Min(1, float64(len(occupied))/float64(expected))
 
 	if result.CoverageRatio < spec.MinimumCoverageRatio {
@@ -143,8 +143,6 @@ func aggregateSamples(spec WindowSpec, canonical map[sampleKey]Sample, values []
 		}
 		return value, true
 	case AggregationMean:
-		// Sum in a fixed order (buckets ascending, devices ascending) so the
-		// float result does not depend on map iteration order.
 		keys := make([]sampleKey, 0, len(canonical))
 		for key := range canonical {
 			keys = append(keys, key)
@@ -153,7 +151,7 @@ func aggregateSamples(spec WindowSpec, canonical map[sampleKey]Sample, values []
 			if keys[a].bucket != keys[b].bucket {
 				return keys[a].bucket < keys[b].bucket
 			}
-			return keys[a].device < keys[b].device
+			return keys[a].component < keys[b].component
 		})
 		var temporalSum float64
 		buckets := 0
@@ -170,30 +168,30 @@ func aggregateSamples(spec WindowSpec, canonical map[sampleKey]Sample, values []
 		return temporalSum / float64(buckets), true
 	case AggregationLast:
 		latestSlotStart := spec.End.Add(-spec.EvaluationCadence)
-		latestByDevice := make(map[string]Sample)
+		latestByComponent := make(map[string]Sample)
 		for _, sample := range values {
 			if sample.Time.Before(latestSlotStart) {
 				continue
 			}
-			previous, exists := latestByDevice[sample.DeviceID]
+			previous, exists := latestByComponent[sample.ComponentID]
 			if !exists || sample.Time.After(previous.Time) ||
 				(sample.Time.Equal(previous.Time) && sample.Seq > previous.Seq) {
-				latestByDevice[sample.DeviceID] = sample
+				latestByComponent[sample.ComponentID] = sample
 			}
 		}
-		if len(latestByDevice) == 0 {
+		if len(latestByComponent) == 0 {
 			return 0, false
 		}
-		devices := make([]string, 0, len(latestByDevice))
-		for device := range latestByDevice {
-			devices = append(devices, device)
+		components := make([]string, 0, len(latestByComponent))
+		for component := range latestByComponent {
+			components = append(components, component)
 		}
-		sort.Strings(devices)
+		sort.Strings(components)
 		var sum float64
-		for _, device := range devices {
-			sum += latestByDevice[device].Value
+		for _, component := range components {
+			sum += latestByComponent[component].Value
 		}
-		return sum / float64(len(latestByDevice)), true
+		return sum / float64(len(latestByComponent)), true
 	default:
 		return 0, false
 	}

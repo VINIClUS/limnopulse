@@ -288,8 +288,8 @@ func (store Store) eventPut(request alertevaluator.CommitRequest) (*types.Put, e
 		"event_id": request.Decision.EventID, "tenant_id": request.Work.Rule.TenantID,
 		"rule_id": request.Work.Rule.RuleID, "rule_version": request.Work.Rule.Version,
 		"evaluation_revision": request.Work.Rule.EvaluationRevision, "rule_name": request.Work.Rule.Name,
-		"pond_id": request.Work.Rule.PondID, "device_id": request.Work.Rule.DeviceID,
-		"metric": request.Work.Rule.Metric, "operator": request.Work.Rule.Operator,
+		"asset_id": request.Work.Rule.AssetID, "component_id": optionalString(request.Work.Rule.ComponentID),
+		"metric_key": request.Work.Rule.MetricKey, "operator": request.Work.Rule.Operator,
 		"threshold": request.Work.Rule.Threshold, "aggregation": string(request.Work.Rule.Aggregation),
 		"severity": request.Work.Rule.Severity, "status": string(status), "opened_at": alertevaluator.FixedUTCTimestamp(request.Slot),
 		"created_at": alertevaluator.FixedUTCTimestamp(request.Slot), "updated_at": alertevaluator.FixedUTCTimestamp(request.Slot),
@@ -462,6 +462,13 @@ func determinateValue(evaluation alertevaluator.Evaluation) (float64, bool) {
 	return evaluation.Value.Get()
 }
 
+func optionalString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
 func addActiveAlertIndex(item map[string]types.AttributeValue, tenantID, eventID string, openedAt time.Time) (map[string]types.AttributeValue, error) {
 	values, err := attributevalue.MarshalMap(map[string]string{
 		"GSI3PK": "TENANT#" + tenantID + "#ACTIVE_ALERT_EVENTS",
@@ -482,9 +489,9 @@ type rawRule struct {
 	TenantID           string   `dynamodbav:"tenant_id"`
 	RuleID             string   `dynamodbav:"rule_id"`
 	Name               string   `dynamodbav:"name"`
-	PondID             string   `dynamodbav:"pond_id"`
-	DeviceID           string   `dynamodbav:"device_id"`
-	Metric             string   `dynamodbav:"metric"`
+	AssetID            string   `dynamodbav:"asset_id"`
+	ComponentID        string   `dynamodbav:"component_id"`
+	MetricKey          string   `dynamodbav:"metric_key"`
 	Operator           string   `dynamodbav:"operator"`
 	Threshold          float64  `dynamodbav:"threshold"`
 	Aggregation        string   `dynamodbav:"aggregation"`
@@ -532,7 +539,7 @@ func workFromItem(item map[string]types.AttributeValue) (alertevaluator.Work, er
 				EvaluationRevision: raw.EvaluationRevision, Duration: duration,
 				Cooldown: time.Duration(raw.CooldownSeconds) * time.Second, Channels: channels,
 			},
-			Name: raw.Name, PondID: raw.PondID, DeviceID: raw.DeviceID, Metric: raw.Metric,
+			Name: raw.Name, AssetID: raw.AssetID, ComponentID: raw.ComponentID, MetricKey: raw.MetricKey,
 			Operator: raw.Operator, Threshold: raw.Threshold, Aggregation: alertevaluator.Aggregation(raw.Aggregation),
 			Window: window, Severity: raw.Severity,
 		},
@@ -540,7 +547,7 @@ func workFromItem(item map[string]types.AttributeValue) (alertevaluator.Work, er
 }
 
 func validateRawRule(raw rawRule) error {
-	if raw.PK == "" || raw.SK == "" || raw.TenantID == "" || raw.RuleID == "" || raw.PondID == "" {
+	if raw.PK == "" || raw.SK == "" || raw.TenantID == "" || raw.RuleID == "" || raw.AssetID == "" || raw.MetricKey == "" {
 		return fmt.Errorf("alert rule identity is incomplete")
 	}
 	if raw.Version < 1 || raw.EvaluationRevision < 1 {

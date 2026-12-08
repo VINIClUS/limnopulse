@@ -121,8 +121,8 @@ func runnableWork(slot time.Time) Work {
 	return Work{
 		PK: "TENANT#tnt_1", SK: "ALERT_RULE#rule_1",
 		Rule: EvaluationRule{
-			Rule:   Rule{TenantID: "tnt_1", RuleID: "rule_1", Version: 1, EvaluationRevision: 1, Duration: time.Minute, Cooldown: 30 * time.Minute, Channels: []Channel{ChannelEmail}},
-			PondID: "pond_1", Metric: "do_mg_l", Operator: "<", Threshold: 5, Aggregation: AggregationMin, Window: time.Minute,
+			Rule:    Rule{TenantID: "tnt_1", RuleID: "rule_1", Version: 1, EvaluationRevision: 1, Duration: time.Minute, Cooldown: 30 * time.Minute, Channels: []Channel{ChannelEmail}},
+			AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen", Operator: "<", Threshold: 5, Aggregation: AggregationMin, Window: time.Minute,
 		},
 		NextEvaluationAt: slot,
 		LeaseOwner:       "run_1", LeaseEpoch: 1,
@@ -147,6 +147,45 @@ func TestRunnerProcessesOneRuleAndCommitsStableSlot(t *testing.T) {
 	}
 	if len(store.commits) != 1 || !store.commits[0].Slot.Equal(slot) || store.commits[0].Decision.Transition != TransitionOpened {
 		t.Fatalf("commits = %#v", store.commits)
+	}
+}
+
+type recordingWindowReader struct {
+	mu    sync.Mutex
+	rules []EvaluationRule
+	specs []WindowSpec
+}
+
+func (reader *recordingWindowReader) Evaluate(_ context.Context, rule EvaluationRule, spec WindowSpec) (WindowResult, error) {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	reader.rules = append(reader.rules, rule)
+	reader.specs = append(reader.specs, spec)
+	return WindowResult{Quality: QualitySufficient, ValidPointCount: 1, Value: 6}, nil
+}
+
+func TestRunnerScopesTheWindowToTheRuleComponent(t *testing.T) {
+	evaluationTime := time.Date(2026, 7, 15, 12, 1, 0, 0, time.UTC)
+	slot := LatestCompleteSlot(evaluationTime, time.Minute, 15*time.Second)
+	for _, componentID := range []string{"cmp_1", ""} {
+		work := runnableWork(slot)
+		work.Rule.ComponentID = componentID
+		store := &fakeStore{
+			candidates: []Candidate{{PK: work.PK, SK: work.SK, RuleID: "rule_1", Bucket: EvaluationBucket("tnt_1", "rule_1")}},
+			work:       map[string]Work{"rule_1": work},
+			states:     map[string]VersionedState{},
+		}
+		reader := &recordingWindowReader{}
+
+		summary := (Runner{Store: store, Windows: reader}).Run(context.Background(), runnableConfig(evaluationTime))
+
+		if summary.RulesEvaluated != 1 || len(reader.specs) != 1 {
+			t.Fatalf("component %q: summary = %#v, specs = %#v", componentID, summary, reader.specs)
+		}
+		if reader.specs[0].ComponentID != componentID || reader.rules[0].AssetID != "ast_1" ||
+			reader.rules[0].MetricKey != "water.dissolved_oxygen" || !reader.specs[0].End.Equal(slot) {
+			t.Fatalf("component %q: rule = %#v, spec = %#v", componentID, reader.rules[0], reader.specs[0])
+		}
 	}
 }
 

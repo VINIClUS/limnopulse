@@ -94,14 +94,6 @@ func newRunner(config alertevaluator.RunConfig, dynamoClient *dynamodb.Client, q
 			Table: config.DynamoDBTable, Client: dynamoClient,
 			TelegramDeliveryEnabled: config.TelegramDeliveryEnabled,
 		},
-		Windows: windowReaderFor(config, queryAPI),
+		Windows: influxadapter.WindowReader{Bucket: config.InfluxDBBucket, Querier: influxadapter.ClientQuerier{API: queryAPI}},
 	}
-}
-
-// windowReaderFor selects the window reader for config.TelemetrySource.
-func windowReaderFor(config alertevaluator.RunConfig, queryAPI influxapi.QueryAPI) alertevaluator.WindowReader {
-	if config.TelemetrySource == alertevaluator.TelemetrySourceV2 {
-		return influxadapter.V2WindowReader{Bucket: config.InfluxDBBucket, Querier: influxadapter.ClientV2Querier{API: queryAPI}}
-	}
-	return influxadapter.WindowReader{Bucket: config.InfluxDBBucket, Querier: influxadapter.ClientQuerier{API: queryAPI}}
 }

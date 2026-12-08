@@ -15,9 +15,6 @@ import (
 	"github.com/VINIClUS/limnopulse/internal/alertevaluator"
 )
 
-// fluxLiteralFixture is testdata/flux_literals/d19_cases.json (P2 plan D19, #84).
-// tests/unit/test_telemetry_v2_schema.py reads the same file, so Python and Go
-// emit identical literals.
 type fluxLiteralFixture struct {
 	Literals []struct {
 		Value   string `json:"value"`
@@ -66,12 +63,9 @@ func between(query, prefix, suffix string) (string, bool) {
 	return query[begin : begin+end], true
 }
 
-// v2Literal returns the literal BuildV2Query writes for value as the bucket,
-// the tenant and (when not empty) the device, so these tests drive the real call
-// sites, and fails when the three differ.
-func v2Literal(value string) (string, error) {
-	query, err := BuildV2Query(value, alertevaluator.EvaluationRule{
-		Rule: alertevaluator.Rule{TenantID: value}, PondID: "pond_1", DeviceID: value, Metric: "ph",
+func queryLiteral(value string) (string, error) {
+	query, err := BuildQuery(value, alertevaluator.EvaluationRule{
+		Rule: alertevaluator.Rule{TenantID: value}, AssetID: value, ComponentID: value, MetricKey: "water.ph",
 	}, literalSpec())
 	if err != nil {
 		return "", err
@@ -79,10 +73,11 @@ func v2Literal(value string) (string, error) {
 	sites := []struct{ name, prefix, suffix string }{
 		{"bucket", "from(bucket: ", ")\n  |> range(start: "},
 		{"tenant", "\n  |> filter(fn: (r) => r[\"tenant_id\"] == ", ")\n  |> filter(fn: (r) => r[\"asset_id\"] == "},
-		{"device", "\n  |> filter(fn: (r) => r[\"device_id\"] == ", ")\n  |> filter(fn: (r) => r[\"metric_key\"] == "},
+		{"asset", "\n  |> filter(fn: (r) => r[\"asset_id\"] == ", ")\n  |> filter(fn: (r) => r[\""},
+		{"component", "\n  |> filter(fn: (r) => r[\"component_id\"] == ", ")\n  |> filter(fn: (r) => r[\"metric_key\"] == "},
 	}
 	if value == "" {
-		sites = sites[:2] // an empty DeviceID is a pond-wide rule without a device filter
+		sites = sites[:3]
 	}
 	var literal string
 	for index, site := range sites {
@@ -152,7 +147,7 @@ func TestDecodeFluxLiteralRejectsWhatD19NeverEmits(t *testing.T) {
 
 func assertLiteralRoundTrips(t *testing.T, value string) {
 	t.Helper()
-	literal, err := v2Literal(value)
+	literal, err := queryLiteral(value)
 	if err != nil {
 		t.Fatalf("literal for %+q: %v", value, err)
 	}
@@ -165,22 +160,22 @@ func assertLiteralRoundTrips(t *testing.T, value string) {
 	}
 }
 
-func TestBuildV2QueryLiteralsFollowTheLosslessRule(t *testing.T) {
+func TestBuildQueryLiteralsFollowTheLosslessRule(t *testing.T) {
 	for _, test := range loadFluxLiteralFixture(t).Literals {
-		literal, err := v2Literal(test.Value)
+		literal, err := queryLiteral(test.Value)
 		if err != nil || literal != test.Literal {
 			t.Errorf("literal for %+q = (%+q, %v), want %+q", test.Value, literal, err, test.Literal)
 		}
 	}
 }
 
-func TestBuildV2QueryLiteralsDecodeToTheirInput(t *testing.T) {
+func TestBuildQueryLiteralsDecodeToTheirInput(t *testing.T) {
 	for _, value := range loadFluxLiteralFixture(t).RoundTrip {
 		assertLiteralRoundTrips(t, value)
 	}
 }
 
-func TestBuildV2QueryLiteralsRoundTripRandomText(t *testing.T) {
+func TestBuildQueryLiteralsRoundTripRandomText(t *testing.T) {
 	// Multi-character tokens make the escape neighbours (`\` before U+2028,
 	// `\u2028` text, `$` before `{`) frequent.
 	tokens := []string{
@@ -197,7 +192,7 @@ func TestBuildV2QueryLiteralsRoundTripRandomText(t *testing.T) {
 	}
 }
 
-func TestBuildV2QueryRejectsC0ControlsAndInvalidUTF8(t *testing.T) {
+func TestBuildQueryRejectsC0ControlsAndInvalidUTF8(t *testing.T) {
 	var rejected []string
 	for code := rune(0); code < 0x20; code++ {
 		if code == '\n' || code == '\r' || code == '\t' {
@@ -210,12 +205,17 @@ func TestBuildV2QueryRejectsC0ControlsAndInvalidUTF8(t *testing.T) {
 	spec := literalSpec()
 	builders := map[string]func(value string) (string, error){
 		"tenant": func(value string) (string, error) {
-			return BuildV2Query("raw", alertevaluator.EvaluationRule{
-				Rule: alertevaluator.Rule{TenantID: value}, PondID: "pond_1", Metric: "ph",
+			return BuildQuery("raw", alertevaluator.EvaluationRule{
+				Rule: alertevaluator.Rule{TenantID: value}, AssetID: vectorAsset, MetricKey: "water.ph",
 			}, spec)
 		},
-		"device": func(value string) (string, error) { return BuildV2Query("raw", vectorRule(value, "ph"), spec) },
-		"bucket": func(value string) (string, error) { return BuildV2Query(value, vectorRule("", "ph"), spec) },
+		"asset": func(value string) (string, error) {
+			return BuildQuery("raw", alertevaluator.EvaluationRule{
+				Rule: alertevaluator.Rule{TenantID: vectorTenant}, AssetID: value, MetricKey: "water.ph",
+			}, spec)
+		},
+		"component": func(value string) (string, error) { return BuildQuery("raw", vectorRule(value, "water.ph"), spec) },
+		"bucket":    func(value string) (string, error) { return BuildQuery(value, vectorRule("", "water.ph"), spec) },
 	}
 	for name, build := range builders {
 		// The same builder accepts a clean value, so only the literal can fail.
@@ -225,7 +225,7 @@ func TestBuildV2QueryRejectsC0ControlsAndInvalidUTF8(t *testing.T) {
 		for _, value := range rejected {
 			query, err := build(value)
 			if err == nil || query != "" {
-				t.Errorf("%s %+q: BuildV2Query = (%q, %v), want an error", name, value, query, err)
+				t.Errorf("%s %+q: BuildQuery = (%q, %v), want an error", name, value, query, err)
 				continue
 			}
 			if !strings.Contains(err.Error(), "control character") && !strings.Contains(err.Error(), "UTF-8") {
@@ -235,7 +235,7 @@ func TestBuildV2QueryRejectsC0ControlsAndInvalidUTF8(t *testing.T) {
 	}
 }
 
-func TestBuildV2QueryAcceptsTheAllowedControlsAndTheC0Boundary(t *testing.T) {
+func TestBuildQueryAcceptsTheAllowedControlsAndTheC0Boundary(t *testing.T) {
 	for _, value := range []string{
 		"\n", "\r", "\t", " ", "\x7f", "\u0085", "\u009f", "\ufffd", "\\u0001", `\b`, `\f`,
 	} {
@@ -243,40 +243,21 @@ func TestBuildV2QueryAcceptsTheAllowedControlsAndTheC0Boundary(t *testing.T) {
 	}
 }
 
-func TestV2WindowReaderRejectsControlCharactersWithoutQuerying(t *testing.T) {
+func TestWindowReaderRejectsControlCharactersWithoutQuerying(t *testing.T) {
 	for _, test := range []struct {
 		bucket string
 		rule   alertevaluator.EvaluationRule
 	}{
-		{bucket: "raw", rule: vectorRule("dev\x1b[0m", "ph")},
-		{bucket: "raw", rule: alertevaluator.EvaluationRule{Rule: alertevaluator.Rule{TenantID: "tnt\x00"}, PondID: vectorPond, Metric: "ph"}},
-		{bucket: "raw\x01", rule: vectorRule("", "ph")},
+		{bucket: "raw", rule: vectorRule("cmp\x1b[0m", "water.ph")},
+		{bucket: "raw", rule: alertevaluator.EvaluationRule{Rule: alertevaluator.Rule{TenantID: "tnt\x00"}, AssetID: vectorAsset, MetricKey: "water.ph"}},
+		{bucket: "raw", rule: alertevaluator.EvaluationRule{Rule: alertevaluator.Rule{TenantID: vectorTenant}, AssetID: "ast\x7f\x01", MetricKey: "water.ph"}},
+		{bucket: "raw\x01", rule: vectorRule("", "water.ph")},
 	} {
-		querier := &fakeV2Querier{}
-		result, err := V2WindowReader{Bucket: test.bucket, Querier: querier}.Evaluate(context.Background(), test.rule, literalSpec())
+		querier := &fakeQuerier{}
+		result, err := WindowReader{Bucket: test.bucket, Querier: querier}.Evaluate(context.Background(), test.rule, literalSpec())
 		if err == nil || querier.calls != 0 || result != (alertevaluator.WindowResult{}) {
-			t.Fatalf("Evaluate(%+q, %+q/%+q) = (%#v, %v) after %d queries; want an error before any query",
-				test.bucket, test.rule.TenantID, test.rule.DeviceID, result, err, querier.calls)
-		}
-	}
-}
-
-func TestLegacyBuildQueryKeepsJSONMarshalLiterals(t *testing.T) {
-	// D19 leaves the legacy builder byte-identical: json.Marshal, HTML escapes included.
-	query, err := BuildQuery("raw$archive", alertevaluator.EvaluationRule{
-		Rule: alertevaluator.Rule{TenantID: "é<&>\u2028$${a}"}, PondID: "p$", DeviceID: "d\x01", Metric: "ph",
-	}, literalSpec())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`from(bucket: "raw$archive")`,
-		"r[\"tenant_id\"] == \"é\\u003c\\u0026\\u003e\\u2028$${a}\")",
-		`r["pond_id"] == "p$")`,
-		"r[\"device_id\"] == \"d\\u0001\")",
-	} {
-		if !strings.Contains(query, want) {
-			t.Fatalf("legacy query misses %q (as on main):\n%s", want, query)
+			t.Fatalf("Evaluate(%+q, %+q/%+q/%+q) = (%#v, %v) after %d queries; want an error before any query",
+				test.bucket, test.rule.TenantID, test.rule.AssetID, test.rule.ComponentID, result, err, querier.calls)
 		}
 	}
 }

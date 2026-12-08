@@ -311,6 +311,53 @@ func TestClaimUsesDueBoundLeaseExpiryAndFencingEpoch(t *testing.T) {
 	}
 }
 
+func TestWorkDecodeReadsAssetComponentAndMetricKey(t *testing.T) {
+	work, err := workFromItem(ruleItemWithLease())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.Rule.AssetID != "ast_1" || work.Rule.ComponentID != "cmp_1" || work.Rule.MetricKey != "water.dissolved_oxygen" {
+		t.Fatalf("rule = %#v", work.Rule)
+	}
+	item := ruleItem()
+	item["component_id"] = nil
+	encoded, err := attributevalue.MarshalMap(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work, err = workFromItem(encoded); err != nil || work.Rule.ComponentID != "" {
+		t.Fatalf("asset-wide rule = %#v, %v", work.Rule, err)
+	}
+}
+
+func TestWorkDecodeRequiresAssetAndMetricKey(t *testing.T) {
+	for _, field := range []string{"asset_id", "metric_key"} {
+		for _, value := range []any{nil, ""} {
+			item := ruleItem()
+			item[field] = value
+			encoded, err := attributevalue.MarshalMap(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := workFromItem(encoded); err == nil {
+				t.Fatalf("%s = %#v accepted", field, value)
+			}
+		}
+	}
+}
+
+func TestWorkDecodeLeavesUnknownMetricKeysToTheWindowQuery(t *testing.T) {
+	item := ruleItem()
+	item["metric_key"] = "water.chlorophyll"
+	encoded, err := attributevalue.MarshalMap(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work, err := workFromItem(encoded); err != nil || work.Rule.MetricKey != "water.chlorophyll" {
+		t.Fatalf("work = %#v, %v", work.Rule, err)
+	}
+}
+
 func TestWorkDecodeRejectsUnknownOperatorInsteadOfTreatingItAsClean(t *testing.T) {
 	item := ruleItem()
 	item["operator"] = "unknown"
@@ -355,6 +402,14 @@ func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
 	event := unmarshalItem(t, items[2].Put.Item)
 	if event["event_id"] != decision.EventID || fmt.Sprint(event["rule_version"]) != "2" || event["window_end"] != alertevaluator.FixedUTCTimestamp(slot) {
 		t.Fatalf("event = %#v", event)
+	}
+	if event["asset_id"] != "ast_1" || event["component_id"] != "cmp_1" || event["metric_key"] != "water.dissolved_oxygen" {
+		t.Fatalf("event target = %#v", event)
+	}
+	for _, legacy := range []string{"pond_id", "device_id", "metric"} {
+		if _, ok := event[legacy]; ok {
+			t.Fatalf("event still carries %s: %#v", legacy, event)
+		}
 	}
 
 	email := unmarshalItem(t, items[4].Put.Item)
@@ -408,6 +463,29 @@ func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
 		telegram["event_id"] != decision.EventID || telegram["rule_id"] != work.Rule.RuleID ||
 		telegram["created_at"] != alertevaluator.FixedUTCTimestamp(slot) {
 		t.Fatalf("telegram outbox identity or field set changed = %#v", telegram)
+	}
+}
+
+func TestCommitOpeningWritesNullComponentForAssetWideRule(t *testing.T) {
+	client := &fakeClient{}
+	store := Store{Table: "domain", Client: client}
+	slot := time.Date(2026, 7, 15, 12, 0, 45, 0, time.UTC)
+	work, err := workFromItem(ruleItemWithLease())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work.Rule.ComponentID = ""
+	work.Rule.Duration = time.Minute
+	evaluation := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Breached: true, Value: alertevaluator.Measured(4.2)}
+	decision := alertevaluator.Decide(work.Rule.Rule, alertevaluator.State{}, evaluation, time.Minute)
+	if err := store.Commit(context.Background(), alertevaluator.CommitRequest{
+		Work: work, Evaluation: evaluation, Decision: decision, Slot: slot, NextDue: slot.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	componentID, ok := client.transactInput.TransactItems[2].Put.Item["component_id"].(*types.AttributeValueMemberNULL)
+	if !ok || !componentID.Value {
+		t.Fatalf("component_id = %#v, want NULL", client.transactInput.TransactItems[2].Put.Item["component_id"])
 	}
 }
 
@@ -618,7 +696,8 @@ func TestCommitStoresEvaluationValueOnlyForSufficientQuality(t *testing.T) {
 func ruleItem() map[string]any {
 	return map[string]any{
 		"PK": "TENANT#tnt_1", "SK": "ALERT_RULE#rule_1", "tenant_id": "tnt_1", "rule_id": "rule_1",
-		"name": "Low oxygen", "pond_id": "pond_1", "metric": "do_mg_l", "operator": "<", "threshold": 5.0,
+		"name": "Low oxygen", "asset_id": "ast_1", "component_id": "cmp_1", "metric_key": "water.dissolved_oxygen",
+		"operator": "<", "threshold": 5.0,
 		"aggregation": "min", "window": "1m", "duration": "2m", "severity": "critical",
 		"channels": []string{"email", "telegram"}, "cooldown_seconds": int64(1800), "enabled": true,
 		"status": "active", "version": int64(2), "evaluation_revision": int64(3),
