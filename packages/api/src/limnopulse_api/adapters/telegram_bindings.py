@@ -486,13 +486,11 @@ class DynamoTelegramBindingRepository:
                 )
             except Exception as exc:
                 conditional_indexes = self._conditional_failure_indexes(exc)
-                if conditional_indexes is not None and (
-                    -1 in conditional_indexes or 0 in conditional_indexes
-                ):
-                    return False
-                if item is None and 2 in conditional_indexes:
-                    return False
                 if conditional_indexes is not None:
+                    if -1 in conditional_indexes or 0 in conditional_indexes:
+                        return False
+                    if item is None and 2 in conditional_indexes:
+                        return False
                     last_conflict = exc
                     continue
                 raise
