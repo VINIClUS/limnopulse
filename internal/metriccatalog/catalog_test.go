@@ -59,7 +59,7 @@ func TestLookupReturnsEveryGeneratedMetric(t *testing.T) {
 }
 
 func TestLookupRejectsKeysOutsideTheCatalog(t *testing.T) {
-	for _, key := range []string{"", "temp_c", "do_mg_l", "water.chlorophyll", "Water.PH", "device."} {
+	for _, key := range []string{"", "ph", "turbidity_ntu", "water.chlorophyll", "Water.PH", "device."} {
 		if metric, ok := Lookup(key); ok {
 			t.Fatalf("Lookup(%q) = %#v, want absent", key, metric)
 		}

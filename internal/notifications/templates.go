@@ -54,9 +54,10 @@ type EmailTemplateData struct {
 	RuleName         string
 	Severity         string
 	TenantID         string
-	PondID           string
-	DeviceID         string
-	Metric           string
+	AssetID          string
+	ComponentID      string
+	MetricKey        string
+	MetricLabel      string
 	Unit             string
 	Operator         string
 	Threshold        float64
@@ -147,21 +148,22 @@ func (renderer *TemplateRenderer) Render(
 
 func (data EmailTemplateData) Validate() error {
 	for name, value := range map[string]string{
-		"rule name": data.RuleName,
-		"severity":  data.Severity,
-		"tenant ID": data.TenantID,
-		"pond ID":   data.PondID,
-		"metric":    data.Metric,
-		"unit":      data.Unit,
-		"operator":  data.Operator,
-		"event ID":  data.EventID,
+		"rule name":    data.RuleName,
+		"severity":     data.Severity,
+		"tenant ID":    data.TenantID,
+		"asset ID":     data.AssetID,
+		"metric key":   data.MetricKey,
+		"metric label": data.MetricLabel,
+		"unit":         data.Unit,
+		"operator":     data.Operator,
+		"event ID":     data.EventID,
 	} {
 		if err := validateIdentityField(name, value); err != nil {
 			return err
 		}
 	}
-	if data.DeviceID != "" {
-		if err := validateIdentityField("device ID", data.DeviceID); err != nil {
+	if data.ComponentID != "" {
+		if err := validateIdentityField("component ID", data.ComponentID); err != nil {
 			return err
 		}
 	}

@@ -3,6 +3,7 @@ package dynamo
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -406,10 +407,21 @@ func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
 	if event["asset_id"] != "ast_1" || event["component_id"] != "cmp_1" || event["metric_key"] != "water.dissolved_oxygen" {
 		t.Fatalf("event target = %#v", event)
 	}
-	for _, legacy := range []string{"pond_id", "device_id", "metric"} {
-		if _, ok := event[legacy]; ok {
-			t.Fatalf("event still carries %s: %#v", legacy, event)
-		}
+	wantKeys := []string{
+		"GSI2PK", "GSI2SK", "GSI3PK", "GSI3SK", "PK", "SK", "aggregation", "asset_id", "component_id",
+		"confirmed_open_window_end", "created_at", "entity_type", "evaluation_revision", "event_id",
+		"last_evaluated_at", "last_evaluation_quality", "last_evaluation_value", "metric_key", "opened_at",
+		"operator", "rule_id", "rule_name", "rule_version", "schema_version", "severity", "status",
+		"suppression_source_event_id", "tenant_id", "threshold", "updated_at", "version", "window_end",
+		"window_start",
+	}
+	gotKeys := make([]string, 0, len(event))
+	for key := range event {
+		gotKeys = append(gotKeys, key)
+	}
+	sort.Strings(gotKeys)
+	if strings.Join(gotKeys, ",") != strings.Join(wantKeys, ",") {
+		t.Fatalf("event attributes = %v, want %v", gotKeys, wantKeys)
 	}
 
 	email := unmarshalItem(t, items[4].Put.Item)

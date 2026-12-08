@@ -55,11 +55,12 @@ func RenderTelegramAlertForEnvironment(
 	fixedBeforeRule := []string{
 		title,
 		"Severidade: " + strings.TrimSpace(data.Severity),
-		"Tanque: " + strings.TrimSpace(data.PondID),
+		"Tanque: " + strings.TrimSpace(data.AssetID),
 	}
-	if strings.TrimSpace(data.DeviceID) != "" {
-		fixedBeforeRule = append(fixedBeforeRule, "Dispositivo: "+strings.TrimSpace(data.DeviceID))
+	if strings.TrimSpace(data.ComponentID) != "" {
+		fixedBeforeRule = append(fixedBeforeRule, "Componente: "+strings.TrimSpace(data.ComponentID))
 	}
+	fixedBeforeRule = append(fixedBeforeRule, "Métrica: "+strings.TrimSpace(data.MetricLabel))
 	fixedAfterRule := []string{
 		fmt.Sprintf("Valor: %s%s (%s)", value, unitSuffix, condition),
 		fmt.Sprintf(

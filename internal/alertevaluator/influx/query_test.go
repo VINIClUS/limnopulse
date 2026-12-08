@@ -120,16 +120,28 @@ func TestBuildQueryFiltersEveryCatalogMetricKeyVerbatim(t *testing.T) {
 	}
 }
 
-func TestBuildQueryNeverFiltersOnLegacyIdentifiers(t *testing.T) {
+func TestBuildQueryFiltersOnlyCanonicalColumns(t *testing.T) {
 	start := time.Date(2026, 7, 9, 11, 55, 0, 0, time.UTC)
 	query, err := BuildQuery("raw", vectorRule(vectorComponent, "water.ph"), alertevaluator.WindowSpec{Start: start, End: start.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, legacy := range []string{"pond_id", "device_id", "water_quality", `"ph"`} {
-		if strings.Contains(query, legacy) {
-			t.Fatalf("query still mentions %s:\n%s", legacy, query)
+	allowed := map[string]bool{
+		"_measurement": true, "tenant_id": true, "asset_id": true, "component_id": true,
+		"metric_key": true, "_field": true, "quality_state": true,
+	}
+	columns := strings.Split(query, `r["`)[1:]
+	if len(columns) == 0 {
+		t.Fatalf("query has no filters:\n%s", query)
+	}
+	for _, rest := range columns {
+		column := rest[:strings.Index(rest, `"`)]
+		if !allowed[column] {
+			t.Fatalf("query filters on %q:\n%s", column, query)
 		}
+	}
+	if !strings.Contains(query, `r["_measurement"] == "observation_numeric"`) {
+		t.Fatalf("query does not read observation_numeric:\n%s", query)
 	}
 }
 
@@ -180,7 +192,7 @@ func TestBuildQueryRejectsUnknownMetricKeyAndInvalidWindow(t *testing.T) {
 		end       time.Time
 	}{
 		{name: "legacy metric", metricKey: "ph", end: start.Add(time.Minute)},
-		{name: "legacy temperature", metricKey: "temp_c", end: start.Add(time.Minute)},
+		{name: "legacy turbidity", metricKey: "turbidity_ntu", end: start.Add(time.Minute)},
 		{name: "unknown key", metricKey: "water.chlorophyll", end: start.Add(time.Minute)},
 		{name: "injection", metricKey: `water.ph") |> yield()`, end: start.Add(time.Minute)},
 		{name: "empty", metricKey: "", end: start.Add(time.Minute)},
