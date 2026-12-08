@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,7 +25,7 @@ class IngressSettings(BaseSettings):
     ingest_preauth_global_per_minute: int = Field(default=600, ge=1, le=60_000)
 
 
-def dynamodb_client_kwargs(settings: IngressSettings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: IngressSettings) -> dict[str, Any]:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,
@@ -33,7 +33,7 @@ def dynamodb_client_kwargs(settings: IngressSettings) -> dict[str, str]:
     )
 
 
-def sqs_client_kwargs(settings: IngressSettings) -> dict[str, str]:
+def sqs_client_kwargs(settings: IngressSettings) -> dict[str, Any]:
     return aws_client_kwargs(
         region_name=settings.aws_region,
         app_env=settings.app_env,
