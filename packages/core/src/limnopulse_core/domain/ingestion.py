@@ -18,11 +18,11 @@ from hashlib import sha256
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
-from limnopulse_core.domain.ids import quarantine_entry_id, require_canonical_id
+from limnopulse_core.domain.ids import quarantine_entry_id
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
@@ -47,6 +47,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     TelemetryDatetime,
     TrustedSourceContext,
     UnitCode,
+    canonical_id_validator,
 )
 from limnopulse_core.domain.v2_common import (
     EXTERNAL_IDENTITY_MAX_LENGTH,
@@ -89,13 +90,9 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SKEW_FLAGS = frozenset({QualityFlag.CLOCK_SKEW_FUTURE, QualityFlag.CLOCK_SKEW_PAST_EXTREME})
 
 
-def _canonical(prefix: str):
-    return Annotated[str, AfterValidator(lambda value: require_canonical_id(value, prefix))]
-
-
-IngestCredentialId = _canonical("ic")
-IngressId = _canonical("ing")
-QuarantineId = _canonical("qtn")
+IngestCredentialId = Annotated[str, canonical_id_validator("ic")]
+IngressId = Annotated[str, canonical_id_validator("ing")]
+QuarantineId = Annotated[str, canonical_id_validator("qtn")]
 ConnectorVersion = Annotated[str, Field(pattern=CONNECTOR_VERSION_PATTERN)]
 
 
