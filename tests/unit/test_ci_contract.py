@@ -49,6 +49,15 @@ WORKERS_RECIPES = {
     ],
     "workers-clean": ["rm -rf dist/workers"],
 }
+QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal")
+AGGREGATED_QUALITY_RECIPES = {
+    "lint": ["uv sync --locked --extra dev", "uv run --locked --no-sync ruff check"],
+    "formal": [
+        "scripts/dev/tlc.sh formal/tla",
+        "uv sync --locked --extra dev",
+        "uv run --locked --no-sync python -m pytest -q tests/formal",
+    ],
+}
 INGESTION_RECIPE = [
     "uv sync --locked --extra dev",
     "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q tests/ingestion",
@@ -91,7 +100,9 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     assert action_refs
     assert all(re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", ref) for ref in action_refs)
     assert {ref.partition("@")[0] for ref in action_refs} == {
+        "actions/cache",
         "actions/checkout",
+        "actions/setup-java",
         "actions/setup-node",
         "actions/setup-go",
         "actions/setup-python",
@@ -115,6 +126,10 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "influx",
         "ingestion",
         "notifications",
+        "lint",
+        "typecheck",
+        "go-lint",
+        "formal",
     }
     expected_jobs = {
         "python": (
@@ -136,6 +151,22 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "ingestion": (
             ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
             "verify-ingestion",
+        ),
+        "lint": (["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"], "lint"),
+        "typecheck": (
+            ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
+            "typecheck",
+        ),
+        "go-lint": (["actions/checkout", "actions/setup-go"], "go-lint"),
+        "formal": (
+            [
+                "actions/checkout",
+                "actions/setup-java",
+                "actions/cache",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+            ],
+            "formal",
         ),
     }
     for job_name, (expected_actions, target) in expected_jobs.items():
@@ -277,11 +308,12 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         "verify-ingestion",
         *expected,
         *WORKERS_RECIPES,
+        *QUALITY_TARGETS,
     }
 
     verify_rule = re.search(r"^verify:(.*)$", makefile, flags=re.MULTILINE)
     assert verify_rule is not None
-    assert verify_rule.group(1).split() == list(expected)
+    assert verify_rule.group(1).split() == [*expected, *AGGREGATED_QUALITY_RECIPES]
 
     for target, commands in {
         **expected,
@@ -308,7 +340,9 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
     )
     assert aggregate.returncode == 0, aggregate.stderr
     assert aggregate.stdout.splitlines() == [
-        command for commands in expected.values() for command in commands
+        command
+        for commands in (*expected.values(), *AGGREGATED_QUALITY_RECIPES.values())
+        for command in commands
     ]
 
     lowered = makefile.lower()
