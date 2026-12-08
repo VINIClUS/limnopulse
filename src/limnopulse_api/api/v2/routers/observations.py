@@ -20,6 +20,8 @@ from limnopulse_api.api.v2.schemas.observations import (
     V2ObservationListResponse,
     V2ObservationQuery,
     V2ObservationResponse,
+    V2ObservationSummaryQuery,
+    V2ObservationSummaryResponse,
 )
 from limnopulse_api.api.v2.telemetry_dependencies import ClockDep, ObservationReaderDep
 from limnopulse_api.core.errors import NotFoundError, TelemetryQueryError
@@ -130,3 +132,34 @@ async def list_latest_observations(
     except (NotFoundError, TelemetryQueryError) as exc:
         raise _http_error(exc) from exc
     return _list_response(items)
+
+
+@router.get(
+    "/observations/summary", response_model=V2ObservationSummaryResponse, responses=_RESPONSES
+)
+async def summarize_observations(
+    tenant_id: str,
+    _access: TenantReadAccess,
+    _single: SingleValuedParameters,
+    query: Annotated[V2ObservationSummaryQuery, Query()],
+    reader: ObservationReaderDep,
+    site_assets: SiteAssetReaderDep,
+    devices: DeviceReaderDep,
+    components: ComponentReaderDep,
+    clock: ClockDep,
+) -> V2ObservationSummaryResponse:
+    service = ObservationReadService(
+        reader=reader, site_assets=site_assets, devices=devices, components=components, clock=clock
+    )
+    try:
+        summary = await service.query_observation_summary(
+            tenant_id=tenant_id,
+            asset_id=query.asset_id,
+            metric_keys=query.metric_keys(),
+            period=query.period,
+        )
+    except (NotFoundError, TelemetryQueryError) as exc:
+        raise _http_error(exc) from exc
+    return V2ObservationSummaryResponse.from_domain(
+        asset_id=query.asset_id, period=query.period, summary=summary
+    )

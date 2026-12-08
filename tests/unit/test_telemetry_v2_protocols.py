@@ -16,7 +16,9 @@ from limnopulse_api.domain.telemetry_v2 import (
 from limnopulse_api.repositories.telemetry_v2 import (
     ObservationReader,
     ObservationSelector,
+    ObservationSummary,
     ObservationWriter,
+    SummaryPeriod,
 )
 
 from limnopulse_api.core.errors import LimnopulseError, TelemetryWriteError
@@ -53,6 +55,16 @@ OBSERVATION_READER = {
             ("now", K, datetime),
         ],
         list[StoredObservation],
+    ),
+    "query_observation_summary": (
+        [
+            ("tenant_id", K, str),
+            ("asset_id", K, str),
+            ("metric_keys", K, frozenset[str] | None),
+            ("period", K, SummaryPeriod),
+            ("now", K, datetime),
+        ],
+        ObservationSummary,
     ),
 }
 

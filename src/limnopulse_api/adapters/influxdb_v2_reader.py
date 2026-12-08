@@ -7,6 +7,7 @@ validated before a query is built. Windows are half-open by `observed_at`.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,8 +15,8 @@ from typing import Any
 from anyio import to_thread
 
 from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.ids import require_safe_id
-from limnopulse_api.domain.metric_catalog import metric_definition
+from limnopulse_api.domain.ids import require_canonical_id, require_safe_id
+from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
 from limnopulse_api.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
@@ -24,11 +25,28 @@ from limnopulse_api.domain.telemetry_v2 import (
 )
 from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT, flux_string_literal
 from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_api.repositories.telemetry_v2 import (
+    MetricSummaryStatistics,
+    ObservationSelector,
+    ObservationSummary,
+    ObservationSummaryPoint,
+    SummaryPeriod,
+)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _NANOSECONDS_PER_MICROSECOND = 1000
 _SELECTOR_TAGS = {"asset": "asset_id", "component": "component_id", "device": "device_id"}
+_SUMMARY_INTERVALS = {"24h": "5m", "7d": "1h", "30d": "1h"}
+_SUMMARY_PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
+_SUMMARY_STATISTICS = ("mean", "min", "max")
+_RELATIVE_DURATION_PATTERN = re.compile(r"^-\d+(ns|us|ms|s|m|h|d|w)$")
+
+
+def validate_flux_time_bound(value: str) -> str:
+    if _RELATIVE_DURATION_PATTERN.match(value):
+        return value
+    datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value
 
 
 class InfluxObservationReader:
@@ -86,6 +104,55 @@ class InfluxObservationReader:
         ]
         return await self._run("\n".join(lines))
 
+    async def query_observation_summary(
+        self,
+        *,
+        tenant_id: str,
+        asset_id: str,
+        metric_keys: frozenset[str] | None,
+        period: SummaryPeriod,
+        now: datetime,
+    ) -> ObservationSummary:
+        if period not in _SUMMARY_INTERVALS:
+            raise ValueError("period must be one of 24h, 7d or 30d")
+        require_safe_id(tenant_id)
+        require_canonical_id(asset_id, "ast")
+        scope = _summary_scope(metric_keys)
+        interval = _SUMMARY_INTERVALS[period]
+        start = now - _SUMMARY_PERIODS[period]
+        lines = [
+            f"data = from(bucket: {flux_string_literal(self.bucket)})",
+            f"  |> range(start: {_flux_time(start)}, stop: {_flux_time(now)})",
+            _equals_filter("_measurement", OBSERVATION_MEASUREMENT),
+            _equals_filter("tenant_id", tenant_id),
+            _equals_filter("asset_id", asset_id),
+        ]
+        if metric_keys is not None:
+            lines.append(_any_equals_filter("metric_key", scope))
+        lines += [
+            _any_equals_filter("_field", ("quality_state", "value")),
+            '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")',
+            _equals_filter("quality_state", str(QualityState.VALID)),
+            '  |> keep(columns: ["_start", "_stop", "_time", "metric_key", "value"])',
+            '  |> group(columns: ["metric_key"])',
+            (
+                f'data |> aggregateWindow(column: "value", every: {interval}, fn: mean,'
+                ' createEmpty: false) |> yield(name: "series")'
+            ),
+            *(
+                f'data |> {name}(column: "value") |> yield(name: "{name}")'
+                for name in (*_SUMMARY_STATISTICS, "count")
+            ),
+        ]
+        try:
+            tables = await to_thread.run_sync(self.query_api.query, "\n".join(lines), self.org)
+        except Exception as exc:
+            raise TelemetryQueryError("observation summary query failed") from exc
+        try:
+            return _summary(_records(tables), scope, interval)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TelemetryQueryError("observation summary could not be decoded") from exc
+
     def _pivoted_points(
         self,
         tenant_id: str,
@@ -134,6 +201,81 @@ def _flux_time(value: datetime) -> str:
 
 def _equals_filter(column: str, value: str) -> str:
     return f'  |> filter(fn: (r) => r["{column}"] == {flux_string_literal(value)})'
+
+
+def _any_equals_filter(column: str, values: Iterable[str]) -> str:
+    clauses = " or ".join(f'r["{column}"] == {flux_string_literal(value)}' for value in values)
+    return f"  |> filter(fn: (r) => {clauses})"
+
+
+def _summary_scope(metric_keys: frozenset[str] | None) -> tuple[str, ...]:
+    catalog = tuple(definition.metric_key for definition in metric_catalog())
+    if metric_keys is None:
+        return catalog
+    if not metric_keys:
+        raise ValueError("metric_keys must not be empty")
+    unknown = sorted(metric_keys.difference(catalog))
+    if unknown:
+        raise ValueError(f"metric_key {unknown[0]!r} is not in the metric catalog")
+    return tuple(key for key in catalog if key in metric_keys)
+
+
+def _number(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError("an aggregate must be a number")
+    return float(value)
+
+
+def _count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("a count must be an integer")
+    return value
+
+
+def _aware(value: object) -> datetime:
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise TypeError("a window time must be an aware datetime")
+    return value
+
+
+def _summary(records: Iterable[Any], scope: tuple[str, ...], interval: str) -> ObservationSummary:
+    found: dict[str, dict[str, float]] = {key: {} for key in scope}
+    counts: dict[str, int] = {}
+    series: list[ObservationSummaryPoint] = []
+    for record in records:
+        values = record.values
+        metric_key = values.get("metric_key")
+        if metric_key not in found:
+            continue
+        result = values.get("result")
+        if result == "series":
+            series.append(
+                ObservationSummaryPoint(
+                    observed_at=_aware(values["_time"]),
+                    metric_key=metric_key,
+                    mean=_number(values["value"]),
+                )
+            )
+        elif result == "count":
+            counts[metric_key] = _count(values["value"])
+        elif result in _SUMMARY_STATISTICS:
+            found[metric_key][result] = _number(values["value"])
+    position = {key: index for index, key in enumerate(scope)}
+    return ObservationSummary(
+        interval=interval,
+        statistics={
+            key: MetricSummaryStatistics(
+                count=counts.get(key, 0),
+                min=aggregates.get("min"),
+                max=aggregates.get("max"),
+                mean=aggregates.get("mean"),
+            )
+            for key, aggregates in found.items()
+        },
+        series=tuple(
+            sorted(series, key=lambda point: (point.observed_at, position[point.metric_key]))
+        ),
+    )
 
 
 def _contains_filter(column: str, values: Iterable[str]) -> str:

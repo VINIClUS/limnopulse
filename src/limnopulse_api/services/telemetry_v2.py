@@ -5,7 +5,12 @@ from datetime import datetime, timedelta
 
 from limnopulse_api.core.errors import NotFoundError
 from limnopulse_api.domain.telemetry_v2 import QualityState, StoredObservation
-from limnopulse_api.repositories.telemetry_v2 import ObservationReader, ObservationSelector
+from limnopulse_api.repositories.telemetry_v2 import (
+    ObservationReader,
+    ObservationSelector,
+    ObservationSummary,
+    SummaryPeriod,
+)
 from limnopulse_api.repositories.v2_contracts import ComponentReader, DeviceReader, SiteAssetReader
 
 DEFAULT_OBSERVATION_WINDOW = timedelta(hours=1)
@@ -82,6 +87,23 @@ class ObservationReadService:
             selector=selector,
             metric_keys=metric_keys,
             lookback=LATEST_OBSERVATION_LOOKBACK,
+            now=self.clock(),
+        )
+
+    async def query_observation_summary(
+        self,
+        *,
+        tenant_id: str,
+        asset_id: str,
+        metric_keys: frozenset[str] | None,
+        period: SummaryPeriod,
+    ) -> ObservationSummary:
+        await self._require_selector(tenant_id, ObservationSelector("asset", asset_id))
+        return await self.reader.query_observation_summary(
+            tenant_id=tenant_id,
+            asset_id=asset_id,
+            metric_keys=metric_keys,
+            period=period,
             now=self.clock(),
         )
 

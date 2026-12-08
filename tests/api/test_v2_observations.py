@@ -239,6 +239,7 @@ def test_the_application_always_mounts_the_telemetry_routers() -> None:
         "/v2/tenants/{tenant_id}/metric-definitions",
         "/v2/tenants/{tenant_id}/observations",
         "/v2/tenants/{tenant_id}/observations/latest",
+        "/v2/tenants/{tenant_id}/observations/summary",
     ]
 
 
@@ -249,6 +250,7 @@ def test_routers_follow_m1_route_conventions() -> None:
     assert paths == {
         "/tenants/{tenant_id}/observations",
         "/tenants/{tenant_id}/observations/latest",
+        "/tenants/{tenant_id}/observations/summary",
     }
     assert {route.path for route in metric_definitions_router.router.routes} == {
         "/tenants/{tenant_id}/metric-definitions"
