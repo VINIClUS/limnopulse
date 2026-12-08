@@ -366,7 +366,6 @@ def test_model_field_sets_are_frozen() -> None:
         "value_type",
         "plausible_min",
         "plausible_max",
-        "legacy_field",
     ]
     assert set(TrustedSourceContext.model_fields) == {
         "tenant_id",

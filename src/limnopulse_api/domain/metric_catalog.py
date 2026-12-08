@@ -19,7 +19,6 @@ def _definition(
     value_type: MetricValueType,
     plausible_min: float,
     plausible_max: float,
-    legacy_field: str,
 ) -> MetricDefinition:
     return MetricDefinition(
         metric_key=metric_key,
@@ -28,7 +27,6 @@ def _definition(
         value_type=value_type,
         plausible_min=plausible_min,
         plausible_max=plausible_max,
-        legacy_field=legacy_field,
     )
 
 
@@ -39,17 +37,13 @@ _INTEGER = MetricValueType.INTEGER
 METRIC_CATALOGS: Mapping[str, tuple[MetricDefinition, ...]] = MappingProxyType(
     {
         "metric-catalog@1": (
-            _definition("water.temperature", "Water temperature", "degC", _FLOAT, -5, 60, "temp_c"),
-            _definition("water.ph", "pH", "pH", _FLOAT, 0, 14, "ph"),
-            _definition(
-                "water.dissolved_oxygen", "Dissolved oxygen", "mg/L", _FLOAT, 0, 50, "do_mg_l"
-            ),
-            _definition("water.turbidity", "Turbidity", "NTU", _FLOAT, 0, 4000, "turbidity_ntu"),
-            _definition("water.salinity", "Salinity", "ppt", _FLOAT, 0, 70, "salinity_ppt"),
-            _definition(
-                "device.battery_voltage", "Battery voltage", "V", _FLOAT, 0, 60, "battery_v"
-            ),
-            _definition("device.rssi", "Signal strength (RSSI)", "dBm", _INTEGER, -150, 0, "rssi"),
+            _definition("water.temperature", "Water temperature", "degC", _FLOAT, -5, 60),
+            _definition("water.ph", "pH", "pH", _FLOAT, 0, 14),
+            _definition("water.dissolved_oxygen", "Dissolved oxygen", "mg/L", _FLOAT, 0, 50),
+            _definition("water.turbidity", "Turbidity", "NTU", _FLOAT, 0, 4000),
+            _definition("water.salinity", "Salinity", "ppt", _FLOAT, 0, 70),
+            _definition("device.battery_voltage", "Battery voltage", "V", _FLOAT, 0, 60),
+            _definition("device.rssi", "Signal strength (RSSI)", "dBm", _INTEGER, -150, 0),
         ),
     }
 )
@@ -74,18 +68,6 @@ def metric_definition(
 ) -> MetricDefinition | None:
     for definition in metric_catalog(version, catalogs=catalogs):
         if definition.metric_key == metric_key:
-            return definition
-    return None
-
-
-def metric_for_legacy_field(
-    field: str,
-    *,
-    version: str = METRIC_CATALOG_VERSION,
-    catalogs: Mapping[str, tuple[MetricDefinition, ...]] = METRIC_CATALOGS,
-) -> MetricDefinition | None:
-    for definition in metric_catalog(version, catalogs=catalogs):
-        if definition.legacy_field == field:
             return definition
     return None
 
