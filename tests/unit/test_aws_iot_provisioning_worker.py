@@ -571,6 +571,7 @@ def test_main_refuses_production_without_its_own_credentials(
     monkeypatch.chdir(tmp_path)
     for name, value in {
         "APP_ENV": "prod",
+        "ENVIRONMENT_NAME": "cloud",
         "PROVISIONING_COMMANDS_QUEUE_URL": "http://sqs/commands",
         "DEVICE_CONNECTION_EVENTS_QUEUE_URL": "http://sqs/events",
         "AWS_IOT_DEVICE_POLICY_NAME": "lp-cloud-device",
