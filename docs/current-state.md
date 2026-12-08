@@ -4,7 +4,7 @@
 **Runtime baseline:** `37dd32e68e4bd7d00993eeda38276420a775cc5c`
 **Reconciliation:** `141e108` adds the approved V4 planning documents; `f0ce773` is the pre-#47 runtime baseline and includes the alert-evaluator runtime, frontend and lead API, production containers, and deployment configuration; `37dd32e` is the current main baseline and additionally includes feature-gated SES/EventBridge/Telegram delivery and conditional Telegram webhook behavior.
 
-The nine rows below intentionally inventory V4 domain surfaces rather than every runtime feature; current-main additions outside this table include frontend/lead API, production containers/deployment, alert-evaluator changes, and feature-gated email/Telegram delivery and webhook behavior.
+The eight rows below intentionally inventory V4 domain surfaces rather than every runtime feature; current-main additions outside this table include frontend/lead API, production containers/deployment, alert-evaluator changes, and feature-gated email/Telegram delivery and webhook behavior.
 
 | Surface | Status | Evidence | V4 treatment | Owning phase |
 |---|---|---|---|---|

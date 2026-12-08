@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Superseded in part by P5 (#18).** `observation_numeric` is the only telemetry model. P5 removed the `water_quality` measurement with its writer and readers, legacy dual write and the `/v1` read switches; the dual-write and read-switch gates below are migration history.
+
 ## Context
 
 The existing `water_quality` measurement and field-oriented reads are live v1 contracts. Replacing them in one cutover would risk evaluator and history divergence.
