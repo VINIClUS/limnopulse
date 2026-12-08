@@ -10,10 +10,6 @@ by exactly one DeviceIntegration. Consequently a create that collides with anoth
 claim returns 409 "external identity already claimed": an accepted existence oracle, limited to
 authenticated tenant writers who already know the raw provider identity.
 
-HTTPS providers (`HTTPS_PROVIDER_KEYS`) hash the identity scoped to the IntegrationAccount
-(`account_scoped_identity_hash`, P3 D4), so the lookup key is unique per account and one tenant
-cannot squat another's namespace; every other provider keeps the M1 global hash.
-
 Parent status is checked twice: the service reads the Device and IntegrationAccount for precise
 404/409 answers, and the repository fences both statuses at commit time with ConditionChecks in
 the same transaction, so a parent decommissioned or revoked in between still yields 409.
@@ -40,13 +36,14 @@ from limnopulse_core.adapters.dynamodb_v2 import (
 from limnopulse_core.core.errors import ConflictError, LimnopulseError, NotFoundError
 from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
 from limnopulse_core.domain.ids import new_device_integration_id, new_integration_account_id
-from limnopulse_core.domain.ingestion import HTTPS_PROVIDER_KEYS
+from limnopulse_core.domain.ingestion import TRANSPORT_PROVIDER_KEYS
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
+from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.domain.v2_common import new_idempotency_receipt
 from limnopulse_core.repositories.v2_contracts import DeviceReader, IntegrationRepository
 
@@ -71,7 +68,7 @@ def _key_hash(idempotency_key: str) -> str:
 
 def _identity_hash(account: IntegrationAccount, external_identity: str) -> str:
     try:
-        if account.provider_key in HTTPS_PROVIDER_KEYS:
+        if account.provider_key in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]:
             return account_scoped_identity_hash(
                 account.provider_key, account.integration_account_id, external_identity
             )

@@ -24,12 +24,13 @@ from limnopulse_core.adapters.dynamodb_v2 import (
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+    TRANSPORT_PROVIDER_KEYS,
     IngestCredential,
     IngestCredentialStatus,
     ingest_audit_item,
 )
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import SourceType
 
 CREDENTIAL_ENTITY_TYPE = "ingest_credential"
 LISTING_ENTITY_TYPE = "ingest_credential_listing"
@@ -116,7 +117,7 @@ class DynamoIngestCredentialRepository(DynamoV2RepositoryBase):
             raise ValueError("a new ingest credential must be active")
         tenant_id = credential.tenant_id
         account_id = credential.integration_account_id
-        (provider_key,) = HTTPS_PROVIDER_KEYS
+        (provider_key,) = TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
         slot_item = {
             **self.keys.ingest_credential_slot(tenant_id, account_id, credential.slot),
             "entity_type": SLOT_ENTITY_TYPE,

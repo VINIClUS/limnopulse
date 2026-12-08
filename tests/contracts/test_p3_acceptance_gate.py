@@ -233,6 +233,8 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
                 "component_required",
                 "component_invalid",
                 "entitlement_denied",
+                "credential_inactive",
+                "credential_mismatch",
             }
         )
     },

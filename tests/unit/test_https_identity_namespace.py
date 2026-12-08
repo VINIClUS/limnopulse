@@ -19,14 +19,17 @@ from limnopulse_core.adapters.dynamodb_v2 import (
 )
 from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+    MQTT_DIRECT_PROVIDER_KEY,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
     IngestObservationBatch,
     IngressAdmission,
     IngressAdmissionDenied,
     IngressDenial,
+    transport_for_provider,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import SourceType
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -145,15 +148,29 @@ async def test_non_https_providers_keep_the_global_hash() -> None:
 
 @pytest.mark.asyncio
 async def test_only_providers_in_the_https_set_are_account_scoped() -> None:
-    # Membership in HTTPS_PROVIDER_KEYS decides, never a name that merely looks like HTTPS.
     lookalike = "https_legacy"
-    assert lookalike not in HTTPS_PROVIDER_KEYS
+    assert lookalike not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
+    assert transport_for_provider(lookalike) is None
     subject = fake_subject()
     await seed_world(subject, provider_key=lookalike)
 
     created = await create(subject, TENANT, DEVICE, ACCOUNT)
 
     assert created["external_identity_hash"] == external_identity_hash(lookalike, POND)
+
+
+@pytest.mark.asyncio
+async def test_the_mqtt_provider_keeps_the_global_hash() -> None:
+    subject = fake_subject()
+    await seed_world(subject, provider_key=MQTT_DIRECT_PROVIDER_KEY)
+
+    created = await create(subject, TENANT, DEVICE, ACCOUNT)
+
+    assert created["external_identity_hash"] == external_identity_hash(
+        MQTT_DIRECT_PROVIDER_KEY, POND
+    )
+    with pytest.raises(ConflictError, match="external identity already claimed"):
+        await create(subject, OTHER_TENANT, OTHER_DEVICE, OTHER_ACCOUNT, key="namespace-key-03")
 
 
 @pytest.mark.asyncio

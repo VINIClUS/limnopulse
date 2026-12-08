@@ -1,5 +1,8 @@
 from enum import StrEnum
 
+from pydantic import Field
+
+from limnopulse_core.domain.provider_details import ProviderDetails
 from limnopulse_core.domain.v2_common import (
     DeviceId,
     ProviderKey,
@@ -74,6 +77,7 @@ class DeviceIntegration(V2VersionedEntity):
     provider_key: ProviderKey
     external_identity_hash: Sha256Hex
     status: DeviceIntegrationStatus = DeviceIntegrationStatus.PROVISIONING
+    provider_details: ProviderDetails = Field(default_factory=dict, validate_default=True)
 
 
 def ensure_integration_account_transition(

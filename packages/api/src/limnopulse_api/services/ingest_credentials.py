@@ -22,7 +22,7 @@ from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.ids import new_ingest_credential_id
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+    TRANSPORT_PROVIDER_KEYS,
     IngestCredential,
     IngestCredentialStatus,
     ingest_credential_fingerprint,
@@ -30,6 +30,7 @@ from limnopulse_core.domain.ingestion import (
     ingest_token,
 )
 from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.repositories.ingestion import IngestCredentialRepository
 from limnopulse_core.repositories.v2_contracts import IntegrationRepository
 
@@ -71,7 +72,7 @@ class IngestCredentialService:
     ) -> IssuedIngestCredential:
         account = await self._require_account(tenant_id, integration_account_id)
         if (
-            account.provider_key not in HTTPS_PROVIDER_KEYS
+            account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
             or account.status not in ISSUABLE_ACCOUNT_STATUSES
         ):
             raise IntegrationInputError("integration account cannot issue ingest credentials")
