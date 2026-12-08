@@ -58,7 +58,11 @@ class ProvisioningWorld:
 
     def restarted_flows(self) -> ProvisioningFlows:
         return ProvisioningFlows(
-            self.service, self.provider, self.naming, in_flight_timeout=self.timeout
+            self.service,
+            self.provider,
+            self.naming,
+            cursors=self.store,
+            in_flight_timeout=self.timeout,
         )
 
     def advance(self, delta: timedelta) -> None:

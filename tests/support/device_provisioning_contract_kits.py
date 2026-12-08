@@ -34,6 +34,7 @@ from limnopulse_core.repositories.device_credentials import (
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
+    ReconcileCursor,
 )
 from limnopulse_core.repositories.provider_audit import provider_audit_sort_key
 from limnopulse_core.repositories.provisioning_commands import (
@@ -1252,6 +1253,68 @@ INTEGRATION_DETAILS_SCENARIOS = (
 )
 
 
+def reconcile_cursor(
+    device_integration_id: str, version: int, *, provider_key: str = PROVIDER_KEY
+) -> ReconcileCursor:
+    return ReconcileCursor(
+        provider_key=provider_key, device_integration_id=device_integration_id, version=version
+    )
+
+
+async def reconcile_cursor_starts_empty_and_advances(subject: ProvisioningKitSubject) -> None:
+    repository = subject.repository
+    assert await repository.get_reconcile_cursor(PROVIDER_KEY) is None
+
+    first = reconcile_cursor(INTEGRATION, 1)
+    await repository.advance_reconcile_cursor(first)
+    assert await repository.get_reconcile_cursor(PROVIDER_KEY) == first
+
+    second = reconcile_cursor(OTHER_INTEGRATION, 2)
+    await repository.advance_reconcile_cursor(second)
+    assert await repository.get_reconcile_cursor(PROVIDER_KEY) == second
+
+
+async def reconcile_cursor_rejects_a_stale_or_skipped_version(
+    subject: ProvisioningKitSubject,
+) -> None:
+    repository = subject.repository
+    first = reconcile_cursor(INTEGRATION, 1)
+    await repository.advance_reconcile_cursor(first)
+
+    for moved in (reconcile_cursor(OTHER_INTEGRATION, 1), reconcile_cursor(OTHER_INTEGRATION, 3)):
+        with pytest.raises(ConflictError):
+            await repository.advance_reconcile_cursor(moved)
+
+    assert await repository.get_reconcile_cursor(PROVIDER_KEY) == first
+
+
+async def reconcile_cursor_needs_its_predecessor(subject: ProvisioningKitSubject) -> None:
+    with pytest.raises(ConflictError):
+        await subject.repository.advance_reconcile_cursor(reconcile_cursor(INTEGRATION, 2))
+
+    assert await subject.repository.get_reconcile_cursor(PROVIDER_KEY) is None
+
+
+async def reconcile_cursors_are_scoped_by_provider(subject: ProvisioningKitSubject) -> None:
+    repository = subject.repository
+    mine = reconcile_cursor(INTEGRATION, 1)
+    theirs = reconcile_cursor(OTHER_INTEGRATION, 1, provider_key="https_direct")
+
+    await repository.advance_reconcile_cursor(mine)
+    await repository.advance_reconcile_cursor(theirs)
+
+    assert await repository.get_reconcile_cursor(PROVIDER_KEY) == mine
+    assert await repository.get_reconcile_cursor("https_direct") == theirs
+
+
+RECONCILE_CURSOR_SCENARIOS = (
+    reconcile_cursor_starts_empty_and_advances,
+    reconcile_cursor_rejects_a_stale_or_skipped_version,
+    reconcile_cursor_needs_its_predecessor,
+    reconcile_cursors_are_scoped_by_provider,
+)
+
+
 DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     intent_records_the_credential_command_and_marker,
     intent_requires_an_allowed_integration_status,
@@ -1282,6 +1345,7 @@ DEVICE_PROVISIONING_CONTRACT: tuple[Callable[[Any], Awaitable[None]], ...] = (
     reads_are_scoped,
     *FAULT_SCENARIOS,
     *INTEGRATION_DETAILS_SCENARIOS,
+    *RECONCILE_CURSOR_SCENARIOS,
 )
 
 __all__ = ["DEVICE_PROVISIONING_CONTRACT", "kit_ids"]

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from limnopulse_core.core.errors import NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.device_credentials import (
     BACKING_CREDENTIAL_STATUSES,
     LIVE_CREDENTIAL_STATUSES,
@@ -19,6 +19,7 @@ from limnopulse_core.repositories.device_credentials import (
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
+    ReconcileCursor,
 )
 from limnopulse_core.repositories.provider_audit import (
     ProviderAuditPage,
@@ -58,6 +59,7 @@ class FakeProvisioningStore:
         self.states: dict[str, ProvisioningState] = {}
         self.commands: dict[tuple[str, str], ProvisioningCommandRecord] = {}
         self.audit: dict[str, dict[str, ProviderAuditEvent]] = {}
+        self.cursors: dict[str, ReconcileCursor] = {}
         self.writes = 0
         self._faults: dict[str, list[BaseException]] = {}
 
@@ -374,6 +376,18 @@ class FakeProvisioningStore:
             raise ProvisioningConflict(Reason.INTEGRATION_VERSION)
         self.writes += 1
         self.integrations[key] = change.updated
+
+    async def get_reconcile_cursor(self, provider_key: str) -> ReconcileCursor | None:
+        self._check("get_reconcile_cursor")
+        return self.cursors.get(provider_key)
+
+    async def advance_reconcile_cursor(self, cursor: ReconcileCursor) -> None:
+        self._check("advance_reconcile_cursor")
+        stored = self.cursors.get(cursor.provider_key)
+        if (0 if stored is None else stored.version) != cursor.version - 1:
+            raise ConflictError("reconcile cursor moved")
+        self.writes += 1
+        self.cursors[cursor.provider_key] = cursor
 
 
 class FakeProvisioningSubject:

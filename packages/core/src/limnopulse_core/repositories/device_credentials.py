@@ -63,6 +63,14 @@ class ProvisioningState(BaseModel):
     version: int = Field(ge=1)
 
 
+class ReconcileCursor(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider_key: ProviderKey
+    device_integration_id: IntegrationId
+    version: int = Field(ge=1)
+
+
 def _is_live(status: CredentialStatus) -> int:
     return 1 if status in LIVE_CREDENTIAL_STATUSES else 0
 
@@ -280,3 +288,10 @@ class DeviceCredentialRepository(Protocol):
     async def commit_decommission(self, commit: DecommissionCommit) -> None: ...
 
     async def record_integration_details(self, change: IntegrationDetailsChange) -> None: ...
+
+
+@runtime_checkable
+class ReconcileCursorRepository(Protocol):
+    async def get_reconcile_cursor(self, provider_key: str) -> ReconcileCursor | None: ...
+
+    async def advance_reconcile_cursor(self, cursor: ReconcileCursor) -> None: ...

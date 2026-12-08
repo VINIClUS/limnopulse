@@ -288,6 +288,9 @@ class DynamoV2KeyBuilder:
     def public_key_claim(self, public_key_sha256: str) -> dict[str, str]:
         return {"PK": f"PUBLIC_KEY#{_part(public_key_sha256)}", "SK": "META"}
 
+    def reconcile_cursor(self, provider_key: str) -> dict[str, str]:
+        return {"PK": f"RECONCILE#{_part(provider_key)}", "SK": "CURSOR"}
+
     def provider_audit_partition(self, device_integration_id: str) -> str:
         return f"AUDIT#DEVICE_INTEGRATION#{_part(device_integration_id)}"
 

@@ -200,6 +200,7 @@ def build_worker(
         DeviceProvisioningService(repository),
         provider,
         naming,
+        cursors=repository,
         in_flight_timeout=timedelta(
             seconds=settings.aws_iot_provisioning_in_flight_timeout_seconds
         ),
@@ -210,10 +211,7 @@ def build_worker(
     )
 
     async def reconcile() -> None:
-        result = await flows.reconcile_all(provider)
-        logger.info(
-            "provisioning reconcile pass: visited=%d failed=%d", result.visited, result.failed
-        )
+        await flows.reconcile_all(provider)
 
     return ProvisioningWorkerLoop(
         lanes=[
