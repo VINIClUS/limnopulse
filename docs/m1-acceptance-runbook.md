@@ -45,7 +45,7 @@ The acceptance gate proves these invariants:
    `503 {"detail": "service unavailable"}`.
 8. `/v2` mounts exactly the M1 groups and the four telemetry routes.
 9. `/v1` matches its golden. Every tenant route requires membership: 53 routes, 24 `/v1` and 29
-   `/v2`. The no-Scan guard walks `src/limnopulse_api/migrations` and
+   `/v2`. The no-Scan guard walks `packages/api/src/limnopulse_api/migrations` and
    `scripts/migrations`.
 
 ## Rollout sequence

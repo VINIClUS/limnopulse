@@ -95,7 +95,7 @@ from tests.contracts.m1_fakes import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src/limnopulse_api"
+SRC = ROOT / "packages/api/src/limnopulse_api"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 NO_SCAN_GUARD = ROOT / "tests/unit/test_no_scan_guard.py"
 TENANT = "tnt_1"
@@ -1905,7 +1905,7 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
     walked = ast.unparse(
         ast.parse(inspect.getsource(guard.test_no_dynamodb_scan_in_application_code))
     )
-    assert "python_offenders(ROOT / 'src')" in walked
+    assert "python_offenders(ROOT / 'packages')" in walked
     assert "python_offenders(ROOT / 'scripts')" in walked
     assert guard.ROOT == ROOT
 
@@ -1913,7 +1913,7 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
     for directory in migration_dirs:
         modules = sorted(directory.rglob("*.py"))
         assert modules, directory
-        root = ROOT / ("src" if directory.is_relative_to(ROOT / "src") else "scripts")
+        root = ROOT / ("packages" if directory.is_relative_to(ROOT / "packages") else "scripts")
         assert set(modules) <= set(root.rglob("*.py"))
         assert guard.python_offenders(directory) == []
 
@@ -1935,8 +1935,9 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
 
 def test_no_dynamodb_scan_in_m1_and_application_code() -> None:
     guard = _load_no_scan_guard()
+    assert SRC.is_relative_to(ROOT / "packages") and any(SRC.rglob("*.py"))
     offenders = (
-        guard.python_offenders(ROOT / "src")
+        guard.python_offenders(ROOT / "packages")
         + guard.python_offenders(ROOT / "scripts")
         + guard.go_offenders(ROOT / "cmd")
         + guard.go_offenders(ROOT / "internal")

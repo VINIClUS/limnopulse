@@ -2224,8 +2224,8 @@ def test_inventory_rejects_missing_evidence_path(tmp_path: Path) -> None:
     inventory = (ROOT / "docs/current-state.md").read_text(encoding="utf-8")
     inventory_path.write_text(
         inventory.replace(
-            "`src/limnopulse_api/main.py`",
-            "`src/limnopulse_api/missing-main.py`",
+            "`packages/api/src/limnopulse_api/main.py`",
+            "`packages/api/src/limnopulse_api/missing-main.py`",
             1,
         ),
         encoding="utf-8",

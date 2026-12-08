@@ -8,14 +8,14 @@ The eight rows below intentionally inventory V4 domain surfaces rather than ever
 
 | Surface | Status | Evidence | V4 treatment | Owning phase |
 |---|---|---|---|---|
-| FastAPI control plane | `implemented` | `src/limnopulse_api/main.py` | Preserve the existing API and composition boundary. | Phase 0 baseline |
-| Tenant membership authorization | `implemented` | `src/limnopulse_api/api/dependencies.py` | Preserve as a core invariant; authenticated identity is not tenant authority. | Phase 0 baseline |
+| FastAPI control plane | `implemented` | `packages/api/src/limnopulse_api/main.py` | Preserve the existing API and composition boundary. | Phase 0 baseline |
+| Tenant membership authorization | `implemented` | `packages/api/src/limnopulse_api/api/dependencies.py` | Preserve as a core invariant; authenticated identity is not tenant authority. | Phase 0 baseline |
 | Pond/Device v1 and Influx reads | `implemented` | `tests/api/test_ponds_devices.py`, `tests/api/test_v2_observation_summary.py` | Preserve `/v1` Pond/Device; serve every telemetry read from canonical `/v2` observations. | Phases 1–2 |
 | Alert evaluator and durable notifications | `implemented` | `internal/alertevaluator/state_machine.go`, `internal/notifications/durable_model.go` | Preserve the evaluator and ledger; generalize metric, destination, policy, and provider boundaries additively. | Phases 6–7A |
 | OpenTofu cloud foundation | `scaffold` | `tests/unit/test_opentofu_infra.py` | Extend incrementally with phase-owned resources; scaffold is not deployed capability. | Phase 3 onward |
 | Site/Asset/Component/Deployment | `planned` | `docs/superpowers/specs/2026-08-16-limnopulse-platform-redesign-tech-spec-v4.md` | Add behind `/v2` with additive storage and `/v1` compatibility projection. | Phase 1 |
 | Billing/AWS IoT/Push/SMS/commands | `planned` | `docs/superpowers/specs/2026-08-16-limnopulse-platform-redesign-tech-spec-v4.md` | Add through canonical internal contracts and replaceable provider or safety adapters. | Phases 4, 5, 7B, 7C, 8 |
-| Device permanently bound to a pond | `obsolete` | `src/limnopulse_api/domain/entities.py` | Replace canonical v2 `pond_id` with temporal Deployment while projecting legacy behavior. | Phase 1 |
+| Device permanently bound to a pond | `obsolete` | `packages/api/src/limnopulse_api/domain/entities.py` | Replace canonical v2 `pond_id` with temporal Deployment while projecting legacy behavior. | Phase 1 |
 
 The execution baseline above is the frozen approved V4 planning point. Issue #28 originally branched from `main@e95d3eee9c813e3946d43f297071a80b62dd123b`; after Issue #27 merged, the branch was updated with the pre-#47 `main@f0ce773a08131c340a54d12824427a5a3fcbb25a`, then reconciled with current `main@37dd32e68e4bd7d00993eeda38276420a775cc5c`. The current-main runtime additions are included in the runtime baseline; documentation and tests after that baseline do not change runtime behavior.
 

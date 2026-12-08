@@ -211,6 +211,34 @@ def test_workers_publisher_pulls_and_verifies_what_it_pushed_as_deploy_does():
     assert 'tag="$WORKERS_TAG"' in check["run"]
 
 
+def test_api_image_installs_the_api_member_non_editable_over_cached_dependencies():
+    lines = [line.strip() for line in (ROOT / "Dockerfile.api").read_text().splitlines()]
+    syncs = [index for index, line in enumerate(lines) if line.startswith("RUN uv sync")]
+    assert [lines[index] for index in syncs] == [
+        "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-api",
+        "RUN uv sync --locked --no-dev --no-editable --package limnopulse-api",
+    ]
+    copied_before_dependencies = {
+        token for line in lines[: syncs[0]] if line.startswith("COPY ") for token in line.split()
+    }
+    member_manifests = sorted(
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "packages").glob("*/pyproject.toml")
+    )
+    assert "packages/api/pyproject.toml" in member_manifests
+    for manifest in ("pyproject.toml", "uv.lock", *member_manifests):
+        assert manifest in copied_before_dependencies, manifest
+    assert lines[syncs[0] + 1 : syncs[1]] == ["", "COPY packages ./packages"]
+    assert [line for line in lines if line.startswith("COPY --from=build")] == [
+        "COPY --from=build /app/.venv /app/.venv"
+    ]
+    text = "\n".join(lines)
+    assert "PYTHONPATH" not in text
+    assert "/app/src" not in text and "COPY src" not in text
+    assert lines[-1] == (
+        'ENTRYPOINT ["uvicorn", "limnopulse_api.main:app", "--host", "0.0.0.0", "--port", "8000"]'
+    )
+
+
 def test_no_go_image_is_built_or_scanned():
     for path in GO_DOCKERFILES:
         assert not (ROOT / path).exists(), path

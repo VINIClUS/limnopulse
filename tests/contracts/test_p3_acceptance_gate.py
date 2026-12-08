@@ -433,7 +433,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
 
 # --- G14: storage rules and the optional cache ---------------------------------------------------
 
-SRC = ROOT / "src/limnopulse_api"
+SRC = ROOT / "packages/api/src/limnopulse_api"
 LISTING_PREFIXES = (
     "SITE#",
     "ASSET#",

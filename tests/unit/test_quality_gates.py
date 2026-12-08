@@ -371,8 +371,8 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     mypy = pyproject["tool"]["mypy"]
     assert mypy["strict"] is True
     assert mypy["plugins"] == ["pydantic.mypy"]
-    assert mypy["files"] == ["src", "scripts"]
-    assert mypy["mypy_path"] == "src"
+    assert mypy["files"] == ["packages/api/src", "scripts"]
+    assert mypy["mypy_path"] == "packages/api/src"
     assert mypy["explicit_package_bases"] is True
     assert mypy["overrides"] == [{"module": ["influxdb_client.*"], "ignore_missing_imports": True}]
     assert pyproject["tool"]["pydantic-mypy"] == {
@@ -381,6 +381,9 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
         "warn_required_dynamic_aliases": True,
     }
 
+    assert pyproject["tool"]["ruff"]["src"] == [".", "packages/api/src"]
+    assert pyproject["tool"]["pytest"]["ini_options"]["pythonpath"] == [".", "packages/api/src"]
+    assert pyproject["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
     lint = pyproject["tool"]["ruff"]["lint"]
     assert RUFF_RULES <= set(lint["select"])
     assert lint["per-file-ignores"] == {"tests/**": ["B", "SIM", "RUF"]}
