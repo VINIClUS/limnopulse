@@ -152,7 +152,7 @@ func Load(args []string, lookup LookupEnv) (RunConfig, error) {
 		return RunConfig{}, err
 	}
 	if len(fs.Args()) != 0 {
-		return RunConfig{}, fmt.Errorf("Telegram worker does not accept positional arguments")
+		return RunConfig{}, fmt.Errorf("telegram worker does not accept positional arguments")
 	}
 
 	hosted := config.AppEnv == "staging" || config.AppEnv == "prod"

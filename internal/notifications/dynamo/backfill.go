@@ -367,11 +367,11 @@ func classifyRelayOutbox(
 			notifications.OutboxStatus(outbox.Status),
 		)
 		if err != nil {
-			return migrationNoop, relayMigration{}, fmt.Errorf("Telegram outbox kind or status is unsupported")
+			return migrationNoop, relayMigration{}, fmt.Errorf("telegram outbox kind or status is unsupported")
 		}
 		createdAt, err := time.Parse(fixedUTCLayout, outbox.CreatedAt)
 		if err != nil || createdAt.UTC().Format(fixedUTCLayout) != outbox.CreatedAt {
-			return migrationNoop, relayMigration{}, fmt.Errorf("Telegram outbox created_at is not canonical")
+			return migrationNoop, relayMigration{}, fmt.Errorf("telegram outbox created_at is not canonical")
 		}
 		migration.Expansion = "pending"
 		migration.AvailableAt = outbox.CreatedAt
@@ -396,11 +396,11 @@ func classifyRelayOutbox(
 			notifications.OutboxStatus(outbox.Status),
 		)
 		if err != nil {
-			return migrationNoop, relayMigration{}, fmt.Errorf("Telegram outbox kind or status is unsupported")
+			return migrationNoop, relayMigration{}, fmt.Errorf("telegram outbox kind or status is unsupported")
 		}
 		createdAt, err := time.Parse(fixedUTCLayout, outbox.CreatedAt)
 		if err != nil || createdAt.UTC().Format(fixedUTCLayout) != outbox.CreatedAt {
-			return migrationNoop, relayMigration{}, fmt.Errorf("Telegram outbox created_at is not canonical")
+			return migrationNoop, relayMigration{}, fmt.Errorf("telegram outbox created_at is not canonical")
 		}
 		migration.Expansion = "pending"
 		migration.AvailableAt = outbox.CreatedAt
