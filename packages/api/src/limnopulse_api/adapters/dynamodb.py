@@ -116,7 +116,7 @@ class DynamoDomainRepository:
         return [self._membership_from_item(item) for item in self._response_items(response)]
 
     async def create_tenant_with_owner(
-        self, tenant_id: str, name: str, owner_sub: str, settings: dict | None = None
+        self, tenant_id: str, name: str, owner_sub: str, settings: Mapping[str, object] | None = None
     ) -> Tenant:
         now = utc_now()
         tenant_item = {
@@ -192,7 +192,7 @@ class DynamoDomainRepository:
         tenant_id: str,
         expected_version: int,
         name: str | None,
-        settings_patch: dict | None = None,
+        settings_patch: Mapping[str, object] | None = None,
     ) -> Tenant:
         existing = await self.get_tenant(tenant_id)
         if existing is None:
@@ -471,7 +471,10 @@ class DynamoDomainRepository:
                 "TableName": self.table_name,
                 "Key": self._serialize_item(key),
                 "UpdateExpression": "SET " + ", ".join(assignments),
-                "ConditionExpression": "attribute_exists(PK) AND attribute_exists(SK) AND #version = :expected_version",
+                "ConditionExpression": (
+                    "attribute_exists(PK) AND attribute_exists(SK) "
+                    "AND #version = :expected_version"
+                ),
                 "ExpressionAttributeNames": expression_names,
                 "ExpressionAttributeValues": self._serialize_values(expression_values),
             }
@@ -507,18 +510,22 @@ class DynamoDomainRepository:
             expression_values[value_token] = field_value
             assignments.append(f"{name_token} = {value_token}")
         try:
-            return self.client.update_item(
+            response: dict[str, Any] = self.client.update_item(
                 TableName=self.table_name,
                 Key=self._serialize_item(key),
                 UpdateExpression="SET " + ", ".join(assignments),
-                ConditionExpression="attribute_exists(PK) AND attribute_exists(SK) AND #version = :expected_version",
+                ConditionExpression=(
+                    "attribute_exists(PK) AND attribute_exists(SK) "
+                    "AND #version = :expected_version"
+                ),
                 ExpressionAttributeNames=expression_names,
                 ExpressionAttributeValues=self._serialize_values(expression_values),
                 ReturnValues="ALL_NEW",
             )
-        except Exception as exc:  # pragma: no cover - defensive adapter mapping
+        except Exception as exc:
             self._raise_if_conflict(exc)
             raise
+        return response
 
     def _serialize_item(self, item: dict[str, Any]) -> dict[str, Any]:
         return {key: self._serializer.serialize(value) for key, value in item.items()}

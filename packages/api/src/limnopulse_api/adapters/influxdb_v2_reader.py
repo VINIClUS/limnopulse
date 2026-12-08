@@ -10,7 +10,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, SupportsIndex, SupportsInt
 
 from anyio import to_thread
 
@@ -297,7 +297,9 @@ def _optional_string(value: object) -> str | None:
 def _sequence(value: object) -> int | None:
     if value is None or value == ABSENT_SEQUENCE:
         return None
-    return int(value)  # type: ignore[call-overload]
+    if not isinstance(value, str | bytes | bytearray | SupportsInt | SupportsIndex):
+        raise TypeError("a sequence must be an integer")
+    return int(value)
 
 
 def _stored_observation(values: Mapping[str, Any]) -> StoredObservation:

@@ -1,4 +1,6 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from anyio import to_thread
@@ -8,7 +10,7 @@ from limnopulse_api.api.v1.schemas.leads import LeadCreate
 
 
 class DynamoLeadRepository:
-    def __init__(self, table_name, client):
+    def __init__(self, table_name: str, client: Any) -> None:
         self.table_name = table_name
         self.client = client
 
@@ -24,7 +26,7 @@ class DynamoLeadRepository:
             **lead.model_dump(mode="json"),
         }
 
-        def write():
+        def write() -> None:
             self.client.put_item(
                 TableName=self.table_name,
                 Item={k: TypeSerializer().serialize(v) for k, v in item.items()},
@@ -34,8 +36,7 @@ class DynamoLeadRepository:
         await to_thread.run_sync(write)
         return lead_id
 
-    def iter_between(self, start: datetime, end: datetime):
-        """UTC interval [start, end), partition queries only; stream every page."""
+    def iter_between(self, start: datetime, end: datetime) -> Iterator[dict[str, Any]]:
         if start.tzinfo is None or end.tzinfo is None or end <= start:
             raise ValueError("expected timezone-aware start < end")
         start, end = start.astimezone(UTC), end.astimezone(UTC)

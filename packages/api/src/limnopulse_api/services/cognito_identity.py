@@ -7,6 +7,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, ConfigDict
 
+from limnopulse_api.domain.notification_preferences import IdentitySource
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import (
     AuthError,
@@ -32,7 +33,7 @@ class VerifiedEmailIdentity(BaseModel):
     address: str
     verified: bool
     checked_at: datetime
-    identity_source: str
+    identity_source: IdentitySource
 
 
 class CognitoIdentityVerifier:

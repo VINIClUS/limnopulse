@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from typing import Protocol
 
 from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
@@ -11,7 +12,7 @@ class DomainRepository(Protocol):
         raise NotImplementedError
 
     async def create_tenant_with_owner(
-        self, tenant_id: str, name: str, owner_sub: str, settings: dict | None = None
+        self, tenant_id: str, name: str, owner_sub: str, settings: Mapping[str, object] | None = None
     ) -> Tenant:
         raise NotImplementedError
 
@@ -26,7 +27,7 @@ class DomainRepository(Protocol):
         tenant_id: str,
         expected_version: int,
         name: str | None,
-        settings_patch: dict | None = None,
+        settings_patch: Mapping[str, object] | None = None,
     ) -> Tenant:
         raise NotImplementedError
 

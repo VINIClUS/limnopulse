@@ -294,7 +294,8 @@ class DynamoDefaultSiteAssetMigrationStore(DynamoV2RepositoryBase):
     def end_deployment_row_request(
         self, key: Mapping[str, str], current: Deployment, ended: Deployment
     ) -> dict[str, Any]:
-        """End one active row of `current` (mirror or history), fenced on its observed version."""
+        if ended.ended_at is None:
+            raise ValueError("an ended deployment carries ended_at")
         return self.update_request(
             key,
             update_expression=(

@@ -14,6 +14,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 from limnopulse_api.services.integrations import IntegrationInputError
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
@@ -22,7 +23,6 @@ from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.ids import new_ingest_credential_id
 from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
-    MAX_ACTIVE_INGEST_CREDENTIALS,
     IngestCredential,
     IngestCredentialStatus,
     ingest_credential_fingerprint,
@@ -36,7 +36,7 @@ from limnopulse_core.repositories.v2_contracts import IntegrationRepository
 ISSUABLE_ACCOUNT_STATUSES = frozenset(
     {IntegrationAccountStatus.PENDING, IntegrationAccountStatus.ACTIVE}
 )
-_SLOTS = tuple(range(1, MAX_ACTIVE_INGEST_CREDENTIALS + 1))
+_SLOTS: tuple[Literal[1, 2], ...] = (1, 2)
 
 
 def new_ingest_secret() -> str:

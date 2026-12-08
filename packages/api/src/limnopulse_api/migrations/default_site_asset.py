@@ -1,114 +1,3 @@
-"""M1 backfill: legacy Tenant/Pond/Device rows -> deterministic v2 Site/Asset/Component/Deployment.
-
-Scope is always an explicit tenant list; there is no discovery and no Scan. Dry-run is the
-default and performs reads only, reporting deterministic `would_*` counters.
-
-Per tenant the migrator reads `TENANT#<t>/META`, pages through `POND#` and `DEVICE#` with
-`Limit=page_size`, and plans every record before writing anything. A tenant with any schema or
-ownership conflict receives no writes; other tenants continue. Planned writes are:
-
-- one default Site (`default_site_for_tenant`), named and timestamped from the Tenant row;
-- per Pond one Asset + PondProfile (version and timestamps copied from the Pond) and SET-only
-  links on the Pond row;
-- per legacy Device the deterministic probe Component (canonical + tenant mirror), an ACTIVE
-  Deployment starting at the Device `created_at` (mirror, history, CURRENT and the D10 marker
-  with `seq=1`), and SET-only links on the Device row and its lookup. A DECOMMISSIONED Device
-  gets a DECOMMISSIONED Component and no Deployment, because a decommissioned Component cannot
-  hold an active interval.
-
-Legacy state is mirrored; v2 start/move rules apply only to new writes. A Device in an archived
-Pond therefore gets an ACTIVE Deployment on the ARCHIVED Asset, exactly as the legacy rows say.
-A drift repair (below) is such a new write: like the `/v1` projection it never moves a Deployment
-into an ARCHIVED Asset; that Device counts as already migrated (links may still be set), and the
-repair transaction is fenced on the target Asset being ACTIVE.
-
-The default Component's `DEPLOYMENT#CURRENT` is authoritative history whoever wrote it (this
-migration, the flag-on `/v1` projection, which also starts non-deterministic intervals, or
-`/v2`). It is validated (tenant, Component, ACTIVE, and the active mirror/history rows it names)
-together with the marker (present, `seq >= 1`):
-
-- CURRENT on the Asset of the Device's `pond_id`: already migrated (links may still be set).
-- CURRENT on another Asset (a `/v1` move while the projection flag was off): DRIFT REPAIR in the
-  Device transaction. CURRENT's mirror and history are ended at `transition_at`, a new
-  `new_deployment_id()` interval starts there on the Pond's Asset (mirror, history, CURRENT
-  overwritten only while it still names the old Deployment and version), the marker advances
-  fenced on its observed `seq`, and the target Asset and the Component are checked. The real
-  move time is unknown, so `transition_at = max(device.updated_at, CURRENT.started_at + 1µs)`
-  approximates it from the legacy row; the clock is never used. A repair counts under
-  `deployments_created` and `devices_projected`. Concurrent identical repairs converge: the
-  loser re-reads a CURRENT already on the right Asset and reports already migrated.
-- A DECOMMISSIONED Device or an inactive Component is never repaired or deployed: it counts as
-  already migrated.
-- No CURRENT and an ended deterministic Deployment: already migrated. Only an explicit `/v2` end
-  produces that state; restarting an interval would invent history, and a conflict would block
-  the tenant on every rerun with nothing the migration could repair.
-- No CURRENT and no deterministic Deployment: the deterministic projection is created; a stray
-  history row or marker there is a conflict.
-
-All v2 content comes from `domain.legacy_projection` builders and the bounded-context codecs, so
-it is byte-identical to the `/v1` compatibility projection. Timestamps and versions come from the
-legacy rows; the injected clock only stamps the per-tenant migration receipt.
-
-Each Pond and each Device is written in one transaction of `attribute_not_exists` puts and
-version-fenced link updates. A conditional failure, or a cancellation caused only by
-`TransactionConflict` (after a small jittered backoff), re-reads the source row and the known keys
-and re-plans the record: content that now matches on ownership/identity converges as already
-migrated, divergent content is a schema conflict. Known keys of one transaction group are read
-siblings-first and the primary row last (Deployment CURRENT/history/marker before its mirror), so
-a present primary proves the group. Any mixed state that a concurrent commit or a `/v1` move can
-explain (a lookup that disagrees with the queried Device row, a Device whose Pond is unknown, a
-partial Deployment group) re-reads the record after a small jittered backoff, bounded by
-`MAX_RECORD_ATTEMPTS`. A state observed identically on every re-read is stable and divergent and
-becomes a schema conflict; one that kept changing fails the tenant (rerun to converge). A Pond
-created during the run is read and planned before its Device.
-Exhausted retries mark only that tenant failed (result `failed`, exit 1); other tenants continue.
-The run is idempotent, so rerunning it converges any tenant left incomplete.
-
-Verification: a paginated Query does not see rows written behind its cursor while it runs.
-Before a tenant counts as completed (and before its receipt is written), both prefixes are
-queried again, and records not seen before (or, when applying, records that need actions
-again) are planned and applied or counted. This repeats until a pass finds nothing new, at most
-`MAX_VERIFICATION_PASSES` times, within the same deadline checks. If the last pass still finds
-something, the tenant is failed without a receipt (result `failed`, rerun to converge).
-Counters include the records handled by verification passes.
-
-Invariants every plan keeps:
-
-- Every plan with actions fences each legacy source row it read (Tenant row for the Site,
-  Pond row, Device row and lookup) on its observed version, through a link update or a
-  `ConditionCheck`; a refused commit re-plans from fresh reads.
-- A partial group is rebuilt only from its survivor, never from legacy data over it: a missing
-  Component row copies the surviving canonical/mirror row (fenced on its version); a missing
-  PondProfile takes its version and timestamps from the surviving Asset (fenced), only the
-  description comes from the Pond; an Asset cannot be rebuilt from its PondProfile (conflict).
-  Deployment groups are never rebuilt; inconsistent ones are re-read and then reported.
-- Every existing row a plan accepts is parsed through its public codec (Site, Asset,
-  PondProfile, Component, Deployment, legacy Device lookup), and rows written together must
-  agree: the Component pair, and the mirror/history rows of a Deployment against CURRENT (or
-  each other when ended), on every persisted field. Stored versions and `seq` values must be
-  stored integers >= 1 (never bools); a receipt `run_count` must be an integer >= 0.
-- Every ACTIVE child written carries commit-time checks on its parents up to the Site: an
-  ACTIVE Asset needs an ACTIVE Site; a new Deployment needs an ACTIVE Asset (only the
-  ARCHIVED Asset projected from an ARCHIVED legacy Pond is accepted as is, F3; an Asset
-  archived through v2 under an active Pond gets no Deployment and counts as already
-  migrated), an ACTIVE Component and an ACTIVE Site (an ARCHIVED Site makes the initial
-  Deployment a `site` conflict); a drift
-  repair needs an ACTIVE Asset, Component and Site, and is skipped (already migrated) when
-  the target Asset or its Site is not ACTIVE.
-- Every write to a deterministic key is conditioned on absence or on observed ownership; the
-  migration receipt is written only to a free key or this tenant's own M1 receipt.
-- Only `schema_version == 2` rows under `DEVICE#` are native v2 and skipped; any other row is
-  legacy and must parse, so a malformed one is reported as `device_invalid`.
-
-Counters: `assets_created` counts Asset puts only. A PondProfile written for an existing Asset
-counts under `legacy_links_updated`, because the profile's `legacy_pond_id` is the reverse
-v2 -> v1 link. `devices_projected` counts Devices whose Component or Deployment is created; a
-Device that only gains links counts under `legacy_links_updated`. Ownership comparisons never look at names,
-descriptions, status, version or `updated_at`, which later `/v1` or `/v2` edits may change. A
-Device whose deterministic Deployment exists but is no longer CURRENT (it has since moved) is
-already migrated. The receipt records each completed run and is never used to skip validation.
-"""
-
 import json
 import logging
 import random
@@ -149,6 +38,7 @@ from limnopulse_api.adapters.dynamodb_sites_assets import (
 from limnopulse_core.adapters.dynamodb_deployments import (
     MARKER_LAST_ENDED_AT_ATTRIBUTE,
     MARKER_SEQ_ATTRIBUTE,
+    DeploymentItemForm,
     deployment_from_item,
     deployment_item_key,
     deployment_marker_advance_request,
@@ -218,6 +108,14 @@ _DEPLOYMENT_FIELDS = ("tenant_id", "deployment_id", "component_id", "site_id", "
 _CURRENT_FIELDS = (*_DEPLOYMENT_FIELDS, "asset_id")
 _SIBLING_FIELDS = (*_CURRENT_FIELDS, "status", "version")
 _MARKER_FIELDS = ("tenant_id", "component_id")
+_LEGACY_RECORD_PREFIXES: tuple[tuple[Literal["pond", "device"], str], ...] = (
+    ("pond", LEGACY_POND_PREFIX),
+    ("device", LEGACY_DEVICE_PREFIX),
+)
+_CURRENT_SIBLING_FORMS: tuple[tuple[DeploymentItemForm, str], ...] = (
+    ("mirror", "deployment_current"),
+    ("history", "deployment_history"),
+)
 
 _CREATED_TO_WOULD = {
     "default_sites_created": "would_create_default_sites",
@@ -683,13 +581,8 @@ class DefaultSiteAssetMigrator:
         seen: set[tuple[str, str]] | None = None,
         include_pending: bool = False,
     ) -> Iterator[_RecordPlan]:
-        """Plan every legacy Pond, then every legacy Device, of the tenant partition.
-
-        Conflicts are collected on the plan. With `seen`, a record is yielded (and recorded as
-        seen) only when it was not seen before or, with `include_pending`, still needs actions.
-        """
         tenant_id = plan.tenant.tenant_id
-        for kind, prefix in (("pond", LEGACY_POND_PREFIX), ("device", LEGACY_DEVICE_PREFIX)):
+        for kind, prefix in _LEGACY_RECORD_PREFIXES:
             for page in self.store.query_tenant_prefix_pages(
                 tenant_id, prefix, page_size=page_size
             ):
@@ -1126,37 +1019,25 @@ class DefaultSiteAssetMigrator:
         active: bool,
         site_planned: bool,
     ) -> list[dict[str, Any]]:
-        """Actions creating or repairing the default Component's Deployment, or `[]`.
-
-        CURRENT is authoritative whoever wrote it (this migration, the `/v1` projection or
-        `/v2`): on the Pond's Asset nothing changes, elsewhere the drift is repaired. Without
-        CURRENT the deterministic Deployment is created unless it already exists (ended).
-        """
         tenant_id = device.tenant_id
         current_key = self.keys.current_deployment(deployment.component_id)
-        # CURRENT changes in every Deployment transaction of the Component, so it is read
-        # first; the rows it names and the marker are then checked against it, and any mix a
-        # concurrent commit can explain is re-read before it may become a conflict.
         current_item = self.store.get_known_item(current_key)
         if current_item is not None:
             current = self._current_deployment(current_item, deployment, current_key)
-            marker = self._require_marker(
+            current_marker = self._require_marker(
                 tenant_id, deployment.component_id, current_started_at=current.started_at
             )
             if current.asset_id == deployment.asset_id:
                 if current.site_id != deployment.site_id:
-                    # Same Asset under another Site cannot be right; re-read before conflict.
                     raise _Unstable("deployment_current", current_key, current_item)
                 return []
             if not active:
                 return []
             if not self._asset_active(tenant_id, deployment.asset_id, pond):
-                # Like the `/v1` projection, never reconcile into an archived Asset.
                 return []
             if not self._site_active(tenant_id, deployment.site_id, site_planned):
-                # Nor into an Asset whose Site is archived: already migrated.
                 return []
-            return self._drift_repair_actions(device, current, marker, deployment)
+            return self._drift_repair_actions(device, current, current_marker, deployment)
 
         mirror_item = deployment_to_item(deployment)
         history_item = deployment_to_item(deployment, form="history")
@@ -1172,24 +1053,15 @@ class DefaultSiteAssetMigrator:
         if mirror is not None:
             _require_identity(mirror, mirror_item, _DEPLOYMENT_FIELDS, "deployment", mirror_key)
             if mirror.get("status") == DeploymentStatus.ACTIVE.value:
-                # Active but not CURRENT: CURRENT was absent when read, so this is a commit
-                # landing between the reads.
                 raise _Unstable("deployment_current", current_key, mirror)
             self._require_ended_group(mirror, history, marker, mirror_key, history_key, marker_key)
-            # Ended with nothing CURRENT: already migrated. The migration never restarts an
-            # ended interval, because that would invent history.
             return []
-        # Stray rows are rejected before any early return for inactive Devices/Components.
         if history is not None:
             raise _Unstable("deployment_history", history_key, [history, marker])
         if marker is not None:
             raise _Unstable("deployment_marker", marker_key, marker)
         if not active:
             return []
-        # The Asset status decides the fence. An ARCHIVED legacy Pond projects an ARCHIVED
-        # Asset that still receives its Deployment (legacy state is mirrored, F3). An Asset
-        # ARCHIVED through v2 while its legacy Pond is still active gets no Deployment:
-        # already migrated, like the archived-target drift rule.
         pond_archived = asset_status_from_legacy(pond.status) is AssetStatus.ARCHIVED
         asset = self.store.get_known_item(self.keys.asset(tenant_id, deployment.asset_id))
         asset_archived = (
@@ -1204,7 +1076,6 @@ class DefaultSiteAssetMigrator:
         )
         site_key = self.keys.site(tenant_id, deployment.site_id)
         if not self._site_active(tenant_id, deployment.site_id, site_planned):
-            # An ACTIVE Deployment needs an ACTIVE Site (as an ACTIVE Asset does).
             raise _SchemaConflict("site", site_key)
         return [
             *(
@@ -1267,7 +1138,6 @@ class DefaultSiteAssetMigrator:
     def _current_deployment(
         self, current_item: Mapping[str, Any], expected: Deployment, current_key: Mapping[str, str]
     ) -> Deployment:
-        """Validate CURRENT and the active mirror/history rows it names."""
         current = _parse_deployment(current_item, "deployment_current", current_key)
         if (
             current.tenant_id != expected.tenant_id
@@ -1283,9 +1153,7 @@ class DefaultSiteAssetMigrator:
                 "deployment_current",
                 current_key,
             )
-        # The mirror and history rows CURRENT names must be the same ACTIVE Deployment on every
-        # persisted field; anything else is re-read and, if it persists, a conflict.
-        for form, kind in (("mirror", "deployment_current"), ("history", "deployment_history")):
+        for form, kind in _CURRENT_SIBLING_FORMS:
             key = deployment_item_key(current, form)
             row = self.store.get_known_item(key)
             sibling = _decoded(deployment_from_item, row)

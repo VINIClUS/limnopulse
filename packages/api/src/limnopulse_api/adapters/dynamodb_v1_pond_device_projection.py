@@ -28,7 +28,7 @@ import random
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeGuard
 
 from botocore.exceptions import ClientError
 
@@ -62,6 +62,7 @@ from limnopulse_api.services.v1_pond_device_projection import (
 from limnopulse_core.adapters.dynamodb_deployments import (
     MARKER_LAST_ENDED_AT_ATTRIBUTE,
     MARKER_SEQ_ATTRIBUTE,
+    DeploymentItemForm,
     deployment_from_item,
     deployment_item_key,
     deployment_marker_advance_request,
@@ -140,6 +141,11 @@ _FENCE_CONDITION = (
 )
 
 
+_PlanCheckpoint = tuple[
+    list[dict[str, Any]], list[str], dict[tuple[str, str], int], dict[tuple[str, str], int]
+]
+
+
 class _Plan:
     """Ordered transaction with distinct keys and a label per action for conflict mapping."""
 
@@ -173,7 +179,7 @@ class _Plan:
             return
         self._site_strength[identity] = _SITE_STRENGTH[strength]
 
-    def checkpoint(self) -> tuple[list, list, dict, dict]:
+    def checkpoint(self) -> _PlanCheckpoint:
         return (
             list(self.actions),
             list(self.labels),
@@ -181,7 +187,7 @@ class _Plan:
             dict(self._site_strength),
         )
 
-    def restore(self, checkpoint: tuple[list, list, dict, dict]) -> None:
+    def restore(self, checkpoint: _PlanCheckpoint) -> None:
         actions, labels, indexes, site_strength = checkpoint
         self.actions, self.labels = list(actions), list(labels)
         self._indexes, self._site_strength = dict(indexes), dict(site_strength)
@@ -822,7 +828,9 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
         return component
 
     def _put_deployment(self, plan: _Plan, deployment: Deployment, *, current: bool) -> None:
-        forms = ("mirror", "history", "current") if current else ("mirror", "history")
+        forms: tuple[DeploymentItemForm, ...] = (
+            ("mirror", "history", "current") if current else ("mirror", "history")
+        )
         for form in forms:
             plan.add(
                 "current_put" if form == "current" else "deployment_put",
@@ -943,7 +951,7 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
 
     # Internals -----------------------------------------------------------------------------
 
-    async def _transact(self, build: Callable[[_Plan], Awaitable[Any]]) -> Any:
+    async def _transact[T](self, build: Callable[[_Plan], Awaitable[T]]) -> T:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             plan = _Plan()
             try:
@@ -997,7 +1005,9 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
         }
 
     @staticmethod
-    def _is_v1_device(item: Mapping[str, Any] | None, tenant_id: str) -> bool:
+    def _is_v1_device(
+        item: Mapping[str, Any] | None, tenant_id: str
+    ) -> TypeGuard[Mapping[str, Any]]:
         return (
             item is not None and item.get("tenant_id") == tenant_id and is_legacy_device_item(item)
         )
