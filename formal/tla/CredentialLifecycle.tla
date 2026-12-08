@@ -220,6 +220,10 @@ AtMostTwoLiveCredentials == Cardinality(Live) <= 2
 
 AtMostTwoEnabled == Cardinality(Enabled) <= 2
 
+AtMostOneReplacementEnabled ==
+    \A o, n1, n2 \in Credentials :
+        (n1 # n2 /\ <<n1, o>> \in replaces /\ <<n2, o>> \in replaces) => ~(n1 \in Enabled /\ n2 \in Enabled)
+
 RecordedCertificateActive ==
     \A c \in Credentials : credential[c] \in BackingStates => recorded[c] \in Certificates /\ certificate[recorded[c]] = "active"
 
