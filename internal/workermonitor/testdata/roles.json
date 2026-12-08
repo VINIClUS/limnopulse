@@ -74,6 +74,11 @@
       "name": "telemetry-ingest",
       "lifecycle": "compose",
       "unit_health": "none"
+    },
+    {
+      "name": "aws-iot-provisioning",
+      "lifecycle": "compose",
+      "unit_health": "none"
     }
   ]
 }
