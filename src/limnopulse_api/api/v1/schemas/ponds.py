@@ -17,6 +17,7 @@ class PondUpdate(BaseModel):
 class PondResponse(VersionedResponse):
     tenant_id: str
     pond_id: str
+    asset_id: str
     name: str
     description: str | None = None
 

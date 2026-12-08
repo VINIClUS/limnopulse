@@ -11,7 +11,6 @@ from limnopulse_api.api.v1.routers import (
     notification_preferences,
     ponds,
     telegram_bindings,
-    telemetry,
     tenants,
 )
 from limnopulse_api.api.v2.router import V2_PREFIX, build_v2_router
@@ -31,8 +30,6 @@ def build_api_router(
     api_router.include_router(telegram_bindings.router, prefix="/v1")
     api_router.include_router(tenants.router, prefix="/v1")
     api_router.include_router(ponds.router, prefix="/v1")
-    api_router.include_router(telemetry.router, prefix="/v1")
-    api_router.include_router(telemetry.tenant_router, prefix="/v1")
     api_router.include_router(devices.router, prefix="/v1")
     api_router.include_router(alert_rules.router, prefix="/v1")
     api_router.include_router(alert_events.router, prefix="/v1")

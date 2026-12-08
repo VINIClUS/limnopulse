@@ -5,6 +5,7 @@ from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v1.schemas.ponds import PondCreate, PondListResponse, PondResponse, PondUpdate
 from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.entities import Pond, TenantAccess
+from limnopulse_api.domain.ids import asset_id_for_legacy_pond
 from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.ponds import PondService
 
@@ -19,6 +20,7 @@ def _to_pond_response(pond: Pond) -> PondResponse:
     return PondResponse(
         tenant_id=pond.tenant_id,
         pond_id=pond.pond_id,
+        asset_id=asset_id_for_legacy_pond(pond.tenant_id, pond.pond_id),
         name=pond.name,
         description=pond.description,
         created_at=pond.created_at.isoformat(),
