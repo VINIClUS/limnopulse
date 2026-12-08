@@ -273,11 +273,7 @@ class _Write:
 
 
 def _api_modules() -> list[Path]:
-    return sorted(
-        path
-        for package in (API_PACKAGE, CORE_PACKAGE)
-        for path in package.rglob("*.py")
-    )
+    return sorted(path for package in (API_PACKAGE, CORE_PACKAGE) for path in package.rglob("*.py"))
 
 
 def _own_nodes(function: ast.AST) -> Iterator[ast.AST]:

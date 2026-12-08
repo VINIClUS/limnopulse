@@ -158,9 +158,7 @@ def _environment(service: dict[str, Any]) -> dict[str, str]:
     return {str(key): str(value) for key, value in environment.items()}
 
 
-def _settings_from(
-    environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> WorkerSettings:
+def _settings_from(environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> WorkerSettings:
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     return WorkerSettings(_env_file=None)
