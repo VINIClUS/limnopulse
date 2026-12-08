@@ -23,6 +23,7 @@ from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
 SPEC = FORMAL / "IngestIdempotency.tla"
 SAFETY_CFG = FORMAL / "IngestIdempotency.cfg"
+RECLAIM_CFG = FORMAL / "IngestIdempotency.Reclaim.cfg"
 LIVENESS_CFG = FORMAL / "IngestIdempotency.Liveness.cfg"
 EXPECT_FAIL = FORMAL / "expect-fail"
 
@@ -244,9 +245,20 @@ def constant_values(path: Path) -> dict[str, str]:
     return {name: value.strip() for name, value in pairs}
 
 
+def guard_values(path: Path) -> dict[str, str]:
+    return {name: value for name, value in constant_values(path).items() if name in GUARDS}
+
+
+def expected_violation(path: Path) -> str | None:
+    first_line = path.read_text(encoding="utf-8").splitlines()[0]
+    match = re.fullmatch(r"\\\*\s*expect:\s*(\w+)\s*", first_line)
+    return None if match is None else match.group(1)
+
+
 def test_the_spec_and_its_configs_exist() -> None:
     assert SPEC.is_file()
     assert SAFETY_CFG.is_file()
+    assert RECLAIM_CFG.is_file()
     assert LIVENESS_CFG.is_file()
 
 
@@ -286,10 +298,10 @@ def test_the_spec_has_no_comments() -> None:
     assert strip_tla_comments(raw) == raw
 
 
-def test_the_safety_config_checks_every_required_property() -> None:
-    assert SAFETY_PROPERTIES <= checked_names(SAFETY_CFG)
-    assert all(value == "TRUE" for name, value in constant_values(SAFETY_CFG).items() if name in GUARDS)
-    assert GUARDS <= set(constant_values(SAFETY_CFG))
+@pytest.mark.parametrize("path", [SAFETY_CFG, RECLAIM_CFG], ids=lambda path: path.name)
+def test_the_safety_configs_check_every_property_with_every_guard(path: Path) -> None:
+    assert checked_names(path) >= SAFETY_PROPERTIES
+    assert guard_values(path) == dict.fromkeys(GUARDS, "TRUE")
 
 
 def test_the_liveness_config_uses_fairness_without_symmetry() -> None:
@@ -298,9 +310,7 @@ def test_the_liveness_config_uses_fairness_without_symmetry() -> None:
     assert sections.get("SPECIFICATION") == ["Spec"]
     assert LIVENESS_PROPERTY in checked_names(LIVENESS_CFG)
     assert "SYMMETRY" not in sections
-    assert all(
-        value == "TRUE" for name, value in constant_values(LIVENESS_CFG).items() if name in GUARDS
-    )
+    assert guard_values(LIVENESS_CFG) == dict.fromkeys(GUARDS, "TRUE")
 
 
 def expect_fail_configs() -> list[Path]:
@@ -313,10 +323,8 @@ def test_every_property_has_a_mutation_that_drops_one_guard(prop: str) -> None:
         path
         for path in expect_fail_configs()
         if checked_names(path) == {prop}
-        and sum(
-            value == "FALSE" for name, value in constant_values(path).items() if name in GUARDS
-        )
-        == 1
+        and expected_violation(path) == prop
+        and list(guard_values(path).values()).count("FALSE") == 1
     ]
 
     assert mutations, f"no expect-fail mutation config checks {prop} alone"
@@ -328,4 +336,4 @@ def test_the_current_design_is_kept_as_an_expected_failure() -> None:
 
     assert values["CompletionLedger"] == "FALSE"
     assert values["ResolutionHorizon"] == "FALSE"
-    assert SAFETY_PROPERTIES <= checked_names(current)
+    assert checked_names(current) >= SAFETY_PROPERTIES
