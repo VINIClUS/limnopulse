@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.domain import metric_catalog as catalog_module
-from limnopulse_api.domain.metric_catalog import (
+from limnopulse_core.domain import metric_catalog as catalog_module
+from limnopulse_core.domain.metric_catalog import (
     METRIC_CATALOGS,
     METRIC_PRESENTATIONS_PT_BR,
     MetricPresentation,
@@ -16,12 +16,12 @@ from limnopulse_api.domain.metric_catalog import (
     metric_definition,
     metric_presentation_pt_br,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     MetricDefinition,
     MetricValueType,
 )
-from limnopulse_api.domain.v2_common import CAPABILITY_KEY_PATTERN
+from limnopulse_core.domain.v2_common import CAPABILITY_KEY_PATTERN
 from scripts.dev import export_metric_catalog as exporter
 
 ROOT = Path(__file__).resolve().parents[2]

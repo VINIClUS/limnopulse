@@ -20,38 +20,7 @@ from typing import Any
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.dynamodb_v2 import idempotency_receipt_to_item
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
-    Asset,
-    AssetStatus,
-    AssetType,
-    AssetWithPondProfile,
-    PondProfile,
-    Site,
-    SiteStatus,
-)
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
-    CapabilityDeclaration,
-    ComponentKind,
-    ComponentStatus,
-    DeviceComponent,
-    DeviceStatus,
-    DeviceV2,
-    ensure_component_transition,
-    ensure_device_transition,
-)
-from limnopulse_api.domain.integrations import (
-    DeviceIntegration,
-    IntegrationAccount,
-    IntegrationAccountStatus,
-)
-from limnopulse_api.domain.v2_common import IDEMPOTENCY_RECEIPT_TTL, IdempotencyReceipt
 from limnopulse_api.services.assets import AssetService
 from limnopulse_api.services.components import (
     ComponentCreateCommand,
@@ -65,6 +34,37 @@ from limnopulse_api.services.deployments import (
 )
 from limnopulse_api.services.devices_v2 import DeviceV2CreateCommand, DeviceV2Service
 from limnopulse_api.services.sites import SiteService
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.dynamodb_v2 import idempotency_receipt_to_item
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
+    Asset,
+    AssetStatus,
+    AssetType,
+    AssetWithPondProfile,
+    PondProfile,
+    Site,
+    SiteStatus,
+)
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
+    CapabilityDeclaration,
+    ComponentKind,
+    ComponentStatus,
+    DeviceComponent,
+    DeviceStatus,
+    DeviceV2,
+    ensure_component_transition,
+    ensure_device_transition,
+)
+from limnopulse_core.domain.integrations import (
+    DeviceIntegration,
+    IntegrationAccount,
+    IntegrationAccountStatus,
+)
+from limnopulse_core.domain.v2_common import IDEMPOTENCY_RECEIPT_TTL, IdempotencyReceipt
 
 TABLE = "LimnopulseDomain"
 

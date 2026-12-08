@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.repositories.ingestion import IngressRateLimiter
 from limnopulse_api.services.ingress_rate_limit import PREAUTH_GLOBAL_KEY, TokenBucketRateLimiter
+from limnopulse_core.repositories.ingestion import IngressRateLimiter
 from tests.support.ingestion_contract_kits import RATE_LIMITER_CONTRACT, kit_ids
 from tests.support.ingress_rate_limits import settings_rate_limiters
 

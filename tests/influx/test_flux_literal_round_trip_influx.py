@@ -15,8 +15,8 @@ import pytest
 from influxdb_client import InfluxDBClient
 
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line, flux_string_literal
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line, flux_string_literal
+from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
 from tests.support.influx_harness import influx_clients, influx_settings, write_lines
 from tests.support.telemetry_v2_vectors import scenario
 

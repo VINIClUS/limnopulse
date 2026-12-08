@@ -2,7 +2,7 @@ import pytest
 from fastapi import Request
 
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.core.errors import AuthError
+from limnopulse_core.core.errors import AuthError
 
 
 def build_request(headers: dict[str, str]) -> Request:

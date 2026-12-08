@@ -10,14 +10,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from limnopulse_api.domain import telemetry_quality
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
 from limnopulse_api.domain.telemetry_quality import (
     QUALITY_POLICIES,
     QualityPolicy,
     classify_quality,
     delay_ms,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     MIN_TELEMETRY_TIME,
     P2_WRITTEN_QUALITY_STATES,
@@ -556,7 +556,7 @@ ALLOWED_STDLIB_IMPORTS = frozenset(
 
 def _import_allowed(module: str) -> bool:
     return module.split(".")[0] in ALLOWED_STDLIB_IMPORTS or module.startswith(
-        "limnopulse_api.domain."
+        ("limnopulse_api.domain.", "limnopulse_core.domain.")
     )
 
 

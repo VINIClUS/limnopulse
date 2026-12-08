@@ -15,25 +15,15 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.leads import DynamoLeadRepository
 from limnopulse_api.adapters.notification_preferences import (
     DynamoNotificationPreferenceRepository,
 )
 from limnopulse_api.adapters.redis import RedisCacheRepository
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
-from limnopulse_api.adapters.telemetry_metrics_log import (
-    METRICS_LOGGER,
-    StructuredLogTelemetryMetrics,
-)
 from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
@@ -44,7 +34,6 @@ from limnopulse_api.core.config import (
     get_settings,
     sqs_client_kwargs,
 )
-from limnopulse_api.core.errors import TelemetryQueryError
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
 from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
@@ -55,8 +44,19 @@ from limnopulse_api.services.telegram_webhook_secret import (
     SecretsManagerTelegramWebhookSecretVerifier,
     StaticTelegramWebhookSecretVerifier,
 )
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
-from limnopulse_api.services.trusted_mapping import TrustedMappingService
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import (
+    METRICS_LOGGER,
+    StructuredLogTelemetryMetrics,
+)
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.trusted_mapping import TrustedMappingService
 
 __all__ = ["app", "create_app", "dynamodb_client_kwargs", "sqs_client_kwargs"]
 

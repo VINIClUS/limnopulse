@@ -8,8 +8,8 @@ from test_tenants import FakeMembershipService, make_membership
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.roles import TenantRole
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
 from test_domain_repository import RecordingDynamoClient

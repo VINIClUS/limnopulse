@@ -15,28 +15,28 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_api.services.devices_v2 import CreateOutcome, entity_snapshot_json
+from limnopulse_core.adapters.dynamodb_v2 import (
     canonical_request_hash,
     idempotency_key_hash,
     utc_now,
 )
-from limnopulse_api.core.errors import ConflictError, LimnopulseError, NotFoundError
-from limnopulse_api.domain.assets import AssetStatus, SiteStatus
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent
-from limnopulse_api.domain.ids import (
+from limnopulse_core.core.errors import ConflictError, LimnopulseError, NotFoundError
+from limnopulse_core.domain.assets import AssetStatus, SiteStatus
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent
+from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
     is_canonical_id,
     new_deployment_id,
     require_canonical_id,
 )
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
     SiteAssetReader,
 )
-from limnopulse_api.services.devices_v2 import CreateOutcome, entity_snapshot_json
 
 DEPLOYMENT_CREATE_SCOPE = "deployment-create"
 LEGACY_COMPONENT_CONFLICT = "legacy default component deployments are managed through /v1"

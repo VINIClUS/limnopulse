@@ -9,7 +9,6 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
-from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
     AlertChannel,
@@ -17,7 +16,8 @@ from limnopulse_api.domain.alerts import (
     AlertRule,
     AlertSeverity,
 )
-from limnopulse_api.domain.audit import AuditContext
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
 
 
 class TransactionFailure(Exception):

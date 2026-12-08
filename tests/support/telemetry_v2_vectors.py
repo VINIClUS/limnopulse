@@ -11,12 +11,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line
 
 VECTORS_PATH = Path(__file__).resolve().parents[2] / "testdata/telemetry_v2/contract_vectors.json"
 REBASE_LEAD = timedelta(seconds=1)

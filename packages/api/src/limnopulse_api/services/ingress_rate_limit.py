@@ -1,7 +1,7 @@
 from collections import OrderedDict
 from typing import NamedTuple
 
-from limnopulse_api.domain.ingestion import bucket_refill_per_second, preauth_bucket_capacity
+from limnopulse_core.domain.ingestion import bucket_refill_per_second, preauth_bucket_capacity
 
 PREAUTH_GLOBAL_KEY = "*"
 _GLOBAL_KEYS = 1

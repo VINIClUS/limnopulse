@@ -22,21 +22,13 @@ import pytest
 from botocore.config import Config
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
 from limnopulse_api.core.config import Settings, get_settings
 from limnopulse_api.services.ingest_processor import IngestMessageProcessor
 from limnopulse_api.services.ingest_state import IngestStateService
 from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
-from limnopulse_api.services.trusted_mapping import TrustedMappingService
 from limnopulse_api.workers import telemetry_ingest
 from limnopulse_api.workers.telemetry_ingest import build_worker, main
 from limnopulse_api.workers.telemetry_ingest_liveness import (
@@ -45,6 +37,14 @@ from limnopulse_api.workers.telemetry_ingest_liveness import (
     liveness_path,
 )
 from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.trusted_mapping import TrustedMappingService
 
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
 DLQ_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress-dlq"

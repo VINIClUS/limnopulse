@@ -12,10 +12,10 @@ from limnopulse_api.api.v2.schemas.assets import (
     AssetResponse,
 )
 from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, IdempotencyKeyHeader
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.assets import AssetService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/assets", tags=["assets"])
 

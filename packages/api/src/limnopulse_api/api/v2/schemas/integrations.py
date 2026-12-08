@@ -10,9 +10,9 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from limnopulse_api.api.v2.schemas.common import V2VersionedResponse
-from limnopulse_api.domain.ids import require_canonical_id
-from limnopulse_api.domain.integrations import DeviceIntegration, IntegrationAccount
-from limnopulse_api.domain.v2_common import (
+from limnopulse_core.domain.ids import require_canonical_id
+from limnopulse_core.domain.integrations import DeviceIntegration, IntegrationAccount
+from limnopulse_core.domain.v2_common import (
     EXTERNAL_IDENTITY_MAX_LENGTH,
     EXTERNAL_IDENTITY_PATTERN,
     PROVIDER_KEY_PATTERN,

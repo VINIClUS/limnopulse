@@ -12,25 +12,25 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import (
+from limnopulse_core.adapters.dynamodb_devices_v2 import (
     DynamoDeviceComponentRepository,
     component_to_item,
     device_v2_to_item,
 )
-from limnopulse_api.adapters.dynamodb_integrations import (
+from limnopulse_core.adapters.dynamodb_integrations import (
     DynamoIntegrationRepository,
     device_integration_to_item,
     external_identity_lookup_to_item,
     integration_account_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import external_identity_hash
-from limnopulse_api.domain.devices_v2 import DeviceComponent, DeviceV2
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.adapters.dynamodb_v2 import external_identity_hash
+from limnopulse_core.domain.devices_v2 import DeviceComponent, DeviceV2
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
 )
-from limnopulse_api.repositories import ingestion as ports
+from limnopulse_core.repositories import ingestion as ports
 from tests.support.ingestion_contract_kits import (
     CONSISTENT_DEVICE_READER_CONTRACT,
     DEVICE,

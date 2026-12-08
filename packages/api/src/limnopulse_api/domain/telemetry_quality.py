@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import MappingProxyType
 
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     QUALITY_POLICY_VERSION,
     MetricDefinition,
     ObservationQuality,

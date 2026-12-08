@@ -25,14 +25,14 @@ from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationResponse,
     IntegrationAccountResponse,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.ids import require_canonical_id
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.domain.roles import WRITE_ROLES
-from limnopulse_api.repositories.ingestion import IntegrationLifecycleRepository
 from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.ids import require_canonical_id
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.roles import WRITE_ROLES
+from limnopulse_core.repositories.ingestion import IntegrationLifecycleRepository
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}",

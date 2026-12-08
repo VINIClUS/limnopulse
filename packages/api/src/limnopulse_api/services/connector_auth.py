@@ -9,16 +9,16 @@ invalid or mismatched credential, or an account that is not an active HTTPS acco
 
 import hmac
 
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     AuthenticatedSource,
     IngestCredentialStatus,
     ingest_secret_sha256,
     parse_ingest_token,
 )
-from limnopulse_api.domain.integrations import IntegrationAccountStatus
-from limnopulse_api.repositories.ingestion import IngestCredentialRepository
-from limnopulse_api.repositories.v2_contracts import IntegrationRepository
+from limnopulse_core.domain.integrations import IntegrationAccountStatus
+from limnopulse_core.repositories.ingestion import IngestCredentialRepository
+from limnopulse_core.repositories.v2_contracts import IntegrationRepository
 
 _DUMMY_DIGEST = "0" * 64
 

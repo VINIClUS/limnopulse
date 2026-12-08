@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 
-from fastapi.testclient import TestClient
 from botocore.exceptions import ClientError, EndpointConnectionError
+from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Membership, Tenant
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.entities import Membership, Tenant
+from limnopulse_core.domain.roles import TenantRole
 
 
 class FakeMembershipService:

@@ -8,11 +8,11 @@ No function here performs I/O.
 
 from datetime import UTC, datetime, timedelta
 
-from limnopulse_api.domain.assets import Asset, PondProfile
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import DeviceV2
-from limnopulse_api.domain.entities import Device, Pond
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.assets import Asset, PondProfile
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import DeviceV2
+from limnopulse_core.domain.entities import Device, Pond
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 
 V2_PROJECTION_VERSION = 1
 LEGACY_AUTH_TYPE = "mtls"

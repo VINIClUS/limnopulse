@@ -11,16 +11,16 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from limnopulse_api.api.v2.schemas.common import UtcTimestamp
-from limnopulse_api.domain.ids import require_canonical_id
-from limnopulse_api.domain.metric_catalog import metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.ids import require_canonical_id
+from limnopulse_core.domain.metric_catalog import metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     MIN_TELEMETRY_TIME,
     POINT_QUALITY_STATES,
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.repositories.telemetry_v2 import (
+from limnopulse_core.repositories.telemetry_v2 import (
     ObservationSelector,
     ObservationSummary,
     SummaryPeriod,

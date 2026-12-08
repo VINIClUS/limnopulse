@@ -14,12 +14,12 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from limnopulse_api.adapters.leads import DynamoLeadRepository
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityState,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line
 from scripts.admin.export_leads import export_csv
 from tests.support.telemetry_v2_vectors import scenario
 

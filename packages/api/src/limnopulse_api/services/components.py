@@ -4,9 +4,16 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_api.services.devices_v2 import (
+    NAME_MAX_LENGTH,
+    TEXT_MAX_LENGTH,
+    CreateOutcome,
+    create_idempotently,
+    is_valid_device_id,
+)
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     ComponentKind,
     ComponentStatus,
@@ -16,20 +23,13 @@ from limnopulse_api.domain.devices_v2 import (
     ProbeProfile,
     ensure_component_transition,
 )
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.ids import (
     new_actuator_profile_id,
     new_component_id,
     new_probe_profile_id,
     require_safe_id,
 )
-from limnopulse_api.repositories.v2_contracts import DeviceComponentRepository
-from limnopulse_api.services.devices_v2 import (
-    NAME_MAX_LENGTH,
-    TEXT_MAX_LENGTH,
-    CreateOutcome,
-    create_idempotently,
-    is_valid_device_id,
-)
+from limnopulse_core.repositories.v2_contracts import DeviceComponentRepository
 
 COMPONENT_CREATE_SCOPE = "component-create"
 MAX_MEASUREMENT_METRIC_KEYS = 64

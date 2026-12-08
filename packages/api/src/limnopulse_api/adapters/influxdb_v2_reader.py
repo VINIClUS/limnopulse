@@ -14,18 +14,18 @@ from typing import Any
 
 from anyio import to_thread
 
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.ids import require_canonical_id, require_safe_id
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.ids import require_canonical_id, require_safe_id
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT, flux_string_literal
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT, flux_string_literal
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.telemetry_v2 import (
     MetricSummaryStatistics,
     ObservationSelector,
     ObservationSummary,

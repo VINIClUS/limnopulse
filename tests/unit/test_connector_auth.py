@@ -11,16 +11,16 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services import connector_auth
+from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
     IngestCredentialStatus,
     ingest_secret_sha256,
     ingest_token,
 )
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.repositories.ingestion import ConnectorAuthenticator
-from limnopulse_api.services import connector_auth
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.repositories.ingestion import ConnectorAuthenticator
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

@@ -1,8 +1,8 @@
 from typing import Protocol
 
 from limnopulse_api.domain.alerts import AlertRule, AlertRuleReplacement, AlertRuleUpdates
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.deployments import Deployment
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.deployments import Deployment
 
 
 class AlertRuleRepository(Protocol):

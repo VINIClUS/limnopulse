@@ -7,8 +7,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, ConfigDict
 
-from limnopulse_api.auth.models import Principal
-from limnopulse_api.core.errors import (
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import (
     AuthError,
     IdentityEmailError,
     IdentityServiceUnavailableError,

@@ -17,9 +17,9 @@ from urllib3.exceptions import (
     ReadTimeoutError,
 )
 
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.repositories.telemetry_v2 import ObservationWriter
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.repositories.telemetry_v2 import ObservationWriter
 from tests.support.telemetry_v2_vectors import load_vectors, scenario
 
 BUCKET = "raw$bucket"

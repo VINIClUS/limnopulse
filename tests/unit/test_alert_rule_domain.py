@@ -14,8 +14,8 @@ from limnopulse_api.domain.alerts import (
     AlertRule,
     AlertSeverity,
 )
-from limnopulse_api.domain.ids import new_alert_rule_id
-from limnopulse_api.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.ids import new_alert_rule_id
+from limnopulse_core.domain.metric_catalog import metric_catalog
 
 NOW = datetime(2026, 7, 15, tzinfo=UTC)
 

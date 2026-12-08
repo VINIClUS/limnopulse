@@ -21,10 +21,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_deployments import deployment_to_item
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2RepositoryBase, canonical_timestamp_key
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.entities import Device, Pond, Tenant
+from limnopulse_core.adapters.dynamodb_deployments import deployment_to_item
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2RepositoryBase, canonical_timestamp_key
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.entities import Device, Pond, Tenant
 
 V2_SITE_ID_ATTRIBUTE = "v2_site_id"
 V2_ASSET_ID_ATTRIBUTE = "v2_asset_id"

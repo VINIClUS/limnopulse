@@ -20,9 +20,9 @@ from limnopulse_api.api.v2.router import (
     v2_safe_request_validation_exception_handler,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"

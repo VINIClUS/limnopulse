@@ -9,8 +9,8 @@ from limnopulse_api.domain.alerts import (
     AlertOperator,
     AlertSeverity,
 )
-from limnopulse_api.domain.entities import VersionedEntity
-from limnopulse_api.domain.v2_common import SafeId
+from limnopulse_core.domain.entities import VersionedEntity
+from limnopulse_core.domain.v2_common import SafeId
 
 
 class AlertEventStatus(StrEnum):

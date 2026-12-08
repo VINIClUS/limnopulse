@@ -22,9 +22,9 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from limnopulse_api.core.errors import IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.ingestion import IngressQueueMessage
-from limnopulse_api.repositories.ingestion import IngressQueueConsumer, IngressQueueProducer
+from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.ingestion import IngressQueueMessage
+from limnopulse_core.repositories.ingestion import IngressQueueConsumer, IngressQueueProducer
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_BATCH = 10

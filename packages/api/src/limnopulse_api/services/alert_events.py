@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from limnopulse_api.core.errors import NotFoundError
 from limnopulse_api.domain.alert_events import AlertEvent
-from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.repositories.alert_events import AlertEventRepository
+from limnopulse_core.core.errors import NotFoundError
+from limnopulse_core.domain.audit import AuditContext
 
 
 class AlertEventService:

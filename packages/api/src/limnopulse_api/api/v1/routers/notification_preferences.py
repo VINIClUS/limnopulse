@@ -11,16 +11,16 @@ from limnopulse_api.api.v1.schemas.notification_preferences import (
     NotificationPreferenceResponse,
     NotificationPreferenceUpdate,
 )
-from limnopulse_api.core.errors import (
+from limnopulse_api.domain.notification_preferences import NotificationPreferenceView
+from limnopulse_api.services.notification_preferences import NotificationPreferenceService
+from limnopulse_core.core.errors import (
     AuthError,
     ConflictError,
     IdentityEmailError,
     IdentityServiceUnavailableError,
 )
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.notification_preferences import NotificationPreferenceView
-from limnopulse_api.services.notification_preferences import NotificationPreferenceService
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.entities import TenantAccess
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}/me/notification-preferences",

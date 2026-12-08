@@ -8,7 +8,7 @@ from limnopulse_api.api.v2.schemas.common import (
     V2VersionedResponse,
 )
 from limnopulse_api.api.v2.schemas.sites import SiteIdField
-from limnopulse_api.domain.assets import AssetStatus, AssetType, AssetWithPondProfile, PondProfile
+from limnopulse_core.domain.assets import AssetStatus, AssetType, AssetWithPondProfile, PondProfile
 
 ASSET_ID_PATTERN = r"^ast_[0-9a-f]{32}$"
 

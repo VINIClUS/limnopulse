@@ -19,14 +19,14 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingest_processor import ProcessDecision, RetryPolicy
+from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
     IngressFailureCategory,
     IngressQueueMessage,
 )
-from limnopulse_api.services.ingest_processor import ProcessDecision, RetryPolicy
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from tests.support.ingestion_contract_kits import RECEIVED, TENANT
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
 

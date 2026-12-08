@@ -13,13 +13,13 @@ from fractions import Fraction
 import pytest
 
 from limnopulse_api.domain import telemetry_units
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
 from limnopulse_api.domain.telemetry_units import (
     UNIT_MAPPINGS,
     UnitConversionError,
     convert_to_canonical,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_EXACT_INTEGER,
     UNIT_MAPPING_VERSION,
     MetricDefinition,
@@ -550,7 +550,7 @@ FORBIDDEN_NAMES = frozenset({"open", "print", "input", "now", "utcnow", "today",
 
 def _import_allowed(module: str) -> bool:
     return module.split(".")[0] in ALLOWED_STDLIB_IMPORTS or module.startswith(
-        "limnopulse_api.domain."
+        ("limnopulse_api.domain.", "limnopulse_core.domain.")
     )
 
 

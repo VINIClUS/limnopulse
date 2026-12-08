@@ -2,9 +2,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.services.memberships import MembershipService
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 
 class FakeCache:

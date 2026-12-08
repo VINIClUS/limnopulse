@@ -7,15 +7,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
-from limnopulse_api.adapters.dynamodb_v2 import external_identity_hash
 from limnopulse_api.api.v2.routers import integrations
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.devices_v2 import DeviceStatus, DeviceV2
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.domain.roles import TenantRole
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.dynamodb_v2 import external_identity_hash
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
 TENANT = "tnt_a"

@@ -2,12 +2,17 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from limnopulse_api.api.dependencies import V1PondDeviceProjectionDep, require_tenant_role
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
-from limnopulse_api.api.v1.schemas.ponds import PondCreate, PondListResponse, PondResponse, PondUpdate
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import Pond, TenantAccess
-from limnopulse_api.domain.ids import asset_id_for_legacy_pond
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
+from limnopulse_api.api.v1.schemas.ponds import (
+    PondCreate,
+    PondListResponse,
+    PondResponse,
+    PondUpdate,
+)
 from limnopulse_api.services.ponds import PondService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import Pond, TenantAccess
+from limnopulse_core.domain.ids import asset_id_for_legacy_pond
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/ponds", tags=["ponds"])
 

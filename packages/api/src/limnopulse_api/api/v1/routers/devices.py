@@ -2,12 +2,17 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from limnopulse_api.api.dependencies import V1PondDeviceProjectionDep, require_tenant_role
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
-from limnopulse_api.api.v1.schemas.devices import DeviceCreate, DeviceListResponse, DeviceResponse, DeviceUpdate
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import Device, TenantAccess
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
+from limnopulse_api.api.v1.schemas.devices import (
+    DeviceCreate,
+    DeviceListResponse,
+    DeviceResponse,
+    DeviceUpdate,
+)
 from limnopulse_api.services.devices import DeviceService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import Device, TenantAccess
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/devices", tags=["devices"])
 

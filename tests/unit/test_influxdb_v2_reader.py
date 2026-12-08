@@ -9,9 +9,9 @@ from influxdb_client.client.flux_table import FluxRecord, FluxTable, TableList
 
 from limnopulse_api.adapters import influxdb_v2_reader
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
     CanonicalObservation,
@@ -21,8 +21,8 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import flux_string_literal
-from limnopulse_api.repositories.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2_schema import flux_string_literal
+from limnopulse_core.repositories.telemetry_v2 import (
     MetricSummaryStatistics,
     ObservationReader,
     ObservationSelector,

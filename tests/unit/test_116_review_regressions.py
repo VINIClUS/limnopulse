@@ -22,31 +22,31 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import (
+from limnopulse_api.core.config import Settings, get_settings
+from limnopulse_api.main import create_app
+from limnopulse_api.services.ingress_redrive import redrive_dlq
+from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_api.workers import telemetry_ingest
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
     StructuredLogTelemetryMetrics,
 )
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.core.errors import (
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
     IngressReceiptState,
     QuarantineEntryStatus,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.main import create_app
-from limnopulse_api.services.ingress_redrive import redrive_dlq
-from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
-from limnopulse_api.workers import telemetry_ingest
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from scripts.admin import telemetry_dlq, telemetry_quarantine
 from tests.support.ingestion_contract_kits import ACCOUNT as ACCOUNT_ID
 from tests.support.ingestion_contract_kits import (
@@ -1159,8 +1159,8 @@ def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
 def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
     service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
 ) -> None:
-    from limnopulse_api.adapters.aws_clients import aws_client_kwargs
     from limnopulse_api.core import config
+    from limnopulse_core.adapters.aws_clients import aws_client_kwargs
 
     settings = Settings.model_construct(
         aws_region="us-east-2",

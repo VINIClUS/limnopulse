@@ -15,10 +15,10 @@ from pydantic import BaseModel, ConfigDict
 from limnopulse_api.api import ingestion_dependencies
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v2.routers import integrations as integrations_router
-from limnopulse_api.domain import ingestion as domain
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.devices_v2 import DeviceV2
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain import ingestion as domain
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.devices_v2 import DeviceV2
+from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
     ComponentIngestState,
     ConnectorHealth,
@@ -37,13 +37,13 @@ from limnopulse_api.domain.ingestion import (
     QuarantinePage,
     TrustedIngress,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.repositories import ingestion as ports
+from limnopulse_core.repositories import ingestion as ports
 
 P = Parameter.POSITIONAL_OR_KEYWORD
 K = Parameter.KEYWORD_ONLY

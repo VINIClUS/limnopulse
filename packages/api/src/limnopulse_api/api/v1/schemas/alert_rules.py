@@ -13,7 +13,7 @@ from limnopulse_api.domain.alerts import (
     AlertSeverity,
     require_component_for_device_metric,
 )
-from limnopulse_api.domain.v2_common import SafeId
+from limnopulse_core.domain.v2_common import SafeId
 
 
 class AlertRuleDefinition(BaseModel):

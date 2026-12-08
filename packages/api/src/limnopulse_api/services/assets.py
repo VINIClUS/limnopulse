@@ -1,13 +1,13 @@
 from collections.abc import Callable
 from datetime import datetime
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     canonical_request_hash,
     idempotency_key_hash,
     utc_now,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -16,9 +16,9 @@ from limnopulse_api.domain.assets import (
     SiteStatus,
     ensure_asset_transition,
 )
-from limnopulse_api.domain.ids import new_asset_id
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import SiteAssetRepository
+from limnopulse_core.domain.ids import new_asset_id
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import SiteAssetRepository
 
 ASSET_CREATE_SCOPE = "asset-create"
 

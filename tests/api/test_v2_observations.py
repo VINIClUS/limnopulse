@@ -20,11 +20,12 @@ from limnopulse_api.api.v2.schemas import metric_definitions as metric_definitio
 from limnopulse_api.api.v2.schemas import observations as observations_schemas
 from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_api.main import create_app
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     METRIC_CATALOG_VERSION,
     MIN_TELEMETRY_TIME,
@@ -35,9 +36,8 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     StoredObservation,
 )
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.main import create_app
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"

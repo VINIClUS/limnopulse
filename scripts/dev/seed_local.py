@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.core.config import get_settings
-from limnopulse_api.core.errors import ConflictError
+from limnopulse_core.core.errors import ConflictError
 
 
 async def seed() -> None:

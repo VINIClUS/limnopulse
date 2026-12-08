@@ -16,14 +16,6 @@ mapping (ADR-005). An unknown version or an over-limit batch is a caller error a
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
-from limnopulse_api.domain.deployments import Deployment
-from limnopulse_api.domain.devices_v2 import ComponentKind, DeviceComponent
-from limnopulse_api.domain.ingestion import bounded_detail, bounded_excerpt
-from limnopulse_api.domain.metric_catalog import (
-    METRIC_CATALOGS,
-    metric_catalog,
-    metric_definition,
-)
 from limnopulse_api.domain.telemetry_quality import (
     QUALITY_POLICIES,
     QualityPolicy,
@@ -35,7 +27,15 @@ from limnopulse_api.domain.telemetry_units import (
     UnitTable,
     convert_to_canonical,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.devices_v2 import ComponentKind, DeviceComponent
+from limnopulse_core.domain.ingestion import bounded_detail, bounded_excerpt
+from limnopulse_core.domain.metric_catalog import (
+    METRIC_CATALOGS,
+    metric_catalog,
+    metric_definition,
+)
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     CanonicalObservation,
     MetricDefinition,
@@ -52,7 +52,7 @@ from limnopulse_api.domain.telemetry_v2 import (
     TrustedSourceContext,
     observation_event_id,
 )
-from limnopulse_api.repositories.v2_contracts import ComponentReader, DeploymentRepository
+from limnopulse_core.repositories.v2_contracts import ComponentReader, DeploymentRepository
 
 DEFAULT_VERSIONS = NormalizationVersions()
 

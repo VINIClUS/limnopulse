@@ -9,10 +9,10 @@ from fastapi import Request
 from jwt import PyJWKClient
 from redis.exceptions import RedisError
 
-from limnopulse_api.auth.models import Principal
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import AuthError
 from limnopulse_api.repositories.cache import CacheRepository
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import AuthError
 
 
 @dataclass

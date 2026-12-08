@@ -4,9 +4,15 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_api.services.components import is_valid_component_id
+from limnopulse_api.services.devices_v2 import (
+    TEXT_MAX_LENGTH,
+    CreateOutcome,
+    create_idempotently,
+)
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
     CapabilityOperation,
@@ -16,15 +22,9 @@ from limnopulse_api.domain.devices_v2 import (
     ComponentStatus,
     DeviceComponent,
 )
-from limnopulse_api.domain.ids import new_capability_id
-from limnopulse_api.domain.v2_common import CAPABILITY_KEY_PATTERN, require_utc
-from limnopulse_api.repositories.v2_contracts import DeviceComponentRepository
-from limnopulse_api.services.components import is_valid_component_id
-from limnopulse_api.services.devices_v2 import (
-    TEXT_MAX_LENGTH,
-    CreateOutcome,
-    create_idempotently,
-)
+from limnopulse_core.domain.ids import new_capability_id
+from limnopulse_core.domain.v2_common import CAPABILITY_KEY_PATTERN, require_utc
+from limnopulse_core.repositories.v2_contracts import DeviceComponentRepository
 
 CAPABILITY_CREATE_SCOPE = "capability-create"
 SCHEMA_MAX_BYTES = 32 * 1024

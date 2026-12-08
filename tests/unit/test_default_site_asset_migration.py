@@ -9,38 +9,38 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_deployments import (
+from limnopulse_api.adapters.dynamodb_sites_assets import (
+    asset_to_item,
+    pond_profile_to_item,
+    site_to_item,
+)
+from limnopulse_api.migrations.default_site_asset import (
+    DefaultSiteAssetMigrator,
+    exit_code_for,
+    normalize_tenant_ids,
+)
+from limnopulse_core.adapters.dynamodb_deployments import (
     DynamoDeploymentRepository,
     deployment_from_item,
     deployment_marker_item,
     deployment_marker_key,
     deployment_to_item,
 )
-from limnopulse_api.adapters.dynamodb_devices_v2 import component_to_item
-from limnopulse_api.adapters.dynamodb_sites_assets import (
-    asset_to_item,
-    pond_profile_to_item,
-    site_to_item,
-)
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import (
+from limnopulse_core.adapters.dynamodb_devices_v2 import component_to_item
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     component_for_legacy_device,
     default_site_for_tenant,
     deployment_for_legacy_device,
-)
-from limnopulse_api.migrations.default_site_asset import (
-    DefaultSiteAssetMigrator,
-    exit_code_for,
-    normalize_tenant_ids,
 )
 
 TABLE = "LimnopulseDomain"

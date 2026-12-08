@@ -28,7 +28,7 @@ from limnopulse_api.api.v2.schemas.common import (
     V2ExpectedVersionRequest,
     V2VersionedResponse,
 )
-from limnopulse_api.domain.assets import (
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetWithPondProfile,
@@ -36,18 +36,18 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.deployments import Deployment
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.devices_v2 import (
     CapabilityDeclaration,
     ComponentStatus,
     DeviceComponent,
     DeviceStatus,
     DeviceV2,
 )
-from limnopulse_api.domain.integrations import DeviceIntegration, IntegrationAccount
-from limnopulse_api.domain.v2_common import IdempotencyReceipt
-from limnopulse_api.repositories import v2_contracts
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.domain.integrations import DeviceIntegration, IntegrationAccount
+from limnopulse_core.domain.v2_common import IdempotencyReceipt
+from limnopulse_core.repositories import v2_contracts
+from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
     DeviceComponentRepository,
@@ -278,9 +278,9 @@ def test_deployment_repository_exposes_get_deployment() -> None:
 def test_contract_modules_do_not_reference_provider_identity_or_cache_terms() -> None:
     forbidden = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
     paths = [
-        ROOT / "packages/api/src/limnopulse_api/repositories/v2_contracts.py",
+        ROOT / "packages/core/src/limnopulse_core/repositories/v2_contracts.py",
         *(
-            ROOT / "packages/api/src/limnopulse_api/domain" / name
+            ROOT / "packages/core/src/limnopulse_core/domain" / name
             for name in (
                 "v2_common.py",
                 "assets.py",

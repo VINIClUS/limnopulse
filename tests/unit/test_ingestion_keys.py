@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from boto3.dynamodb.types import TypeSerializer
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     account_scoped_identity_hash,
     canonical_timestamp_key,
@@ -27,7 +27,7 @@ from limnopulse_api.adapters.dynamodb_v2 import (
     quarantine_entry_from_item,
     quarantine_entry_to_item,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ConnectorHealth,
     DeviceIngestState,
@@ -37,7 +37,7 @@ from limnopulse_api.domain.ingestion import (
     IngressReceiptState,
     build_quarantine_entries,
 )
-from limnopulse_api.domain.telemetry_v2 import QuarantinedObservation, QuarantineReason
+from limnopulse_core.domain.telemetry_v2 import QuarantinedObservation, QuarantineReason
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

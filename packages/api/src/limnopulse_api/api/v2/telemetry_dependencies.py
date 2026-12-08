@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
-from limnopulse_api.repositories.telemetry_v2 import ObservationReader
+from limnopulse_core.repositories.telemetry_v2 import ObservationReader
 
 
 def get_observation_reader(request: Request) -> ObservationReader:

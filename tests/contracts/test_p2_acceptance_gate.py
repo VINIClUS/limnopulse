@@ -12,22 +12,24 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import (
+from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
     deployment_id_for_legacy_device,
     new_deployment_id,
 )
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     component_for_legacy_device,
     default_site_for_tenant,
     deployment_for_legacy_device,
     device_v2_from_legacy,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
     UNIT_MAPPING_VERSION,
@@ -36,11 +38,9 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from limnopulse_api.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import (
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
+from limnopulse_core.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
+from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )

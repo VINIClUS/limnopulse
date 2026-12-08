@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from limnopulse_api.domain.telemetry_v2 import MetricDefinition
+from limnopulse_core.domain.telemetry_v2 import MetricDefinition
 
 
 class V2MetricDefinitionResponse(BaseModel):

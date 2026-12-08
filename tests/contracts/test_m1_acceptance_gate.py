@@ -21,8 +21,6 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import deployment_marker_key
-from limnopulse_api.adapters.dynamodb_integrations import integration_account_to_item
 from limnopulse_api.adapters.dynamodb_v1_pond_device_projection import (
     DynamoV1PondDeviceProjection,
 )
@@ -33,8 +31,16 @@ from limnopulse_api.api.v2.schemas.integrations import (
     IntegrationAccountCreate,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_api.main import create_app
+from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
+from limnopulse_api.services.assets import AssetService
+from limnopulse_api.services.devices_v2 import DeviceV2CreateCommand, DeviceV2Service
+from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_api.services.sites import SiteService
+from limnopulse_core.adapters.dynamodb_deployments import deployment_marker_key
+from limnopulse_core.adapters.dynamodb_integrations import integration_account_to_item
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -42,8 +48,8 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
     CapabilityOperation,
@@ -56,36 +62,30 @@ from limnopulse_api.domain.devices_v2 import (
     DeviceV2,
     ProbeProfile,
 )
-from limnopulse_api.domain.entities import Device, Membership
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.entities import Device, Membership
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.v2_common import (
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.v2_common import (
     IDEMPOTENCY_RECEIPT_TTL,
     QuotaDimension,
     new_idempotency_receipt,
 )
-from limnopulse_api.main import create_app
-from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.repositories.v2_contracts import (
     DeploymentRepository,
     DeviceComponentRepository,
     IntegrationRepository,
     SiteAssetRepository,
 )
-from limnopulse_api.services.assets import AssetService
-from limnopulse_api.services.devices_v2 import DeviceV2CreateCommand, DeviceV2Service
-from limnopulse_api.services.integrations import IntegrationService
-from limnopulse_api.services.sites import SiteService
 from tests.contracts.m1_fakes import (
     TABLE,
     ConditionalDynamoClient,
@@ -96,6 +96,7 @@ from tests.contracts.m1_fakes import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "packages/api/src/limnopulse_api"
+CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 NO_SCAN_GUARD = ROOT / "tests/unit/test_no_scan_guard.py"
 TENANT = "tnt_1"
@@ -1539,9 +1540,14 @@ def test_future_quota_dimensions_are_stable() -> None:
 # 5) The pure core has no AWS IoT or Redis authority ------------------------------------------------
 
 
+def source_module(relative: str) -> Path:
+    return CORE_SRC / relative if (CORE_SRC / relative).is_file() else SRC / relative
+
+
 def core_source_files() -> list[Path]:
-    files = sorted((SRC / "domain").glob("*.py"))
-    files += [SRC / module for module in M1_MODULES]
+    files = sorted((CORE_SRC / "domain").glob("*.py"))
+    files += sorted((SRC / "domain").glob("*.py"))
+    files += [source_module(module) for module in M1_MODULES]
     files += sorted((SRC / "api/v2").rglob("*.py"))
     files += sorted((ROOT / "scripts/migrations").rglob("*.py"))
     return files
@@ -1550,8 +1556,11 @@ def core_source_files() -> list[Path]:
 def test_pure_core_has_no_aws_thing_certificate_shadow_or_redis_authority() -> None:
     files = core_source_files()
     assert all(path.is_file() for path in files), [str(p) for p in files if not p.is_file()]
-    assert SRC / "repositories/v2_contracts.py" in files
-    assert SRC / "domain/devices_v2.py" in files
+    assert CORE_SRC / "repositories/v2_contracts.py" in files
+    assert CORE_SRC / "domain/devices_v2.py" in files
+    assert CORE_SRC / "domain/ingestion.py" in files
+    assert SRC / "domain/alerts.py" in files
+    assert SRC / "api/v2/router.py" in files
     offenders = [
         f"{path.relative_to(ROOT)}: {word}"
         for path in files
@@ -1935,7 +1944,8 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
 
 def test_no_dynamodb_scan_in_m1_and_application_code() -> None:
     guard = _load_no_scan_guard()
-    assert SRC.is_relative_to(ROOT / "packages") and any(SRC.rglob("*.py"))
+    for source in (SRC, CORE_SRC):
+        assert source.is_relative_to(ROOT / "packages") and any(source.rglob("*.py"))
     offenders = (
         guard.python_offenders(ROOT / "packages")
         + guard.python_offenders(ROOT / "scripts")

@@ -2,9 +2,9 @@ from typing import Protocol
 
 from fastapi import Request
 
-from limnopulse_api.auth.models import Principal
 from limnopulse_api.core.config import Settings
 from limnopulse_api.repositories.cache import CacheRepository
+from limnopulse_core.auth.models import Principal
 
 
 class PrincipalProvider(Protocol):

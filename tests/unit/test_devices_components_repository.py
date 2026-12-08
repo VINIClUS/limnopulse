@@ -6,7 +6,7 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import (
+from limnopulse_core.adapters.dynamodb_devices_v2 import (
     DynamoDeviceComponentRepository,
     capability_from_item,
     capability_to_item,
@@ -16,13 +16,13 @@ from limnopulse_api.adapters.dynamodb_devices_v2 import (
     device_v2_from_item,
     device_v2_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2RepositoryBase,
     idempotency_key_hash,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     CapabilityAvailability,
     CapabilityDeclaration,
@@ -37,8 +37,8 @@ from limnopulse_api.domain.devices_v2 import (
     DeviceV2,
     ProbeProfile,
 )
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeviceComponentRepository,
     DeviceReader,

@@ -12,10 +12,10 @@ from limnopulse_api.api.v2.schemas.sites import (
     SitePatch,
     SiteResponse,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.sites import SiteService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(prefix="/tenants/{tenant_id}/sites", tags=["sites"])
 

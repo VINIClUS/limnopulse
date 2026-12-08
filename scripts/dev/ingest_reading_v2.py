@@ -13,19 +13,19 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import Field, TypeAdapter, ValidationError
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.domain.telemetry_v2 import (
     SourceObservation,
     SourceType,
     TelemetryDatetime,
     TrustedSourceContext,
 )
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 MAX_BATCH_BYTES = 1024 * 1024
 INTEGRATION_TYPE = "https_direct"

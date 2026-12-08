@@ -4,9 +4,9 @@ from fastapi import Path
 from pydantic import AfterValidator, BaseModel
 
 from limnopulse_api.api.v2.schemas.common import UtcTimestamp, V2VersionedResponse
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.ids import require_canonical_id
 from limnopulse_api.services.deployments import DeploymentEndCommand, DeploymentStartCommand
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.ids import require_canonical_id
 
 
 def _require_deployment_id(value: str) -> str:

@@ -18,13 +18,21 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ids import (
+from limnopulse_api.services.ingest_processor import (
+    IngestMessageProcessor,
+    ProcessDecision,
+    RetryPolicy,
+)
+from limnopulse_api.services.ingest_state import IngestStateService
+from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
     quarantine_entry_id,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     PERMANENT_VISIBILITY_SECONDS,
     IngressDeferReason,
@@ -39,26 +47,18 @@ from limnopulse_api.domain.ingestion import (
     build_trusted_context,
     ingress_backoff_seconds,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     NormalizationVersions,
     QualityFlag,
     QuarantineReason,
     TrustedSourceContext,
 )
-from limnopulse_api.services.ingest_processor import (
-    IngestMessageProcessor,
-    ProcessDecision,
-    RetryPolicy,
-)
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 from tests.contracts.test_p2_acceptance_gate import seed_legacy_device
 from tests.support.ingestion_contract_kits import (

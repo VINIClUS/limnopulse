@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
-from limnopulse_api.domain.entities import Membership
 from limnopulse_api.repositories.cache import CacheRepository
 from limnopulse_api.repositories.domain import DomainRepository
+from limnopulse_core.domain.entities import Membership
 
 
 class MembershipService:

@@ -39,17 +39,6 @@ from limnopulse_api.adapters.dynamodb import (
     legacy_pond_from_item,
     legacy_tenant_from_item,
 )
-from limnopulse_api.adapters.dynamodb_deployments import (
-    MARKER_LAST_ENDED_AT_ATTRIBUTE,
-    MARKER_SEQ_ATTRIBUTE,
-    deployment_from_item,
-    deployment_item_key,
-    deployment_marker_advance_request,
-    deployment_marker_item,
-    deployment_marker_key,
-    deployment_to_item,
-)
-from limnopulse_api.adapters.dynamodb_devices_v2 import component_from_item, component_to_item
 from limnopulse_api.adapters.dynamodb_sites_assets import (
     asset_from_item,
     asset_to_item,
@@ -57,32 +46,6 @@ from limnopulse_api.adapters.dynamodb_sites_assets import (
     pond_profile_to_item,
     site_from_item,
     site_to_item,
-)
-from limnopulse_api.adapters.dynamodb_v2 import (
-    DynamoConditionalConflict,
-    DynamoV2RepositoryBase,
-    canonical_timestamp_key,
-    parse_canonical_timestamp,
-    utc_now,
-)
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import AssetStatus, SiteStatus
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceStatus
-from limnopulse_api.domain.entities import Device, Pond
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
-    default_site_id,
-    new_deployment_id,
-)
-from limnopulse_api.domain.legacy_projection import (
-    asset_and_profile_for_legacy_pond,
-    asset_status_from_legacy,
-    component_for_legacy_device,
-    default_site_for_tenant,
-    deployment_for_legacy_device,
-    device_status_from_legacy,
 )
 from limnopulse_api.services.v1_pond_device_projection import (
     DEVICE_COMPONENT_LINK_ATTRIBUTE,
@@ -95,6 +58,43 @@ from limnopulse_api.services.v1_pond_device_projection import (
     legacy_now,
     started_deployment,
     transition_instant,
+)
+from limnopulse_core.adapters.dynamodb_deployments import (
+    MARKER_LAST_ENDED_AT_ATTRIBUTE,
+    MARKER_SEQ_ATTRIBUTE,
+    deployment_from_item,
+    deployment_item_key,
+    deployment_marker_advance_request,
+    deployment_marker_item,
+    deployment_marker_key,
+    deployment_to_item,
+)
+from limnopulse_core.adapters.dynamodb_devices_v2 import component_from_item, component_to_item
+from limnopulse_core.adapters.dynamodb_v2 import (
+    DynamoConditionalConflict,
+    DynamoV2RepositoryBase,
+    canonical_timestamp_key,
+    parse_canonical_timestamp,
+    utc_now,
+)
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import AssetStatus, SiteStatus
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceStatus
+from limnopulse_core.domain.entities import Device, Pond
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+    default_site_id,
+    new_deployment_id,
+)
+from limnopulse_core.domain.legacy_projection import (
+    asset_and_profile_for_legacy_pond,
+    asset_status_from_legacy,
+    component_for_legacy_device,
+    default_site_for_tenant,
+    deployment_for_legacy_device,
+    device_status_from_legacy,
 )
 
 MAX_PROJECTION_ACTIONS = 25

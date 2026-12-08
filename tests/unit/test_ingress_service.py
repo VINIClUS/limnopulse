@@ -21,11 +21,13 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingestion import IngestAccepted, IngestRejected, IngressService
+from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
+from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
@@ -41,12 +43,10 @@ from limnopulse_api.domain.ingestion import (
     new_ingress_receipt,
     preauth_bucket_capacity,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.domain.telemetry_v2 import NormalizationVersions
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.ingestion import IngressEntitlementCheck
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
-from limnopulse_api.services.ingestion import IngestAccepted, IngestRejected, IngressService
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.ingestion import IngressEntitlementCheck
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

@@ -16,13 +16,13 @@ Errors other than a lost condition propagate unchanged: nothing is retried or re
 from collections.abc import Mapping
 from datetime import datetime
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2RepositoryBase,
     ingress_receipt_from_item,
     ingress_receipt_to_item,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     IngressReceipt,
     IngressReceiptState,
     ingress_receipt_cutoff_us,

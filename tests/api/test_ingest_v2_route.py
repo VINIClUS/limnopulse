@@ -16,15 +16,15 @@ from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
-from limnopulse_api.adapters.dynamodb_v2 import idempotency_key_hash
 from limnopulse_api.api import ingest_v2
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import (
     MAX_INGEST_BODY_BYTES,
     IngressReceiptState,
     ingest_token,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

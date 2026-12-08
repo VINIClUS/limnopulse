@@ -28,25 +28,25 @@ from typing import Any, NoReturn, TextIO
 import boto3
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import (
-    IngressEnvelope,
-    IngressQueueMessage,
-    require_metric_labels,
-)
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.ingestion import (
-    IngressQueueConsumer,
-    IngressQueueProducer,
-    TelemetryMetrics,
-)
 from limnopulse_api.services.ingress_redrive import (
     RedriveProgress,
     RedriveReport,
     receive_held,
     redrive_dlq,
+)
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import (
+    IngressEnvelope,
+    IngressQueueMessage,
+    require_metric_labels,
+)
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.ingestion import (
+    IngressQueueConsumer,
+    IngressQueueProducer,
+    TelemetryMetrics,
 )
 
 EXIT_OK = 0

@@ -11,18 +11,18 @@ from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteTyp
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.api.dependencies import require_tenant_access
 from limnopulse_api.api.openapi_contract import build_v1_openapi_contract, iter_effective_api_routes
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import build_v2_router
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2 import METRIC_CATALOG_VERSION
 from limnopulse_api.main import create_app
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import METRIC_CATALOG_VERSION
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"

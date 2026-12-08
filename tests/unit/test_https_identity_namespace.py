@@ -11,13 +11,14 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_api.api.v2.schemas.integrations import DeviceIntegrationCreate
+from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_core.adapters.dynamodb_v2 import (
     account_scoped_identity_hash,
     external_identity_hash,
 )
-from limnopulse_api.api.v2.schemas.integrations import DeviceIntegrationCreate
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     AuthenticatedSource,
     IngestObservationBatch,
@@ -25,8 +26,7 @@ from limnopulse_api.domain.ingestion import (
     IngressAdmissionDenied,
     IngressDenial,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

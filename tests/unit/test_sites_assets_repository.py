@@ -13,9 +13,9 @@ from limnopulse_api.adapters.dynamodb_sites_assets import (
     site_from_item,
     site_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import idempotency_receipt_to_item
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_core.adapters.dynamodb_v2 import idempotency_receipt_to_item
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -24,8 +24,8 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import SiteAssetReader, SiteAssetRepository
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import SiteAssetReader, SiteAssetRepository
 
 TABLE = "LimnopulseDomain"
 NOW = datetime(2026, 8, 25, 12, 0, 0, 123456, tzinfo=UTC)

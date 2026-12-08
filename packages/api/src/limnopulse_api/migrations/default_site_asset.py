@@ -138,7 +138,15 @@ from limnopulse_api.adapters.dynamodb_default_site_asset_migration import (
     legacy_tenant_from_item,
     stored_int,
 )
-from limnopulse_api.adapters.dynamodb_deployments import (
+from limnopulse_api.adapters.dynamodb_sites_assets import (
+    asset_from_item,
+    asset_to_item,
+    pond_profile_from_item,
+    pond_profile_to_item,
+    site_from_item,
+    site_to_item,
+)
+from limnopulse_core.adapters.dynamodb_deployments import (
     MARKER_LAST_ENDED_AT_ATTRIBUTE,
     MARKER_SEQ_ATTRIBUTE,
     deployment_from_item,
@@ -148,31 +156,23 @@ from limnopulse_api.adapters.dynamodb_deployments import (
     deployment_marker_key,
     deployment_to_item,
 )
-from limnopulse_api.adapters.dynamodb_devices_v2 import (
+from limnopulse_core.adapters.dynamodb_devices_v2 import (
     COMPONENT_ENTITY_TYPE,
     COMPONENT_MIRROR_ENTITY_TYPE,
     component_from_item,
     component_to_item,
 )
-from limnopulse_api.adapters.dynamodb_sites_assets import (
-    asset_from_item,
-    asset_to_item,
-    pond_profile_from_item,
-    pond_profile_to_item,
-    site_from_item,
-    site_to_item,
-)
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     parse_canonical_timestamp,
     utc_now,
 )
-from limnopulse_api.domain.assets import AssetStatus, PondProfile, SiteStatus
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import asset_id_for_legacy_pond, new_deployment_id
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.domain.assets import AssetStatus, PondProfile, SiteStatus
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import asset_id_for_legacy_pond, new_deployment_id
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     asset_status_from_legacy,
     component_for_legacy_device,

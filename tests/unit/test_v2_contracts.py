@@ -5,8 +5,8 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.assets import (
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -17,12 +17,12 @@ from limnopulse_api.domain.assets import (
     ensure_asset_transition,
     ensure_site_transition,
 )
-from limnopulse_api.domain.deployments import (
+from limnopulse_core.domain.deployments import (
     Deployment,
     DeploymentStatus,
     ensure_deployment_transition,
 )
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     CapabilityAvailability,
     CapabilityDeclaration,
@@ -40,7 +40,7 @@ from limnopulse_api.domain.devices_v2 import (
     ensure_component_transition,
     ensure_device_transition,
 )
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_probe_profile_id_for_legacy_device,
@@ -61,7 +61,7 @@ from limnopulse_api.domain.ids import (
     require_device_id,
     require_safe_id,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
@@ -69,7 +69,7 @@ from limnopulse_api.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_api.domain.v2_common import (
+from limnopulse_core.domain.v2_common import (
     IDEMPOTENCY_RECEIPT_TTL,
     IdempotencyReceipt,
     QuotaDimension,

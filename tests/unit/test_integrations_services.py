@@ -4,29 +4,29 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_v2 import (
-    canonical_request_hash,
-    external_identity_hash,
-    idempotency_key_hash,
-)
 from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     IntegrationAccountCreate,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.devices_v2 import DeviceStatus, DeviceV2
-from limnopulse_api.domain.integrations import (
-    DeviceIntegration,
-    IntegrationAccount,
-    IntegrationAccountStatus,
-)
-from limnopulse_api.domain.v2_common import IdempotencyReceipt
 from limnopulse_api.services.integrations import (
     DEVICE_INTEGRATION_CREATE_SCOPE,
     INTEGRATION_ACCOUNT_CREATE_SCOPE,
     IntegrationInputError,
     IntegrationService,
 )
+from limnopulse_core.adapters.dynamodb_v2 import (
+    canonical_request_hash,
+    external_identity_hash,
+    idempotency_key_hash,
+)
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
+from limnopulse_core.domain.integrations import (
+    DeviceIntegration,
+    IntegrationAccount,
+    IntegrationAccountStatus,
+)
+from limnopulse_core.domain.v2_common import IdempotencyReceipt
 
 NOW = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
 TENANT = "tnt_a"

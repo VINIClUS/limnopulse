@@ -1,11 +1,11 @@
 from typing import Protocol
 
-from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverabilityRecord,
     NotificationPreference,
 )
 from limnopulse_api.domain.telegram import TelegramEligibilityFence
+from limnopulse_core.domain.audit import AuditContext
 
 
 class NotificationPreferenceRepository(Protocol):

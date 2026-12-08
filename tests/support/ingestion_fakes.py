@@ -17,17 +17,17 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from limnopulse_api.adapters.dynamodb_v2 import account_scoped_identity_hash
-from limnopulse_api.core.errors import (
+from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
@@ -63,7 +63,7 @@ from limnopulse_api.domain.ingestion import (
     require_metric_labels,
     resolve_component_selectors,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
@@ -71,8 +71,8 @@ from limnopulse_api.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation
-from limnopulse_api.repositories import ingestion as ingestion_ports
+from limnopulse_core.domain.telemetry_v2 import SourceObservation
+from limnopulse_core.repositories import ingestion as ingestion_ports
 from tests.support.ingestion_contract_kits import STORE_READS
 
 _ISSUABLE = frozenset({IntegrationAccountStatus.PENDING, IntegrationAccountStatus.ACTIVE})

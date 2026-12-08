@@ -22,25 +22,25 @@ import sys
 
 import boto3
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
 from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     IntegrationAccountCreate,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.audit import AuditContext
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ingestion import IngestCredentialStatus
-from limnopulse_api.domain.integrations import (
-    DeviceIntegrationStatus,
-    IntegrationAccountStatus,
-)
 from limnopulse_api.services.ingest_credentials import IngestCredentialService
 from limnopulse_api.services.integrations import IntegrationService
 from limnopulse_api.workers.telemetry_ingest import dynamodb_client_kwargs
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ingestion import IngestCredentialStatus
+from limnopulse_core.domain.integrations import (
+    DeviceIntegrationStatus,
+    IntegrationAccountStatus,
+)
 
 TENANT_ID = "tnt_local_001"
 DEVICE_ID = "local-device-001"

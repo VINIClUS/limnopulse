@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from limnopulse_api.core.errors import NotFoundError, TelemetryQueryError
-from limnopulse_api.domain.telemetry_v2 import QualityState
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
 from limnopulse_api.services.telemetry_v2 import ObservationReadService
+from limnopulse_core.core.errors import NotFoundError, TelemetryQueryError
+from limnopulse_core.domain.telemetry_v2 import QualityState
+from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
 
 TENANT = "tnt_a"
 OTHER_TENANT = "tnt_other"

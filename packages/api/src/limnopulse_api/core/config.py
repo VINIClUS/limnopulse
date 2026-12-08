@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from limnopulse_api.adapters.aws_clients import aws_client_kwargs
+from limnopulse_core.adapters.aws_clients import aws_client_kwargs
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 AuthMode = Literal["dev", "cognito"]

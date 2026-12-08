@@ -2,23 +2,23 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from limnopulse_api.domain.assets import AssetStatus, AssetType, SiteStatus
-from limnopulse_api.domain.deployments import DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.assets import AssetStatus, AssetType, SiteStatus
+from limnopulse_core.domain.deployments import DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
     CompatibilityLevel,
     ComponentKind,
     ComponentStatus,
     DeviceStatus,
 )
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_probe_profile_id_for_legacy_device,
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     asset_status_from_legacy,
     component_for_legacy_device,
