@@ -108,6 +108,8 @@ class DynamoV2KeyBuilder:
     DEVICE_INTEGRATION_PREFIX = "DEVICE_INTEGRATION#"
     DEPLOYMENT_PREFIX = "DEPLOYMENT#"
     LEGACY_POND_PREFIX = "POND#"
+    DEVICE_CREDENTIAL_PREFIX = "CREDENTIAL#"
+    PROVISIONING_COMMAND_PREFIX = "COMMAND#"
 
     def tenant_partition(self, tenant_id: str) -> str:
         return f"TENANT#{_part(tenant_id)}"
@@ -252,6 +254,47 @@ class DynamoV2KeyBuilder:
         return {
             "PK": f"INTEGRATION_ACCOUNT#{_part(integration_account_id)}",
             "SK": "CONNECTOR_HEALTH#CURRENT",
+        }
+
+    def device_integration_partition(self, device_integration_id: str) -> str:
+        return f"DEVICE_INTEGRATION#{_part(device_integration_id)}"
+
+    def device_credential(self, device_integration_id: str, credential_id: str) -> dict[str, str]:
+        return {
+            "PK": self.device_integration_partition(device_integration_id),
+            "SK": f"{self.DEVICE_CREDENTIAL_PREFIX}{_part(credential_id)}",
+        }
+
+    def certificate_binding(self, provider_key: str, certificate_fingerprint: str) -> dict[str, str]:
+        return {
+            "PK": f"CERT#{_part(provider_key)}#{_part(certificate_fingerprint)}",
+            "SK": "META",
+        }
+
+    def provisioning_command(self, device_integration_id: str, command_id: str) -> dict[str, str]:
+        return {
+            "PK": self.device_integration_partition(device_integration_id),
+            "SK": f"{self.PROVISIONING_COMMAND_PREFIX}{_part(command_id)}",
+        }
+
+    def provisioning_state(self, device_integration_id: str) -> dict[str, str]:
+        return {
+            "PK": self.device_integration_partition(device_integration_id),
+            "SK": "PROVISIONING#STATE",
+        }
+
+    def public_key_claim(self, public_key_sha256: str) -> dict[str, str]:
+        return {"PK": f"PUBLIC_KEY#{_part(public_key_sha256)}", "SK": "META"}
+
+    def provider_audit_partition(self, device_integration_id: str) -> str:
+        return f"AUDIT#DEVICE_INTEGRATION#{_part(device_integration_id)}"
+
+    def provider_audit_event(
+        self, device_integration_id: str, occurred_at: datetime, event_id: str
+    ) -> dict[str, str]:
+        return {
+            "PK": self.provider_audit_partition(device_integration_id),
+            "SK": f"{canonical_timestamp_key(occurred_at)}#{_part(event_id)}",
         }
 
 

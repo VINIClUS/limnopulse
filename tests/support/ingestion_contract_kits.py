@@ -126,6 +126,7 @@ AUDIT = AuditContext(actor_id="user-1", ip="203.0.113.7", user_agent="kit")
 KEY_SHA = "c" * 64
 REQUEST_SHA = "d" * 64
 EMOJI = "\U0001f600"
+PROVIDER_DETAILS = {"identity_name": f"lp-cloud-{INTEGRATION}", "region": "sa-east-1"}
 
 
 def source_observation(**overrides: Any) -> SourceObservation:
@@ -740,9 +741,20 @@ async def resolve_returns_decommissioned_integrations(subject: ResolverKitSubjec
     assert await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH) == retired
 
 
+async def resolve_round_trips_provider_details(subject: ResolverKitSubject) -> None:
+    detailed = device_integration(provider_details=PROVIDER_DETAILS)
+    await subject.seed_device_integration(detailed)
+
+    resolved = await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH)
+
+    assert resolved == detailed
+    assert resolved is not None and dict(resolved.provider_details) == PROVIDER_DETAILS
+
+
 EXTERNAL_IDENTITY_RESOLVER_CONTRACT = (
     resolve_known_identity,
     resolve_is_account_scoped,
+    resolve_round_trips_provider_details,
     resolve_returns_decommissioned_integrations,
 )
 
@@ -857,10 +869,39 @@ async def lifecycle_device_integration_transition(subject: LifecycleKitSubject) 
         )
 
 
+async def lifecycle_device_integration_transition_keeps_provider_details(
+    subject: LifecycleKitSubject,
+) -> None:
+    await subject.seed_device_integration(device_integration(provider_details=PROVIDER_DETAILS))
+
+    errored = await subject.repository.transition_device_integration(
+        TENANT,
+        INTEGRATION,
+        DeviceIntegrationStatus.ERROR,
+        expected_version=1,
+        updated_at=RECEIVED,
+        audit=AUDIT,
+    )
+    restored = await subject.repository.transition_device_integration(
+        TENANT,
+        INTEGRATION,
+        DeviceIntegrationStatus.ACTIVE,
+        expected_version=2,
+        updated_at=RECEIVED,
+        audit=AUDIT,
+    )
+
+    assert dict(errored.provider_details) == PROVIDER_DETAILS
+    assert restored == device_integration(
+        provider_details=PROVIDER_DETAILS, version=3, updated_at=RECEIVED
+    )
+
+
 INTEGRATION_LIFECYCLE_CONTRACT = (
     lifecycle_account_transition,
     lifecycle_account_errors,
     lifecycle_device_integration_transition,
+    lifecycle_device_integration_transition_keeps_provider_details,
 )
 
 
