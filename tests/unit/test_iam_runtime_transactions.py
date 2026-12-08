@@ -1604,12 +1604,6 @@ def _references(block, needle: str) -> bool:
 
 
 def _gated_user_grants(texts: Mapping[str, str], label: str) -> set[tuple[str, str]]:
-    """DynamoDB grants of the `label` user that hold whenever the user exists.
-
-    These are its policy attachments, each gated exactly like the user (today on
-    `var.telemetry_ingress`), or unconditional if the user ever is. A grant behind another flag,
-    a reference this reader does not model, or a wildcard fails instead of counting.
-    """
     blocks = [block for text in texts.values() for block in _parse_hcl_body(text)[1]]
     reference = f"aws_iam_user.{label}"
     users = [

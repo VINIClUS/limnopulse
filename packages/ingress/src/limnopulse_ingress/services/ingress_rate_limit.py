@@ -24,7 +24,6 @@ class TokenBucketRateLimiter:
         return len(self._buckets)
 
     def try_acquire(self, key: str, *, now: float) -> float | None:
-        """`None` when a token was taken, else the seconds until the next token."""
         bucket = self._buckets.get(key)
         if bucket is None:
             while len(self._buckets) >= self.max_keys:
@@ -33,8 +32,6 @@ class TokenBucketRateLimiter:
         else:
             self._buckets.move_to_end(key)
             stored, last = bucket
-            # A reading older than the bucket (callers racing across an await) refills nothing
-            # and never moves the bucket back, so elapsed time is credited only once.
             elapsed = max(0.0, now - last)
             tokens = min(float(self.capacity), stored + elapsed * self.refill_per_second)
             now = max(now, last)
