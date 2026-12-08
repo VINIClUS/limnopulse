@@ -13,9 +13,6 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import Field, TypeAdapter, ValidationError
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -26,6 +23,9 @@ from limnopulse_core.domain.telemetry_v2 import (
     TrustedSourceContext,
 )
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_workers.settings import WorkerSettings
 
 MAX_BATCH_BYTES = 1024 * 1024
 INTEGRATION_TYPE = "https_direct"
@@ -104,7 +104,7 @@ def _read_observations(path: Path) -> list[SourceObservation]:
     return _OBSERVATIONS.validate_python(payload["observations"])
 
 
-def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
     """Mirror of the application's DynamoDB client construction (without importing the app)."""
     kwargs: dict[str, str] = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
@@ -116,7 +116,7 @@ def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
 
 
 async def _ingest(
-    settings: Settings,
+    settings: WorkerSettings,
     context: TrustedSourceContext,
     observations: Sequence[SourceObservation],
 ) -> PipelineOutcome:
@@ -180,7 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_ERROR
 
     try:
-        settings = Settings()
+        settings = WorkerSettings()
     except ValidationError as exc:
         messages = "; ".join(str(error["msg"]) for error in exc.errors())
         sys.stderr.write(f"{parser.prog}: configuration error: {messages}\n")

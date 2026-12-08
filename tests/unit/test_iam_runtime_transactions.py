@@ -9,11 +9,11 @@ action at all.
 These tests derive every transaction item and every standalone write from the sources of the two
 runtime principals in `infra/opentofu/iam_runtime.tf`:
 
-- `api`: the Python packages `packages/api/src/limnopulse_api`, except `workers/` (the telemetry
-  ingest worker runs as its own IAM user, managed in `ingestion_queues.tf`), and
-  `packages/core/src/limnopulse_core`, whose shared adapters the API runs. The scan also covers
-  the operator-run M1 backfill in `migrations/`, which only needs domain-table actions the API
-  holds anyway.
+- `api`: the Python packages `packages/api/src/limnopulse_api` and
+  `packages/core/src/limnopulse_core`, whose shared adapters the API runs. The telemetry ingest
+  worker lives in `packages/workers/src/limnopulse_workers` and runs as its own IAM user, managed
+  in `ingestion_queues.tf`. The scan also covers the operator-run M1 backfill in `migrations/`,
+  which only needs domain-table actions the API holds anyway.
 - `workers`: every Go file outside the test files (the binaries under `cmd/` and `internal/`).
 
 Each derived (action, table) pair must be granted by an unconditional attachment in
@@ -23,11 +23,12 @@ authorized against the table. Grants that other files attach behind a feature fl
 without them. Every source shape the scanners do not understand fails the tests instead of being
 guessed.
 
-A third principal, `telemetry_ingest`, runs the telemetry ingest worker (`workers/`). The user and
-its grants exist only behind `var.telemetry_ingress` (`ingestion_queues.tf`). Its writes are the
-ones reachable from the worker's compose entrypoint. The same scanner derives them over the modules
-the worker imports, and they must be granted on the right table by the attachments that come with
-the user.
+A third principal, `telemetry_ingest`, runs the telemetry ingest worker (`limnopulse_workers`). The
+user and its grants exist only behind `var.telemetry_ingress` (`ingestion_queues.tf`). Its writes
+are the ones reachable from the worker's compose entrypoint. The operator tools in `admin/` and the
+redrive service they drive run under the operator's own credentials, never in the worker. The same
+scanner derives the worker's writes over the modules the worker imports, and they must be granted
+on the right table by the attachments that come with the user.
 
 ADR-020 gives every Go worker role its own principal (`iam_principal` in `ops/workers/roles.yaml`,
 declared in `workers.tf`). The shared `workers` user above is deprecated and keeps its tests until
@@ -61,8 +62,10 @@ ROOT = Path(__file__).resolve().parents[2]
 IAM_RUNTIME = ROOT / "infra" / "opentofu" / "iam_runtime.tf"
 API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
 CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
-PACKAGE_SOURCES = {package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE)}
-API_EXCLUDED = (API_PACKAGE / "workers",)
+WORKERS_PACKAGE = ROOT / "packages" / "workers" / "src" / "limnopulse_workers"
+PACKAGE_SOURCES = {
+    package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE, WORKERS_PACKAGE)
+}
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
 ITEM_ACTIONS = {
@@ -159,10 +162,6 @@ AUDIT_PUT_SITES = {
 STANDALONE_WRITE_SITES = {
     ("packages/api/src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
     ("packages/api/src/limnopulse_api/adapters/leads.py", "DynamoLeadRepository.create.write"),
-    (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py",
-        "DynamoQuarantineRepository.put_quarantine_entries",
-    ),
     (
         "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
         "DynamoDefaultSiteAssetMigrationStore.record_migration_receipt",
@@ -278,7 +277,6 @@ def _api_modules() -> list[Path]:
         path
         for package in (API_PACKAGE, CORE_PACKAGE)
         for path in package.rglob("*.py")
-        if not any(path.is_relative_to(excluded) for excluded in API_EXCLUDED)
     )
 
 
@@ -1325,26 +1323,33 @@ const url = "http://example.test/types.Update{"
 # --- telemetry_ingest: the writes the ingest worker reaches ------------------------------------
 
 TOFU_DIR = ROOT / "infra" / "opentofu"
-WORKERS_PACKAGE = API_PACKAGE / "workers"
-# The module the compose services run (`python -m limnopulse_api.workers.telemetry_ingest`).
+# The module the compose services run (`python -m limnopulse_workers.telemetry_ingest`).
 TELEMETRY_INGEST_ENTRY = ENTRYPOINT[-1]
 TELEMETRY_INGEST_USER = "aws_iam_user.telemetry_ingest"
+OPERATOR_MODULES = frozenset(
+    {
+        "packages/workers/src/limnopulse_workers/admin/__init__.py",
+        "packages/workers/src/limnopulse_workers/admin/telemetry_dlq.py",
+        "packages/workers/src/limnopulse_workers/admin/telemetry_quarantine.py",
+        "packages/workers/src/limnopulse_workers/services/ingress_redrive.py",
+    }
+)
 TELEMETRY_INGEST_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
 TELEMETRY_INGEST_WRITE_SITES = {
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py",
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py",
         "DynamoQuarantineRepository.put_quarantine_entries",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_state.py",
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py",
         "DynamoIngestStateRepository._advance",
     ),
 }
 # The worker's entry and the reads it makes through the repositories it builds. If the walk
 # stopped early, it would derive no write and pass.
 TELEMETRY_INGEST_REACHED = {
-    ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "main"),
-    ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "build_worker"),
+    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "main"),
+    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "build_worker"),
     (
         "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py",
         "DynamoDeviceComponentRepository.get_component",
@@ -1691,20 +1696,23 @@ def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> 
     modules = dict(_telemetry_ingest_modules())
     sources = _telemetry_ingest_sources()
 
-    # The api scan skips `workers/`, so every worker module must run under this principal.
+    # The api scan never sees the workers package, so every worker module must run under this
+    # principal, except the operator tools, which must never run in the worker.
     workers = {path.relative_to(ROOT).as_posix() for path in WORKERS_PACKAGE.rglob("*.py")}
-    assert workers <= set(modules)
+    assert OPERATOR_MODULES <= workers
+    assert workers - OPERATOR_MODULES <= set(modules)
+    assert OPERATOR_MODULES.isdisjoint(modules)
     assert sources.stray_operations == []
     assert sources.unclassified_access == []
     assert sources.table_mutations == []
     assert _dynamic_sites(modules.items()) == DYNAMIC_ATTRIBUTE_SITES
-    # The other modules are api modules, whose table settings the api test already checks.
+    # The other modules are core modules, whose table settings the api test already checks.
     for module, text in modules.items():
-        if module.startswith("packages/api/src/limnopulse_api/workers/"):
+        if module.startswith("packages/workers/src/limnopulse_workers/"):
             assert set(re.findall(r"\bdynamodb_\w+_table\b", text)) <= {"dynamodb_domain_table"}
             assert "LimnopulseAudit" not in text, module
     assert not any(
-        where.startswith("packages/api/src/limnopulse_api/workers/")
+        where.startswith("packages/workers/src/limnopulse_workers/")
         for *_, where in sources.table_assignments
     )
 
@@ -1713,11 +1721,11 @@ _WORKER_DOCUMENT = 'data "aws_iam_policy_document" "telemetry_ingest_worker" {'
 _WORKER_ATTACHMENT = 'resource "aws_iam_user_policy_attachment" "telemetry_ingest_worker" {'
 _DOMAIN_RESOURCES = "resources = [aws_dynamodb_table.domain.arn]"
 _QUARANTINE_PUT = (
-    "packages/api/src/limnopulse_api/adapters/dynamodb_quarantine.py::"
+    "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py::"
     "DynamoQuarantineRepository.put_quarantine_entries put_item -> dynamodb:PutItem on domain"
 )
 _STATE_UPDATE = (
-    "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_state.py::"
+    "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::"
     "DynamoIngestStateRepository._advance update_item -> dynamodb:UpdateItem on domain"
 )
 
@@ -1814,7 +1822,7 @@ def test_telemetry_ingest_policy_mutants_fail(
     assert any(expected in problem for problem in problems), problems
 
 
-_WORKER_MODULE = "packages/api/src/limnopulse_api/workers/telemetry_ingest.py"
+_WORKER_MODULE = "packages/workers/src/limnopulse_workers/telemetry_ingest.py"
 _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
 
 
@@ -1883,16 +1891,16 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     text = modules[_WORKER_MODULE]
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
-    modules["packages/api/src/limnopulse_api/workers/_hidden.py"] = (
+    modules["packages/workers/src/limnopulse_workers/_hidden.py"] = (
         "def hidden_write(devices):\n    return devices.create_component\n"
     )
-    modules["packages/api/src/limnopulse_api/workers/_reexport.py"] = (
-        "from limnopulse_api.workers._hidden import hidden_write as exported_write\n"
+    modules["packages/workers/src/limnopulse_workers/_reexport.py"] = (
+        "from limnopulse_workers._hidden import hidden_write as exported_write\n"
     )
     text = text.replace(
         _WORKER_IMPORT_ANCHOR,
         f"{_WORKER_IMPORT_ANCHOR}"
-        "from limnopulse_api.workers._reexport import exported_write as worker_write\n",
+        "from limnopulse_workers._reexport import exported_write as worker_write\n",
     )
     modules[_WORKER_MODULE] = text.replace(
         _WORKER_ANCHOR, f"    write = worker_write(devices)\n{_WORKER_ANCHOR}"

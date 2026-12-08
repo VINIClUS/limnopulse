@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "limnopulse-workers"
+version = "0.1.0"
+description = "Limnopulse telemetry ingest worker and its operator tools"
+requires-python = ">=3.12"
+dependencies = [
+  "limnopulse-core",
+  "pydantic-settings>=2.4",
+]

@@ -15,10 +15,10 @@ import boto3
 import pytest
 import yaml
 
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker
-from limnopulse_api.workers.telemetry_ingest_loop import _POLL_GRACE_SECONDS
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker
+from limnopulse_workers.telemetry_ingest_loop import _POLL_GRACE_SECONDS
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
@@ -31,9 +31,7 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         monkeypatch.delenv(name, raising=False)
     for name in ("TELEMETRY_INGEST_DRAIN_SECONDS", "TELEMETRY_INGEST_WORKER_WAIT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
-    get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
 
 
 def _backoff_seconds(attempts: int) -> int:
@@ -70,11 +68,10 @@ class _RealClients:
         return _Influx()
 
 
-def _defaults() -> Settings:
-    return Settings(
+def _defaults() -> WorkerSettings:
+    return WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 

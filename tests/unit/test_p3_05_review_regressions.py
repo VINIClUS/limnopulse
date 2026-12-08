@@ -14,10 +14,10 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.services.ingress_redrive import RedriveReport, redrive_dlq
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.core.errors import IngressQueueError
 from limnopulse_core.domain.ingestion import IngressQueueMessage
+from limnopulse_workers.services.ingress_redrive import RedriveReport, redrive_dlq
 from tests.support.ingestion_fakes import FakeIngressQueue, Faults
 
 MESSAGE = IngressQueueMessage(

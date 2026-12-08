@@ -11,8 +11,8 @@
 # (SSH_ORIGINAL_COMMAND): exactly `main-<40 hex> <64 hex>`, the release tag and
 # the workers bundle SHA-256 (ADR-020), never a free-form shell.
 #
-# One release tag moves the API image, the profiled Compose workers and the
-# workers bundle together (ops/workers/README.md, "Deploy"):
+# One release tag moves the API image, the python-workers image of the profiled
+# Compose workers and the workers bundle together (ops/workers/README.md, "Deploy"):
 #   1. stage the bundle through the root-owned activation helper;
 #   2. pull and start Compose with each profile in deploy.compose_profiles whose worker
 #      is enabled on the host, after stopping and removing each disabled worker;

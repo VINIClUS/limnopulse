@@ -100,7 +100,8 @@ def test_runbook_deadline_says_one_place_and_the_four_day_source_limit() -> None
     assert "kept in two places" not in text
     assert re.search(r"one of two places", text)
     assert re.search(r"4 days in the source queue", text)
-    assert "telemetry_dlq.py" in _runbook()
+    assert "python -m limnopulse_workers.admin.telemetry_dlq" in _runbook()
+    assert "scripts/admin/telemetry_" not in _runbook()
 
 
 # --- Codex review on PR #122 ---------------------------------------------------------------------
@@ -198,7 +199,7 @@ def test_runbook_documents_the_adr_020_restart_liveness_and_park_rules() -> None
     for pattern in (
         r"restarts `unless-stopped`",
         r"Every deploy passes `--profile ingestion`",
-        r"`python -m limnopulse_api\.workers\.telemetry_ingest healthcheck`",
+        r"`python -m limnopulse_workers\.telemetry_ingest healthcheck`",
         r"45 \+ 10 \+ 28 \+ 28 = 111 s",
         r"oldest in-flight message has held its permit past the threshold",
         r"within up to 2 × the threshold \(about 222 s at the defaults\)",

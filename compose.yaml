@@ -60,14 +60,13 @@ services:
       - ./infra/telegram/wiremock:/home/wiremock/mappings:ro
 
   # V4 P3 telemetry ingest worker (D7, D21): `docker compose --profile ingestion up`.
-  # The API image with an entrypoint override; it refuses to start (exit 78, a configuration
-  # error) unless the ingress queue URL is set.
+  # It refuses to start (exit 78, a configuration error) unless the ingress queue URL is set.
   telemetry-ingest-worker:
     profiles: ["ingestion"]
     build:
       context: .
-      dockerfile: Dockerfile.api
-    entrypoint: ["python", "-m", "limnopulse_api.workers.telemetry_ingest"]
+      dockerfile: Dockerfile.python-workers
+    entrypoint: ["python", "-m", "limnopulse_workers.telemetry_ingest"]
     depends_on:
       elasticmq:
         condition: service_healthy
@@ -77,7 +76,6 @@ services:
         condition: service_started
     environment:
       APP_ENV: local
-      AUTH_MODE: dev
       AWS_ACCESS_KEY_ID: local
       AWS_SECRET_ACCESS_KEY: local
       AWS_EC2_METADATA_DISABLED: "true"

@@ -97,6 +97,7 @@ from tests.contracts.m1_fakes import (
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "packages/api/src/limnopulse_api"
 CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
+WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 NO_SCAN_GUARD = ROOT / "tests/unit/test_no_scan_guard.py"
 TENANT = "tnt_1"
@@ -1547,6 +1548,7 @@ def source_module(relative: str) -> Path:
 def core_source_files() -> list[Path]:
     files = sorted((CORE_SRC / "domain").glob("*.py"))
     files += sorted((SRC / "domain").glob("*.py"))
+    files += sorted((WORKERS_SRC / "domain").glob("*.py"))
     files += [source_module(module) for module in M1_MODULES]
     files += sorted((SRC / "api/v2").rglob("*.py"))
     files += sorted((ROOT / "scripts/migrations").rglob("*.py"))
@@ -1559,6 +1561,8 @@ def test_pure_core_has_no_aws_thing_certificate_shadow_or_redis_authority() -> N
     assert CORE_SRC / "repositories/v2_contracts.py" in files
     assert CORE_SRC / "domain/devices_v2.py" in files
     assert CORE_SRC / "domain/ingestion.py" in files
+    assert WORKERS_SRC / "domain/telemetry_quality.py" in files
+    assert WORKERS_SRC / "domain/telemetry_units.py" in files
     assert SRC / "domain/alerts.py" in files
     assert SRC / "api/v2/router.py" in files
     offenders = [
@@ -1944,7 +1948,7 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
 
 def test_no_dynamodb_scan_in_m1_and_application_code() -> None:
     guard = _load_no_scan_guard()
-    for source in (SRC, CORE_SRC):
+    for source in (SRC, CORE_SRC, WORKERS_SRC):
         assert source.is_relative_to(ROOT / "packages") and any(source.rglob("*.py"))
     offenders = (
         guard.python_offenders(ROOT / "packages")

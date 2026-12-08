@@ -44,7 +44,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from limnopulse_api.services.ingest_processor import ProcessAction, ProcessDecision, RetryPolicy
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
@@ -53,6 +52,7 @@ from limnopulse_core.domain.ingestion import (
     IngressQueueMessage,
 )
 from limnopulse_core.repositories.ingestion import IngressQueueConsumer, TelemetryMetrics
+from limnopulse_workers.services.ingest_processor import ProcessAction, ProcessDecision, RetryPolicy
 
 logger = logging.getLogger("limnopulse.telemetry.ingest")
 

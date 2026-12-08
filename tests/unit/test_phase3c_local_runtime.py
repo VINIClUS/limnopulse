@@ -157,7 +157,8 @@ def test_no_go_worker_has_a_container_image() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     for name, service in compose["services"].items():
         dockerfile = (service.get("build") or {}).get("dockerfile", "")
-        assert dockerfile in ("", "Dockerfile.api"), name
+        assert dockerfile in ("", "Dockerfile.api", "Dockerfile.python-workers"), name
+    assert "go build" not in (ROOT / "Dockerfile.python-workers").read_text(encoding="utf-8")
 
 
 def test_synthetic_ses_helper_builds_every_supported_event_without_recipient_pii() -> None:

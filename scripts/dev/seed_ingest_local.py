@@ -26,10 +26,9 @@ from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     IntegrationAccountCreate,
 )
-from limnopulse_api.core.config import Settings
+from limnopulse_api.core.config import Settings, dynamodb_client_kwargs
 from limnopulse_api.services.ingest_credentials import IngestCredentialService
 from limnopulse_api.services.integrations import IntegrationService
-from limnopulse_api.workers.telemetry_ingest import dynamodb_client_kwargs
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository

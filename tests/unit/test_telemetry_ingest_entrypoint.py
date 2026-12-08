@@ -22,21 +22,6 @@ import pytest
 from botocore.config import Config
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.services.ingest_processor import IngestMessageProcessor
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker, main
-from limnopulse_api.workers.telemetry_ingest_liveness import (
-    LivenessStamp,
-    LivenessWatchdog,
-    liveness_path,
-)
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -45,6 +30,21 @@ from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 from limnopulse_core.services.trusted_mapping import TrustedMappingService
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.services.ingest_processor import IngestMessageProcessor
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker, main
+from limnopulse_workers.telemetry_ingest_liveness import (
+    LivenessStamp,
+    LivenessWatchdog,
+    liveness_path,
+)
+from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
 DLQ_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress-dlq"
@@ -55,8 +55,6 @@ INFLUX = {"url": "http://influx.test:8086", "token": "worker-write-token", "org"
 BUCKET = "raw_under_test"
 WORKER_ENVIRONMENT = (
     "APP_ENV",
-    "AUTH_MODE",
-    "INGEST_V2_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "SQS_TELEMETRY_INGRESS_DLQ_URL",
@@ -73,9 +71,7 @@ def _isolate_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # the liveness stamp lives here
     for name in WORKER_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
-    get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -92,10 +88,9 @@ def hard_bound():
         signal.signal(signal.SIGALRM, previous)
 
 
-def _settings(**overrides: object) -> Settings:
+def _settings(**overrides: object) -> WorkerSettings:
     values: dict[str, object] = {
         "app_env": "test",
-        "auth_mode": "dev",
         "aws_region": "us-east-2",
         "dynamodb_domain_table": DOMAIN_TABLE,
         "dynamodb_endpoint_url": DYNAMO_ENDPOINT,
@@ -115,7 +110,7 @@ def _settings(**overrides: object) -> Settings:
         "telemetry_ingest_retry_cap_seconds": 400,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    return WorkerSettings(_env_file=None, **values)
 
 
 class FakeSqsClient:
@@ -178,7 +173,7 @@ class Factories:
         return kwargs
 
 
-def _build(settings: Settings) -> tuple[IngestWorkerLoop, Factories]:
+def _build(settings: WorkerSettings) -> tuple[IngestWorkerLoop, Factories]:
     factories = Factories()
     loop = build_worker(
         settings,
@@ -231,11 +226,9 @@ def test_build_worker_sqs_client_matches_the_shared_sqs_client_kwargs() -> None:
 
 
 def test_build_worker_never_injects_dummy_credentials_outside_local_and_test() -> None:
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="prod",
-        auth_mode="cognito",
-        telegram_webhook_enabled=False,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -347,8 +340,9 @@ def test_build_worker_writes_through_one_synchronous_influx_writer() -> None:
 def test_worker_module_never_imports_the_api_app_or_the_optional_cache() -> None:
     code = (
         "import sys\n"
-        "import limnopulse_api.workers.telemetry_ingest\n"
-        "print(sorted(name for name in ('redis', 'limnopulse_api.main') if name in sys.modules))\n"
+        "import limnopulse_workers.telemetry_ingest\n"
+        "forbidden = ('fastapi', 'redis', 'starlette', 'uvicorn', 'limnopulse_api')\n"
+        "print(sorted(name for name in forbidden if name in sys.modules))\n"
     )
 
     result = subprocess.run(
@@ -375,10 +369,10 @@ def test_build_worker_itself_refuses_a_worker_without_the_ingress_queue() -> Non
 # --- main(): start guard -----------------------------------------------------------------------
 
 
-def _forbid_build(monkeypatch: pytest.MonkeyPatch) -> list[Settings]:
-    calls: list[Settings] = []
+def _forbid_build(monkeypatch: pytest.MonkeyPatch) -> list[WorkerSettings]:
+    calls: list[WorkerSettings] = []
 
-    def forbidden(settings: Settings, **kwargs: object) -> IngestWorkerLoop:
+    def forbidden(settings: WorkerSettings, **kwargs: object) -> IngestWorkerLoop:
         calls.append(settings)
         raise AssertionError("a guarded worker must not compose anything")
 
@@ -412,7 +406,7 @@ def test_module_execution_exits_78_without_the_ingress_queue(tmp_path: Path) -> 
     environment["SQS_TELEMETRY_INGRESS_DLQ_URL"] = QUEUE_URL
 
     result = subprocess.run(
-        [sys.executable, "-m", "limnopulse_api.workers.telemetry_ingest"],
+        [sys.executable, "-m", "limnopulse_workers.telemetry_ingest"],
         capture_output=True,
         text=True,
         check=False,
@@ -481,9 +475,9 @@ def test_main_runs_the_built_loop_and_a_signal_sets_stop(
 ) -> None:
     _configure_environment(monkeypatch)
     fake = FakeLoop(signum)
-    built: list[Settings] = []
+    built: list[WorkerSettings] = []
 
-    def build(settings: Settings, **kwargs: object) -> FakeLoop:
+    def build(settings: WorkerSettings, **kwargs: object) -> FakeLoop:
         built.append(settings)
         return fake
 
@@ -563,7 +557,7 @@ def test_an_unknown_argument_is_a_configuration_error(
 def test_the_healthcheck_dispatches_before_settings_and_the_start_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Settings() would fail and the start guard would refuse: neither runs for a healthcheck.
+    # WorkerSettings() would fail and the start guard would refuse: neither runs for a healthcheck.
     monkeypatch.setenv("TELEMETRY_INGEST_WORKER_CONCURRENCY", "0")
     calls = _forbid_build(monkeypatch)
 
@@ -607,7 +601,7 @@ def test_module_healthcheck_reads_only_the_stamp_without_the_worker_imports(
         "-X",
         "importtime",
         "-m",
-        "limnopulse_api.workers.telemetry_ingest",
+        "limnopulse_workers.telemetry_ingest",
         "healthcheck",
     ]
     environment = _worker_subprocess_environment(
@@ -632,15 +626,15 @@ def test_module_healthcheck_reads_only_the_stamp_without_the_worker_imports(
     assert (missing.returncode, fresh.returncode) == (1, 0), (missing.stdout, fresh.stdout)
     assert "no liveness stamp" in missing.stdout
     imported = _imported_modules(fresh.stderr)
-    assert "limnopulse_api.workers.telemetry_ingest_liveness" in imported
+    assert "limnopulse_workers.telemetry_ingest_liveness" in imported
     for heavy in (
         "boto3",
         "botocore",
         "influxdb_client",
         "pydantic",
         "redis",
-        "limnopulse_api.main",
-        "limnopulse_api.core.config",
+        "limnopulse_api",
+        "limnopulse_workers.settings",
     ):
         assert heavy not in imported, heavy
 
@@ -655,7 +649,9 @@ def test_a_loop_that_returns_without_a_stop_exits_1(
 ) -> None:
     """Exit 0 means a stop signal and nothing else."""
     _configure_environment(monkeypatch)
-    monkeypatch.setattr(telemetry_ingest, "build_worker", lambda settings, **kwargs: ReturningLoop())
+    monkeypatch.setattr(
+        telemetry_ingest, "build_worker", lambda settings, **kwargs: ReturningLoop()
+    )
 
     with caplog.at_level("INFO"):
         assert main([]) == 1
@@ -791,7 +787,7 @@ def test_the_watchdog_watches_the_stamp_the_loop_marks(
     watch = FastWatchdog(monkeypatch, grace=0.1)
     built: list[dict[str, object]] = []
 
-    def build(settings: Settings, **kwargs: object) -> ReturningLoop:
+    def build(settings: WorkerSettings, **kwargs: object) -> ReturningLoop:
         built.append(kwargs)
         return ReturningLoop()
 
@@ -812,7 +808,7 @@ def test_a_blocked_event_loop_exits_1_in_a_real_process(tmp_path: Path) -> None:
         import sys
         import time
 
-        from limnopulse_api.workers import telemetry_ingest as worker
+        from limnopulse_workers import telemetry_ingest as worker
 
 
         class Blocked:
@@ -830,7 +826,6 @@ def test_a_blocked_event_loop_exits_1_in_a_real_process(tmp_path: Path) -> None:
     environment = _worker_subprocess_environment(
         tmp_path,
         APP_ENV="test",
-        AUTH_MODE="dev",
         SQS_TELEMETRY_INGRESS_QUEUE_URL=QUEUE_URL,
     )
 
@@ -879,7 +874,7 @@ def test_build_worker_pins_a_finite_influx_timeout() -> None:
 def test_the_stall_threshold_is_the_worst_message_lifetime_at_the_defaults() -> None:
     """45 s deadline + one 10 s InfluxDB write + an awaited heartbeat (28 s) + the final action
     (28 s): 111 s at the defaults, the "about 100 s" ADR-020 S5 asked for."""
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
 
     budget = telemetry_ingest.shutdown_call_budget_seconds(defaults)
     assert budget == 28
@@ -894,10 +889,9 @@ def test_the_stall_threshold_outlasts_every_legitimate_loop_turn(
     """A turn is one receive (the SQS worst call, plus the 0.5 s error pause) or one busy tick.
     The receive may first wait for a pool thread behind a call already in flight, so the
     threshold must exceed twice that, for every allowed setting."""
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
         telemetry_ingest_worker_wait_seconds=wait_seconds,
         telemetry_ingest_processing_deadline_seconds=deadline,
     )
@@ -910,7 +904,7 @@ def test_the_stall_threshold_outlasts_every_legitimate_loop_turn(
 
 def test_the_stall_exit_grace_is_the_a47_stop_budget() -> None:
     """A stalled loop gets the same time to drain as a stopped one."""
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
 
     assert telemetry_ingest._stall_exit_grace_seconds(defaults) == (
         defaults.telemetry_ingest_worker_wait_seconds

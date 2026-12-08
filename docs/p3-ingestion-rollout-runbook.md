@@ -157,7 +157,7 @@ the API-only secrets.
   defaults, `stall_after_seconds(settings)`). Once the oldest in-flight message has held its
   permit past the threshold while all permits are busy, the busy marks stop too, so a worker whose
   permits stay wedged exits 1 within up to 2 × the threshold (about 222 s at the defaults). The
-  compose healthcheck, `python -m limnopulse_api.workers.telemetry_ingest healthcheck`, exits 1
+  compose healthcheck, `python -m limnopulse_workers.telemetry_ingest healthcheck`, exits 1
   once the stamp is older than the threshold. SIGTERM disarms the watchdog, so the A47 drain and
   the 90 s grace above are unchanged.
 - **Park on 78.** A configuration error exits 78: an empty queue URL, empty own credentials or an
@@ -218,7 +218,7 @@ unless `--apply` is given, and nothing touches the DLQ unless an operator runs a
    message it saw:
 
 ```bash
-uv run --locked python scripts/admin/telemetry_dlq.py sample --limit 10
+uv run --locked python -m limnopulse_workers.admin.telemetry_dlq sample --limit 10
 ```
 
 2. **Diagnose.** Fix the cause before redriving: an InfluxDB or DynamoDB outage is over, a worker
@@ -229,14 +229,14 @@ uv run --locked python scripts/admin/telemetry_dlq.py sample --limit 10
 3. **Dry run.** Count what a redrive would move:
 
 ```bash
-uv run --locked python scripts/admin/telemetry_dlq.py redrive --max 100
+uv run --locked python -m limnopulse_workers.admin.telemetry_dlq redrive --max 100
 ```
 
 4. **Redrive.** Send each raw body back to the source queue byte for byte, then delete it from the
    DLQ (a duplicate is safe: points are idempotent by `event_id` and state marks are monotone):
 
 ```bash
-uv run --locked python scripts/admin/telemetry_dlq.py redrive --max 100 --apply
+uv run --locked python -m limnopulse_workers.admin.telemetry_dlq redrive --max 100 --apply
 ```
 
 5. **Verify.** The DLQ alarm clears, `ingress_dlq_redriven_total{result="redriven"}` matches the
@@ -261,8 +261,8 @@ Quarantine rows live 14 days. `replay` and `dismiss` are a dry run unless `--app
    page, `--show-excerpt` only when the observation itself is needed):
 
 ```bash
-uv run --locked python scripts/admin/telemetry_quarantine.py list --tenant <tenant_id>
-uv run --locked python scripts/admin/telemetry_quarantine.py health --tenant <tenant_id> --account <integration_account_id>
+uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine list --tenant <tenant_id>
+uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine health --tenant <tenant_id> --account <integration_account_id>
 ```
 
 2. **Fix the cause.** For `deployment_unresolved`, create the Deployment that covered the event time
@@ -278,14 +278,14 @@ uv run --locked python scripts/admin/telemetry_quarantine.py health --tenant <te
    rows become `replayed` only after the send succeeded. A replay never moves ingest state:
 
 ```bash
-uv run --locked python scripts/admin/telemetry_quarantine.py replay --tenant <tenant_id> --entry <entry_key>
-uv run --locked python scripts/admin/telemetry_quarantine.py replay --tenant <tenant_id> --entry <entry_key> --apply
+uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine replay --tenant <tenant_id> --entry <entry_key>
+uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine replay --tenant <tenant_id> --entry <entry_key> --apply
 ```
 
 4. **Dismiss** rows that must not be replayed (they become `dismissed`; both states are terminal):
 
 ```bash
-uv run --locked python scripts/admin/telemetry_quarantine.py dismiss --tenant <tenant_id> --entry <entry_key> --apply
+uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine dismiss --tenant <tenant_id> --entry <entry_key> --apply
 ```
 
 - **Reruns.** The replay id is derived from the group's entry keys, so a rerun after a crash before

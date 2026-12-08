@@ -11,8 +11,9 @@ import sys
 import pytest
 import yaml
 
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.local_workers import LOCAL_ENV_DIR, ROOT, RUN_WORKER, local_env
-from tests.support.worker_roles import load_roles
+from tests.support.worker_roles import load_roles, roles_by_name
 
 # worker-monitor reads systemd and publishes to CloudWatch; it has nothing to do locally.
 LOCAL_ROLES = (
@@ -30,7 +31,9 @@ SUPERVISION = (
     "CREDENTIALS_DIRECTORY",
     "LIMNOPULSE_SUPERVISOR",
 )
+PYTHON_LOCAL_ROLES = ("telemetry-ingest",)
 COMPOSE_HOSTS = ("dynamodb-local", "elasticmq", "influxdb", "redis:", "telegram-bot-api-fake")
+AWS_SDK_VARIABLES = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}
 
 
 def test_compose_runs_no_go_worker():
@@ -43,10 +46,15 @@ def test_compose_runs_no_go_worker():
 
 
 def test_each_local_role_has_local_settings_on_the_emulator_host_ports():
-    assert sorted(path.stem for path in LOCAL_ENV_DIR.iterdir()) == sorted(LOCAL_ROLES)
-    go_roles = {role["name"] for role in load_roles()["roles"] if role["lifecycle"] != "compose"}
+    assert sorted(path.stem for path in LOCAL_ENV_DIR.iterdir()) == sorted(
+        LOCAL_ROLES + PYTHON_LOCAL_ROLES
+    )
+    roles = load_roles()["roles"]
+    go_roles = {role["name"] for role in roles if role["lifecycle"] != "compose"}
+    compose_roles = {role["name"] for role in roles if role["lifecycle"] == "compose"}
     assert set(LOCAL_ROLES) <= go_roles
-    for role in LOCAL_ROLES:
+    assert set(PYTHON_LOCAL_ROLES) <= compose_roles
+    for role in LOCAL_ROLES + PYTHON_LOCAL_ROLES:
         values = local_env(role)
         assert not set(values) & set(SUPERVISION), role
         assert values["AWS_EC2_METADATA_DISABLED"] == "true", role
@@ -134,3 +142,66 @@ def test_run_worker_is_an_executable_bash_script():
     assert text.startswith("#!/usr/bin/env bash\n")
     assert "set -euo pipefail" in text
     assert subprocess.run(["bash", "-n", str(RUN_WORKER)], check=False).returncode == 0
+
+
+@pytest.mark.parametrize("role", PYTHON_LOCAL_ROLES)
+def test_a_python_role_runs_its_roles_yaml_module_with_worker_settings_only(role):
+    entrypoint = roles_by_name(load_roles())[role]["entrypoint"]
+    values = local_env(role)
+    fields = {name.lower() for name in values} - {name.lower() for name in AWS_SDK_VARIABLES}
+
+    assert entrypoint == f"python -m limnopulse_workers.{role.replace('-', '_')}"
+    assert fields <= set(WorkerSettings.model_fields)
+    settings = WorkerSettings(_env_file=None, **{name: values[name.upper()] for name in fields})
+    assert settings.app_env == "local"
+    assert settings.sqs_telemetry_ingress_queue_url == (
+        "http://127.0.0.1:9324/000000000000/limnopulse-telemetry-ingress"
+    )
+
+
+def _fake_uv(tmp_path):
+    record = tmp_path / "uv-call"
+    uv = tmp_path / "uv"
+    uv.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"open({str(record)!r}, 'w').write(os.getcwd() + '\\n' + '\\n'.join(sys.argv[1:]))\n"
+        "print('\\n'.join(f'{key}={value}' for key, value in sorted(os.environ.items())))\n"
+    )
+    uv.chmod(0o755)
+    return uv, record
+
+
+def test_run_worker_runs_the_python_role_through_uv_with_the_local_settings(tmp_path):
+    uv, uv_record = _fake_uv(tmp_path)
+    result, go_record = _run(
+        tmp_path,
+        "telemetry-ingest",
+        "healthcheck",
+        UV=str(uv),
+        NOTIFY_SOCKET="/run/systemd/notify",
+        CREDENTIALS_DIRECTORY="/run/credentials/x",
+        SQS_TELEMETRY_INGRESS_QUEUE_URL="http://127.0.0.1:9324/000000000000/other-ingress",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not go_record.exists()
+    _, *argv = uv_record.read_text().splitlines()
+    assert argv == [
+        "run",
+        "--locked",
+        "--no-sync",
+        "--project",
+        str(ROOT),
+        "python",
+        "-m",
+        "limnopulse_workers.telemetry_ingest",
+        "healthcheck",
+    ]
+    environment = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    for key in SUPERVISION:
+        assert key not in environment, key
+    assert environment["SQS_TELEMETRY_INGRESS_QUEUE_URL"].endswith("/other-ingress")
+    for key, value in local_env("telemetry-ingest").items():
+        if key != "SQS_TELEMETRY_INGRESS_QUEUE_URL":
+            assert environment[key] == value, key

@@ -290,6 +290,9 @@ def test_workspace_root_is_virtual_and_installs_every_member_package() -> None:
     }
     assert members["limnopulse-api"] == ROOT / "packages/api"
     assert (ROOT / "packages/api/src/limnopulse_api/main.py").is_file()
+    assert members["limnopulse-workers"] == ROOT / "packages/workers"
+    assert (ROOT / "packages/workers/src/limnopulse_workers/telemetry_ingest.py").is_file()
+    assert not (ROOT / "packages/api/src/limnopulse_api/workers").exists()
     assert sorted(root["project"]["dependencies"]) == sorted(members)
     assert root["tool"]["uv"]["sources"] == {name: {"workspace": True} for name in members}
 

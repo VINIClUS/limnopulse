@@ -213,8 +213,8 @@ resource "aws_iam_user_policy_attachment" "telemetry_ingest_worker" {
   policy_arn = aws_iam_policy.telemetry_ingest_worker[0].arn
 }
 
-# Operator reconciliation (scripts/admin/telemetry_dlq.py and
-# telemetry_quarantine.py). Deliberately NOT attached: an operator attaches it
+# Operator reconciliation (limnopulse_workers.admin.telemetry_dlq and
+# telemetry_quarantine). Deliberately NOT attached: an operator attaches it
 # to their own identity for the duration of a runbook step.
 data "aws_iam_policy_document" "telemetry_ingress_operator" {
   count = var.telemetry_ingress ? 1 : 0

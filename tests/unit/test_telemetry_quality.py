@@ -9,13 +9,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from limnopulse_api.domain import telemetry_quality
-from limnopulse_api.domain.telemetry_quality import (
-    QUALITY_POLICIES,
-    QualityPolicy,
-    classify_quality,
-    delay_ms,
-)
 from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
 from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
@@ -27,6 +20,13 @@ from limnopulse_core.domain.telemetry_v2 import (
     QualityFlag,
     QualityProvenance,
     QualityState,
+)
+from limnopulse_workers.domain import telemetry_quality
+from limnopulse_workers.domain.telemetry_quality import (
+    QUALITY_POLICIES,
+    QualityPolicy,
+    classify_quality,
+    delay_ms,
 )
 from tests.support.telemetry_v2_vectors import load_vectors, scenario
 
@@ -556,14 +556,14 @@ ALLOWED_STDLIB_IMPORTS = frozenset(
 
 def _import_allowed(module: str) -> bool:
     return module.split(".")[0] in ALLOWED_STDLIB_IMPORTS or module.startswith(
-        ("limnopulse_api.domain.", "limnopulse_core.domain.")
+        ("limnopulse_workers.domain.", "limnopulse_core.domain.")
     )
 
 
 def test_quality_module_never_reads_the_clock_or_does_io() -> None:
     """D4: no clock reads and no I/O.
 
-    Every import comes from a small pure allowlist or `limnopulse_api.domain`, so a clock
+    Every import comes from a small pure allowlist or `limnopulse_workers.domain`, so a clock
     helper cannot be borrowed from an adapter or service. Deliberately strict on top: any
     identifier named like a clock accessor and any `time.<attr>` reference fail.
     """
@@ -581,7 +581,7 @@ def test_quality_module_never_reads_the_clock_or_does_io() -> None:
                 assert _import_allowed(alias.name), alias.name
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                assert node.level == 1, "relative import escapes limnopulse_api.domain"
+                assert node.level == 1, "relative import escapes limnopulse_workers.domain"
             else:
                 assert _import_allowed(node.module or ""), node.module
             for alias in node.names:

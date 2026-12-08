@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from tests.support.ingestion_contract_kits import RECEIVED
 from tests.support.ingestion_harness import IngestionTables, dynamodb_client
 from tests.unit.test_116_audit_followups import (  # noqa: F401 - re-run on DynamoDB Local

@@ -31,7 +31,6 @@ from typing import Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.core.errors import TelemetryWriteError
 from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
@@ -53,6 +52,7 @@ from limnopulse_core.repositories.ingestion import (
     TelemetryMetrics,
     TrustedMapping,
 )
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 
 logger = logging.getLogger("limnopulse.telemetry.ingest")
 

@@ -9,8 +9,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, quarantine_entry_from_item
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.ingestion import (
@@ -24,6 +22,8 @@ from limnopulse_core.domain.ingestion import (
 from limnopulse_core.domain.telemetry_v2 import QuarantinedObservation, QuarantineReason
 from limnopulse_core.repositories.ingestion import QuarantineRepository
 from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     COMPONENT,
     DEVICE,
