@@ -54,6 +54,7 @@ def test_provider_credential_key_shapes() -> None:
         "PK": f"AUDIT#DEVICE_INTEGRATION#{INTEGRATION}",
         "SK": f"2026-12-08T12:30:05.000042Z#{EVENT}",
     }
+    assert keys.reconcile_cursor("mqtt_direct") == {"PK": "RECONCILE#mqtt_direct", "SK": "CURSOR"}
 
 
 def test_device_integration_partition_prefixes_do_not_overlap() -> None:
@@ -88,9 +89,10 @@ def test_provider_partitions_never_collide_with_existing_partitions() -> None:
         keys.certificate_binding("mqtt_direct", FINGERPRINT)["PK"].split("#")[0],
         keys.public_key_claim(SPKI)["PK"].split("#")[0],
         keys.provider_audit_partition(INTEGRATION).split("#")[0],
+        keys.reconcile_cursor("mqtt_direct")["PK"].split("#")[0],
     }
 
-    assert provider == {"DEVICE_INTEGRATION", "CERT", "PUBLIC_KEY", "AUDIT"}
+    assert provider == {"DEVICE_INTEGRATION", "CERT", "PUBLIC_KEY", "AUDIT", "RECONCILE"}
     assert provider.isdisjoint(existing)
 
 

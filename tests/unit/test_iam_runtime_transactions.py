@@ -3749,6 +3749,14 @@ AWS_IOT_PROVISIONING_REACHED = {
         "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
         "DynamoDeviceProvisioningRepository.list_device_credentials",
     ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.get_reconcile_cursor",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.advance_reconcile_cursor",
+    ),
 }
 AWS_IOT_PROVISIONING_DYNAMIC_ATTRIBUTE_SITES = {
     *DYNAMIC_ATTRIBUTE_SITES,

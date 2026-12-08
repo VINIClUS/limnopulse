@@ -53,8 +53,12 @@ class ProvisioningWorld:
         )
         self.provider = FakeIdentityProvider(journal=self.journal) if provider is None else provider
         self.naming = FakeIdentityProvider().naming
-        self.flows = ProvisioningFlows(
-            self.service, self.provider, self.naming, in_flight_timeout=timeout
+        self.timeout = timeout
+        self.flows = self.restarted_flows()
+
+    def restarted_flows(self) -> ProvisioningFlows:
+        return ProvisioningFlows(
+            self.service, self.provider, self.naming, in_flight_timeout=self.timeout
         )
 
     def advance(self, delta: timedelta) -> None:
