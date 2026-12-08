@@ -39,8 +39,8 @@ FORCED_COMMAND='^main-[0-9a-f]{40} [0-9a-f]{64}$'
 PROFILES=(ingestion ingress aws-iot)
 PROFILED_WORKERS=(
   "telemetry-ingest-worker ingestion TELEMETRY_INGEST_WORKER_ENABLED"
-  "ingress ingress INGRESS_ENABLED"
   "aws-iot-provisioning-worker aws-iot AWS_IOT_PROVISIONING_WORKER_ENABLED"
+  "ingress ingress INGRESS_ENABLED"
 )
 
 # Reads `docker compose config --format json` and prints "<service> enabled|disabled" for
