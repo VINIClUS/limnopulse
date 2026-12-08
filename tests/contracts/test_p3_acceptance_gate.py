@@ -684,7 +684,8 @@ def _ingress_interpolations() -> set[str]:
 def test_runbook_production_environment_covers_the_ingress_env_and_principal() -> None:
     text = section("Production environment")
     names = _ingress_interpolations()
-    assert {"INGRESS_AWS_ACCESS_KEY_ID", "INGRESS_AWS_SECRET_ACCESS_KEY", "INGRESS_ENABLED"} <= names
+    required = {"INGRESS_AWS_ACCESS_KEY_ID", "INGRESS_AWS_SECRET_ACCESS_KEY", "INGRESS_ENABLED"}
+    assert required <= names
     for name in sorted(names - {"IMAGE_TAG"}):
         assert f"`{name}`" in text, name
     for pattern in (r"`ingress_iam_user_name`", r"`--profile ingress`", r"`limnopulse-ingress`"):

@@ -36,7 +36,8 @@ WIREMOCK_IMAGE = (
 INFLUX_BACKED_JOBS = ("influx", "ingestion")
 NOTIFICATIONS_RECIPE = [
     "uv sync --locked --extra dev",
-    "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q tests/integration/test_notifications_local.py",
+    "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q "
+    "tests/integration/test_notifications_local.py",
 ]
 # ADR-020 workers bundle targets; CI's workers-bundle job and trivy's workers scan run them.
 WORKERS_RECIPES = {
@@ -61,7 +62,8 @@ AGGREGATED_QUALITY_RECIPES = {
 }
 INGESTION_RECIPE = [
     "uv sync --locked --extra dev",
-    "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q tests/ingestion",
+    "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m "
+    "pytest -q tests/ingestion",
 ]
 
 
@@ -313,7 +315,8 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         ],
         "verify-compose": ["docker compose config --quiet"],
         "verify-compose-production": [
-            "IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file .env.production.example -f compose.production.yaml config --quiet"
+            "IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file "
+            ".env.production.example -f compose.production.yaml config --quiet"
         ],
     }
     influx_recipe = [

@@ -574,7 +574,8 @@ code=404; body=""
 case "$url" in
   https://dl.influxdata.com/*) code=200; body="this is not the influxdb tarball" ;;
   http://127.0.0.1:*)
-    if [ "${FAKE_HEALTHY:-0}" != 1 ] && { [ -z "${FAKE_UP_FILE:-}" ] || [ ! -e "${FAKE_UP_FILE}" ]; }; then
+    if [ "${FAKE_HEALTHY:-0}" != 1 ] &&
+      { [ -z "${FAKE_UP_FILE:-}" ] || [ ! -e "${FAKE_UP_FILE}" ]; }; then
       # Nothing listens: behave like curl against a closed port.
       echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
       if [ -n "$fmt" ]; then printf '%b' "${fmt//%\{http_code\}/000}"; fi

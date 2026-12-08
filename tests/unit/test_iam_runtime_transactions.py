@@ -54,8 +54,6 @@ import pytest
 from tests.support import go_sources
 from tests.support.worker_roles import load_roles, roles_by_name
 from tests.unit.test_ingestion_compose import ENTRYPOINT
-
-# The minimal HCL reader of the P3-02 infra tests; `tests/api` imports unit-test helpers the same way.
 from tests.unit.test_opentofu_infra import _list_items, _matching_brace, _parse_hcl_body, _unquote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,10 +173,6 @@ TRANSACTION_FORWARDERS = {
     "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
 }
 
-# Least-privilege bounds of the unconditional grants. `REQUIRED` must all be present; anything
-# beyond `REQUIRED | LEGACY_INDEX_GRANTS` is rejected. The legacy entries are actions granted on
-# `index/*` before issue #108: only Query and Scan are authorized on an index, so they authorize nothing
-# and may be dropped, but not added to.
 _DOMAIN_READS = {("dynamodb:GetItem", "domain"), ("dynamodb:Query", "domain")}
 REQUIRED_DYNAMODB_GRANTS = {
     "api": {
@@ -1462,14 +1456,6 @@ def _import_time_mentions(tree: ast.Module) -> set[str]:
 
 
 def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set[_Function]:
-    """Every function of `sources` that may run, followed by name. This over-approximates.
-
-    The roots are what runs on import, every decorated function (its decorator may register it)
-    and every dunder method (the interpreter calls those). A reached function reaches every
-    function, in any module, whose name it mentions as a name or an attribute, and every function
-    nested in it. `from m import f as g` makes `g` name `f` too, through any chain of re-exports. A name match that is not a real
-    call only adds writes, so the coverage test fails closed on it.
-    """
     aliases: dict[str, set[str]] = {}
     names: set[str] = set()
     for _, text in modules:

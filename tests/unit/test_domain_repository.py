@@ -250,7 +250,7 @@ async def test_update_tenant_version_conflict_raises_conflict_with_low_level_upd
 
 
 @pytest.mark.asyncio
-async def test_update_device_uses_transactional_patch_updates_and_preserves_unmapped_fields() -> None:
+async def test_update_device_uses_transactional_patch_and_preserves_unmapped_fields() -> None:
     client = RecordingDynamoClient()
     device_item = {
         "PK": "TENANT#tnt_1",
@@ -322,6 +322,8 @@ async def test_update_pond_missing_target_raises_not_found() -> None:
     repo = DynamoDomainRepository(table_name="LimnopulseDomain", client=client)
 
     with pytest.raises(NotFoundError):
-        await repo.update_pond("tnt_1", "missing", expected_version=1, name="North", description=None)
+        await repo.update_pond(
+            "tnt_1", "missing", expected_version=1, name="North", description=None
+        )
 
     assert client.update_item_calls == []

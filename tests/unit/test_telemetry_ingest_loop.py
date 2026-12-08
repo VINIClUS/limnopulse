@@ -413,18 +413,17 @@ HEARTBEAT_SCENARIOS = ["delete", "visibility", "processor-raises", "deadline"]
 
 @pytest.mark.parametrize("scenario", HEARTBEAT_SCENARIOS)
 async def test_an_in_flight_heartbeat_is_awaited_before_the_final_action(scenario: str) -> None:
-    """Deterministic ordering: the heartbeat is held in flight on a gate while processing ends
-    (or the deadline fires); the final action must wait for it, and nothing may follow."""
     consumer = ScriptedConsumer([make_message(1, receive_count=2)])
     consumer.heartbeat_gate = asyncio.Event()
-    decide = None
-    if scenario == "visibility":
-        decide = lambda m: ProcessDecision(
+
+    def defer(message: IngressQueueMessage) -> ProcessDecision:
+        return ProcessDecision(
             action="visibility", seconds=77, category=IngressFailureCategory.DEFERRED
         )
+
     processor = StubProcessor(
         consumer.events,
-        decide=decide,
+        decide=defer if scenario == "visibility" else None,
         hang=scenario == "deadline",
         raises=RuntimeError("bug") if scenario == "processor-raises" else None,
     )

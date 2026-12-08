@@ -175,9 +175,8 @@ def test_an_undeclared_shared_lifecycle_is_rejected(table):
             "service"
         ]
 
-    assert any(
-        problem.startswith("undeclared shared lifecycle") for problem in problems_after(table, share)
-    )
+    problems = problems_after(table, share)
+    assert any(problem.startswith("undeclared shared lifecycle") for problem in problems)
 
 
 def share_email_and_telegram(mutated, justification: str) -> None:
