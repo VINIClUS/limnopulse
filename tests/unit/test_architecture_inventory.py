@@ -20,7 +20,6 @@ EXPECTED = {
     "Tenant membership authorization": "implemented",
     "Pond/Device v1 and Influx reads": "implemented",
     "Alert evaluator and durable notifications": "implemented",
-    "MQTT/Telegraf/Starlark registry": "local",
     "OpenTofu cloud foundation": "scaffold",
     "Site/Asset/Component/Deployment": "planned",
     "Billing/AWS IoT/Push/SMS/commands": "planned",
@@ -46,11 +45,6 @@ EXPECTED_INVENTORY_METADATA = {
         "implemented",
         "Preserve the evaluator and ledger; generalize metric, destination, policy, and provider boundaries additively.",
         "Phases 6–7A",
-    ),
-    "MQTT/Telegraf/Starlark registry": (
-        "local",
-        "Keep for local lab and compatibility; production moves to a trusted queue and normalizer path.",
-        "Phase 3",
     ),
     "OpenTofu cloud foundation": (
         "scaffold",

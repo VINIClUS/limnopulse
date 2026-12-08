@@ -35,12 +35,6 @@ api.limnopulse.com {
     reverse_proxy limnopulse-api:8000
 }
 
-# The only Proxmox -> VPS traffic (Fase 2): Telegraf and alert-evaluator in
-# the LXC write/read InfluxDB over this hostname. Auth is the InfluxDB
-# token; Caddy adds TLS. mTLS hardening is a deferred Fase 3 item — it
-# requires mounting a CA into the Caddy container, which means recreating
-# it (a planned-downtime operation for cnesdata too, since it shares the
-# container).
 influx.limnopulse.com {
     reverse_proxy limnopulse-influxdb:8086
 }
