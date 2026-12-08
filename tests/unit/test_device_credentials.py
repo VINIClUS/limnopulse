@@ -5,6 +5,9 @@ from hashlib import sha256
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
+
+from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.certificate_requests import (
     MAX_CSR_PEM_BYTES,
     CertificateRequestRejected,
@@ -23,9 +26,6 @@ from limnopulse_core.domain.device_credentials import (
     ensure_credential_transition,
     new_credential_id,
 )
-from pydantic import ValidationError
-
-from limnopulse_core.core.errors import ConflictError
 from tests.support.provider_certificates import (
     certificate_pem,
     csr_pem,

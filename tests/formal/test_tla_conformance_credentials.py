@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 
 import pytest
+
+from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.device_credentials import (
     BACKING_CREDENTIAL_STATUSES,
     LIVE_CREDENTIAL_STATUSES,
@@ -11,8 +13,6 @@ from limnopulse_core.domain.device_credentials import (
     credential_transition_allowed,
     ensure_credential_transition,
 )
-
-from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     ensure_device_integration_transition,

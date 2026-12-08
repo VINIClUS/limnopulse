@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
+
 from limnopulse_core.domain.provider_audit import (
     ProviderAuditAction,
     ProviderAuditActor,
@@ -11,8 +13,6 @@ from limnopulse_core.domain.provider_audit import (
     ProviderAuditOutcome,
     new_provider_audit_event_id,
 )
-from pydantic import ValidationError
-
 from tests.support.provider_certificates import ec_key, private_key_pem
 
 OCCURRED = datetime(2026, 12, 8, 12, 0, 0, 123456, tzinfo=UTC)
