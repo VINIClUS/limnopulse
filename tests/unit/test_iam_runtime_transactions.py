@@ -1325,7 +1325,11 @@ OPERATOR_MODULES = frozenset(
         "packages/workers/src/limnopulse_workers/services/ingress_redrive.py",
     }
 )
-TELEMETRY_INGEST_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
+TELEMETRY_INGEST_FLOOR = {
+    ("dynamodb:ConditionCheckItem", "domain"),
+    ("dynamodb:PutItem", "domain"),
+    ("dynamodb:UpdateItem", "domain"),
+}
 TELEMETRY_INGEST_WRITE_SITES = {
     (
         "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py",
@@ -1334,6 +1338,10 @@ TELEMETRY_INGEST_WRITE_SITES = {
     (
         "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py",
         "DynamoIngestStateRepository._advance",
+    ),
+    (
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py",
+        "DynamoIngestStateRepository._acceptance_actions",
     ),
 }
 # The worker's entry and the reads it makes through the repositories it builds. If the walk
@@ -1975,12 +1983,12 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
     ("reference", "expected", "imports"),
     [
         pytest.param(
-            "devices.create_component",
-            "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::"
-            "DynamoDeviceComponentRepository.create_component ConditionCheck"
-            " -> dynamodb:ConditionCheckItem on domain",
+            "integrations.transition_device_integration",
+            "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
+            "DynamoIntegrationRepository.transition_device_integration Put"
+            " -> dynamodb:PutItem on audit",
             "",
-            id="devices",
+            id="device-integrations",
         ),
         pytest.param(
             "integrations.transition_integration_account",
@@ -1998,12 +2006,13 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
             id="deployments",
         ),
         pytest.param(
-            "DynamoSiteAssetRepository(table, dynamodb).create_asset",
-            "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::"
-            "DynamoSiteAssetRepository.create_asset ConditionCheck"
-            " -> dynamodb:ConditionCheckItem on domain",
-            "from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository\n",
-            id="site-assets",
+            "DynamoIngestCredentialRepository(table, dynamodb).revoke_ingest_credential",
+            "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::"
+            "DynamoIngestCredentialRepository.revoke_ingest_credential Delete"
+            " -> dynamodb:DeleteItem on domain",
+            "from limnopulse_core.adapters.dynamodb_ingest_credentials import"
+            " DynamoIngestCredentialRepository\n",
+            id="ingest-credentials",
         ),
     ],
 )
@@ -2037,7 +2046,7 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
     modules["packages/workers/src/limnopulse_workers/_hidden.py"] = (
-        "def hidden_write(devices):\n    return devices.create_component\n"
+        "def hidden_write(integrations):\n    return integrations.transition_device_integration\n"
     )
     modules["packages/workers/src/limnopulse_workers/_reexport.py"] = (
         "from limnopulse_workers._hidden import hidden_write as exported_write\n"
@@ -2048,15 +2057,15 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
         "from limnopulse_workers._reexport import exported_write as worker_write\n",
     )
     modules[_WORKER_MODULE] = text.replace(
-        _WORKER_ANCHOR, f"    write = worker_write(devices)\n{_WORKER_ANCHOR}"
+        _WORKER_ANCHOR, f"    write = worker_write(integrations)\n{_WORKER_ANCHOR}"
     )
 
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))
 
     assert (
-        "uncovered: packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::"
-        "DynamoDeviceComponentRepository.create_component ConditionCheck"
-        " -> dynamodb:ConditionCheckItem on domain"
+        "uncovered: packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
+        "DynamoIntegrationRepository.transition_device_integration Put"
+        " -> dynamodb:PutItem on audit"
     ) in problems
 
 

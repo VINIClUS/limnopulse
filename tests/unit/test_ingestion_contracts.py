@@ -309,11 +309,19 @@ def test_queue_errors_are_application_errors() -> None:
                 "integration_decommissioned",
                 "account_revoked",
                 "device_decommissioned",
+                "payload_invalid",
+                "payload_ownership_field",
             },
         ),
         (
             IngressDeferReason,
-            {"integration_not_active", "account_not_active", "device_not_active"},
+            {
+                "integration_not_active",
+                "account_not_active",
+                "device_not_active",
+                "credential_pending",
+                "rate_limited",
+            },
         ),
         (
             IngressAdmissionDenied,
@@ -347,10 +355,12 @@ def test_queue_errors_are_application_errors() -> None:
                 "write_permanent",
                 "contract_violation",
                 "processed",
+                "rejected",
+                "duplicate",
             },
         ),
         (IngressMessageAction, {"delete", "permanent", "backoff"}),
-        (IngressMessageOutcome, {"processed", "fenced", "retry", "permanent"}),
+        (IngressMessageOutcome, {"processed", "fenced", "retry", "permanent", "dropped"}),
         (
             IngestErrorDetail,
             {
@@ -1890,6 +1900,8 @@ def test_failure_table_is_frozen() -> None:
         category.WRITE_PERMANENT: (outcome.PERMANENT, action.PERMANENT),
         category.CONTRACT_VIOLATION: (outcome.PERMANENT, action.PERMANENT),
         category.PROCESSED: (outcome.PROCESSED, action.DELETE),
+        category.REJECTED: (outcome.DROPPED, action.DELETE),
+        category.DUPLICATE: (outcome.PROCESSED, action.DELETE),
     }
 
 
@@ -1940,7 +1952,7 @@ EXPECTED_METRICS = {
     "ingest_admission_denied_total": {"reason": {item.value for item in IngressAdmissionDenied}},
     "ingest_observations_admitted_total": {},
     "ingress_messages_total": {
-        "outcome": {"processed", "fenced", "retry", "permanent"},
+        "outcome": {"processed", "fenced", "retry", "permanent", "dropped"},
         "category": {item.value for item in IngressFailureCategory},
     },
     "ingress_observations_total": {"result": {"accepted", "quarantined"}},

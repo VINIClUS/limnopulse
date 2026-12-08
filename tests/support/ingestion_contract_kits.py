@@ -32,6 +32,7 @@ from limnopulse_core.core.errors import (
     NotFoundError,
 )
 from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.device_credentials import CredentialStatus
 from limnopulse_core.domain.devices_v2 import (
     ComponentKind,
     ComponentStatus,
@@ -43,8 +44,11 @@ from limnopulse_core.domain.devices_v2 import (
 from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 from limnopulse_core.domain.ingestion import (
     MAX_INGRESS_MESSAGE_BYTES,
+    MQTT_DIRECT_PROVIDER_KEY,
     QUARANTINE_TTL,
     AuthenticatedSource,
+    BoundCredential,
+    CertificateGuard,
     ComponentIngestState,
     ComponentMark,
     ConnectorHealth,
@@ -55,8 +59,11 @@ from limnopulse_core.domain.ingestion import (
     IngestCredentialStatus,
     IngestMarks,
     IngestObservationBatch,
+    IngressAcceptance,
+    IngressAcceptanceResult,
     IngressAdmission,
     IngressAdmissionDenied,
+    IngressCompletionOutcome,
     IngressDefer,
     IngressDeferReason,
     IngressDenial,
@@ -98,6 +105,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
+from limnopulse_core.repositories.device_credentials import CertificateBinding
 
 # Shared fixture vocabulary ----------------------------------------------------------------------
 
@@ -1717,6 +1725,10 @@ class IngestStateKitSubject(FaultInjectable, Protocol):
     # The port has no device-state read (P6 owns the views); the subject exposes the raw row.
     async def device_state(self, device_id: str) -> DeviceIngestState | None: ...
 
+    async def seed_device_integration(self, integration: DeviceIntegration) -> None: ...
+
+    async def seed_certificate_binding(self, binding: CertificateBinding) -> None: ...
+
 
 async def state_apply_then_read(subject: IngestStateKitSubject) -> None:
     applied = marks(quarantined_at=RECEIVED, quarantine_reason="metric_unknown")
@@ -1929,6 +1941,160 @@ async def state_empty_marks_write_nothing(subject: IngestStateKitSubject) -> Non
     assert await subject.device_state(DEVICE) is None
 
 
+KIT_INGRESS = "ing_" + "5" * 32
+KIT_FINGERPRINT = "ab" * 32
+
+
+def kit_binding(**overrides: object) -> CertificateBinding:
+    payload: dict[str, object] = {
+        "provider_key": MQTT_DIRECT_PROVIDER_KEY,
+        "certificate_fingerprint": KIT_FINGERPRINT,
+        "tenant_id": TENANT,
+        "device_integration_id": INTEGRATION,
+        "credential_id": "cred_" + "5" * 32,
+        "status": CredentialStatus.ENABLED,
+    }
+    payload.update(overrides)
+    return CertificateBinding.model_validate(payload)
+
+
+def kit_acceptance(
+    *,
+    applied: IngestMarks | None = None,
+    outcome: IngressCompletionOutcome = IngressCompletionOutcome.PROCESSED,
+    certificate: bool = False,
+) -> IngressAcceptance:
+    processed = outcome is IngressCompletionOutcome.PROCESSED
+    guard = CertificateGuard(
+        provider_key=MQTT_DIRECT_PROVIDER_KEY,
+        certificate_fingerprint=KIT_FINGERPRINT,
+        device_integration_id=INTEGRATION,
+    )
+    return IngressAcceptance(
+        ingress_id=KIT_INGRESS,
+        tenant_id=TENANT,
+        outcome=outcome,
+        completed_at=RECEIVED + timedelta(seconds=2),
+        marks=applied or marks(),
+        integration_guard=INTEGRATION if processed else None,
+        certificate_guard=guard if certificate else None,
+    )
+
+
+def _connector_fence(reason: str = "device_decommissioned") -> IngestMarks:
+    return IngestMarks(
+        tenant_id=TENANT,
+        device_id=None,
+        integration_account_id=ACCOUNT,
+        component_marks=(),
+        device_mark=None,
+        connector_mark=ConnectorMark(fenced_at=RECEIVED, fence_reason=reason),
+    )
+
+
+async def state_accept_applies_marks_once_with_the_completion(
+    subject: IngestStateKitSubject,
+) -> None:
+    await subject.seed_device_integration(device_integration())
+
+    first = await subject.repository.accept_ingress(kit_acceptance())
+    recorded = await subject.repository.get_component_states(TENANT, [COMPONENT])
+    later = marks(received_at=RECEIVED + timedelta(minutes=1), sequence=11)
+    again = await subject.repository.accept_ingress(kit_acceptance(applied=later))
+
+    assert (first, again) == (
+        IngressAcceptanceResult.ACCEPTED,
+        IngressAcceptanceResult.ALREADY_COMPLETED,
+    )
+    assert await subject.repository.is_ingress_completed(KIT_INGRESS)
+    assert not await subject.repository.is_ingress_completed(INGRESS)
+    assert await subject.repository.get_component_states(TENANT, [COMPONENT]) == recorded
+    assert recorded[COMPONENT].last_received_at == RECEIVED
+    assert recorded[COMPONENT].last_observed_sequence == 10
+    device = await subject.device_state(DEVICE)
+    assert device is not None and device.last_received_at == RECEIVED
+    health = await subject.repository.get_connector_health(TENANT, ACCOUNT)
+    assert health is not None and health.last_accepted_at == RECEIVED
+
+
+async def state_accept_requires_an_active_integration(subject: IngestStateKitSubject) -> None:
+    missing = await subject.repository.accept_ingress(kit_acceptance())
+    await subject.seed_device_integration(
+        device_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
+    )
+    decommissioned = await subject.repository.accept_ingress(kit_acceptance())
+
+    assert missing is IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE
+    assert decommissioned is IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE
+    assert not await subject.repository.is_ingress_completed(KIT_INGRESS)
+    assert await subject.repository.get_component_states(TENANT, [COMPONENT]) == {}
+    assert await subject.repository.get_connector_health(TENANT, ACCOUNT) is None
+    assert await subject.device_state(DEVICE) is None
+
+
+async def state_accept_checks_the_bound_certificate(subject: IngestStateKitSubject) -> None:
+    await subject.seed_device_integration(device_integration())
+    unbound = await subject.repository.accept_ingress(kit_acceptance(certificate=True))
+    refused = [unbound]
+    for binding in (
+        kit_binding(status=CredentialStatus.ISSUED),
+        kit_binding(status=CredentialStatus.REVOKED),
+        kit_binding(device_integration_id=OTHER_INTEGRATION),
+        kit_binding(tenant_id=OTHER_TENANT),
+    ):
+        await subject.seed_certificate_binding(binding)
+        refused.append(await subject.repository.accept_ingress(kit_acceptance(certificate=True)))
+    assert refused == [IngressAcceptanceResult.CREDENTIAL_NOT_ENABLED] * 5
+    assert not await subject.repository.is_ingress_completed(KIT_INGRESS)
+    assert await subject.repository.get_component_states(TENANT, [COMPONENT]) == {}
+
+    await subject.seed_certificate_binding(kit_binding())
+    accepted = await subject.repository.accept_ingress(kit_acceptance(certificate=True))
+
+    assert accepted is IngressAcceptanceResult.ACCEPTED
+    assert await subject.repository.is_ingress_completed(KIT_INGRESS)
+
+
+async def state_a_fenced_completion_needs_no_active_integration(
+    subject: IngestStateKitSubject,
+) -> None:
+    fenced = kit_acceptance(applied=_connector_fence(), outcome=IngressCompletionOutcome.FENCED)
+
+    first = await subject.repository.accept_ingress(fenced)
+    again = await subject.repository.accept_ingress(fenced)
+
+    assert (first, again) == (
+        IngressAcceptanceResult.ACCEPTED,
+        IngressAcceptanceResult.ALREADY_COMPLETED,
+    )
+    assert await subject.repository.is_ingress_completed(KIT_INGRESS)
+    health = await subject.repository.get_connector_health(TENANT, ACCOUNT)
+    assert health is not None
+    assert (health.last_fenced_at, health.last_fence_reason) == (
+        RECEIVED,
+        "device_decommissioned",
+    )
+    assert await subject.repository.get_component_states(TENANT, [COMPONENT]) == {}
+
+
+async def state_bound_credential_reads_the_binding(subject: IngestStateKitSubject) -> None:
+    await subject.seed_certificate_binding(kit_binding(status=CredentialStatus.ISSUED))
+
+    found = await subject.repository.get_bound_credential(MQTT_DIRECT_PROVIDER_KEY, KIT_FINGERPRINT)
+
+    assert found == BoundCredential(
+        tenant_id=TENANT, device_integration_id=INTEGRATION, status=CredentialStatus.ISSUED
+    )
+    assert (
+        await subject.repository.get_bound_credential(MQTT_DIRECT_PROVIDER_KEY, "cd" * 32) is None
+    )
+    assert await subject.repository.get_bound_credential(PROVIDER, KIT_FINGERPRINT) is None
+
+
+async def _seed_active_integration(subject: IngestStateKitSubject) -> None:
+    await subject.seed_device_integration(device_integration())
+
+
 INGEST_STATE_CONTRACT = (
     state_connector_marks_never_regress,
     _fault_scenario(
@@ -1951,6 +2117,32 @@ INGEST_STATE_CONTRACT = (
     state_marks_are_monotone,
     state_ties_are_order_independent,
     state_fence_marks_touch_only_the_connector,
+    state_accept_applies_marks_once_with_the_completion,
+    state_accept_requires_an_active_integration,
+    state_accept_checks_the_bound_certificate,
+    state_a_fenced_completion_needs_no_active_integration,
+    state_bound_credential_reads_the_binding,
+    _fault_scenario(
+        "state_accept",
+        "accept_ingress",
+        lambda s: s.repository.accept_ingress(kit_acceptance()),
+        prepare=_seed_active_integration,
+    ),
+    _fault_scenario(
+        "state_completion",
+        "is_ingress_completed",
+        lambda s: s.repository.is_ingress_completed(KIT_INGRESS),
+    ),
+    _fault_scenario(
+        "state_bound_credential",
+        "get_bound_credential",
+        lambda s: s.repository.get_bound_credential(MQTT_DIRECT_PROVIDER_KEY, KIT_FINGERPRINT),
+    ),
+    _fault_scenario(
+        "state_horizons",
+        "advance_resolution_horizons",
+        lambda s: s.repository.advance_resolution_horizons(TENANT, DEVICE, {COMPONENT: OBSERVED}),
+    ),
 )
 
 

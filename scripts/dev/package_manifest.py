@@ -205,5 +205,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_workers.telemetry_ingest": Package.WORKERS,
         "limnopulse_workers.telemetry_ingest_liveness": Package.WORKERS,
         "limnopulse_workers.telemetry_ingest_loop": Package.WORKERS,
+        "limnopulse_workers.telemetry_ingest_limits": Package.WORKERS,
     }
 )

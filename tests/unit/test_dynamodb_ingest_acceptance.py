@@ -365,8 +365,8 @@ async def test_the_certificate_binding_is_one_consistent_get_item(subject: Subje
     subject.seed_binding(CredentialStatus.ENABLED)
     reads_before = len(subject.client.reads)
 
-    found = await subject.repository.get_certificate_binding("mqtt_direct", FINGERPRINT)
-    missing = await subject.repository.get_certificate_binding("mqtt_direct", "cd" * 32)
+    found = await subject.repository.get_bound_credential("mqtt_direct", FINGERPRINT)
+    missing = await subject.repository.get_bound_credential("mqtt_direct", "cd" * 32)
 
     assert found is not None and found.status is CredentialStatus.ENABLED
     assert missing is None

@@ -169,7 +169,7 @@ async def dynamo_world() -> TraceWorld:
         tenant_id=TENANT,
         deployment_id=FIRST_DEPLOYMENT,
         component_id=DEFAULT_COMPONENT,
-        site_id="site-1",
+        site_id="site_" + "1" * 32,
         asset_id="ast_" + "1" * 32,
         started_at=CREATED,
         status=DeploymentStatus.ACTIVE,

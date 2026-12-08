@@ -734,10 +734,12 @@ async def test_rows_and_marks_are_written_before_the_delete() -> None:
 
     sequence = [e for e in world.events if e != "state.get_component_states"]
     assert sequence == [
+        "state.is_ingress_completed",
         "mapping.fence",
+        "state.advance_resolution_horizons",
         "pipeline.ingest",
         "quarantine.put_quarantine_entries",
-        "state.apply_ingest_marks",
+        "state.accept_ingress",
         "queue.delete",
     ]
     assert len(world.quarantine_rows) == 1

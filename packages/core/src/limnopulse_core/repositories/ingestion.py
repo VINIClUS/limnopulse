@@ -2,7 +2,7 @@
 methods beyond these. Every contract kit in `tests/support/ingestion_contract_kits.py` runs
 against the fakes and, in the owning task, against the real adapter."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -10,11 +10,14 @@ from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import DeviceV2
 from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
+    BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
     IngestCredential,
     IngestMarks,
     IngestObservationBatch,
+    IngressAcceptance,
+    IngressAcceptanceResult,
     IngressAdmission,
     IngressDefer,
     IngressDenial,
@@ -52,6 +55,7 @@ __all__ = [
     "IngressRateLimiter",
     "IngressReceiptRepository",
     "IntegrationLifecycleRepository",
+    "ProviderCredentialReader",
     "QuarantinePage",
     "QuarantineRepository",
     "TelemetryMetrics",
@@ -225,17 +229,28 @@ class QuarantineRepository(Protocol):
 class IngestStateRepository(Protocol):
     async def get_component_states(
         self, tenant_id: str, component_ids: Sequence[str]
-    ) -> dict[str, ComponentIngestState]:
-        """Rows of other tenants are ignored."""
-        ...
+    ) -> dict[str, ComponentIngestState]: ...
 
-    async def apply_ingest_marks(self, marks: IngestMarks) -> None:
-        """Monotone and idempotent."""
-        ...
+    async def apply_ingest_marks(self, marks: IngestMarks) -> None: ...
 
     async def get_connector_health(
         self, tenant_id: str, integration_account_id: str
     ) -> ConnectorHealth | None: ...
+
+    async def advance_resolution_horizons(
+        self, tenant_id: str, device_id: str, horizons: Mapping[str, datetime]
+    ) -> None: ...
+
+    async def is_ingress_completed(self, ingress_id: str) -> bool: ...
+
+    async def accept_ingress(self, acceptance: IngressAcceptance) -> IngressAcceptanceResult: ...
+
+
+@runtime_checkable
+class ProviderCredentialReader(Protocol):
+    async def get_bound_credential(
+        self, provider_key: str, certificate_fingerprint: str
+    ) -> BoundCredential | None: ...
 
 
 @runtime_checkable

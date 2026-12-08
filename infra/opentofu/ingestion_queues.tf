@@ -179,6 +179,7 @@ data "aws_iam_policy_document" "telemetry_ingest_worker" {
     sid    = "DomainTableAccess"
     effect = "Allow"
     actions = [
+      "dynamodb:ConditionCheckItem",
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:Query",
