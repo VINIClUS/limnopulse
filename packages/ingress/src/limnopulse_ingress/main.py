@@ -39,7 +39,7 @@ _INGRESS_SQS_CONFIG = Config(
 
 
 class _MetricsLineHandler(logging.StreamHandler[TextIO]):
-    _limnopulse_metrics = True
+    pass
 
 
 def _enable_metrics_logging() -> None:

@@ -29,7 +29,7 @@ QUALITY_RECIPES = {
     "formal": [*TLA_RECIPE, UV_SYNC, "uv run --locked --no-sync python -m pytest -q tests/formal"],
 }
 AGGREGATED_TARGETS = ("lint", "formal")
-NON_BLOCKING_JOBS = {
+QUALITY_JOBS = {
     "lint": ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
     "typecheck": ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
     "go-lint": ["actions/checkout", "actions/setup-go"],
@@ -86,12 +86,12 @@ def test_verify_aggregate_runs_lint_and_formal_but_not_typecheck_or_go_lint() ->
                 assert command not in aggregate
 
 
-@pytest.mark.parametrize("name", sorted(NON_BLOCKING_JOBS))
-def test_lint_typecheck_and_go_lint_jobs_report_without_blocking(name: str) -> None:
+@pytest.mark.parametrize("name", sorted(QUALITY_JOBS))
+def test_lint_typecheck_and_go_lint_jobs_block_the_workflow(name: str) -> None:
     job = _workflow_jobs()[name]
 
-    assert job["continue-on-error"] == "true"
-    assert _actions(job) == NON_BLOCKING_JOBS[name]
+    assert "continue-on-error" not in job
+    assert _actions(job) == QUALITY_JOBS[name]
     assert [step["run"] for step in job["steps"] if "run" in step] == [f"make {name}"]
     for step in job["steps"]:
         assert "continue-on-error" not in step
