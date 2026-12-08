@@ -58,9 +58,13 @@ Each step is a separate change. Verify each one before moving to the next.
    `telemetry_ingest` IAM user, never the API or the shared `workers` user. It refuses to start
    (exit 78, a configuration error: the container parks) without a queue. Confirm it logs `telemetry ingest worker started`,
    `docker compose ps` shows it `healthy`, and the queue-age alarm stays green.
-3. **Endpoint.** Replace the `api.limnopulse.com` block of the host Caddyfile with the one in
-   `ops/vps/Caddyfile.limnopulse` (back up, validate and reload as in `ops/vps/README.md`, step 5),
-   so `/ingest/*` goes to the ingress. Create the ingress credentials (see
+3. **Endpoint.** Reinstall the deploy script from `ops/vps/limnopulse-deploy.sh` as in
+   `ops/vps/README.md` (step 7.2): the installed one predates the ingress and never starts it.
+   Flip the switch only after a deploy of a release that publishes the ingress image has
+   succeeded, so a rollback never returns to a tag without one. Replace the `api.limnopulse.com`
+   block of the host Caddyfile with the one in `ops/vps/Caddyfile.limnopulse` (back up, validate
+   and reload as in `ops/vps/README.md`, step 5), so `/ingest/*` goes to the ingress. Create the
+   ingress credentials (see
    [Production environment](#production-environment)), set `INGRESS_ENABLED` to `true` and run the
    deploy, which then starts the `ingress` service with `--profile ingress` and waits for its health.
    It runs as its own principal, the `ingress` IAM user, never the API's, and it refuses to start
@@ -380,7 +384,8 @@ processed later.
 Agents do not change production. These are owner actions, recorded on #15:
 
 - **Production switch flips.** `telemetry_ingress` in OpenTofu, `TELEMETRY_INGEST_WORKER_ENABLED`
-  and `INGRESS_ENABLED` in production, the Caddy route for `/ingest/*`, and pilot onboarding. P3 exits with enablement permitted
+  and `INGRESS_ENABLED` in production, the Caddy route for `/ingest/*`, reinstalling the deploy
+  script, and pilot onboarding. P3 exits with enablement permitted
   (G1–G14 green, drills executed); the flips themselves are the owner's.
 - **Required status checks.** Add the CI checks to the default-branch ruleset, with strict
   up-to-date branches and required thread resolution: `python`, `go`, `opentofu`, `compose`,

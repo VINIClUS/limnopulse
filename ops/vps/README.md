@@ -113,6 +113,10 @@ switch visibility to public for both — otherwise `docker compose pull`
 on the VPS fails `unauthorized`. Earlier releases also pushed `alert-evaluator`
 and `notifications` images; ADR-020 retired both, and no release pulls them.
 
+The `python-workers` and `ingress` image packages need the same switch after the
+first push that creates them. The deploy pulls each only while its host switch
+is on, so a private one fails the first deploy that enables it.
+
 ADR-020 adds the `workers` package, the workers bundle that `build.yml` pushes
 as an OCI artifact. Make it public too: the activation helper (step 7) pulls it
 as root with no registry credentials. The package exists only after the first

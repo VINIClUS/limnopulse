@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Release tag to promote (main-<40 hex sha>); its api, frontend and python-workers images and its workers bundle must already exist in GHCR"
+        description: "Release tag to promote (main-<40 hex sha>); its api, frontend, python-workers and ingress images and its workers bundle must already exist in GHCR"
         required: true
         type: string
 
