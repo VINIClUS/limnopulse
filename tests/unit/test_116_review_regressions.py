@@ -792,8 +792,6 @@ async def test_the_fake_queue_rejects_what_elasticmq_lets_through() -> None:
 _TABLE = "LimnopulseDomain"
 _KEY = {"PK": {"S": "P#1"}, "SK": {"S": "S#1"}}
 _X = {":v": {"S": "x"}}
-# Each case names an unaliased reserved word somewhere DynamoDB parses an expression. The
-# DynamoDB Local twin (`tests/ingestion/test_116_review_regressions_dynamodb.py`) replays them.
 _RESERVED_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "update_set": ("update_item", {"Key": _KEY, "UpdateExpression": "SET state = :v"}),
     "update_remove": (

@@ -1473,7 +1473,6 @@ def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set
             nested.setdefault(function.parent, []).append(function)
 
     def named(mentioned: set[str]) -> Iterator[_Function]:
-        # Re-exports chain aliases (`f as g`, then `g as h`): follow them to a fixed point.
         targets = set(mentioned)
         pending = list(mentioned)
         while pending:

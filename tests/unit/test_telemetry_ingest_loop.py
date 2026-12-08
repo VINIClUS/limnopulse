@@ -436,17 +436,17 @@ async def test_an_in_flight_heartbeat_is_awaited_before_the_final_action(scenari
 
     async with running(loop):
         await wait_for(lambda: bool(consumer.named("heartbeat_start")))
-        assert processor.active == 1  # the heartbeat runs while the message is processed
+        assert processor.active == 1
         if scenario == "deadline":
             await wait_for(lambda: processor.cancelled == ["m1"])
         else:
             processor.release("m1")
             await wait_for(lambda: processor.active == 0)
         await asyncio.sleep(0.05)
-        assert consumer.named(final_kind) == []  # held until the heartbeat call returns
+        assert consumer.named(final_kind) == []
         consumer.heartbeat_gate.set()
         await wait_for(lambda: bool(consumer.named(final_kind)))
-        await asyncio.sleep(0.8)  # a heartbeat that kept running would show up now
+        await asyncio.sleep(0.8)
 
     kinds = [event[0] for event in consumer.events if event[0] != "receive"]
     final = kinds.index(final_kind)

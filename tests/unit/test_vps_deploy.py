@@ -55,12 +55,6 @@ BUNDLE_STATUS = (
 )
 NO_BUNDLE_STATUS = "current none\n"
 
-# Parses `compose --env-file .env --env-file <file> -f compose.production.yaml
-# [--profile ingestion]... <operation> <args>`. The candidate env file is the promotion; the
-# recorded .env.image is the rollback. Like Compose, the active profiles are the --profile
-# flags, else COMPOSE_PROFILES from the environment when set (even empty), else from the env
-# files; `config` lists the profiled worker only with its profile active, and `ps`/`rm` refuse
-# it without the profile. FAKE_WORKER_STATE exists while the worker has a container.
 FAKE_DOCKER = """\
 import json, os, pathlib, sys
 args = sys.argv[1:]

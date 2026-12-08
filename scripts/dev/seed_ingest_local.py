@@ -57,7 +57,6 @@ def _status(message: str) -> None:
 
 
 async def seed(settings: Settings) -> str:
-    # The worker's helper: dummy credentials only for a local endpoint in APP_ENV local/test.
     client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     table = settings.dynamodb_domain_table
     audit_table = settings.dynamodb_audit_table

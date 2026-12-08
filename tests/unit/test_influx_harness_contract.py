@@ -546,12 +546,6 @@ def test_verification_docs_describe_the_influx_gate() -> None:
         assert phrase in lowered, phrase
 
 
-# PATH shims for the runner's behaviour. The fake curl answers like curl:
-# -o writes the body, -w prints %{http_code} and expands escapes such as \n,
-# -f/--fail suppresses the body and exits 22 on HTTP >= 400, --fail-with-body
-# keeps it, and loopback URLs fail with exit 7 unless FAKE_HEALTHY=1 or the
-# FAKE_UP_FILE exists. /health reports FAKE_HEALTH_VERSION (default v2.7.11;
-# set it empty to omit the version).
 FAKE_CURL = r"""#!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$FAKE_LOG"
 out=""; fmt=""; fail=0; keep_body=0; url=""

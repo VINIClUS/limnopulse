@@ -416,7 +416,6 @@ def _validate_queues(
                 problems.append(f"{name}: no role reads the SES routing DLQ")
             if queue.get("access") == "consume":
                 consumers.setdefault(queue.get("queue"), set()).add(name)
-        # Unit roles and the Compose role alike: OpenTofu gates their alarms on it.
         if "enable_variable" in role and role["enable_variable"] not in variables:
             problems.append(
                 f"{name}: enable_variable {role.get('enable_variable')} is not an OpenTofu variable"
