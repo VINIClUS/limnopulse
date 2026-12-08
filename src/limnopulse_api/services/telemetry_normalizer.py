@@ -18,7 +18,7 @@ from datetime import datetime
 
 from limnopulse_api.domain.deployments import Deployment
 from limnopulse_api.domain.devices_v2 import ComponentKind, DeviceComponent
-from limnopulse_api.domain.legacy_telemetry_mapping import bounded_detail, bounded_excerpt
+from limnopulse_api.domain.ingestion import bounded_detail, bounded_excerpt
 from limnopulse_api.domain.metric_catalog import (
     METRIC_CATALOGS,
     metric_catalog,

@@ -24,6 +24,10 @@ ENV_EXAMPLE = ROOT / ".env.example"
 PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
 WORKER = "telemetry-ingest-worker"
 PROFILE = "ingestion"
+REMOVED_WRITE_SWITCHES = frozenset(
+    {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
+)
+HOST_SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
 ENTRYPOINT = ["python", "-m", "limnopulse_api.workers.telemetry_ingest"]
 # ADR-020: production runs the same command under the park-on-78 shell guard.
 GUARD_SHELL = ["/bin/sh", "-c"]
@@ -205,7 +209,6 @@ def test_local_worker_uses_dummy_credentials_and_the_local_endpoints() -> None:
     )
     assert environment["DYNAMODB_ENDPOINT_URL"] == "http://dynamodb-local:8000"
     assert environment["INFLUXDB_URL"] == "http://influxdb:8086"
-    assert environment["TELEMETRY_V2_WRITE_ENABLED"] == "true"
 
 
 def test_local_worker_environment_passes_the_worker_start_guard(
@@ -215,7 +218,6 @@ def test_local_worker_environment_passes_the_worker_start_guard(
 
     settings = _settings_from(environment, monkeypatch)
 
-    assert settings.telemetry_v2_write_enabled is True
     assert settings.sqs_telemetry_ingress_queue_url.endswith("/limnopulse-telemetry-ingress")
     assert settings.dynamodb_endpoint_url == "http://dynamodb-local:8000"
     assert settings.sqs_endpoint_url == "http://elasticmq:9324"
@@ -408,7 +410,6 @@ def test_production_worker_environment_validates_from_the_production_example(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     variables = _assignments(PRODUCTION_ENV_EXAMPLE)
-    variables["TELEMETRY_V2_WRITE_ENABLED"] = "true"
     variables["SQS_TELEMETRY_INGRESS_QUEUE_URL"] = (
         "https://sqs.us-east-2.amazonaws.com/000000000000/limnopulse-telemetry-ingress"
     )
@@ -421,7 +422,6 @@ def test_production_worker_environment_validates_from_the_production_example(
 
     assert settings.app_env == "prod"
     assert settings.auth_mode == "cognito"
-    assert settings.telemetry_v2_write_enabled is True
     assert settings.sqs_telemetry_ingress_queue_url == variables["SQS_TELEMETRY_INGRESS_QUEUE_URL"]
     assert settings.dynamodb_domain_table == variables["DYNAMODB_DOMAIN_TABLE"]
     assert settings.dynamodb_audit_table == variables["DYNAMODB_AUDIT_TABLE"]
@@ -436,22 +436,22 @@ def test_production_worker_environment_validates_from_the_production_example(
     assert environment["AWS_ACCESS_KEY_ID"] != variables["AWS_ACCESS_KEY_ID"]
 
 
-def test_production_worker_writes_stay_off_until_the_owner_flips_them() -> None:
-    variables = _assignments(PRODUCTION_ENV_EXAMPLE)
-    environment = {
-        name: _interpolate(value, variables)
-        for name, value in _environment(_services(PRODUCTION_COMPOSE)[WORKER]).items()
-    }
+@pytest.mark.parametrize("compose", [COMPOSE, PRODUCTION_COMPOSE], ids=lambda path: path.name)
+def test_the_worker_receives_no_removed_write_switch(compose: Path) -> None:
+    environment = _environment(_services(compose)[WORKER])
 
-    assert environment.get("TELEMETRY_V2_WRITE_ENABLED", "false") == "false"
-    # The worker follows the shared legacy dual-write switch, off by default.
-    assert environment.get("TELEMETRY_LEGACY_DUAL_WRITE_ENABLED", "false") == "false"
-    variables["TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"] = "true"
-    flipped = {
-        name: _interpolate(value, variables)
-        for name, value in _environment(_services(PRODUCTION_COMPOSE)[WORKER]).items()
-    }
-    assert flipped["TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"] == "true"
+    assert not REMOVED_WRITE_SWITCHES & environment.keys()
+
+
+def test_the_production_worker_carries_its_host_switch_off_by_default() -> None:
+    environment = _environment(_services(PRODUCTION_COMPOSE)[WORKER])
+
+    assert environment[HOST_SWITCH] == "${TELEMETRY_INGEST_WORKER_ENABLED:-false}"
+    assert HOST_SWITCH not in Settings.model_fields
+    assert HOST_SWITCH.lower() not in Settings.model_fields
+    assert _assignments(PRODUCTION_ENV_EXAMPLE)[HOST_SWITCH] == "false"
+    assert HOST_SWITCH not in _assignments(ENV_EXAMPLE)
+    assert HOST_SWITCH not in _environment(_services(COMPOSE)[WORKER])
 
 
 @requires_docker
@@ -647,7 +647,6 @@ def test_production_env_example_loads_with_ingestion_dark(
     settings = Settings(_env_file=PRODUCTION_ENV_EXAMPLE)
 
     assert settings.ingest_v2_enabled is False
-    assert settings.telemetry_v2_write_enabled is False
 
 
 # --- README and architecture wiring ------------------------------------------------------------

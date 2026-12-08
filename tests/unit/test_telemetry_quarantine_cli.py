@@ -216,7 +216,7 @@ def _normalizer_rows(*, truncated: bool) -> list[QuarantineEntry]:
         truncated=truncated,
     )
     outcome = PipelineOutcome(
-        written=TelemetryWriteOutcome(v2_points=0, legacy_points=0, legacy_excluded=0),
+        written=TelemetryWriteOutcome(v2_points=0),
         quarantined=(quarantined,),
         counts={},
     )

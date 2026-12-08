@@ -22,7 +22,6 @@ from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCred
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.influxdb import InfluxTelemetryRepository
 from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -261,39 +260,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query_api = influxdb_client.query_api()
         influxdb_org = resolved_settings.influxdb_org
         influxdb_bucket = resolved_settings.influxdb_bucket_raw
-        if resolved_settings.v1_telemetry_read_source == "v2":
-            app.state.telemetry_repository = V2ProjectedTelemetryRepository(
-                query_api=query_api,
-                org=influxdb_org,
-                bucket=influxdb_bucket,
-                domain_repository=app.state.domain_repository,
-            )
-        else:
-            app.state.telemetry_repository = InfluxTelemetryRepository(
-                query_api=query_api, org=influxdb_org, bucket=influxdb_bucket
-            )
+        app.state.telemetry_repository = V2ProjectedTelemetryRepository(
+            query_api=query_api,
+            org=influxdb_org,
+            bucket=influxdb_bucket,
+            domain_repository=app.state.domain_repository,
+        )
         app.state.observation_reader = InfluxObservationReader(
             query_api=query_api, org=influxdb_org, bucket=influxdb_bucket
         )
-        v2_write_enabled = resolved_settings.telemetry_v2_write_enabled
-        legacy_dual_write_enabled = resolved_settings.telemetry_legacy_dual_write_enabled
-        # The default write_api() batches in a background thread and would acknowledge failed
-        # writes; a synchronous one is created only when a write switch is on.
-        observation_writer = None
-        if v2_write_enabled or legacy_dual_write_enabled:
-            observation_writer = InfluxObservationWriter(
-                write_api=influxdb_client.write_api(write_options=SYNCHRONOUS),
-                bucket=influxdb_bucket,
-                org=influxdb_org,
-            )
-        app.state.observation_writer = observation_writer
-        app.state.observation_write_service = ObservationWriteService(
-            writer=observation_writer if v2_write_enabled else None,
-            legacy_writer=observation_writer if legacy_dual_write_enabled else None,
-            site_assets=app.state.site_asset_repository,
-            v2_write_enabled=v2_write_enabled,
-            legacy_dual_write_enabled=legacy_dual_write_enabled,
+        observation_writer = InfluxObservationWriter(
+            write_api=influxdb_client.write_api(write_options=SYNCHRONOUS),
+            bucket=influxdb_bucket,
+            org=influxdb_org,
         )
+        app.state.observation_writer = observation_writer
+        app.state.observation_write_service = ObservationWriteService(writer=observation_writer)
 
         try:
             yield
@@ -310,8 +292,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(
         build_api_router(
             telegram_webhook_enabled=resolved_settings.telegram_webhook_enabled,
-            enable_v2=resolved_settings.api_v2_enabled,
-            enable_v2_telemetry=resolved_settings.api_v2_telemetry_enabled,
             enable_ingest=resolved_settings.ingest_v2_enabled,
         )
     )

@@ -441,7 +441,7 @@ async def test_service_marks_classifies_and_ignores_replays_on_dynamodb_local(
 
     def accepted(sequence: int, observed_at: datetime) -> PipelineOutcome:
         return PipelineOutcome(
-            written=TelemetryWriteOutcome(v2_points=1, legacy_points=0, legacy_excluded=0),
+            written=TelemetryWriteOutcome(v2_points=1),
             quarantined=(),
             counts={},
             accepted=(canonical_observation(observed_at=observed_at, sequence=sequence),),

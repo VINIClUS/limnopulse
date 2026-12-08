@@ -48,7 +48,6 @@ MAX_TELEMETRY_TIME = datetime(2262, 1, 1, tzinfo=UTC)  # exclusive; int64-ns lin
 ABSENT_SEQUENCE = -1  # field sentinel: optional fields are always written (D5)
 ABSENT_STRING = ""  # field sentinel for source_event_id / integration_id
 SOURCE_METADATA_ALLOWLIST = frozenset({"firmware_version"})  # values <= 64 chars, never tagged
-LEGACY_MQTT_TOPIC_TEMPLATE = "limnopulse/v1/devices/{device_id}/readings"
 
 MAX_SOURCE_METADATA_VALUE_LENGTH = 64
 
@@ -61,7 +60,6 @@ class MetricValueType(StrEnum):
 class SourceType(StrEnum):
     """Transport class; provider identity stays an opaque `ProviderKey`."""
 
-    LEGACY_MQTT = "legacy_mqtt"
     HTTPS = "https"
     MQTT = "mqtt"
     VENDOR_WEBHOOK = "vendor_webhook"
@@ -127,8 +125,6 @@ class QuarantineReason(StrEnum):
 
 _PROVENANCE_ORDER = {item: index for index, item in enumerate(QualityProvenance)}
 _OUT_OF_RANGE = "telemetry timestamp outside [1970-01-01, 2262-01-01) UTC"
-# Telegraf parity: Go layout `2006-01-02T15:04:05Z07:00` (uppercase T, optional `.`/`,` fraction,
-# `Z` or `+HH:MM`), so v2 never accepts a reading the legacy path rejects.
 _ISO_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,](?P<fraction>\d+))?(?:Z|[+-]\d{2}:\d{2})"
 )

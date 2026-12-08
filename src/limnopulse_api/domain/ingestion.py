@@ -29,8 +29,8 @@ from limnopulse_api.domain.integrations import (
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.legacy_telemetry_mapping import bounded_excerpt
 from limnopulse_api.domain.telemetry_v2 import (
+    MAX_QUARANTINE_EXCERPT_BYTES,
     ComponentId,
     IntegrationId,
     MetricKey,
@@ -755,6 +755,87 @@ def _bounded_prefix(text: str) -> tuple[str, bool]:
         return text, False
     # Dropping the incomplete trailing character keeps the cut on a UTF-8 boundary.
     return raw[:MAX_ENVELOPE_EXCERPT_BYTES].decode("utf-8", errors="ignore"), True
+
+
+MAX_QUARANTINE_DETAIL_LENGTH = 256
+_MAX_EXCERPT_DEPTH = 32
+_MAX_EXCERPT_NODES = 4096
+_MAX_EXCERPT_INTEGER_BITS = 256
+
+
+class _Excerpter:
+    def __init__(self) -> None:
+        self.nodes = 0
+        self.cut = False
+        self._path: set[int] = set()
+
+    def _marker(self, text: str) -> str:
+        self.cut = True
+        return text
+
+    def copy(self, value: object, depth: int = 0) -> object:
+        self.nodes += 1
+        if self.nodes > _MAX_EXCERPT_NODES:
+            return self._marker("<truncated>")
+        if depth > _MAX_EXCERPT_DEPTH:
+            return self._marker("<nested too deeply>")
+        if value is None or isinstance(value, bool | str):
+            return value
+        if isinstance(value, int):
+            return value if value.bit_length() <= _MAX_EXCERPT_INTEGER_BITS else _int_text(value)
+        if isinstance(value, float):
+            return value if math.isfinite(value) else repr(value)
+        if isinstance(value, Mapping | list | tuple):
+            if id(value) in self._path:
+                return self._marker("<cycle>")
+            self._path.add(id(value))
+            try:
+                if isinstance(value, Mapping):
+                    return {
+                        _key_text(key): self.copy(item, depth + 1) for key, item in value.items()
+                    }
+                return [self.copy(item, depth + 1) for item in value]
+            finally:
+                self._path.discard(id(value))
+        return str(value)
+
+
+def _int_text(value: int) -> str:
+    return f"<integer of {value.bit_length()} bits>"
+
+
+def _key_text(key: object) -> str:
+    if isinstance(key, int) and not isinstance(key, bool):
+        return str(key) if key.bit_length() <= _MAX_EXCERPT_INTEGER_BITS else _int_text(key)
+    return str(key)
+
+
+def _utf8_size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def bounded_excerpt(source: object) -> tuple[str, bool]:
+    excerpter = _Excerpter()
+    safe = excerpter.copy(source)
+    text = json.dumps(safe, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    text = text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    if _utf8_size(text) <= MAX_QUARANTINE_EXCERPT_BYTES:
+        return text, excerpter.cut
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if (
+            _utf8_size(json.dumps(text[:middle], ensure_ascii=False))
+            <= MAX_QUARANTINE_EXCERPT_BYTES
+        ):
+            low = middle
+        else:
+            high = middle - 1
+    return json.dumps(text[:low], ensure_ascii=False), True
+
+
+def bounded_detail(detail: str) -> str:
+    return detail[:MAX_QUARANTINE_DETAIL_LENGTH]
 
 
 def _observation_excerpt(observation: SourceObservation) -> tuple[str, bool]:

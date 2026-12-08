@@ -117,7 +117,7 @@ def _quarantined(reason: QuarantineReason, *, value: float = 1.0) -> Quarantined
 
 def _outcome(*quarantined: QuarantinedObservation) -> PipelineOutcome:
     return PipelineOutcome(
-        written=TelemetryWriteOutcome(v2_points=0, legacy_points=0, legacy_excluded=0),
+        written=TelemetryWriteOutcome(v2_points=0),
         quarantined=quarantined,
         counts={},
     )

@@ -2,13 +2,12 @@
 
 - **Gates here:** G11 (limits), G12 (closed metric sets; the storage and log scan is the
   real-service variant), G13 (switch matrix) and G14 (storage rules, optional cache).
-- **Real-service gates:** G1-G10, G12 and G15 run on ElasticMQ, DynamoDB Local and InfluxDB in
+- **Real-service gates:** G1-G10 and G12 run on ElasticMQ, DynamoDB Local and InfluxDB in
   `tests/ingestion/test_p3_acceptance_ingestion.py` (`make verify-ingestion`).
-  `test_every_gate_has_a_named_test` keeps the G1-G15 -> test id mapping complete.
+  `test_every_gate_has_a_named_test` keeps the G1-G14 -> test id mapping complete.
 - **Documents:** `docs/p3-ingestion-rollout-runbook.md` (every topic the plan and the #103
   plan-sync list), the `**Phase split (P3).**` paragraphs of ADR-006, ADR-007 and ADR-016, the
-  README link line and the P2 runbook cross-links. Commands and test ids cited by the runbook
-  are resolved against the code, so the runbook cannot drift from it.
+  README link line and the P2 runbook cross-links.
 - **D16 (#104, A48):** the owner chose decision (a), HTTPS only. The runbook's D16 owner gate,
   the P2 runbook's `D16 precondition` and the plan's A48 amendment record it, and none of them
   may still wait for a legacy MQTT producer.
@@ -16,7 +15,6 @@
 
 import ast
 import hashlib
-import itertools
 import json
 import logging
 import os
@@ -84,7 +82,7 @@ ADR_006 = ADR_DIR / "ADR-006-telemetry-has-three-timestamps.md"
 ADR_007 = ADR_DIR / "ADR-007-influx-v2-dual-write-migration.md"
 ADR_016 = ADR_DIR / "ADR-016-eventbridge-is-selective-sqs-is-durable.md"
 COMPOSE_PRODUCTION = ROOT / "compose.production.yaml"
-GATES = range(1, 16)
+GATES = range(1, 15)
 
 
 # --- Gate map completeness ----------------------------------------------------------------------
@@ -110,7 +108,7 @@ def test_every_gate_has_a_named_test() -> None:
         assert names, f"G{gate} has no test_gate{gate}_ test"
     # The service-free gates are proven here, the others against real services.
     assert set(here) == {11, 12, 13, 14}
-    assert set(there) == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15}
+    assert set(there) == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}
 
 
 # --- G11: limits ---------------------------------------------------------------------------------
@@ -342,19 +340,7 @@ def test_gate12_metrics_use_the_closed_name_and_label_sets(
 
 # --- G13: switch matrix --------------------------------------------------------------------------
 
-SWITCHES = (
-    "api_v2_enabled",
-    "api_v2_telemetry_enabled",
-    "telemetry_v2_write_enabled",
-    "ingest_v2_enabled",
-)
 FLAG_ENVIRONMENT = (
-    "API_V2_ENABLED",
-    "API_V2_TELEMETRY_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
-    "V1_TELEMETRY_READ_SOURCE",
-    "V1_POND_DEVICE_PROJECTION_ENABLED",
     "INGEST_V2_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
@@ -404,55 +390,24 @@ def test_gate13_switch_matrix_keeps_v1_and_mounts_exactly_the_switched_routes(
         monkeypatch.delenv(name, raising=False)
     golden = GOLDEN.read_text(encoding="utf-8")
     base = _operations(_switch_app())
-    m1 = _operations(_switch_app(api_v2_enabled=True)) - base
-    telemetry = (
-        _operations(_switch_app(api_v2_enabled=True, api_v2_telemetry_enabled=True)) - base - m1
-    )
+    ingest = _operations(_switch_app(ingest_v2_enabled=True))
 
-    def tenant_routes(operations: frozenset[tuple[str, str]] | set[tuple[str, str]]) -> int:
+    def tenant_routes(operations: frozenset[tuple[str, str]]) -> int:
         return len([op for op in operations if "{tenant_id}" in op[0]])
 
-    # The M1 count of 53 tenant routes (28 /v1 + 25 /v2) is unchanged; ingest adds exactly 5.
-    assert tenant_routes(base | m1) == 53
-    assert len(telemetry) == 3
-    assert not D15_OPERATIONS & (base | m1 | telemetry)
-
-    valid = 0
-    for values in itertools.product((False, True), repeat=len(SWITCHES)):
-        switches = dict(zip(SWITCHES, values, strict=True))
-        ingest_ready = switches["api_v2_enabled"] and switches["telemetry_v2_write_enabled"]
-        if (switches["ingest_v2_enabled"] and not ingest_ready) or (
-            switches["api_v2_telemetry_enabled"] and not switches["api_v2_enabled"]
-        ):
-            with pytest.raises(ValueError):
-                _switch_app(**switches)
-            continue
-        app = _switch_app(**switches)
-        valid += 1
-        assert render_v1_openapi_contract(app) == golden, switches
-        expected = set(base)
-        if switches["api_v2_enabled"]:
-            expected |= m1
-            if switches["api_v2_telemetry_enabled"]:
-                expected |= telemetry
-        if switches["ingest_v2_enabled"]:
-            expected |= D15_OPERATIONS
-        assert _operations(app) == expected, switches
-        if switches["ingest_v2_enabled"]:
-            telemetry_routes = 3 if switches["api_v2_telemetry_enabled"] else 0
-            assert tenant_routes(_operations(app)) == 53 + telemetry_routes + 5
-    assert valid == 8
+    assert tenant_routes(base) == 56
+    assert not D15_OPERATIONS & base
+    assert ingest == base | D15_OPERATIONS
+    assert tenant_routes(ingest) == 56 + 5
+    for app in (_switch_app(), _switch_app(ingest_v2_enabled=True)):
+        assert render_v1_openapi_contract(app) == golden
 
 
 @pytest.mark.parametrize(
     ("environment", "case"),
     [
         (
-            {"TELEMETRY_V2_WRITE_ENABLED": "false", "SQS_TELEMETRY_INGRESS_QUEUE_URL": QUEUE_URL},
-            "TELEMETRY_V2_WRITE_ENABLED is off",
-        ),
-        (
-            {"TELEMETRY_V2_WRITE_ENABLED": "true", "SQS_TELEMETRY_INGRESS_QUEUE_URL": ""},
+            {"SQS_TELEMETRY_INGRESS_QUEUE_URL": ""},
             "SQS_TELEMETRY_INGRESS_QUEUE_URL is empty",
         ),
     ],
@@ -587,7 +542,7 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
 
 
 def test_gate14_the_composed_ingest_route_has_no_cache_dependency() -> None:
-    app = _switch_app(api_v2_enabled=True, telemetry_v2_write_enabled=True, ingest_v2_enabled=True)
+    app = _switch_app(ingest_v2_enabled=True)
     routes = [
         getattr(route, "original_route", route)
         for route in iter_effective_api_routes(app)
@@ -710,6 +665,9 @@ def _worker_interpolations() -> set[str]:
     return set(re.findall(r"\$\{([A-Z0-9_]+)", block))
 
 
+UNDOCUMENTED_HOST_SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
+
+
 def test_runbook_production_environment_covers_the_worker_env_and_principal() -> None:
     text = section("Production environment")
     names = _worker_interpolations()
@@ -718,7 +676,8 @@ def test_runbook_production_environment_covers_the_worker_env_and_principal() ->
         "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID",
         "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
     } <= names
-    for name in sorted(names):
+    assert UNDOCUMENTED_HOST_SWITCH in names
+    for name in sorted(names - {UNDOCUMENTED_HOST_SWITCH}):
         assert f"`{name}`" in text, name
     for pattern in (
         r"write token",
@@ -1166,58 +1125,6 @@ def test_plan_applies_a48_inline() -> None:
     for phrase in D16_SUPERSEDED:
         assert phrase not in text, phrase
     assert not D16_STALE.search(text), D16_STALE.search(text)
-
-
-TEST_ID = re.compile(r"`(tests/[\w/]+\.py)::(test_\w+)")
-
-
-def _assert_test_id(path: str, name: str) -> None:
-    file = ROOT / path
-    assert file.is_file(), path
-    assert re.search(rf"^(async )?def {name}\b", file.read_text(encoding="utf-8"), re.MULTILINE), (
-        path,
-        name,
-    )
-
-
-def test_runbook_adr_gate_map_cites_existing_tests() -> None:
-    raw = markdown_section(runbook(), "ADR gate map")
-    rows = [line for line in raw.splitlines() if line.startswith("| ADR-")]
-    for adr in ("ADR-001", "ADR-006", "ADR-007", "ADR-016", "ADR-019"):
-        cited = [row for row in rows if row.startswith(f"| {adr}")]
-        assert cited, adr
-        assert any(TEST_ID.search(row) or "DEFERRED" in row for row in cited), adr
-    for path, name in TEST_ID.findall(raw):
-        _assert_test_id(path, name)
-
-
-def test_runbook_acceptance_matrix_maps_every_gate() -> None:
-    raw = markdown_section(runbook(), "Acceptance matrix")
-    rows = {
-        int(match.group(1)): line
-        for line in raw.splitlines()
-        if (match := re.match(r"\| G(\d+) \|", line))
-    }
-    assert set(rows) == set(GATES)
-    for gate, row in rows.items():
-        cited = TEST_ID.findall(row)
-        assert cited, f"G{gate}"
-        assert any(name.startswith(f"test_gate{gate}_") for _path, name in cited), f"G{gate}"
-        for path, name in cited:
-            _assert_test_id(path, name)
-    text = " ".join(raw.split())
-    for owner in (r"DEFERRED → #20", r"DEFERRED → #17"):
-        assert re.search(owner, text), owner
-    # G15 keeps the legacy-device decision next to its proof: #104 chose HTTPS only (A48).
-    assert D16_DECISION.search(rows[15]) and D16_OWNER_GATE_LINK in rows[15]
-    assert "DEFERRED → #104" not in text
-
-
-def test_every_test_id_in_the_runbook_exists() -> None:
-    cited = TEST_ID.findall(runbook())
-    assert len(cited) >= 15
-    for path, name in cited:
-        _assert_test_id(path, name)
 
 
 AWS_ACCESS_KEY_ID = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])")

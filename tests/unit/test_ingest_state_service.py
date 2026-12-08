@@ -48,7 +48,7 @@ def outcome(
     *accepted: CanonicalObservation, quarantined: Sequence[QuarantinedObservation] = ()
 ) -> PipelineOutcome:
     return PipelineOutcome(
-        written=TelemetryWriteOutcome(v2_points=len(accepted), legacy_points=0, legacy_excluded=0),
+        written=TelemetryWriteOutcome(v2_points=len(accepted)),
         quarantined=tuple(quarantined),
         counts={},
         accepted=accepted,

@@ -1,6 +1,4 @@
-"""Unmounted `/v2` observation router; P2-08 mounts it behind `API_V2_TELEMETRY_ENABLED`.
-
-`observations/latest` is a latest-by-`observed_at` data view, not a health or freshness view.
+"""`observations/latest` is a latest-by-`observed_at` data view, not a health or freshness view.
 """
 
 from typing import Annotated

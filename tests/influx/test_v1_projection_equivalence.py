@@ -1,18 +1,5 @@
-"""Real-InfluxDB equivalence of the `/v1` projection over `observation_numeric` (P2-07).
-
-Every scenario is dual-written through the P2-03 `ObservationWriteService` (both switches on)
-into one bucket, so the legacy `InfluxTelemetryRepository` reads `water_quality` and
-`V2ProjectedTelemetryRepository` reads `observation_numeric` from the same writes. Data is seeded
-relative to a `now` captured once per test; every compared result is asserted non-empty first.
-
-Readings and latest are byte-identical. Summaries are identical except their float means, which
-match within `rel_tol=1e-12` (plan r7.2): storage sums partials per (series, shard group) in
-series-key order, and the v2 series keys differ from the legacy ones by design.
-"""
-
 from __future__ import annotations
 
-import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,14 +7,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from limnopulse_api.adapters.influxdb import InfluxTelemetryRepository
 from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.assets import Asset, AssetType, AssetWithPondProfile, PondProfile
-from limnopulse_api.domain.entities import Device, Membership, Pond
+from limnopulse_api.domain.entities import Device, Pond
 from limnopulse_api.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
@@ -36,10 +20,7 @@ from limnopulse_api.domain.ids import (
     deployment_id_for_legacy_device,
 )
 from limnopulse_api.domain.metric_catalog import metric_definition
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry import LatestMetrics, MetricsSummary
 from limnopulse_api.domain.telemetry_v2 import CanonicalObservation, observation_event_id
-from limnopulse_api.main import create_app
 from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.telemetry_v2_vectors import scenario
@@ -48,7 +29,6 @@ TENANT = "tnt_local_001"
 OTHER_TENANT = "tnt_other_001"
 EMPTY_TENANT = "tnt_empty_001"
 CREATED = datetime(2026, 1, 1, tzinfo=UTC)
-PERIODS = ("24h", "7d", "30d")
 PONDS = ("pond_local_001", "pond_north", "pond_south", "pond_sum", "pond_tie")
 FLOAT_FIELDS = ("temp_c", "ph", "do_mg_l", "turbidity_ntu", "salinity_ppt", "battery_v")
 INTEGER_FIELDS = ("rssi", "seq")
@@ -74,39 +54,6 @@ OUT_OF_RANGE_QUALITY = scenario("out_of_range").observations[0].quality
 
 
 # --- fakes ------------------------------------------------------------------------------------
-
-
-class InMemorySiteAssets:
-    def __init__(self) -> None:
-        self.assets: dict[tuple[str, str], AssetWithPondProfile] = {}
-
-    def add(self, tenant_id: str, asset_id: str, site_id: str, legacy_pond_id: str) -> None:
-        self.assets[(tenant_id, asset_id)] = AssetWithPondProfile(
-            asset=Asset(
-                tenant_id=tenant_id,
-                asset_id=asset_id,
-                site_id=site_id,
-                asset_type=AssetType.POND,
-                name="Pond",
-                created_at=CREATED,
-                updated_at=CREATED,
-                version=1,
-            ),
-            pond_profile=PondProfile(
-                tenant_id=tenant_id,
-                asset_id=asset_id,
-                legacy_pond_id=legacy_pond_id,
-                created_at=CREATED,
-                updated_at=CREATED,
-                version=1,
-            ),
-        )
-
-    async def get_site(self, tenant_id: str, site_id: str) -> None:
-        raise AssertionError("the write service must not read Sites")
-
-    async def get_asset(self, tenant_id: str, asset_id: str) -> AssetWithPondProfile | None:
-        return self.assets.get((tenant_id, asset_id))
 
 
 class FakeDomainRepository:
@@ -150,20 +97,6 @@ class FakeDomainRepository:
             tenant_id=tenant_id,
             pond_id=pond_id,
             name=pond_id,
-            created_at=CREATED,
-            updated_at=CREATED,
-            version=1,
-        )
-
-
-class FakeMembershipService:
-    async def get_active_membership(self, cognito_sub: str, tenant_id: str) -> Membership | None:
-        if cognito_sub != "sub_1":
-            return None
-        return Membership(
-            tenant_id=tenant_id,
-            cognito_sub=cognito_sub,
-            role=TenantRole.VIEWER,
             created_at=CREATED,
             updated_at=CREATED,
             version=1,
@@ -361,19 +294,6 @@ def _tie_event_id(metric_key: str, at: datetime) -> str:
     return observation_event_id(TENANT, component, metric_key, at)
 
 
-def _site_assets(devices: dict[str, dict[str, str]]) -> InMemorySiteAssets:
-    assets = InMemorySiteAssets()
-    for tenant_id, device_ponds in devices.items():
-        for pond_id in set(device_ponds.values()):
-            assets.add(
-                tenant_id,
-                asset_id_for_legacy_pond(tenant_id, pond_id),
-                default_site_id(tenant_id),
-                pond_id,
-            )
-    return assets
-
-
 def seed(bucket: str, now: datetime) -> Seeded:
     legacy_sample = scenario("legacy_sample").rebased(now - timedelta(minutes=20))
     # `now` has whole seconds, so the rebased point keeps a `.750` fraction.
@@ -448,24 +368,13 @@ def seed(bucket: str, now: datetime) -> Seeded:
     assert len(shard_groups) >= 2
     assert all(o.observation.observed_at < now - timedelta(hours=25) for o in shard_observations)
     batches.append(tuple(shard_observations))
-    site_assets = _site_assets(devices)
     settings = influx_settings()
     with influx_clients(bucket) as (_query_api, write_api):
         writer = InfluxObservationWriter(write_api=write_api, bucket=bucket, org=settings.org)
-        service = ObservationWriteService(
-            writer=writer,
-            legacy_writer=writer,
-            site_assets=site_assets,
-            v2_write_enabled=True,
-            legacy_dual_write_enabled=True,
-        )
-        excluded = 0
+        service = ObservationWriteService(writer=writer)
         for batch in batches:
             outcome = _run(service.write(batch))
             assert outcome.v2_points == len(batch)
-            excluded += outcome.legacy_excluded
-    # The three native observations and the unknown-Asset point stay out of `water_quality`.
-    assert excluded == 4
     return Seeded(
         now=now,
         devices=devices,
@@ -481,37 +390,6 @@ def _five_minute_floor(value: datetime) -> datetime:
 
 def _shard_group(value: datetime) -> int:
     return (value - datetime(1970, 1, 1, tzinfo=UTC)) // SHARD_GROUP
-
-
-def _means_match(actual: float | None, expected: float | None) -> bool:
-    if actual is None or expected is None:
-        return actual is expected
-    return math.isclose(actual, expected, rel_tol=1e-12, abs_tol=0.0)
-
-
-def assert_summaries_match(actual: Any, expected: Any, context: Any = None) -> None:
-    """Exact on everything but the float means; the means within `rel_tol=1e-12` (r7.2)."""
-    if isinstance(actual, MetricsSummary):
-        actual, expected = actual.model_dump(), expected.model_dump()
-    assert actual.keys() == expected.keys(), context
-    for key in ("tenant_id", "pond_id", "period", "interval"):
-        assert actual[key] == expected[key], context
-    assert [p["measured_at"] for p in actual["series"]] == [
-        p["measured_at"] for p in expected["series"]
-    ], context
-    for got, want in zip(actual["series"], expected["series"], strict=True):
-        assert got.keys() == want.keys(), context
-        for metric in ("do_mg_l", "ph", "temp_c"):
-            assert _means_match(got[metric], want[metric]), (context, got, want)
-    assert actual["statistics"].keys() == expected["statistics"].keys(), context
-    for metric, want in expected["statistics"].items():
-        got = actual["statistics"][metric]
-        assert (got["min"], got["max"], got["count"]) == (
-            want["min"],
-            want["max"],
-            want["count"],
-        ), (context, metric)
-        assert _means_match(got["mean"], want["mean"]), (context, metric, got, want)
 
 
 def _run(awaitable):
@@ -544,68 +422,7 @@ def seeded(influx_bucket: str) -> Seeded:
     return seed(influx_bucket, captured.replace(minute=0, second=0, microsecond=0))
 
 
-def _iso(value: datetime) -> str:
-    return value.isoformat().replace("+00:00", "Z")
-
-
-def _reading_calls(seeded: Seeded) -> list[dict[str, Any]]:
-    now = seeded.now
-    calls = [{"pond_id": pond_id, "start": "-2h", "stop": None, "limit": 1000} for pond_id in PONDS]
-    calls += [
-        # `limit` smaller than the rows: legacy applies it per series table (per device).
-        {"pond_id": "pond_north", "start": "-2h", "stop": None, "limit": 7},
-        {"pond_id": "pond_sum", "start": "-2h", "stop": None, "limit": 1},
-        {"pond_id": "pond_tie", "start": "-2h", "stop": None, "limit": 3},
-        # A 30-day range across shard groups.
-        {"pond_id": SHARD_POND, "start": "-30d", "stop": None, "limit": 1000},
-        {"pond_id": SHARD_POND, "start": "-30d", "stop": None, "limit": 2},
-        # A relative start with an absolute stop.
-        {
-            "pond_id": "pond_north",
-            "start": "-2h",
-            "stop": _iso(now - timedelta(minutes=5)),
-            "limit": 1000,
-        },
-        # Absolute bounds, sub-second data included.
-        {
-            "pond_id": "pond_local_001",
-            "start": _iso(now - timedelta(hours=1)),
-            "stop": _iso(now),
-            "limit": 1000,
-        },
-        {
-            "pond_id": "pond_north",
-            "start": _iso(now - timedelta(minutes=25)),
-            "stop": _iso(now - timedelta(minutes=5)),
-            "limit": 1000,
-        },
-    ]
-    return calls
-
-
-def _assert_nonempty(result: Any) -> None:
-    if isinstance(result, list):
-        assert result
-    elif isinstance(result, LatestMetrics):
-        assert result.measured_at is not None
-    elif isinstance(result, MetricsSummary):
-        assert result.series
-        assert any(stats.count > 0 for stats in result.statistics.values())
-    else:  # pragma: no cover - defensive
-        raise TypeError(f"unexpected result {result!r}")
-
-
 # --- domain-level equality --------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_readings_are_equal_to_legacy(influx_bucket: str, seeded: Seeded) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        for call in _reading_calls(seeded):
-            expected = await legacy.query_readings(tenant_id=TENANT, **call)
-            actual = await projected.query_readings(tenant_id=TENANT, **call)
-            _assert_nonempty(expected)
-            assert actual == expected, call
 
 
 @pytest.mark.asyncio
@@ -626,69 +443,6 @@ async def test_readings_limit_applies_per_device_like_legacy(
         )
     assert len(north) >= 30
     assert limited == north[:7]
-
-
-@pytest.mark.asyncio
-async def test_latest_metrics_are_equal_to_legacy(influx_bucket: str, seeded: Seeded) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        for pond_id in PONDS:
-            expected = await legacy.query_latest_metrics(tenant_id=TENANT, pond_id=pond_id)
-            actual = await projected.query_latest_metrics(tenant_id=TENANT, pond_id=pond_id)
-            _assert_nonempty(expected)
-            assert actual == expected, pond_id
-
-
-@pytest.mark.asyncio
-async def test_latest_metrics_for_tenant_are_equal_to_legacy(
-    influx_bucket: str, seeded: Seeded
-) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        for tenant_id in (TENANT, OTHER_TENANT):
-            expected = await legacy.query_latest_metrics_for_tenant(tenant_id=tenant_id)
-            actual = await projected.query_latest_metrics_for_tenant(tenant_id=tenant_id)
-            _assert_nonempty(expected)
-            assert actual == expected, tenant_id
-    assert [item.pond_id for item in actual] == ["pond_local_001"]
-
-
-@pytest.mark.asyncio
-async def test_summaries_are_equal_to_legacy_for_every_period(
-    influx_bucket: str, seeded: Seeded
-) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        for pond_id in PONDS:
-            for period in PERIODS:
-                expected = await legacy.query_summary(
-                    tenant_id=TENANT, pond_id=pond_id, period=period
-                )
-                actual = await projected.query_summary(
-                    tenant_id=TENANT, pond_id=pond_id, period=period
-                )
-                _assert_nonempty(expected)
-                assert_summaries_match(actual, expected, (pond_id, period))
-
-
-@pytest.mark.asyncio
-async def test_summary_across_shard_groups_matches_legacy(
-    influx_bucket: str, seeded: Seeded
-) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        results = {}
-        for period in ("7d", "30d"):
-            expected = await legacy.query_summary(
-                tenant_id=TENANT, pond_id=SHARD_POND, period=period
-            )
-            actual = await projected.query_summary(
-                tenant_id=TENANT, pond_id=SHARD_POND, period=period
-            )
-            _assert_nonempty(expected)
-            assert_summaries_match(actual, expected, period)
-            results[period] = actual
-    points_per_metric = len(SHARD_DEVICES) * len(SHARD_HOURS)
-    # 30d reads both shard groups; 7d only the two recent hours of each device.
-    assert results["30d"].statistics["temp_c"].count == points_per_metric
-    assert results["7d"].statistics["temp_c"].count == len(SHARD_DEVICES) * 2
-    assert len(results["30d"].series) == len(SHARD_HOURS)
 
 
 # --- exclusions, tie-break and integers -------------------------------------------------------
@@ -720,55 +474,6 @@ async def test_native_probes_and_other_tenants_are_not_visible(
     assert {item.pond_id for item in tenant_latest} == set(PONDS)
     assert summary.statistics["do_mg_l"].max == 75.0
     assert summary.statistics["do_mg_l"].count == 3
-
-
-@pytest.mark.asyncio
-async def test_sub_second_time_is_exact(influx_bucket: str, seeded: Seeded) -> None:
-    assert seeded.sub_second_at.microsecond == 750000
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, _domain):
-        call = {
-            "pond_id": "pond_local_001",
-            "start": _iso(seeded.now - timedelta(hours=1)),
-            "stop": _iso(seeded.now),
-            "limit": 1000,
-        }
-        expected = await legacy.query_readings(tenant_id=TENANT, **call)
-        actual = await projected.query_readings(tenant_id=TENANT, **call)
-    assert seeded.sub_second_at in [reading.measured_at for reading in actual]
-    assert actual == expected
-
-
-@pytest.mark.asyncio
-async def test_seq_tie_break_and_integer_boundaries(influx_bucket: str, seeded: Seeded) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, recording, _domain):
-        expected = await legacy.query_readings(
-            tenant_id=TENANT, pond_id="pond_tie", start="-2h", stop=None, limit=1000
-        )
-        actual = await projected.query_readings(
-            tenant_id=TENANT, pond_id="pond_tie", start="-2h", stop=None, limit=1000
-        )
-        before_latest = len(recording.records)
-        latest = await projected.query_latest_metrics(tenant_id=TENANT, pond_id="pond_tie")
-        legacy_latest = await legacy.query_latest_metrics(tenant_id=TENANT, pond_id="pond_tie")
-        raw_latest_seqs = [
-            values["sequence"]
-            for values in recording.records[before_latest:]
-            if "sequence" in values
-        ]
-
-    assert {reading.measured_at: reading.seq for reading in actual} == seeded.expected_tie_seq
-    assert {reading.measured_at: reading.seq for reading in expected} == seeded.expected_tie_seq
-    assert actual == expected
-    for reading in actual:
-        assert reading.seq is None or type(reading.seq) is int
-    assert latest == legacy_latest
-    assert latest.seq == SEQ_MAX and type(latest.seq) is int
-    assert latest.rssi == -71 and type(latest.rssi) is int
-    # The Flux result itself carries integers: no reliance on Pydantic lax coercion.
-    raw_seqs = [values["sequence"] for values in recording.records if "sequence" in values]
-    assert SEQ_2_53_PLUS_1 in raw_seqs and SEQ_MAX in raw_seqs
-    assert all(type(value) is int for value in raw_seqs)
-    assert SEQ_MAX in raw_latest_seqs
 
 
 @pytest.mark.asyncio
@@ -819,58 +524,3 @@ async def test_a_tenant_without_legacy_devices_reads_empty_like_legacy(
         assert await projected.query_summary(**pond, period="24h") == await legacy.query_summary(
             **pond, period="24h"
         )
-
-
-# --- HTTP-level equality ----------------------------------------------------------------------
-
-
-def _app(domain: FakeDomainRepository, telemetry_repository: Any):
-    app = create_app(Settings(app_env="test", auth_mode="dev"))
-    app.state.domain_repository = domain
-    app.state.membership_service = FakeMembershipService()
-    app.state.telemetry_repository = telemetry_repository
-    return app
-
-
-def _http_paths(seeded: Seeded) -> list[tuple[str, dict[str, Any]]]:
-    paths: list[tuple[str, dict[str, Any]]] = [(f"/v1/tenants/{TENANT}/metrics/latest", {})]
-    for pond_id in PONDS:
-        base = f"/v1/tenants/{TENANT}/ponds/{pond_id}"
-        paths.append((f"{base}/metrics/latest", {}))
-        for period in PERIODS:
-            paths.append((f"{base}/metrics/summary", {"period": period}))
-    for period in ("7d", "30d"):
-        paths.append(
-            (f"/v1/tenants/{TENANT}/ponds/{SHARD_POND}/metrics/summary", {"period": period})
-        )
-    for call in _reading_calls(seeded):
-        params = {"start": call["start"], "limit": call["limit"]}
-        if call["stop"] is not None:
-            params["stop"] = call["stop"]
-        paths.append((f"/v1/tenants/{TENANT}/ponds/{call['pond_id']}/readings", params))
-    return paths
-
-
-def test_v1_http_responses_match_legacy(influx_bucket: str, seeded: Seeded) -> None:
-    with repositories(influx_bucket, seeded.devices) as (legacy, projected, _recording, domain):
-        legacy_app = _app(domain, legacy)
-        projected_app = _app(domain, projected)
-        headers = {"X-Dev-User-Sub": "sub_1"}
-        with TestClient(legacy_app) as legacy_client, TestClient(projected_app) as client:
-            # The startup hook must not replace the injected repositories.
-            assert legacy_client.app.state.telemetry_repository is legacy
-            assert client.app.state.telemetry_repository is projected
-            assert client.app.state.domain_repository is domain
-            for path, params in _http_paths(seeded):
-                expected = legacy_client.get(path, params=params, headers=headers)
-                actual = client.get(path, params=params, headers=headers)
-                assert expected.status_code == 200, (path, expected.text)
-                body = expected.json()
-                assert body.get("items", body.get("series", [body])) != [], path
-                if "measured_at" in body:
-                    assert body["measured_at"] is not None, path
-                assert actual.status_code == expected.status_code, path
-                if path.endswith("/metrics/summary"):
-                    assert_summaries_match(actual.json(), body, path)
-                else:
-                    assert actual.content == expected.content, path

@@ -61,10 +61,6 @@ _V1_PROJECTION_STATE = (
 
 
 def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
-    """Legacy repository unless the projection flag is on; then all M1 state is required."""
-    settings = getattr(request.app.state, "settings", None)
-    if getattr(settings, "v1_pond_device_projection_enabled", False) is not True:
-        return _get_state_dependency(request, "domain_repository")
     repositories = [getattr(request.app.state, name, None) for name in _V1_PROJECTION_STATE]
     if any(repository is None for repository in repositories):
         raise HTTPException(status_code=503, detail="service unavailable")

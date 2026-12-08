@@ -10,7 +10,6 @@ from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRep
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError
 from limnopulse_api.domain.entities import Device, Membership, Pond, Tenant
 from limnopulse_api.domain.ids import (
     asset_id_for_legacy_pond,
@@ -225,116 +224,6 @@ def make_membership(role: TenantRole) -> Membership:
     )
 
 
-def app_with_membership(role: TenantRole):
-    app = create_app(Settings(app_env="test", auth_mode="dev"))
-    app.state.domain_repository = FakeDomainRepository()
-    app.state.membership_service = FakeMembershipService(membership=make_membership(role))
-    return app
-
-
-def app_without_membership():
-    app = create_app(Settings(app_env="test", auth_mode="dev"))
-    app.state.domain_repository = FakeDomainRepository()
-    app.state.membership_service = FakeMembershipService(membership=None)
-    return app
-
-
-def test_viewer_can_list_ponds_but_cannot_create() -> None:
-    app = app_with_membership(role=TenantRole.VIEWER)
-    client = TestClient(app)
-    headers = {"X-Dev-User-Sub": "sub_1"}
-
-    assert client.get("/v1/tenants/tnt_1/ponds", headers=headers).status_code == 200
-    assert client.get("/v1/tenants/tnt_1/ponds/pond_1", headers=headers).status_code == 200
-    assert client.post("/v1/tenants/tnt_1/ponds", json={"name": "North"}, headers=headers).status_code == 403
-
-
-def test_member_can_list_devices_but_cannot_patch() -> None:
-    app = app_with_membership(role=TenantRole.MEMBER)
-    client = TestClient(app)
-    headers = {"X-Dev-User-Sub": "sub_1"}
-
-    assert client.get("/v1/tenants/tnt_1/devices", headers=headers).status_code == 200
-    assert client.get("/v1/tenants/tnt_1/devices/dev_1", headers=headers).status_code == 200
-    assert (
-        client.patch(
-            "/v1/tenants/tnt_1/devices/dev_1",
-            json={"expected_version": 1, "name": "Probe"},
-            headers=headers,
-        ).status_code
-        == 403
-    )
-
-
-def test_admin_can_create_and_patch_pond() -> None:
-    app = app_with_membership(role=TenantRole.ADMIN)
-    client = TestClient(app)
-    headers = {"X-Dev-User-Sub": "sub_1"}
-
-    assert client.post("/v1/tenants/tnt_1/ponds", json={"name": "North"}, headers=headers).status_code == 201
-    assert (
-        client.patch(
-            "/v1/tenants/tnt_1/ponds/pond_1",
-            json={"expected_version": 1, "name": "South"},
-            headers=headers,
-        ).status_code
-        == 200
-    )
-
-
-def test_owner_can_create_and_patch_device() -> None:
-    app = app_with_membership(role=TenantRole.OWNER)
-    client = TestClient(app)
-    headers = {"X-Dev-User-Sub": "sub_1"}
-
-    assert (
-        client.post(
-            "/v1/tenants/tnt_1/devices",
-            json={"pond_id": "pond_1", "name": "Probe"},
-            headers=headers,
-        ).status_code
-        == 201
-    )
-    assert (
-        client.patch(
-            "/v1/tenants/tnt_1/devices/dev_1",
-            json={"expected_version": 1, "name": "Probe 2"},
-            headers=headers,
-        ).status_code
-        == 200
-    )
-
-
-def test_user_without_membership_gets_403() -> None:
-    app = app_without_membership()
-    client = TestClient(app)
-    headers = {"X-Dev-User-Sub": "sub_1"}
-
-    assert client.get("/v1/tenants/tnt_1/ponds", headers=headers).status_code == 403
-    assert client.get("/v1/tenants/tnt_1/ponds/pond_1", headers=headers).status_code == 403
-    assert client.get("/v1/tenants/tnt_1/devices/dev_1", headers=headers).status_code == 403
-
-
-def test_get_pond_returns_404_when_missing() -> None:
-    app = app_with_membership(role=TenantRole.VIEWER)
-    client = TestClient(app)
-
-    response = client.get("/v1/tenants/tnt_1/ponds/pond_missing", headers={"X-Dev-User-Sub": "sub_1"})
-
-    assert response.status_code == 404
-
-
-def test_get_device_returns_404_when_missing() -> None:
-    app = app_with_membership(role=TenantRole.MEMBER)
-    client = TestClient(app)
-
-    response = client.get("/v1/tenants/tnt_1/devices/dev_missing", headers={"X-Dev-User-Sub": "sub_1"})
-
-    assert response.status_code == 404
-
-
-# Exact /v1 response contract (flag off: legacy domain repository) -------------------------
-
 POND_1_JSON = {
     "tenant_id": "tnt_1",
     "pond_id": "pond_1",
@@ -359,63 +248,6 @@ DEVICE_1_JSON = {
 }
 HEADERS = {"X-Dev-User-Sub": "sub_1"}
 SECOND_PRECISION_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$")
-
-
-def test_legacy_list_and_get_responses_are_exact() -> None:
-    client = TestClient(app_with_membership(role=TenantRole.VIEWER))
-
-    assert client.get("/v1/tenants/tnt_1/ponds", headers=HEADERS).json() == {
-        "items": [POND_1_JSON]
-    }
-    assert client.get("/v1/tenants/tnt_1/ponds/pond_1", headers=HEADERS).json() == POND_1_JSON
-    assert client.get("/v1/tenants/tnt_1/devices", headers=HEADERS).json() == {
-        "items": [DEVICE_1_JSON]
-    }
-    assert client.get("/v1/tenants/tnt_1/devices/dev_1", headers=HEADERS).json() == DEVICE_1_JSON
-
-
-def test_legacy_conflicts_map_to_409_and_missing_state_to_503() -> None:
-    app = app_with_membership(role=TenantRole.OWNER)
-
-    async def conflict(**kwargs):
-        raise ConflictError("pond version conflict")
-
-    app.state.domain_repository.update_pond = conflict
-    client = TestClient(app)
-    response = client.patch(
-        "/v1/tenants/tnt_1/ponds/pond_1", json={"expected_version": 1}, headers=HEADERS
-    )
-    assert (response.status_code, response.json()) == (409, {"detail": "pond version conflict"})
-
-    del app.state.domain_repository
-    assert client.get("/v1/tenants/tnt_1/ponds", headers=HEADERS).status_code == 503
-    assert client.get("/v1/tenants/tnt_1/devices", headers=HEADERS).status_code == 503
-
-
-def test_flag_off_keeps_accepting_a_dangling_pond_id() -> None:
-    client = TestClient(app_with_membership(role=TenantRole.OWNER))
-
-    created = client.post(
-        "/v1/tenants/tnt_1/devices",
-        json={"pond_id": "pond_missing", "name": "Probe"},
-        headers=HEADERS,
-    )
-    patched = client.patch(
-        "/v1/tenants/tnt_1/devices/dev_1",
-        json={"expected_version": 1, "pond_id": "pond_missing"},
-        headers=HEADERS,
-    )
-
-    assert created.status_code == 201
-    assert created.json()["pond_id"] == "pond_missing"
-    assert (patched.status_code, patched.json()["pond_id"]) == (200, "pond_missing")
-
-
-# Flag on: the v2 projection serves /v1 -----------------------------------------------------
-
-
-class ProjectionSettings(Settings):
-    v1_pond_device_projection_enabled: bool = True
 
 
 class InMemoryDynamoClient:
@@ -494,7 +326,7 @@ V2_STATE = (
 
 
 def projection_app(role: TenantRole = TenantRole.OWNER, *, missing: str | None = None):
-    app = create_app(ProjectionSettings(app_env="test", auth_mode="dev"))
+    app = create_app(Settings(app_env="test", auth_mode="dev"))
     dynamo = InMemoryDynamoClient()
     dynamo.seed(
         {
@@ -511,7 +343,6 @@ def projection_app(role: TenantRole = TenantRole.OWNER, *, missing: str | None =
             "schema_version": 1,
         }
     )
-    # The legacy repository must not serve /v1 Pond/Device routes while the flag is on.
     app.state.domain_repository = None
     app.state.membership_service = FakeMembershipService(membership=make_membership(role))
     app.state.site_asset_repository = DynamoSiteAssetRepository("LimnopulseDomain", dynamo)
@@ -525,7 +356,7 @@ def projection_app(role: TenantRole = TenantRole.OWNER, *, missing: str | None =
     return app, dynamo
 
 
-def test_flag_on_missing_v2_state_returns_503_without_falling_back() -> None:
+def test_missing_v2_state_returns_503_without_falling_back() -> None:
     for missing in V2_STATE:
         app, _ = projection_app(missing=missing)
         app.state.domain_repository = FakeDomainRepository()
@@ -538,7 +369,7 @@ def test_flag_on_missing_v2_state_returns_503_without_falling_back() -> None:
             ), missing
 
 
-def test_flag_on_preserves_roles_and_membership_gates() -> None:
+def test_the_projection_preserves_roles_and_membership_gates() -> None:
     app, dynamo = projection_app(role=TenantRole.VIEWER)
     client = TestClient(app)
 
@@ -551,7 +382,7 @@ def test_flag_on_preserves_roles_and_membership_gates() -> None:
     assert dynamo.transactions == []
 
 
-def test_flag_on_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
+def test_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
     app, dynamo = projection_app()
     client = TestClient(app)
 
@@ -637,7 +468,7 @@ def test_flag_on_pond_and_device_lifecycle_keeps_the_v1_contract() -> None:
     assert (empty.status_code, empty.json()["version"]) == (200, 3)
 
 
-def test_flag_on_dangling_pond_id_is_409() -> None:
+def test_a_dangling_pond_id_is_409() -> None:
     app, dynamo = projection_app()
     client = TestClient(app)
 
@@ -651,7 +482,7 @@ def test_flag_on_dangling_pond_id_is_409() -> None:
     assert dynamo.transactions == []
 
 
-def test_flag_on_native_v2_device_is_hidden_from_v1() -> None:
+def test_a_native_v2_device_is_hidden_from_v1() -> None:
     app, dynamo = projection_app()
     native = "dev_" + "9" * 32
     dynamo.seed(
@@ -680,7 +511,7 @@ def test_flag_on_native_v2_device_is_hidden_from_v1() -> None:
     assert patched.status_code == 404
 
 
-def test_flag_on_noncanonical_legacy_device_patch_is_409_not_500() -> None:
+def test_a_noncanonical_legacy_device_patch_is_409_not_500() -> None:
     app, dynamo = projection_app()
     client = TestClient(app, raise_server_exceptions=False)
     pond_id = client.post("/v1/tenants/tnt_1/ponds", json={"name": "West"}, headers=HEADERS).json()[
@@ -709,7 +540,7 @@ def test_flag_on_noncanonical_legacy_device_patch_is_409_not_500() -> None:
     assert len(dynamo.transactions) == transactions_before
 
 
-def test_flag_on_unaddressable_ids_keep_legacy_status_codes() -> None:
+def test_unaddressable_ids_keep_legacy_status_codes() -> None:
     app, dynamo = projection_app()
     client = TestClient(app, raise_server_exceptions=False)
     pond_id = client.post("/v1/tenants/tnt_1/ponds", json={"name": "West"}, headers=HEADERS).json()[
@@ -735,3 +566,59 @@ def test_flag_on_unaddressable_ids_keep_legacy_status_codes() -> None:
         for response in (created, moved):
             assert (response.status_code, response.json()) == (409, {"detail": "pond not found"})
     assert len(dynamo.transactions) == transactions_before
+
+
+def seeded_client(role: TenantRole | None):
+    app, _ = projection_app()
+    client = TestClient(app)
+    pond = client.post("/v1/tenants/tnt_1/ponds", json={"name": "West"}, headers=HEADERS).json()
+    device = client.post(
+        "/v1/tenants/tnt_1/devices",
+        json={"pond_id": pond["pond_id"], "name": "Probe"},
+        headers=HEADERS,
+    ).json()
+    app.state.membership_service = FakeMembershipService(
+        membership=None if role is None else make_membership(role)
+    )
+    return client, f"/v1/tenants/tnt_1/ponds/{pond['pond_id']}", (
+        f"/v1/tenants/tnt_1/devices/{device['device_id']}"
+    )
+
+
+def test_viewer_can_list_ponds_but_cannot_create() -> None:
+    client, pond_path, _ = seeded_client(TenantRole.VIEWER)
+
+    assert client.get("/v1/tenants/tnt_1/ponds", headers=HEADERS).status_code == 200
+    assert client.get(pond_path, headers=HEADERS).status_code == 200
+    created = client.post("/v1/tenants/tnt_1/ponds", json={"name": "North"}, headers=HEADERS)
+    assert created.status_code == 403
+
+
+def test_member_can_list_devices_but_cannot_patch() -> None:
+    client, _, device_path = seeded_client(TenantRole.MEMBER)
+
+    assert client.get("/v1/tenants/tnt_1/devices", headers=HEADERS).status_code == 200
+    assert client.get(device_path, headers=HEADERS).status_code == 200
+    patched = client.patch(
+        device_path, json={"expected_version": 1, "name": "Probe 2"}, headers=HEADERS
+    )
+    assert patched.status_code == 403
+
+
+def test_admin_can_create_and_patch_pond() -> None:
+    client, pond_path, _ = seeded_client(TenantRole.ADMIN)
+
+    created = client.post("/v1/tenants/tnt_1/ponds", json={"name": "North"}, headers=HEADERS)
+    assert created.status_code == 201
+    patched = client.patch(
+        pond_path, json={"expected_version": 1, "name": "South"}, headers=HEADERS
+    )
+    assert patched.status_code == 200
+
+
+def test_user_without_membership_gets_403() -> None:
+    client, pond_path, device_path = seeded_client(None)
+
+    assert client.get("/v1/tenants/tnt_1/ponds", headers=HEADERS).status_code == 403
+    assert client.get(pond_path, headers=HEADERS).status_code == 403
+    assert client.get(device_path, headers=HEADERS).status_code == 403

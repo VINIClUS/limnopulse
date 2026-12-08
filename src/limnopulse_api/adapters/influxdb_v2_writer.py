@@ -1,11 +1,3 @@
-"""InfluxDB writer for canonical `observation_numeric` points and legacy `water_quality` points.
-
-Lines come from the P2-00 encoders and are written with nanosecond precision, in chunks, off the
-event loop. Every failure becomes `TelemetryWriteError`: throttling, server and transport errors
-are retryable; any other 4xx (including a 422 partial write) is permanent. Logs and error
-messages never carry payload values or the server's response body.
-"""
-
 import inspect
 import logging
 from collections.abc import Sequence
@@ -19,11 +11,7 @@ from urllib3.exceptions import HTTPError
 
 from limnopulse_api.core.errors import TelemetryWriteError
 from limnopulse_api.domain.telemetry_v2 import CanonicalObservation
-from limnopulse_api.domain.telemetry_v2_schema import (
-    LegacyPoint,
-    encode_legacy_line,
-    encode_observation_line,
-)
+from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line
 
 _LOGGER = logging.getLogger(__name__)
 _TOO_MANY_REQUESTS = 429
@@ -31,8 +19,6 @@ _SERVER_ERROR = 500
 
 
 class InfluxObservationWriter:
-    """Implements `ObservationWriter` and `LegacyObservationWriter`."""
-
     def __init__(
         self, *, write_api: Any, bucket: str, org: str, max_lines_per_request: int = 5000
     ) -> None:
@@ -52,9 +38,6 @@ class InfluxObservationWriter:
 
     async def write_observations(self, observations: Sequence[CanonicalObservation]) -> None:
         await self._write([encode_observation_line(o) for o in observations])
-
-    async def write_legacy_points(self, points: Sequence[LegacyPoint]) -> None:
-        await self._write([encode_legacy_line(p) for p in points])
 
     async def _write(self, lines: list[str]) -> None:
         for start in range(0, len(lines), self.max_lines_per_request):

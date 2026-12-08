@@ -27,7 +27,6 @@ from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRep
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
@@ -57,10 +56,7 @@ BUCKET = "raw_under_test"
 WORKER_ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
-    "API_V2_ENABLED",
     "INGEST_V2_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "SQS_TELEMETRY_INGRESS_DLQ_URL",
@@ -105,7 +101,6 @@ def _settings(**overrides: object) -> Settings:
         "dynamodb_endpoint_url": DYNAMO_ENDPOINT,
         "sqs_endpoint_url": SQS_ENDPOINT,
         "sqs_telemetry_ingress_queue_url": QUEUE_URL,
-        "telemetry_v2_write_enabled": True,
         "influxdb_url": INFLUX["url"],
         "influxdb_token": INFLUX["token"],
         "influxdb_org": INFLUX["org"],
@@ -241,7 +236,6 @@ def test_build_worker_never_injects_dummy_credentials_outside_local_and_test() -
         app_env="prod",
         auth_mode="cognito",
         telegram_webhook_enabled=False,
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -326,11 +320,8 @@ def test_build_worker_composes_the_processor_from_the_dynamo_client() -> None:
         assert store.table_name == DOMAIN_TABLE
 
 
-@pytest.mark.parametrize("legacy_dual_write", [False, True])
-def test_build_worker_writes_through_one_synchronous_influx_writer(
-    legacy_dual_write: bool,
-) -> None:
-    loop, factories = _build(_settings(telemetry_legacy_dual_write_enabled=legacy_dual_write))
+def test_build_worker_writes_through_one_synchronous_influx_writer() -> None:
+    loop, factories = _build(_settings())
     pipeline = loop.processor.pipeline
 
     (influx,) = factories.influx
@@ -347,18 +338,10 @@ def test_build_worker_writes_through_one_synchronous_influx_writer(
 
     service = pipeline.write_service
     assert isinstance(service, ObservationWriteService)
-    assert service.v2_write_enabled is True
     assert isinstance(service.writer, InfluxObservationWriter)
     assert service.writer.write_api is influx.write_apis[0]
     assert service.writer.bucket == BUCKET
     assert service.writer.org == INFLUX["org"]
-    assert service.legacy_dual_write_enabled is legacy_dual_write
-    if legacy_dual_write:
-        assert service.legacy_writer is service.writer
-    else:
-        assert service.legacy_writer is None
-    assert isinstance(service.site_assets, DynamoSiteAssetRepository)
-    assert service.site_assets.client is factories.dynamo
 
 
 def test_worker_module_never_imports_the_api_app_or_the_optional_cache() -> None:
@@ -375,20 +358,12 @@ def test_worker_module_never_imports_the_api_app_or_the_optional_cache() -> None
     assert result.stdout.strip() == "[]"
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [{"telemetry_v2_write_enabled": False}, {"sqs_telemetry_ingress_queue_url": ""}],
-    ids=repr,
-)
-def test_build_worker_itself_refuses_a_worker_that_could_delete_unwritten_data(
-    overrides: dict[str, object],
-) -> None:
-    """D7 defence in depth: any caller, not only `main()`, gets no loop and no client."""
+def test_build_worker_itself_refuses_a_worker_without_the_ingress_queue() -> None:
     factories = Factories()
 
     with pytest.raises(ValueError):
         build_worker(
-            _settings(**overrides),
+            _settings(sqs_telemetry_ingress_queue_url=""),
             client_factory=factories.client,
             influx_client_factory=factories.influx_client,
         )
@@ -413,16 +388,10 @@ def _forbid_build(monkeypatch: pytest.MonkeyPatch) -> list[Settings]:
 
 @pytest.mark.parametrize(
     "environment",
-    [
-        {"SQS_TELEMETRY_INGRESS_QUEUE_URL": QUEUE_URL},
-        {"SQS_TELEMETRY_INGRESS_QUEUE_URL": QUEUE_URL, "TELEMETRY_V2_WRITE_ENABLED": "false"},
-        {"TELEMETRY_V2_WRITE_ENABLED": "true"},
-        {"TELEMETRY_V2_WRITE_ENABLED": "true", "SQS_TELEMETRY_INGRESS_QUEUE_URL": ""},
-        {},
-    ],
+    [{"SQS_TELEMETRY_INGRESS_QUEUE_URL": ""}, {}],
     ids=repr,
 )
-def test_main_refuses_to_start_with_exit_78_unless_writes_and_queue_are_configured(
+def test_main_refuses_to_start_with_exit_78_unless_the_queue_is_configured(
     monkeypatch: pytest.MonkeyPatch, environment: dict[str, str]
 ) -> None:
     for name, value in environment.items():
@@ -433,13 +402,14 @@ def test_main_refuses_to_start_with_exit_78_unless_writes_and_queue_are_configur
     assert calls == []
 
 
-def test_module_execution_exits_78_when_v2_writes_are_off(tmp_path: Path) -> None:
+def test_module_execution_exits_78_without_the_ingress_queue(tmp_path: Path) -> None:
     environment = {
         key: value
         for key, value in os.environ.items()
         if key not in WORKER_ENVIRONMENT and not key.startswith("TELEMETRY_")
     }
-    environment["SQS_TELEMETRY_INGRESS_QUEUE_URL"] = QUEUE_URL
+    environment["SQS_TELEMETRY_INGRESS_QUEUE_URL"] = ""
+    environment["SQS_TELEMETRY_INGRESS_DLQ_URL"] = QUEUE_URL
 
     result = subprocess.run(
         [sys.executable, "-m", "limnopulse_api.workers.telemetry_ingest"],
@@ -487,7 +457,6 @@ class FakeLoop:
 
 def _configure_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
 
 
@@ -527,7 +496,6 @@ def test_main_runs_the_built_loop_and_a_signal_sets_stop(
     assert fake.cancelled is False
     assert fallback_signal_handlers == []
     (settings,) = built
-    assert settings.telemetry_v2_write_enabled is True
     assert settings.sqs_telemetry_ingress_queue_url == QUEUE_URL
 
 
@@ -609,7 +577,7 @@ def test_the_healthcheck_dispatches_before_settings_and_the_start_guard(
 def test_a_starting_worker_removes_an_old_stamp_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """A refused (parked) worker must never look alive through a stamp it did not write."""
     LivenessStamp(liveness_path(), stall_after_seconds=100).mark()
-    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)  # writes stay off
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", "")
 
     assert main() == 78
     assert not liveness_path().exists()
@@ -863,7 +831,6 @@ def test_a_blocked_event_loop_exits_1_in_a_real_process(tmp_path: Path) -> None:
         tmp_path,
         APP_ENV="test",
         AUTH_MODE="dev",
-        TELEMETRY_V2_WRITE_ENABLED="true",
         SQS_TELEMETRY_INGRESS_QUEUE_URL=QUEUE_URL,
     )
 
@@ -951,3 +918,15 @@ def test_the_stall_exit_grace_is_the_a47_stop_budget() -> None:
         + defaults.telemetry_ingest_drain_seconds
         + telemetry_ingest.shutdown_call_budget_seconds(defaults)
     )
+
+
+def test_main_starts_with_only_the_queue_configured(
+    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
+    fake = FakeLoop(signal.SIGTERM)
+    monkeypatch.setattr(telemetry_ingest, "build_worker", lambda settings, **kwargs: fake)
+
+    assert main() == 0
+    assert fake.drained is True

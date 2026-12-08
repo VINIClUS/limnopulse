@@ -1,7 +1,3 @@
-"""P2-08 composition: switch-gated `/v2` telemetry routes, lifespan reader/writer wiring and the
-`/v1` read-source swap, with every switch off equal to the M1 baseline."""
-
-import inspect
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,8 +10,6 @@ from fastapi.testclient import TestClient
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.influxdb import InfluxTelemetryRepository
 from limnopulse_api.adapters.influxdb_v1_projection import V2ProjectedTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -67,75 +61,26 @@ TELEMETRY_SCHEMAS = {
     "V2ObservationListResponse",
     "V2ObservationQualityResponse",
 }
-M1_TENANT_ROUTE_COUNT = 53
-TELEMETRY_TENANT_ROUTE_COUNT = 56
-# P3-10 (D15): the ingest switch adds 5 tenant routes on top of either count.
-INGEST_TENANT_ROUTE_COUNT = M1_TENANT_ROUTE_COUNT + 5
-INGEST_AND_TELEMETRY_TENANT_ROUTE_COUNT = TELEMETRY_TENANT_ROUTE_COUNT + 5
+TENANT_ROUTE_COUNT = 56
+INGEST_TENANT_ROUTE_COUNT = TENANT_ROUTE_COUNT + 5
 INGRESS_QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
-FLAG_ENVIRONMENT = (
-    "API_V2_ENABLED",
-    "V1_POND_DEVICE_PROJECTION_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
-    "API_V2_TELEMETRY_ENABLED",
-    "V1_TELEMETRY_READ_SOURCE",
+ISOLATED_ENVIRONMENT = (
     "INGEST_V2_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "SQS_TELEMETRY_INGRESS_DLQ_URL",
 )
-INGEST_ON = {
-    "api_v2_enabled": True,
-    "telemetry_v2_write_enabled": True,
-    "ingest_v2_enabled": True,
+INGEST_ON = {"ingest_v2_enabled": True, "sqs_telemetry_ingress_queue_url": INGRESS_QUEUE_URL}
+INGEST_SETTINGS_WITHOUT_THE_SWITCH = {
     "sqs_telemetry_ingress_queue_url": INGRESS_QUEUE_URL,
+    "sqs_endpoint_url": "http://localhost:9324",
+    "ingest_rate_limit_per_minute": 240,
 }
-# Switches that must never change routing or any OpenAPI document.
-NON_ROUTING_SWITCHES = (
-    {"telemetry_v2_write_enabled": True},
-    {"telemetry_legacy_dual_write_enabled": True},
-    {"v1_telemetry_read_source": "v2"},
-    {
-        "telemetry_v2_write_enabled": True,
-        "telemetry_legacy_dual_write_enabled": True,
-        "v1_telemetry_read_source": "v2",
-    },
-    # P3 settings without `INGEST_V2_ENABLED` never route anything either.
-    {
-        "telemetry_v2_write_enabled": True,
-        "sqs_telemetry_ingress_queue_url": INGRESS_QUEUE_URL,
-        "sqs_endpoint_url": "http://localhost:9324",
-        "ingest_rate_limit_per_minute": 240,
-    },
-)
-SWITCH_COMBINATIONS = (
-    {},
-    {"api_v2_enabled": True},
-    {"api_v2_enabled": True, "api_v2_telemetry_enabled": True},
-    *NON_ROUTING_SWITCHES,
-    {
-        "api_v2_enabled": True,
-        "api_v2_telemetry_enabled": True,
-        "telemetry_v2_write_enabled": True,
-        "telemetry_legacy_dual_write_enabled": True,
-        "v1_telemetry_read_source": "v2",
-    },
-    INGEST_ON,
-    {**INGEST_ON, "api_v2_telemetry_enabled": True},
-    # Every switch on; the OpenAPI-without-lifespan test below uses this last entry.
-    {
-        **INGEST_ON,
-        "api_v2_telemetry_enabled": True,
-        "telemetry_legacy_dual_write_enabled": True,
-        "v1_telemetry_read_source": "v2",
-    },
-)
 
 
 @pytest.fixture(autouse=True)
-def _isolate_flag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in FLAG_ENVIRONMENT:
+def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ISOLATED_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
 
 
@@ -159,10 +104,6 @@ def _v2_operations(app: FastAPI) -> set[tuple[str, str]]:
     return _operations({p: m for p, m in paths.items() if p == "/v2" or p.startswith("/v2/")})
 
 
-def _m1_operations() -> set[tuple[str, str]]:
-    return _v2_operations(create_app(_settings(api_v2_enabled=True)))
-
-
 def _dependency_calls(dependant):
     yield dependant.call
     for dependency in dependant.dependencies:
@@ -183,41 +124,19 @@ def _router_operations(router) -> set[tuple[str, str]]:
     }
 
 
-# --- Route sets -------------------------------------------------------------------------------
-
-
-def test_everything_off_mounts_no_v2_route() -> None:
-    paths = create_app(_settings()).openapi()["paths"]
-
-    assert not any(path == "/v2" or path.startswith("/v2/") for path in paths)
-
-
-def test_api_v2_alone_mounts_exactly_the_13_m1_paths_and_no_telemetry() -> None:
-    app = create_app(_settings(api_v2_enabled=True))
+def test_the_default_app_mounts_the_m1_paths_and_the_three_telemetry_operations() -> None:
+    app = create_app(_settings())
     operations = _v2_operations(app)
 
-    assert {path for path, _ in operations} == M1_V2_PATHS
-    assert not any(
-        "observation" in path or "metric-definitions" in path or "telemetry" in path
-        for path, _ in operations
-    )
-    assert len(_tenant_routes(app)) == M1_TENANT_ROUTE_COUNT
-    assert not TELEMETRY_SCHEMAS & set(app.openapi()["components"]["schemas"])
-
-
-def test_api_v2_telemetry_adds_exactly_the_three_telemetry_operations() -> None:
-    app = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True))
-
-    assert _v2_operations(app) == _m1_operations() | TELEMETRY_OPERATIONS
-    assert TELEMETRY_OPERATIONS.isdisjoint(_m1_operations())
+    assert TELEMETRY_OPERATIONS <= operations
+    assert {path for path, _ in operations - TELEMETRY_OPERATIONS} == M1_V2_PATHS
     assert TELEMETRY_SCHEMAS <= set(app.openapi()["components"]["schemas"])
 
 
-def test_api_v2_telemetry_raises_tenant_routes_from_53_to_56_all_requiring_membership() -> None:
-    app = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True))
-    routes = _tenant_routes(app)
+def test_every_tenant_route_requires_membership() -> None:
+    routes = _tenant_routes(create_app(_settings()))
 
-    assert len(routes) == TELEMETRY_TENANT_ROUTE_COUNT
+    assert len(routes) == TENANT_ROUTE_COUNT
     for route in routes:
         assert require_tenant_access in set(_dependency_calls(route.dependant)), route.path
     telemetry = {
@@ -231,89 +150,53 @@ def test_api_v2_telemetry_raises_tenant_routes_from_53_to_56_all_requiring_membe
 
 @pytest.mark.parametrize(
     ("overrides", "expected"),
-    [
-        ({"api_v2_enabled": True}, M1_TENANT_ROUTE_COUNT),
-        ({"api_v2_enabled": True, "api_v2_telemetry_enabled": True}, TELEMETRY_TENANT_ROUTE_COUNT),
-        (INGEST_ON, INGEST_TENANT_ROUTE_COUNT),
-        ({**INGEST_ON, "api_v2_telemetry_enabled": True}, INGEST_AND_TELEMETRY_TENANT_ROUTE_COUNT),
-    ],
-    ids=repr,
+    [({}, TENANT_ROUTE_COUNT), (INGEST_ON, INGEST_TENANT_ROUTE_COUNT)],
+    ids=["ingest-off", "ingest-on"],
 )
-def test_tenant_route_count_per_switch_combination(
+def test_tenant_route_count_with_and_without_ingest(
     overrides: dict[str, object], expected: int
 ) -> None:
     assert len(_tenant_routes(create_app(_settings(**overrides)))) == expected
 
 
-def test_api_v2_telemetry_changes_nothing_outside_v2() -> None:
-    off = create_app(_settings()).openapi()["paths"]
-    on = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True)).openapi()[
-        "paths"
-    ]
-
-    assert {p: m for p, m in on.items() if not p.startswith("/v2/")} == off
-
-
-@pytest.mark.parametrize("overrides", SWITCH_COMBINATIONS, ids=repr)
-def test_v1_golden_is_identical_in_every_switch_combination(overrides: dict[str, object]) -> None:
+@pytest.mark.parametrize("overrides", [{}, INGEST_ON], ids=["ingest-off", "ingest-on"])
+def test_v1_golden_is_identical_with_and_without_ingest(overrides: dict[str, object]) -> None:
     app = create_app(_settings(**overrides))
 
     assert build_v1_openapi_contract(app) == json.loads(GOLDEN.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("overrides", NON_ROUTING_SWITCHES, ids=repr)
-@pytest.mark.parametrize("api_v2_enabled", [False, True])
-def test_write_and_read_source_switches_never_change_the_openapi_document(
-    overrides: dict[str, object], api_v2_enabled: bool
-) -> None:
-    baseline = create_app(_settings(api_v2_enabled=api_v2_enabled)).openapi()
-    switched = create_app(_settings(api_v2_enabled=api_v2_enabled, **overrides)).openapi()
+def test_ingest_settings_without_the_switch_never_change_the_openapi_document() -> None:
+    baseline = create_app(_settings()).openapi()
+    configured = create_app(_settings(**INGEST_SETTINGS_WITHOUT_THE_SWITCH)).openapi()
 
-    assert switched == baseline
+    assert configured == baseline
 
 
-def test_v2_router_builder_defaults_to_the_m1_routes() -> None:
-    parameter = inspect.signature(build_v2_router).parameters["enable_telemetry"]
-    assert parameter.default is False
-    m1 = {(path.removeprefix("/v2"), method) for path, method in _m1_operations()}
+def test_the_v2_router_builder_always_includes_the_telemetry_routes() -> None:
     telemetry = {(path.removeprefix("/v2"), method) for path, method in TELEMETRY_OPERATIONS}
+    operations = _router_operations(build_v2_router())
 
-    assert _router_operations(build_v2_router()) == m1
-    assert _router_operations(build_v2_router(enable_telemetry=False)) == m1
-    assert _router_operations(build_v2_router(enable_telemetry=True)) == m1 | telemetry
+    assert telemetry <= operations
+    assert operations == _router_operations(build_v2_router(enable_ingest=False))
+    assert {f"/v2{path}" for path, _ in operations - telemetry} == M1_V2_PATHS
 
 
 @pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
-def test_api_router_builder_gates_telemetry_behind_its_own_flag(
+def test_the_api_router_builder_always_mounts_v2_with_telemetry(
     telegram_webhook_enabled: bool,
 ) -> None:
-    parameter = inspect.signature(build_api_router).parameters["enable_v2_telemetry"]
-    assert parameter.default is False
-    base = _router_operations(build_api_router(telegram_webhook_enabled=telegram_webhook_enabled))
-    m1 = _router_operations(
-        build_api_router(telegram_webhook_enabled=telegram_webhook_enabled, enable_v2=True)
+    operations = _router_operations(
+        build_api_router(telegram_webhook_enabled=telegram_webhook_enabled)
     )
-    m1_explicit = _router_operations(
-        build_api_router(
-            telegram_webhook_enabled=telegram_webhook_enabled,
-            enable_v2=True,
-            enable_v2_telemetry=False,
-        )
-    )
-    with_telemetry = _router_operations(
-        build_api_router(
-            telegram_webhook_enabled=telegram_webhook_enabled,
-            enable_v2=True,
-            enable_v2_telemetry=True,
-        )
-    )
+    v2 = {operation for operation in operations if operation[0].startswith("/v2/")}
 
-    assert m1_explicit == m1
-    assert {op for op in m1 if not op[0].startswith("/v2/")} == base
-    assert with_telemetry == m1 | TELEMETRY_OPERATIONS
+    assert TELEMETRY_OPERATIONS <= v2
+    assert {path for path, _ in v2 - TELEMETRY_OPERATIONS} == M1_V2_PATHS
+    assert ("/webhooks/telegram" in {path for path, _ in operations}) is telegram_webhook_enabled
 
 
-def test_openapi_generation_with_every_switch_on_does_not_enter_lifespan(
+def test_openapi_generation_with_ingest_on_does_not_enter_lifespan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*args: object, **kwargs: object) -> object:
@@ -322,16 +205,12 @@ def test_openapi_generation_with_every_switch_on_does_not_enter_lifespan(
     monkeypatch.setattr("limnopulse_api.main.boto3.client", fail)
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
-
-    app = create_app(_settings(**SWITCH_COMBINATIONS[-1]))
+    app = create_app(_settings(**INGEST_ON))
 
     assert app.openapi()["paths"]
     assert "/ingest/v2/observations" in app.openapi()["paths"]
     for name in ("observation_reader", "observation_writer", "observation_write_service"):
         assert not hasattr(app.state, name)
-
-
-# --- Lifespan wiring --------------------------------------------------------------------------
 
 
 class FakeRedisClient:
@@ -398,49 +277,8 @@ def _single_client(runtime) -> FakeInfluxClient:
     return runtime.influx[0]
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {},
-        {"api_v2_enabled": True},
-        {"api_v2_enabled": True, "api_v2_telemetry_enabled": True},
-        {"v1_telemetry_read_source": "v2"},
-    ],
-    ids=repr,
-)
-def test_lifespan_without_a_write_switch_creates_no_write_api(
-    runtime, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
-
-    with TestClient(app):
-        client = _single_client(runtime)
-        assert client.write_api_calls == []
-        assert app.state.observation_writer is None
-        service = app.state.observation_write_service
-        assert isinstance(service, ObservationWriteService)
-        assert service.v2_write_enabled is False
-        assert service.legacy_dual_write_enabled is False
-        assert service.writer is None
-        assert service.legacy_writer is None
-        assert service.site_assets is app.state.site_asset_repository
-
-    assert client.close_calls == 1
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {},
-        {"api_v2_enabled": True, "api_v2_telemetry_enabled": True},
-        {"telemetry_v2_write_enabled": True},
-    ],
-    ids=repr,
-)
-def test_lifespan_creates_the_observation_reader_from_the_shared_client(
-    runtime, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
+def test_lifespan_creates_the_observation_reader_from_the_shared_client(runtime) -> None:
+    app = create_app(_settings())
 
     with TestClient(app):
         client = _single_client(runtime)
@@ -451,16 +289,11 @@ def test_lifespan_creates_the_observation_reader_from_the_shared_client(
         assert reader.bucket == INFLUX_BUCKET
         assert app.state.influxdb_client is client
 
+    assert client.close_calls == 1
 
-@pytest.mark.parametrize(("v2_write", "legacy_write"), [(True, False), (False, True), (True, True)])
-def test_lifespan_creates_one_synchronous_writer_only_when_a_write_switch_is_on(
-    runtime, v2_write: bool, legacy_write: bool
-) -> None:
-    app = create_app(
-        _settings(
-            telemetry_v2_write_enabled=v2_write, telemetry_legacy_dual_write_enabled=legacy_write
-        )
-    )
+
+def test_lifespan_creates_one_synchronous_writer_behind_the_write_service(runtime) -> None:
+    app = create_app(_settings())
 
     with TestClient(app):
         client = _single_client(runtime)
@@ -474,67 +307,23 @@ def test_lifespan_creates_one_synchronous_writer_only_when_a_write_switch_is_on(
         assert writer.org == INFLUX_ORG
         service = app.state.observation_write_service
         assert isinstance(service, ObservationWriteService)
-        assert service.v2_write_enabled is v2_write
-        assert service.legacy_dual_write_enabled is legacy_write
-        assert service.site_assets is app.state.site_asset_repository
-        assert isinstance(service.site_assets, DynamoSiteAssetRepository)
-        if v2_write:
-            assert service.writer is writer
-        else:
-            assert service.writer in (None, writer)
-        if legacy_write:
-            assert service.legacy_writer is writer
-        else:
-            assert service.legacy_writer in (None, writer)
-        assert type(app.state.telemetry_repository) is InfluxTelemetryRepository
+        assert service.writer is writer
 
     assert client.close_calls == 1
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {},
-        {"telemetry_v2_write_enabled": True},
-        {"api_v2_enabled": True, "api_v2_telemetry_enabled": True},
-    ],
-    ids=repr,
-)
-def test_default_read_source_keeps_the_legacy_v1_repository(
-    runtime, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
+def test_v1_telemetry_reads_go_through_the_v2_projection(runtime) -> None:
+    app = create_app(_settings())
 
     with TestClient(app):
         client = _single_client(runtime)
         repository = app.state.telemetry_repository
-        assert type(repository) is InfluxTelemetryRepository
-        assert repository.query_api is client.query_api_instance
-        assert repository.org == INFLUX_ORG
-        assert repository.bucket == INFLUX_BUCKET
-
-
-def test_explicit_legacy_read_source_keeps_the_legacy_v1_repository(runtime) -> None:
-    app = create_app(_settings(v1_telemetry_read_source="legacy"))
-
-    with TestClient(app):
-        assert type(app.state.telemetry_repository) is InfluxTelemetryRepository
-
-
-def test_v2_read_source_swaps_the_v1_repository_for_the_projection(runtime) -> None:
-    app = create_app(_settings(v1_telemetry_read_source="v2"))
-
-    with TestClient(app):
-        client = _single_client(runtime)
-        repository = app.state.telemetry_repository
-        assert isinstance(repository, V2ProjectedTelemetryRepository)
+        assert type(repository) is V2ProjectedTelemetryRepository
         assert repository.query_api is client.query_api_instance
         assert repository.org == INFLUX_ORG
         assert repository.bucket == INFLUX_BUCKET
         assert repository.domain_repository is app.state.domain_repository
         assert isinstance(app.state.domain_repository, DynamoDomainRepository)
-        assert client.write_api_calls == []
-        assert app.state.observation_writer is None
 
 
 # --- Mounted routes over the composed app -----------------------------------------------------
@@ -578,7 +367,7 @@ class _Unreachable:
 
 
 def test_composed_observation_route_reads_through_the_lifespan_reader(runtime) -> None:
-    app = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True))
+    app = create_app(_settings())
 
     with TestClient(app, raise_server_exceptions=False) as http:
         client = _single_client(runtime)
@@ -604,7 +393,7 @@ def test_composed_observation_route_reads_through_the_lifespan_reader(runtime) -
 
 
 def test_composed_metric_definitions_route_returns_the_catalog(runtime) -> None:
-    app = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True))
+    app = create_app(_settings())
 
     with TestClient(app, raise_server_exceptions=False) as http:
         app.state.membership_service = _Membership(TenantRole.VIEWER)
@@ -626,7 +415,7 @@ def test_composed_metric_definitions_route_returns_the_catalog(runtime) -> None:
     ],
 )
 def test_composed_telemetry_routes_deny_non_members_before_any_lookup(runtime, path: str) -> None:
-    app = create_app(_settings(api_v2_enabled=True, api_v2_telemetry_enabled=True))
+    app = create_app(_settings())
 
     with TestClient(app, raise_server_exceptions=False) as http:
         client = _single_client(runtime)
@@ -640,28 +429,3 @@ def test_composed_telemetry_routes_deny_non_members_before_any_lookup(runtime, p
     assert response.json() == {"detail": "tenant access denied"}
     assert membership.calls == 1
     assert client.query_api_instance.calls == []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        f"/v2/tenants/{TENANT}/metric-definitions",
-        f"/v2/tenants/{TENANT}/observations?device_id={DEVICE_ID}",
-        f"/v2/tenants/{TENANT}/observations/latest?device_id={DEVICE_ID}",
-    ],
-)
-@pytest.mark.parametrize(
-    "overrides",
-    [{"api_v2_enabled": True}, {"telemetry_v2_write_enabled": True}, {}],
-    ids=repr,
-)
-def test_telemetry_routes_are_404_unless_api_v2_telemetry_is_on(
-    runtime, path: str, overrides: dict[str, object]
-) -> None:
-    app = create_app(_settings(**overrides))
-
-    with TestClient(app, raise_server_exceptions=False) as http:
-        app.state.membership_service = _Membership(TenantRole.OWNER)
-        response = http.get(path, headers=HEADERS)
-
-    assert response.status_code == 404
