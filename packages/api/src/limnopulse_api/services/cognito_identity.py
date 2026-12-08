@@ -1,5 +1,5 @@
 from asyncio import to_thread
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -7,6 +7,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, ConfigDict
 
+from limnopulse_api.domain.notification_preferences import IdentitySource
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import (
     AuthError,
@@ -22,7 +23,7 @@ def utc_now() -> datetime:
 
 
 class CognitoGetUserClient(Protocol):
-    def get_user(self, **kwargs: str) -> dict[str, Any]:
+    def get_user(self, *, AccessToken: str) -> Mapping[str, Any]:
         raise NotImplementedError
 
 
@@ -32,7 +33,7 @@ class VerifiedEmailIdentity(BaseModel):
     address: str
     verified: bool
     checked_at: datetime
-    identity_source: str
+    identity_source: IdentitySource
 
 
 class CognitoIdentityVerifier:
@@ -81,7 +82,7 @@ class CognitoIdentityVerifier:
             identity_source="cognito_get_user",
         )
 
-    def _attributes(self, response: dict[str, Any]) -> dict[str, str]:
+    def _attributes(self, response: Mapping[str, Any]) -> dict[str, str]:
         parsed: dict[str, str] = {}
         for attribute in response.get("UserAttributes", []):
             if not isinstance(attribute, dict):

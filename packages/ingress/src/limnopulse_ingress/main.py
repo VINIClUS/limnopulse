@@ -46,7 +46,7 @@ def _enable_metrics_logging() -> None:
     metrics_logger = logging.getLogger(METRICS_LOGGER)
     metrics_logger.setLevel(logging.INFO)
     metrics_logger.propagate = False
-    if not any(getattr(h, "_limnopulse_metrics", False) for h in metrics_logger.handlers):
+    if not any(isinstance(h, _MetricsLineHandler) for h in metrics_logger.handlers):
         handler = _MetricsLineHandler()
         handler.setFormatter(logging.Formatter("%(message)s"))
         metrics_logger.addHandler(handler)

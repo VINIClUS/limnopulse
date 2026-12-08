@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, closing
 
 import boto3
 import redis.asyncio as redis
@@ -7,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse
-from influxdb_client import InfluxDBClient
+from influxdb_client.client.influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
@@ -32,6 +33,7 @@ from limnopulse_api.services.telegram_webhook_secret import (
     SecretsManagerTelegramWebhookSecretVerifier,
     StaticTelegramWebhookSecretVerifier,
 )
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
@@ -43,8 +45,8 @@ from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
 
 
-def _cognito_client_kwargs(settings: Settings) -> dict[str, str]:
-    kwargs = {"region_name": settings.aws_region}
+def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
+    kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.app_env in {"local", "test"}:
         kwargs["aws_access_key_id"] = "local"
         kwargs["aws_secret_access_key"] = "local"
@@ -59,7 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if any(
             hasattr(app.state, attribute_name)
             for attribute_name in (
@@ -208,18 +210,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.observation_writer = observation_writer
         app.state.observation_write_service = ObservationWriteService(writer=observation_writer)
 
-        try:
-            yield
-        finally:
-            await redis_client.aclose()
-            influxdb_client.close()
+        with closing(influxdb_client):
+            try:
+                yield
+            finally:
+                await redis_client.aclose()
 
     app = FastAPI(title="Limnopulse API", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings
     app.add_exception_handler(BotoCoreError, _handle_infrastructure_error)
     app.add_exception_handler(ClientError, _handle_infrastructure_error)
     app.add_exception_handler(TelemetryQueryError, _handle_infrastructure_error)
-    app.add_exception_handler(RequestValidationError, v2_safe_request_validation_exception_handler)
+    app.exception_handler(RequestValidationError)(v2_safe_request_validation_exception_handler)
     app.include_router(
         build_api_router(telegram_webhook_enabled=resolved_settings.telegram_webhook_enabled)
     )

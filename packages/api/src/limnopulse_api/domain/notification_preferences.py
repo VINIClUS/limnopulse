@@ -7,6 +7,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from limnopulse_api.domain.alerts import AlertSeverity
 from limnopulse_api.domain.telegram import TelegramBindingView
 
+IdentitySource = Literal["cognito_get_user", "development_header"]
+
 
 class EmailDeliverability(StrEnum):
     UNKNOWN = "unknown"
@@ -39,7 +41,7 @@ class NotificationPreference(BaseModel):
     email_address: AsciiEmailAddress | None = None
     email_verified: bool = False
     checked_at: datetime | None = None
-    identity_source: Literal["cognito_get_user", "development_header"] | None = None
+    identity_source: IdentitySource | None = None
     telegram_enabled: bool = False
     minimum_severity: AlertSeverity
     created_at: datetime

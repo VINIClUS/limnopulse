@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import suppress
+
 from pydantic import ValidationError
 
 from limnopulse_api.repositories.cache import CacheRepository
@@ -35,14 +37,12 @@ class MembershipService:
             return None
 
         if self.cache is not None:
-            try:
+            with suppress(Exception):
                 await self.cache.set_json(
                     cache_key,
                     [membership.model_dump(mode="json")],
                     self.membership_ttl_seconds,
                 )
-            except Exception:
-                pass
         return membership
 
     async def is_active(self, recipient_id: str, tenant_id: str) -> bool:

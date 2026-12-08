@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from limnopulse_api.api.dependencies import AlertEventRepositoryDep, require_tenant_role
@@ -16,6 +18,11 @@ from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES, TenantRole
 
 router = APIRouter(prefix="/tenants/{tenant_id}/alert-events", tags=["alert-events"])
 ACKNOWLEDGE_ROLES = frozenset({TenantRole.OWNER, TenantRole.ADMIN, TenantRole.MEMBER})
+AcknowledgeAccess = Annotated[
+    TenantAccess, Depends(require_tenant_role(*tuple(ACKNOWLEDGE_ROLES)))
+]
+ReadAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(READ_ROLES)))]
+WriteAccess = Annotated[TenantAccess, Depends(require_tenant_role(*tuple(WRITE_ROLES)))]
 
 
 def _service(repository: AlertEventRepositoryDep) -> AlertEventService:
@@ -38,7 +45,7 @@ def _audit_context(request: Request, access: TenantAccess) -> AuditContext:
 async def list_alert_events(
     tenant_id: str,
     repository: AlertEventRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
 ) -> AlertEventListResponse:
     events = await _service(repository).list(tenant_id)
     return AlertEventListResponse(items=[_response(event) for event in events])
@@ -48,8 +55,8 @@ async def list_alert_events(
 async def list_active_alert_events(
     tenant_id: str,
     repository: AlertEventRepositoryDep,
-    limit: int = Query(default=100, ge=1, le=100),
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
 ) -> AlertEventListResponse:
     events, has_more = await _service(repository).list_active(tenant_id, limit)
     return AlertEventListResponse(
@@ -66,7 +73,7 @@ async def get_alert_event(
     tenant_id: str,
     event_id: str,
     repository: AlertEventRepositoryDep,
-    _access: TenantAccess = Depends(require_tenant_role(*tuple(READ_ROLES))),
+    _access: ReadAccess,
 ) -> AlertEventResponse:
     try:
         return _response(await _service(repository).get(tenant_id, event_id))
@@ -85,7 +92,7 @@ async def acknowledge_alert_event(
     payload: AlertEventTransitionRequest,
     request: Request,
     repository: AlertEventRepositoryDep,
-    access: TenantAccess = Depends(require_tenant_role(*tuple(ACKNOWLEDGE_ROLES))),
+    access: AcknowledgeAccess,
 ) -> AlertEventResponse:
     try:
         event = await _service(repository).acknowledge(
@@ -112,7 +119,7 @@ async def resolve_alert_event(
     payload: AlertEventTransitionRequest,
     request: Request,
     repository: AlertEventRepositoryDep,
-    access: TenantAccess = Depends(require_tenant_role(*tuple(WRITE_ROLES))),
+    access: WriteAccess,
 ) -> AlertEventResponse:
     try:
         event = await _service(repository).resolve(

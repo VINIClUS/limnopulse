@@ -1,5 +1,5 @@
 import json
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -57,7 +57,7 @@ class TelegramUpdate(BaseModel):
     message: TelegramMessage | None = None
 
 
-def _state_dependency(request: Request, name: str):
+def _state_dependency(request: Request, name: str) -> Any:
     try:
         return getattr(request.app.state, name)
     except AttributeError as exc:

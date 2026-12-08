@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
@@ -22,6 +22,10 @@ from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import AuthError
 from limnopulse_core.domain.entities import TenantAccess
 from limnopulse_core.domain.roles import READ_ROLES, TenantRole
+from limnopulse_core.repositories.ingestion import (
+    IngestCredentialRepository,
+    IntegrationLifecycleRepository,
+)
 
 
 async def get_current_principal(request: Request) -> Principal:
@@ -48,7 +52,8 @@ def _get_state_dependency(request: Request, attribute_name: str) -> Any:
 
 
 def get_domain_repository(request: Request) -> DomainRepository:
-    return _get_state_dependency(request, "domain_repository")
+    repository: DomainRepository = _get_state_dependency(request, "domain_repository")
+    return repository
 
 
 _V1_PROJECTION_STATE = (
@@ -71,30 +76,42 @@ def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
     return DynamoV1PondDeviceProjection(table_name=table_name, client=client)
 
 
-def get_ingest_credential_repository(request: Request) -> Any:
-    return _get_state_dependency(request, "ingest_credential_repository")
+def get_ingest_credential_repository(request: Request) -> IngestCredentialRepository:
+    repository: IngestCredentialRepository = _get_state_dependency(
+        request, "ingest_credential_repository"
+    )
+    return repository
 
 
-def get_integration_lifecycle_repository(request: Request) -> Any:
-    return _get_state_dependency(request, "integration_lifecycle_repository")
+def get_integration_lifecycle_repository(request: Request) -> IntegrationLifecycleRepository:
+    repository: IntegrationLifecycleRepository = _get_state_dependency(
+        request, "integration_lifecycle_repository"
+    )
+    return repository
 
 
 def get_membership_service(request: Request) -> MembershipService:
-    return _get_state_dependency(request, "membership_service")
+    service: MembershipService = _get_state_dependency(request, "membership_service")
+    return service
 
 
 def get_alert_rule_repository(request: Request) -> AlertRuleRepository:
-    return _get_state_dependency(request, "alert_rule_repository")
+    repository: AlertRuleRepository = _get_state_dependency(request, "alert_rule_repository")
+    return repository
 
 
 def get_alert_event_repository(request: Request) -> AlertEventRepository:
-    return _get_state_dependency(request, "alert_event_repository")
+    repository: AlertEventRepository = _get_state_dependency(request, "alert_event_repository")
+    return repository
 
 
 def get_notification_preference_repository(
     request: Request,
 ) -> NotificationPreferenceRepository:
-    return _get_state_dependency(request, "notification_preference_repository")
+    repository: NotificationPreferenceRepository = _get_state_dependency(
+        request, "notification_preference_repository"
+    )
+    return repository
 
 
 def get_cognito_identity_verifier(request: Request) -> CognitoIdentityVerifier | None:
@@ -106,7 +123,8 @@ def get_telegram_binding_repository(request: Request) -> TelegramBindingReposito
 
 
 def get_telegram_binding_service(request: Request) -> TelegramBindingService:
-    return _get_state_dependency(request, "telegram_binding_service")
+    service: TelegramBindingService = _get_state_dependency(request, "telegram_binding_service")
+    return service
 
 
 DomainRepositoryDep = Annotated[DomainRepository, Depends(get_domain_repository)]
@@ -148,7 +166,9 @@ async def require_tenant_access(
 TenantAccessDep = Annotated[TenantAccess, Depends(require_tenant_access)]
 
 
-def require_tenant_role(*allowed_roles: TenantRole) -> Callable[..., TenantAccess]:
+def require_tenant_role(
+    *allowed_roles: TenantRole,
+) -> Callable[[TenantAccess], Awaitable[TenantAccess]]:
     async def dependency(access: TenantAccessDep) -> TenantAccess:
         if access.membership.role not in allowed_roles:
             raise HTTPException(status_code=403, detail="tenant access denied")
@@ -157,5 +177,5 @@ def require_tenant_role(*allowed_roles: TenantRole) -> Callable[..., TenantAcces
     return dependency
 
 
-def require_tenant_read_access() -> Callable[..., TenantAccess]:
+def require_tenant_read_access() -> Callable[[TenantAccess], Awaitable[TenantAccess]]:
     return require_tenant_role(*tuple(READ_ROLES))

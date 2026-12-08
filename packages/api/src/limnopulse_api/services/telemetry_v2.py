@@ -108,6 +108,7 @@ class ObservationReadService:
         )
 
     async def _require_selector(self, tenant_id: str, selector: ObservationSelector) -> None:
+        entity: object
         if selector.kind == "asset":
             entity = await self.site_assets.get_asset(tenant_id, selector.entity_id)
         elif selector.kind == "device":

@@ -91,10 +91,13 @@ class TelegramEligibilityFence(BaseModel):
     destination_version: int = Field(ge=1)
 
 
+TelegramBindingViewStatus = Literal["absent", "pending", "verified", "suppressed", "revoked"]
+
+
 class TelegramBindingView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    status: Literal["absent", "pending", "verified", "suppressed", "revoked"]
+    status: TelegramBindingViewStatus
     version: int | None = None
     verified_at: datetime | None = None
     pending_request_id: str | None = None
@@ -128,6 +131,7 @@ def telegram_binding_view(
         pending.status is not TelegramBindingStatus.PENDING or pending.expires_at <= now
     ):
         pending = None
+    status: TelegramBindingViewStatus
     if binding is None:
         status = "pending" if pending is not None else "absent"
     elif binding.status is TelegramBindingStatus.REVOKED:
