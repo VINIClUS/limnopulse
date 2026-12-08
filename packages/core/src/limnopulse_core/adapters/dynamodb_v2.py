@@ -265,7 +265,9 @@ class DynamoV2KeyBuilder:
             "SK": f"{self.DEVICE_CREDENTIAL_PREFIX}{_part(credential_id)}",
         }
 
-    def certificate_binding(self, provider_key: str, certificate_fingerprint: str) -> dict[str, str]:
+    def certificate_binding(
+        self, provider_key: str, certificate_fingerprint: str
+    ) -> dict[str, str]:
         return {
             "PK": f"CERT#{_part(provider_key)}#{_part(certificate_fingerprint)}",
             "SK": "META",
