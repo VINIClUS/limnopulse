@@ -58,7 +58,7 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
 }
 PRODUCTION_SERVICES_BEFORE_P3_10 = {"api", "web", "redis", "influxdb"}
 HARDENING_KEYS = ("read_only", "tmpfs", "security_opt", "cap_drop", "logging")
-# env name -> Settings field for every P3 setting (P3-00 adds the fields; P3-10 documents them).
+# env name -> Settings or WorkerSettings field for every P3 setting (P3-10 documents them).
 P3_SETTINGS = {
     "INGEST_V2_ENABLED": "ingest_v2_enabled",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "sqs_telemetry_ingress_queue_url",
@@ -590,11 +590,14 @@ def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) ->
 
 def test_env_example_lists_every_p3_setting_once_at_its_default() -> None:
     assignments = _assignments(ENV_EXAMPLE)
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = {
+        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
+        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
+    }
 
     for env_name, field in P3_SETTINGS.items():
         assert env_name in assignments, env_name
-        default = getattr(defaults, field)
+        default = defaults[field]
         if isinstance(default, bool):
             assert assignments[env_name] == str(default).lower(), env_name
         else:
@@ -637,11 +640,16 @@ def test_env_example_loads_with_ingestion_dark(
         monkeypatch.delenv(name, raising=False)
 
     settings = Settings(_env_file=ENV_EXAMPLE)
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    worker = WorkerSettings(_env_file=ENV_EXAMPLE)
+    loaded = {**worker.model_dump(), **settings.model_dump()}
+    defaults = {
+        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
+        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
+    }
 
     assert settings.ingest_v2_enabled is False
     for field in P3_SETTINGS.values():
-        assert getattr(settings, field) == getattr(defaults, field), field
+        assert loaded[field] == defaults[field], field
 
 
 def test_production_env_example_documents_the_worker_principal_placeholders() -> None:
