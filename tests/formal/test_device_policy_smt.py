@@ -619,3 +619,15 @@ def test_a_semantic_mutant_is_caught_by_the_solver(mutant: str) -> None:
 @pytest.mark.parametrize("mutant", sorted(STRUCTURAL_MUTANTS))
 def test_a_structural_mutant_is_rejected(mutant: str) -> None:
     assert _structural_problems(_mutated(STRUCTURAL_MUTANTS[mutant])) != []
+
+
+def test_the_proof_models_the_topic_root_streams_and_thing_prefix_core_names() -> None:
+    from limnopulse_core.adapters.aws_iot_naming import (
+        DEVICE_PUBLISH_STREAMS,
+        DEVICE_TOPIC_ROOT,
+        THING_NAME_PREFIX,
+    )
+
+    assert STREAMS == DEVICE_PUBLISH_STREAMS
+    assert DEVICE_TOPIC_ROOT == "lp/v2"
+    assert THING_NAME_PREFIX == "lp"

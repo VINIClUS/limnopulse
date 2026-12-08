@@ -61,7 +61,12 @@ def test_the_ses_consumers_are_separate_processes_principals_and_alarms(table):
             "name": "ses-events-routing-dlq",
             "queue": "ses_events_routing_dlq",
             "gate_variable": "email_delivery",
-        }
+        },
+        {
+            "name": "iot-rule-errors",
+            "queue": "iot_rule_errors",
+            "gate_variable": "aws_iot",
+        },
     ]
 
 
@@ -145,6 +150,28 @@ def test_the_ingest_worker_parks_on_configuration_errors(table):
     assert ingest["restart"] == "unless-stopped"
     assert ingest["configuration_error"] == "park"
     assert ingest["healthcheck"] == f"{ingest['entrypoint']} healthcheck"
+
+
+def test_the_provisioning_worker_is_a_profiled_compose_role_behind_its_host_switch(table):
+    worker = roles_by_name(table)["aws-iot-provisioning"]
+    assert worker["lifecycle"] == "compose"
+    assert worker["image"] == "ghcr.io/viniclus/limnopulse/python-workers"
+    assert worker["entrypoint"] == "python -m limnopulse_workers.aws_iot_provisioning"
+    assert worker["compose_profile"] == "aws-iot"
+    assert worker["compose_profile"] in table["deploy"]["compose_profiles"]
+    assert worker["host_enable_env"] == "AWS_IOT_PROVISIONING_WORKER_ENABLED"
+    assert worker["liveness_file"] == "/tmp/limnopulse-aws-iot-provisioning.liveness"
+    assert worker["healthcheck"] == f"{worker['entrypoint']} healthcheck"
+    assert worker["restart"] == "unless-stopped"
+    assert worker["configuration_error"] == "park"
+    assert worker["unit_health"] == "none"
+    assert worker["alarms"] == ["queue-age", "queue-depth", "queue-dlq"]
+    service = compose_services()[worker["compose_service"]]
+    assert service["profiles"] == ["aws-iot"]
+    assert service["image"] == f"{worker['image']}:${{IMAGE_TAG}}"
+    assert service["environment"]["AWS_IOT_PROVISIONING_WORKER_ENABLED"] == (
+        "${AWS_IOT_PROVISIONING_WORKER_ENABLED:-false}"
+    )
 
 
 @pytest.mark.parametrize(
