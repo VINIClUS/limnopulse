@@ -1,8 +1,11 @@
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.ingress_rate_limit import IngressRateLimiters, ingress_rate_limiters
+from limnopulse_ingress.services.ingress_rate_limit import (
+    IngressRateLimiters,
+    ingress_rate_limiters,
+)
+from limnopulse_ingress.settings import IngressSettings
 
 
-def settings_rate_limiters(settings: Settings) -> IngressRateLimiters:
+def settings_rate_limiters(settings: IngressSettings) -> IngressRateLimiters:
     return ingress_rate_limiters(
         preauth_global_per_minute=settings.ingest_preauth_global_per_minute,
         preauth_per_minute=settings.ingest_preauth_rate_limit_per_minute,

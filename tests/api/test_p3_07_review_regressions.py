@@ -11,8 +11,8 @@ files stay frozen at 758f462).
 
 import pytest
 
-from limnopulse_api.services.ingress_rate_limit import TokenBucketRateLimiter
 from limnopulse_core.domain.ingestion import MAX_INGEST_BODY_BYTES
+from limnopulse_ingress.services.ingress_rate_limit import TokenBucketRateLimiter
 from tests.api.test_ingest_v2_route import Route, encode, headers, payload, post
 from tests.unit.test_ingress_service import BEARER, SOURCE, Ingress
 

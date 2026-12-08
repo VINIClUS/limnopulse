@@ -64,26 +64,24 @@ TELEMETRY_SCHEMAS = {
     "V2MetricSummaryResponse",
     "V2ObservationSummaryPointResponse",
 }
-TENANT_ROUTE_COUNT = 53
-INGEST_TENANT_ROUTE_COUNT = TENANT_ROUTE_COUNT + 5
-INGRESS_QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
-ISOLATED_ENVIRONMENT = (
-    "INGEST_V2_ENABLED",
-    "SQS_ENDPOINT_URL",
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL",
-)
-INGEST_ON = {"ingest_v2_enabled": True, "sqs_telemetry_ingress_queue_url": INGRESS_QUEUE_URL}
-INGEST_SETTINGS_WITHOUT_THE_SWITCH = {
-    "sqs_telemetry_ingress_queue_url": INGRESS_QUEUE_URL,
-    "sqs_endpoint_url": "http://localhost:9324",
-    "ingest_rate_limit_per_minute": 240,
+CONTROL_PLANE_V2_PATHS = {
+    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
+    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
+    "/{ingest_credential_id}/revoke",
+    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status",
+    "/v2/tenants/{tenant_id}/devices/{device_id}/integrations/{device_integration_id}/status",
+}
+TENANT_ROUTE_COUNT = 58
+INGRESS_ENVIRONMENT = {
+    "SQS_TELEMETRY_INGRESS_QUEUE_URL": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
+    "SQS_ENDPOINT_URL": "http://localhost:9324",
+    "INGEST_RATE_LIMIT_PER_MINUTE": "240",
 }
 
 
 @pytest.fixture(autouse=True)
 def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ISOLATED_ENVIRONMENT:
+    for name in INGRESS_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
 
 
@@ -132,7 +130,9 @@ def test_the_default_app_mounts_the_m1_paths_and_the_telemetry_operations() -> N
     operations = _v2_operations(app)
 
     assert TELEMETRY_OPERATIONS <= operations
-    assert {path for path, _ in operations - TELEMETRY_OPERATIONS} == M1_V2_PATHS
+    assert {
+        path for path, _ in operations - TELEMETRY_OPERATIONS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
     assert TELEMETRY_SCHEMAS <= set(app.openapi()["components"]["schemas"])
 
 
@@ -151,29 +151,22 @@ def test_every_tenant_route_requires_membership() -> None:
     assert telemetry == TELEMETRY_OPERATIONS
 
 
-@pytest.mark.parametrize(
-    ("overrides", "expected"),
-    [({}, TENANT_ROUTE_COUNT), (INGEST_ON, INGEST_TENANT_ROUTE_COUNT)],
-    ids=["ingest-off", "ingest-on"],
-)
-def test_tenant_route_count_with_and_without_ingest(
-    overrides: dict[str, object], expected: int
-) -> None:
-    assert len(_tenant_routes(create_app(_settings(**overrides)))) == expected
-
-
-@pytest.mark.parametrize("overrides", [{}, INGEST_ON], ids=["ingest-off", "ingest-on"])
-def test_v1_golden_is_identical_with_and_without_ingest(overrides: dict[str, object]) -> None:
-    app = create_app(_settings(**overrides))
+def test_v1_golden_is_identical() -> None:
+    app = create_app(_settings())
 
     assert build_v1_openapi_contract(app) == json.loads(GOLDEN.read_text(encoding="utf-8"))
 
 
-def test_ingest_settings_without_the_switch_never_change_the_openapi_document() -> None:
+def test_the_ingress_environment_never_changes_the_api_openapi_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     baseline = create_app(_settings()).openapi()
-    configured = create_app(_settings(**INGEST_SETTINGS_WITHOUT_THE_SWITCH)).openapi()
+    for name, value in INGRESS_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    configured = create_app(_settings()).openapi()
 
     assert configured == baseline
+    assert not any(path.startswith("/ingest") for path in configured["paths"])
 
 
 def test_the_v2_router_builder_always_includes_the_telemetry_routes() -> None:
@@ -181,8 +174,9 @@ def test_the_v2_router_builder_always_includes_the_telemetry_routes() -> None:
     operations = _router_operations(build_v2_router())
 
     assert telemetry <= operations
-    assert operations == _router_operations(build_v2_router(enable_ingest=False))
-    assert {f"/v2{path}" for path, _ in operations - telemetry} == M1_V2_PATHS
+    assert {
+        f"/v2{path}" for path, _ in operations - telemetry
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
 
 
 @pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
@@ -195,11 +189,11 @@ def test_the_api_router_builder_always_mounts_v2_with_telemetry(
     v2 = {operation for operation in operations if operation[0].startswith("/v2/")}
 
     assert TELEMETRY_OPERATIONS <= v2
-    assert {path for path, _ in v2 - TELEMETRY_OPERATIONS} == M1_V2_PATHS
+    assert {path for path, _ in v2 - TELEMETRY_OPERATIONS} == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
     assert ("/webhooks/telegram" in {path for path, _ in operations}) is telegram_webhook_enabled
 
 
-def test_openapi_generation_with_ingest_on_does_not_enter_lifespan(
+def test_openapi_generation_does_not_enter_lifespan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*args: object, **kwargs: object) -> object:
@@ -208,10 +202,9 @@ def test_openapi_generation_with_ingest_on_does_not_enter_lifespan(
     monkeypatch.setattr("limnopulse_api.main.boto3.client", fail)
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
-    app = create_app(_settings(**INGEST_ON))
+    app = create_app(_settings())
 
     assert app.openapi()["paths"]
-    assert "/ingest/v2/observations" in app.openapi()["paths"]
     for name in ("observation_reader", "observation_writer", "observation_write_service"):
         assert not hasattr(app.state, name)
 

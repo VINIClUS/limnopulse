@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, ingress_receipt_from_item
 from limnopulse_core.domain.ingestion import (
     INGRESS_RECEIPT_TTL,
@@ -18,6 +17,7 @@ from limnopulse_core.domain.ingestion import (
     new_ingress_receipt,
 )
 from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"

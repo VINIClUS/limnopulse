@@ -1,18 +1,12 @@
-"""Unmounted `/v2` lifecycle routes for IntegrationAccounts and DeviceIntegrations (P3-04).
-
-Owner and admin only. P3-10 mounts the router under `/v2` when `INGEST_V2_ENABLED` is on. Every
-transition is version-fenced and writes one D23 audit item; a same-status request (for example
-active to active) is a 200 no-op that returns the row unchanged and audits nothing (#116). A
-DeviceIntegration that the path Device does not own is 404, before the version check.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import AfterValidator
 
-from limnopulse_api.api.dependencies import require_tenant_role
-from limnopulse_api.api.ingestion_dependencies import get_integration_lifecycle_repository
+from limnopulse_api.api.dependencies import (
+    get_integration_lifecycle_repository,
+    require_tenant_role,
+)
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v2.routers.integrations import DevicePathId

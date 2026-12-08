@@ -48,16 +48,6 @@ class Settings(BaseSettings):
     )
     telegram_webhook_secret_arn: str | None = None
     telegram_webhook_secret_cache_ttl_seconds: int = Field(default=60, ge=5, le=300)
-    # P3 ingestion (dark by default; P3-10 wires the composition).
-    ingest_v2_enabled: bool = False
-    sqs_endpoint_url: str | None = None
-    sqs_telemetry_ingress_queue_url: str = ""
-    ingest_rate_limit_per_minute: int = Field(default=120, ge=1, le=6_000)
-    ingest_rate_limit_burst: int = Field(default=20, ge=1, le=1_000)
-    ingest_rate_limiter_max_keys: int = Field(default=10_000, ge=100, le=1_000_000)
-    # Pre-auth bucket capacity = max(1, per_minute // 10); refill = per_minute / 60 per second.
-    ingest_preauth_rate_limit_per_minute: int = Field(default=60, ge=1, le=6_000)
-    ingest_preauth_global_per_minute: int = Field(default=600, ge=1, le=60_000)
 
     @model_validator(mode="after")
     def validate_auth_mode_for_environment(self) -> "Settings":
@@ -72,8 +62,6 @@ class Settings(BaseSettings):
                 raise ValueError("TELEGRAM_WEBHOOK_SECRET_ARN is required")
             if self.telegram_bot_username == "limnopulse_local_bot":
                 raise ValueError("TELEGRAM_BOT_USERNAME must be configured")
-        if self.ingest_v2_enabled and not self.sqs_telemetry_ingress_queue_url:
-            raise ValueError("INGEST_V2_ENABLED requires SQS_TELEMETRY_INGRESS_QUEUE_URL")
         return self
 
 
@@ -87,12 +75,4 @@ def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
         region_name=settings.aws_region,
         app_env=settings.app_env,
         endpoint_url=settings.dynamodb_endpoint_url,
-    )
-
-
-def sqs_client_kwargs(settings: Settings) -> dict[str, str]:
-    return aws_client_kwargs(
-        region_name=settings.aws_region,
-        app_env=settings.app_env,
-        endpoint_url=settings.sqs_endpoint_url,
     )

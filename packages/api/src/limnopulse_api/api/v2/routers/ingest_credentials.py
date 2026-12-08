@@ -1,9 +1,3 @@
-"""Unmounted `/v2` ingest-credential routes (D2); P3-10 mounts them under `/v2`.
-
-Owner and admin only. Issuance takes no Idempotency-Key and returns the token exactly once with
-`Cache-Control: no-store` and `Pragma: no-cache`.
-"""
-
 from collections.abc import Awaitable
 from typing import Annotated, Any
 
@@ -11,8 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator
 
-from limnopulse_api.api.dependencies import require_tenant_role
-from limnopulse_api.api.ingestion_dependencies import get_ingest_credential_repository
+from limnopulse_api.api.dependencies import get_ingest_credential_repository, require_tenant_role
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v2.dependencies import IntegrationRepositoryDep

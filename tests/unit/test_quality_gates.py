@@ -374,10 +374,14 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     assert mypy["files"] == [
         "packages/api/src",
         "packages/core/src",
+        "packages/ingress/src",
         "packages/workers/src",
         "scripts",
     ]
-    assert mypy["mypy_path"] == "packages/api/src:packages/core/src:packages/workers/src"
+    assert (
+        mypy["mypy_path"]
+        == "packages/api/src:packages/core/src:packages/ingress/src:packages/workers/src"
+    )
     assert mypy["explicit_package_bases"] is True
     assert mypy["overrides"] == [{"module": ["influxdb_client.*"], "ignore_missing_imports": True}]
     assert pyproject["tool"]["pydantic-mypy"] == {
@@ -390,12 +394,14 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
         ".",
         "packages/api/src",
         "packages/core/src",
+        "packages/ingress/src",
         "packages/workers/src",
     ]
     assert pyproject["tool"]["pytest"]["ini_options"]["pythonpath"] == [
         ".",
         "packages/api/src",
         "packages/core/src",
+        "packages/ingress/src",
         "packages/workers/src",
     ]
     assert pyproject["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]

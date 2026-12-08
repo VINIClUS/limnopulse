@@ -1,15 +1,15 @@
 """P3-10 GREEN diff-review regressions (new file; the approved tests at f2e682e are unchanged).
 
 - A failure while composing the worker exits non-zero and logs a category only.
-- Bounded botocore retries on the worker clients and fail-fast timeouts on the API's SQS
+- Bounded botocore retries on the worker clients and fail-fast timeouts on the ingress SQS
   client, so neither the drain (A47) nor an admission request can hang on SQS.
 - Outside local/test the worker refuses (exit 78 since ADR-020) when its own AWS keys or
-  InfluxDB write token are empty, instead of polling with no credentials while the API keeps
+  InfluxDB write token are empty, instead of polling with no credentials while the ingress keeps
   answering 202.
 - The production worker passes its tuning knobs through (except drain and wait, which A47 binds
   to the stop grace) and disables the instance-metadata credential lookup.
 - Codex review on #120: the shutdown budget (poll grace + drain + the longest in-flight boto3
-  call, retries included) fits the compose stop grace, and the API emits its INFO ingest
+  call, retries included) fits the compose stop grace, and the ingress emits its INFO ingest
   metrics under uvicorn.
 """
 
@@ -24,8 +24,8 @@ import yaml
 from botocore.config import Config
 from fastapi.testclient import TestClient
 
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.main import create_app
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest import build_worker, main
@@ -37,7 +37,6 @@ ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
     "TELEGRAM_WEBHOOK_ENABLED",
-    "INGEST_V2_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "DYNAMODB_ENDPOINT_URL",
@@ -52,9 +51,13 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.chdir(tmp_path)
     for name in ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
-    get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
+
+
+def _ingress_settings() -> IngressSettings:
+    return IngressSettings(
+        _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL
+    )
 
 
 class _Clients:
@@ -89,43 +92,15 @@ def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
     assert 1 <= config.retries["total_max_attempts"] <= 3
 
 
-def test_api_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ingress_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, dict[str, Any]] = {}
-
-    class _Redis:
-        async def aclose(self, close_connection_pool=None) -> None:
-            return None
-
-    class _Influx:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        def query_api(self) -> object:
-            return object()
-
-        def write_api(self, *args: Any, **kwargs: Any) -> object:
-            return object()
-
-        def close(self) -> None:
-            pass
 
     def client(service_name: str, **kwargs: Any) -> object:
         calls[service_name] = kwargs
         return object()
 
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: _Redis())
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _Influx)
-    app = create_app(
-        Settings(
-            _env_file=None,
-            app_env="test",
-            auth_mode="dev",
-            ingest_v2_enabled=True,
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-        )
-    )
-
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", client)
+    app = create_ingress_app(_ingress_settings())
     with TestClient(app):
         pass
 
@@ -253,41 +228,13 @@ def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> No
     assert worst <= telemetry_ingest.shutdown_call_budget_seconds(settings)
 
 
-def test_api_emits_info_ingest_metrics_when_ingest_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Redis:
-        async def aclose(self, close_connection_pool=None) -> None:
-            return None
-
-    class _Influx:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        def query_api(self) -> object:
-            return object()
-
-        def write_api(self, *args: Any, **kwargs: Any) -> object:
-            return object()
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda name, **kwargs: object())
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: _Redis())
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _Influx)
+def test_ingress_emits_info_ingest_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", lambda name, **kwargs: object())
     metrics_logger = logging.getLogger("limnopulse.telemetry.metrics")
     monkeypatch.setattr(metrics_logger, "level", logging.NOTSET)
     monkeypatch.setattr(metrics_logger, "handlers", [])
-    monkeypatch.setattr(metrics_logger, "propagate", True)  # #116: the app turns it off
-    app = create_app(
-        Settings(
-            _env_file=None,
-            app_env="test",
-            auth_mode="dev",
-            ingest_v2_enabled=True,
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-        )
-    )
-
+    monkeypatch.setattr(metrics_logger, "propagate", True)
+    app = create_ingress_app(_ingress_settings())
     with TestClient(app):
         pass
 

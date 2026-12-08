@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
 from limnopulse_api.services.ingest_credentials import (
     IngestCredentialService,
     IssuedIngestCredential,
@@ -24,6 +23,7 @@ from limnopulse_core.domain.ingestion import (
     parse_ingest_token,
 )
 from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

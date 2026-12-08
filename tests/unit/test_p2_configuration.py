@@ -19,6 +19,7 @@ REMOVED_FLAGS = {
     "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED": "telemetry_legacy_dual_write_enabled",
     "V1_TELEMETRY_READ_SOURCE": "v1_telemetry_read_source",
     "V1_POND_DEVICE_PROJECTION_ENABLED": "v1_pond_device_projection_enabled",
+    "INGEST_V2_ENABLED": "ingest_v2_enabled",
 }
 REMOVED_FLAG_NAMES = (*REMOVED_FLAGS, "ALERT_EVALUATOR_TELEMETRY_SOURCE")
 OPERATOR_DOCUMENT_PATTERNS = (
@@ -87,14 +88,14 @@ def test_settings_validation_errors_never_echo_secret_values(
             break
         monkeypatch.delenv(field.upper(), raising=False)
     monkeypatch.setenv("INFLUXDB_TOKEN", secret)
-    monkeypatch.setenv("INGEST_V2_ENABLED", "true")
-    monkeypatch.delenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", raising=False)
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("AUTH_MODE", "dev")
 
     with pytest.raises(ValidationError) as exc_info:
         Settings(_env_file=None)
 
     assert "zq9x" not in str(exc_info.value)
-    assert "INGEST_V2_ENABLED" in str(exc_info.value)
+    assert "AUTH_MODE" in str(exc_info.value)
 
 
 def _env_assignments(path: Path) -> dict[str, str]:
@@ -134,7 +135,7 @@ def test_env_example_loads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
 
     settings = Settings(_env_file=ENV_EXAMPLE)
 
-    assert settings.ingest_v2_enabled is False
+    assert set(REMOVED_FLAGS.values()).isdisjoint(settings.model_dump())
 
 
 def _mask_fenced_code(text: str) -> str:

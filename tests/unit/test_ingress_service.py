@@ -21,9 +21,6 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.ingestion import IngestAccepted, IngestRejected, IngressService
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
 from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
 from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
 from limnopulse_core.domain.devices_v2 import DeviceStatus
@@ -47,6 +44,9 @@ from limnopulse_core.domain.integrations import DeviceIntegrationStatus, Integra
 from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 from limnopulse_core.repositories.ingestion import IngressEntitlementCheck
+from limnopulse_ingress.services.ingestion import IngestAccepted, IngestRejected, IngressService
+from limnopulse_ingress.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_ingress.settings import IngressSettings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -573,10 +573,10 @@ async def test_step4_account_bucket_is_429_after_authentication() -> None:
 async def test_random_credential_ids_cannot_amplify_store_reads() -> None:
     global_per_minute = 600
     limiters = settings_rate_limiters(
-        Settings(
+        IngressSettings(
             _env_file=None,
             app_env="test",
-            auth_mode="dev",
+            sqs_telemetry_ingress_queue_url="http://q/ingress",
             ingest_preauth_global_per_minute=global_per_minute,
             ingest_preauth_rate_limit_per_minute=60,
         )
@@ -911,7 +911,7 @@ async def test_mark_failure_after_a_send_is_still_202_and_the_retry_resends_the_
     first = await ingress.admit(batch)
 
     assert any(
-        record.levelno >= logging.WARNING and record.name == "limnopulse_api.services.ingestion"
+        record.levelno >= logging.WARNING and record.name == "limnopulse_ingress.services.ingestion"
         for record in caplog.records
     )
 
