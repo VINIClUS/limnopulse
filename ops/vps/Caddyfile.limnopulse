@@ -30,7 +30,7 @@ limnopulse.com {
 
 # Proxies everything, not just /v1/*: /healthz, /readyz and
 # /webhooks/telegram are mounted with no prefix
-# (src/limnopulse_api/api/router.py).
+# (packages/api/src/limnopulse_api/api/router.py).
 api.limnopulse.com {
     reverse_proxy limnopulse-api:8000
 }
