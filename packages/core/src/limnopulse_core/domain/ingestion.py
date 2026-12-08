@@ -15,7 +15,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from hashlib import sha256
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -31,6 +31,7 @@ from limnopulse_core.domain.integrations import (
 )
 from limnopulse_core.domain.telemetry_v2 import (
     MAX_QUARANTINE_EXCERPT_BYTES,
+    CanonicalObservation,
     ComponentId,
     IntegrationId,
     MetricKey,
@@ -528,21 +529,28 @@ def _account_is_https_active(account: IntegrationAccount) -> bool:
     )
 
 
-def _device_matches(device: DeviceV2 | None, integration: DeviceIntegration) -> bool:
-    return (
-        device is not None
-        and device.tenant_id == integration.tenant_id
-        and device.device_id == integration.device_id
-    )
+def _device_matches(device: DeviceV2, integration: DeviceIntegration) -> bool:
+    return device.tenant_id == integration.tenant_id and device.device_id == integration.device_id
 
 
-def classify_admission(
+def _verified_account(
+    envelope: IngressEnvelope, account: IntegrationAccount | None
+) -> IntegrationAccount | None:
+    if (
+        account is not None
+        and account.tenant_id == envelope.tenant_id
+        and account.integration_account_id == envelope.integration_account_id
+    ):
+        return account
+    return None
+
+
+def admitted_device(
     source: AuthenticatedSource,
     integration: DeviceIntegration | None,
     account: IntegrationAccount | None,
     device: DeviceV2 | None,
-) -> IngressAdmissionDenied | None:
-    """The `admit` column of the condition -> enum table; the first failure wins."""
+) -> DeviceV2 | IngressAdmissionDenied:
     if integration is None:
         return IngressAdmissionDenied.IDENTITY_UNRESOLVED
     if (integration.tenant_id, integration.integration_account_id, integration.provider_key) != (
@@ -560,23 +568,33 @@ def classify_admission(
         or not _account_is_https_active(account)
     ):
         return IngressAdmissionDenied.ACCOUNT_INACTIVE
-    if not _device_matches(device, integration) or device.status != DeviceStatus.ACTIVE:
+    if (
+        device is None
+        or not _device_matches(device, integration)
+        or device.status != DeviceStatus.ACTIVE
+    ):
         return IngressAdmissionDenied.DEVICE_INACTIVE
-    return None
+    return device
 
 
-def classify_fence(
+def classify_admission(
+    source: AuthenticatedSource,
+    integration: DeviceIntegration | None,
+    account: IntegrationAccount | None,
+    device: DeviceV2 | None,
+) -> IngressAdmissionDenied | None:
+    verdict = admitted_device(source, integration, account, device)
+    return verdict if isinstance(verdict, IngressAdmissionDenied) else None
+
+
+def trusted_integration(
     envelope: IngressEnvelope,
     integration: DeviceIntegration | None,
     account: IntegrationAccount | None,
     device: DeviceV2 | None,
-) -> IngressFence | IngressDefer | None:
-    """The `fence` column of the condition -> enum table; the first failure wins."""
-    verified = (
-        account is not None
-        and account.tenant_id == envelope.tenant_id
-        and account.integration_account_id == envelope.integration_account_id
-    )
+) -> DeviceIntegration | IngressFence | IngressDefer:
+    verified_account = _verified_account(envelope, account)
+    verified = verified_account is not None
     if integration is None or integration.external_identity_hash != envelope.external_identity_hash:
         return IngressFence(
             reason=IngressFenceReason.IDENTITY_UNRESOLVED, account_verified=verified
@@ -603,20 +621,34 @@ def classify_fence(
         )
     if integration.status != DeviceIntegrationStatus.ACTIVE:
         return IngressDefer(reason=IngressDeferReason.INTEGRATION_NOT_ACTIVE)
-    if not verified:
+    if verified_account is None:
         return IngressFence(reason=IngressFenceReason.IDENTITY_UNRESOLVED, account_verified=False)
     if (
-        account.status == IntegrationAccountStatus.REVOKED
-        or account.provider_key not in HTTPS_PROVIDER_KEYS
+        verified_account.status == IntegrationAccountStatus.REVOKED
+        or verified_account.provider_key not in HTTPS_PROVIDER_KEYS
     ):
         return IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
-    if account.status != IntegrationAccountStatus.ACTIVE:
+    if verified_account.status != IntegrationAccountStatus.ACTIVE:
         return IngressDefer(reason=IngressDeferReason.ACCOUNT_NOT_ACTIVE)
-    if not _device_matches(device, integration) or device.status == DeviceStatus.DECOMMISSIONED:
+    if (
+        device is None
+        or not _device_matches(device, integration)
+        or device.status == DeviceStatus.DECOMMISSIONED
+    ):
         return IngressFence(reason=IngressFenceReason.DEVICE_DECOMMISSIONED, account_verified=True)
     if device.status != DeviceStatus.ACTIVE:
         return IngressDefer(reason=IngressDeferReason.DEVICE_NOT_ACTIVE)
-    return None
+    return integration
+
+
+def classify_fence(
+    envelope: IngressEnvelope,
+    integration: DeviceIntegration | None,
+    account: IntegrationAccount | None,
+    device: DeviceV2 | None,
+) -> IngressFence | IngressDefer | None:
+    verdict = trusted_integration(envelope, integration, account, device)
+    return verdict if isinstance(verdict, IngressFence | IngressDefer) else None
 
 
 def resolve_component_selectors(
@@ -846,21 +878,33 @@ def _observation_excerpt(observation: SourceObservation) -> tuple[str, bool]:
     return excerpt, True
 
 
+class IngestOutcome(Protocol):
+    @property
+    def accepted(self) -> Sequence[CanonicalObservation]: ...
+
+    @property
+    def quarantined(self) -> Sequence[QuarantinedObservation]: ...
+
+
+def _outcome_or_fence(
+    outcome: IngestOutcome | None, fence: IngressFence | None
+) -> IngestOutcome | IngressFence:
+    if outcome is not None and fence is None:
+        return outcome
+    if fence is not None and outcome is None:
+        return fence
+    raise ValueError("exactly one of outcome or fence is required")
+
+
 def build_quarantine_entries(
     envelope: IngressEnvelope,
     *,
-    outcome: Any | None = None,
+    outcome: IngestOutcome | None = None,
     fence: IngressFence | None = None,
     now: datetime,
 ) -> tuple[QuarantineEntry, ...]:
-    """Rows for a processed message (`outcome.quarantined`) or a verified terminal fence.
-
-    `outcome` is a `services.telemetry_pipeline.PipelineOutcome`; an unverified fence writes
-    nothing (D8). Ids are content-derived, so a redelivered message rebuilds the same rows.
-    """
-    if (outcome is None) == (fence is None):
-        raise ValueError("exactly one of outcome or fence is required")
-    if fence is not None and not fence.account_verified:
+    processed = _outcome_or_fence(outcome, fence)
+    if isinstance(processed, IngressFence) and not processed.account_verified:
         return ()
     seen: Counter[str] = Counter()
     rows: list[QuarantineEntry] = []
@@ -910,8 +954,8 @@ def build_quarantine_entries(
             )
         )
 
-    if outcome is not None:
-        for item in outcome.quarantined:
+    if not isinstance(processed, IngressFence):
+        for item in processed.quarantined:
             add(
                 QuarantineEntryKind.OBSERVATION,
                 item.reason.value,
@@ -921,7 +965,7 @@ def build_quarantine_entries(
                 source_json=item.source_excerpt_json,
             )
         return tuple(rows)
-    reason = f"fenced_{fence.reason.value}"
+    reason = f"fenced_{processed.reason.value}"
     for source in envelope.observations:
         source_json, truncated = _observation_excerpt(source)
         add(
@@ -1080,7 +1124,6 @@ class ConnectorHealth(_Frozen):
 def classify_component_sequence(
     state: ComponentIngestState | None, pairs: Sequence[tuple[datetime, int | None]]
 ) -> tuple[SequenceEvent, ...]:
-    """Sequence truth table over the distinct `(observed_at, sequence)` pairs, sorted."""
     previous: tuple[datetime, int] | None = None
     if (
         state is not None
@@ -1089,7 +1132,8 @@ def classify_component_sequence(
     ):
         previous = (state.last_observed_at, state.last_observed_sequence)
     events: list[SequenceEvent] = []
-    for observed_at, sequence in sorted({pair for pair in pairs if pair[1] is not None}):
+    sequenced = {(observed_at, sequence) for observed_at, sequence in pairs if sequence is not None}
+    for observed_at, sequence in sorted(sequenced):
         if previous is None:
             event = SequenceEvent.FIRST
         elif observed_at > previous[0]:
@@ -1102,7 +1146,7 @@ def classify_component_sequence(
         elif observed_at == previous[0]:
             event = SequenceEvent.DUPLICATE if sequence == previous[1] else SequenceEvent.LATE
         else:
-            event = SequenceEvent.LATE  # reordering is normal, never a regression
+            event = SequenceEvent.LATE
         events.append(event)
         if event != SequenceEvent.LATE:
             previous = (observed_at, sequence)
@@ -1111,15 +1155,12 @@ def classify_component_sequence(
 
 def build_ingest_marks(
     envelope: IngressEnvelope,
-    outcome: Any | None,
+    outcome: IngestOutcome | None,
     *,
     fence: IngressFence | None = None,
     ingested_at: datetime,
 ) -> IngestMarks:
-    """Per-message monotone marks (D11). A replay or an unverified fence yields no mark; a
-    verified fence marks only the connector, because the envelope's device is unverified."""
-    if (outcome is None) == (fence is None):
-        raise ValueError("exactly one of outcome or fence is required")
+    processed = _outcome_or_fence(outcome, fence)
     if ingested_at.tzinfo is None or ingested_at.utcoffset() is None:
         raise ValueError("ingested_at must be timezone-aware")
     empty = IngestMarks(
@@ -1130,16 +1171,18 @@ def build_ingest_marks(
     if envelope.replay:
         return empty
     received = envelope.received_at
-    if fence is not None:
-        if not fence.account_verified:
+    if isinstance(processed, IngressFence):
+        if not processed.account_verified:
             return empty
         return empty.model_copy(
             update={
-                "connector_mark": ConnectorMark(fenced_at=received, fence_reason=fence.reason.value)
+                "connector_mark": ConnectorMark(
+                    fenced_at=received, fence_reason=processed.reason.value
+                )
             }
         )
     best: dict[str, tuple[datetime, int] | None] = {}
-    for observation in outcome.accepted:
+    for observation in processed.accepted:
         component_id = observation.resolved.component_id
         best.setdefault(component_id, None)
         sequence = observation.observation.sequence
@@ -1149,7 +1192,7 @@ def build_ingest_marks(
         current = best[component_id]
         if current is None or pair > current:
             best[component_id] = pair
-    reasons = [item.reason.value for item in outcome.quarantined]
+    reasons = [item.reason.value for item in processed.quarantined]
     return IngestMarks(
         tenant_id=envelope.tenant_id,
         device_id=envelope.device_id,
@@ -1167,7 +1210,7 @@ def build_ingest_marks(
         device_mark=DeviceMark(received_at=received, ingested_at=ingested_at),
         connector_mark=ConnectorMark(
             received_at=received,
-            accepted_at=received if outcome.accepted else None,
+            accepted_at=received if processed.accepted else None,
             quarantined_at=received if reasons else None,
             quarantine_reason=max(reasons) if reasons else None,
         ),
@@ -1229,8 +1272,7 @@ def ingress_backoff_seconds(
     cap: int = 900,
     random: Callable[[], float] = _random.random,
 ) -> int:
-    """Full-jitter backoff: `clamp(ceil(random() * min(cap, base * 2**(n-1))), 1, 43200)`."""
-    window = min(cap, base * 2 ** (max(receive_count, 1) - 1))
+    window: int = min(cap, base * 2 ** (max(receive_count, 1) - 1))
     return min(max(math.ceil(random() * window), 1), MAX_VISIBILITY_SECONDS)
 
 
