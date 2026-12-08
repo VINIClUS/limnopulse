@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Superseded in part by P5 (#18).** The Python ingest worker no longer runs from the API image. It has its own package, `limnopulse_workers` (`packages/workers`), and its own image, `ghcr.io/viniclus/limnopulse/python-workers`, published under the same release tag. It stays a Compose service in profile `ingestion`.
+
 ## Context
 
 The worker processes have no clear runtime boundary.
@@ -25,7 +27,7 @@ The boundary is therefore the supervised process, not the binary. For packaging,
 | `telegram-worker` | `cmd/telegram-worker` | continuous | SQS Telegram jobs → Bot API |
 | `worker-monitor` | `cmd/worker-monitor` | one-shot, systemd timer every 60 s | unit health → CloudWatch |
 | `limnopulse-admin` | `cmd/limnopulse-admin` | operator CLI, no unit | backfills |
-| `telemetry-ingest` | `python -m limnopulse_api.workers.telemetry_ingest` | continuous, Compose | SQS telemetry ingress → observations |
+| `telemetry-ingest` | `python -m limnopulse_workers.telemetry_ingest` | continuous, Compose | SQS telemetry ingress → observations |
 
 **Go workers are native executables.** They stay in one Go module and share `internal/` packages. CI builds each `cmd/<role>` as a static linux/amd64 executable and packs them, with their systemd units, into one workers bundle per release. The bundle carries a `SHA256SUMS` manifest, its own SHA-256 and a build-provenance attestation. It is stored in GHCR as a non-container OCI artifact under the same `main-<sha>` tag as the images. Docker never runs a Go worker.
 
@@ -39,7 +41,7 @@ The boundary is therefore the supervised process, not the binary. For packaging,
 
 **Each SES consumer is observed separately**: its own unit, principal, queue age, depth and DLQ alarms, and unit-health metric. The EventBridge SES routing DLQ has its own alarm. `worker-monitor` publishes unit health to the `Limnopulse/Workers` namespace, so a stopped unit, a stalled timer or a silent host raises an alarm.
 
-**A release is one tag.** Promotion and rollback move the API image, the Compose workers in the deploy's profile list and the workers bundle to the same tag. The ingest worker stays in the API image under Compose, and the deploy passes its profile explicitly on promotion and rollback. It restarts `unless-stopped`, writes a heartbeat on every loop turn, exits non-zero when the loop stalls, and exposes a `healthcheck` subcommand. This supersedes the P3 plan's bounded `on-failure` restart (D7) and its rule that the default deploy does not start the worker (D21).
+**A release is one tag.** Promotion and rollback move the API image, the Compose workers in the deploy's profile list and the workers bundle to the same tag. The ingest worker stays under Compose, in its own `python-workers` image, and the deploy passes its profile explicitly on promotion and rollback. It restarts `unless-stopped`, writes a heartbeat on every loop turn, exits non-zero when the loop stalls, and exposes a `healthcheck` subcommand. This supersedes the P3 plan's bounded `on-failure` restart (D7) and its rule that the default deploy does not start the worker (D21).
 
 ## Consequences
 

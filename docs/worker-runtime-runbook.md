@@ -3,7 +3,8 @@
 This runbook covers operating the workers on the VPS after the host bootstrap. Each role runs
 as its own supervised process
 ([ADR-020](adr/ADR-020-each-worker-role-is-a-supervised-process.md)). The Go roles are
-systemd units from the workers bundle. The telemetry ingest worker is a Compose service.
+systemd units from the workers bundle. The telemetry ingest worker is a Compose service that
+runs its own `python-workers` image.
 The rules live elsewhere, and this page links to them instead of repeating them:
 
 | Topic | Source |
@@ -251,7 +252,7 @@ The ingest worker's keys live in `/opt/limnopulse/.env`; see the P3 runbook's
 
 A promotion is the `deploy.yml` workflow, run by hand with a `main-<40 hex>` tag. The tag's
 images and its workers bundle must already be in GHCR. One tag moves the API, the profiled
-Compose workers and the bundle together. The deploy order and its rollback are in
+Compose services (the ingest worker and the ingress) and the bundle together. The deploy order and its rollback are in
 `ops/workers/README.md`, "Deploy".
 
 **Automatic rollback.** Any failure after the bundle is staged rolls back to the release
@@ -259,8 +260,8 @@ that `.env.image` records: a pull, a Compose update, a health check or the activ
 
 - The API goes back to the previous tag. If the registry fails that pull, the API starts
   from the cached images and the failure is reported.
-- The ingest worker follows the host switch as it is at rollback time. With the switch on,
-  it goes back to the previous tag; with it off, it is removed.
+- The ingest worker and the ingress each follow their host switch as it is at rollback time.
+  With the switch on, the service goes back to the previous tag; with it off, it is removed.
 - The bundle moves back only if activation started. If it never moved, the log says so.
   The helper then re-activates the previous release, which restarts the workers the failed
   activation stopped. If the previous release had no bundle, the helper deactivates
