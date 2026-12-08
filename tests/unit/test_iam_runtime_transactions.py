@@ -63,8 +63,10 @@ IAM_RUNTIME = ROOT / "infra" / "opentofu" / "iam_runtime.tf"
 API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
 CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
 WORKERS_PACKAGE = ROOT / "packages" / "workers" / "src" / "limnopulse_workers"
+INGRESS_PACKAGE = ROOT / "packages" / "ingress" / "src" / "limnopulse_ingress"
 PACKAGE_SOURCES = {
-    package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE, WORKERS_PACKAGE)
+    package.name: package.parent
+    for package in (API_PACKAGE, CORE_PACKAGE, INGRESS_PACKAGE, WORKERS_PACKAGE)
 }
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
@@ -1321,7 +1323,6 @@ const url = "http://example.test/types.Update{"
 TOFU_DIR = ROOT / "infra" / "opentofu"
 # The module the compose services run (`python -m limnopulse_workers.telemetry_ingest`).
 TELEMETRY_INGEST_ENTRY = ENTRYPOINT[-1]
-TELEMETRY_INGEST_USER = "aws_iam_user.telemetry_ingest"
 OPERATOR_MODULES = frozenset(
     {
         "packages/workers/src/limnopulse_workers/admin/__init__.py",
@@ -1397,8 +1398,13 @@ def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
     Imports inside functions count as well. A package module outside this set never runs in the
     worker process, unless it is imported dynamically, which `_dynamic_sites` rejects.
     """
+    return _closure_modules(TELEMETRY_INGEST_ENTRY)
+
+
+@functools.cache
+def _closure_modules(entry: str) -> tuple[tuple[str, str], ...]:
     found: dict[str, Path] = {}
-    pending = [TELEMETRY_INGEST_ENTRY]
+    pending = [entry]
     while pending:
         name = pending.pop()
         if name in found or name.split(".")[0] not in PACKAGE_SOURCES:
@@ -1410,7 +1416,7 @@ def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
         parts = name.split(".")
         pending.extend(".".join(parts[:index]) for index in range(1, len(parts)))
         pending.extend(_imported_names(name, path, ast.parse(path.read_text(encoding="utf-8"))))
-    assert TELEMETRY_INGEST_ENTRY in found
+    assert entry in found
     return tuple(
         sorted(
             (path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
@@ -1597,20 +1603,21 @@ def _references(block, needle: str) -> bool:
     )
 
 
-def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
-    """DynamoDB grants of the `telemetry_ingest` user that hold whenever the user exists.
+def _gated_user_grants(texts: Mapping[str, str], label: str) -> set[tuple[str, str]]:
+    """DynamoDB grants of the `label` user that hold whenever the user exists.
 
     These are its policy attachments, each gated exactly like the user (today on
     `var.telemetry_ingress`), or unconditional if the user ever is. A grant behind another flag,
     a reference this reader does not model, or a wildcard fails instead of counting.
     """
     blocks = [block for text in texts.values() for block in _parse_hcl_body(text)[1]]
+    reference = f"aws_iam_user.{label}"
     users = [
         block
         for block in blocks
-        if block.kind == "resource" and block.labels == ("aws_iam_user", "telemetry_ingest")
+        if block.kind == "resource" and block.labels == ("aws_iam_user", label)
     ]
-    assert len(users) == 1, "exactly one telemetry_ingest user"
+    assert len(users) == 1, f"exactly one {label} user"
     (user,) = users
     assert "permissions_boundary" not in user.attrs, "a permissions boundary is not modelled"
     gate = user.attrs.get("count")
@@ -1627,12 +1634,12 @@ def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
     }
     grants: set[tuple[str, str]] = set()
     for block in blocks:
-        if block is user or block.kind == "output" or not _references(block, TELEMETRY_INGEST_USER):
+        if block is user or block.kind == "output" or not _references(block, reference):
             continue
         assert block.kind == "resource" and block.labels[0] == "aws_iam_user_policy_attachment", (
-            f"unmodelled reference to the telemetry_ingest user: {block.kind} {block.labels}"
+            f"unmodelled reference to the {label} user: {block.kind} {block.labels}"
         )
-        assert block.attrs["user"] == f"{TELEMETRY_INGEST_USER}{index}.name", block.labels
+        assert block.attrs["user"] == f"{reference}{index}.name", block.labels
         policy = re.fullmatch(
             rf"aws_iam_policy\.(\w+){re.escape(index)}\.arn", block.attrs["policy_arn"]
         )
@@ -1656,12 +1663,18 @@ def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
         plain = copy.copy(statements)
         plain.attrs = {name: value for name, value in statements.attrs.items() if name != "count"}
         grants |= _statement_grants(plain)
-    assert grants, "no DynamoDB grant reaches the telemetry_ingest user"
+    assert grants, f"no DynamoDB grant reaches the {label} user"
     return grants
 
 
 def _telemetry_ingest_problems(texts: Mapping[str, str], writes: tuple[_Write, ...]) -> list[str]:
-    granted = _telemetry_ingest_grants(texts)
+    return _gated_user_problems(texts, "telemetry_ingest", writes)
+
+
+def _gated_user_problems(
+    texts: Mapping[str, str], label: str, writes: tuple[_Write, ...]
+) -> list[str]:
+    granted = _gated_user_grants(texts, label)
     derived = _norm(_required(writes))
     unused = sorted(
         f"unused write grant: {action} on {table}"
@@ -1812,6 +1825,163 @@ def test_telemetry_ingest_policy_mutants_fail(
 
     try:
         problems = _telemetry_ingest_problems(texts, _telemetry_ingest_writes())
+    except AssertionError as error:
+        problems = [str(error)]
+
+    assert any(expected in problem for problem in problems), problems
+
+
+INGRESS_ENTRY = "limnopulse_ingress.main"
+INGRESS_FACTORY = ("<uvicorn --factory>", "create_app()")
+INGRESS_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
+INGRESS_RECEIPTS = "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py"
+INGRESS_WRITE_SITES = {
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.claim_ingress_receipt"),
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued"),
+}
+INGRESS_REACHED = {
+    ("packages/ingress/src/limnopulse_ingress/main.py", "create_app"),
+    ("packages/ingress/src/limnopulse_ingress/main.py", "_wire_ingestion"),
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.get_ingress_receipt"),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
+        "DynamoIngestCredentialRepository.get_ingest_credential",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
+        "DynamoIntegrationRepository.resolve_external_identity",
+    ),
+}
+INGRESS_DYNAMIC_ATTRIBUTE_SITES = {
+    *DYNAMIC_ATTRIBUTE_SITES,
+    "packages/ingress/src/limnopulse_ingress/api/ingestion_dependencies.py::_state",
+}
+_INGRESS_DOCUMENT = 'data "aws_iam_policy_document" "ingress" {'
+_INGRESS_ATTACHMENT = 'resource "aws_iam_user_policy_attachment" "ingress" {'
+_RECEIPT_CLAIM = (
+    f"{INGRESS_RECEIPTS}::DynamoIngressReceiptRepository.claim_ingress_receipt "
+    "put_item -> dynamodb:PutItem on domain"
+)
+_RECEIPT_ENQUEUED = (
+    f"{INGRESS_RECEIPTS}::DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued "
+    "update_item -> dynamodb:UpdateItem on domain"
+)
+
+
+def _ingress_modules() -> tuple[tuple[str, str], ...]:
+    return _closure_modules(INGRESS_ENTRY)
+
+
+@functools.cache
+def _ingress_sources() -> _PythonSources:
+    return _PythonSources(list(_ingress_modules()))
+
+
+def _ingress_reached() -> set[_Function]:
+    return _reached(_ingress_sources(), (*_ingress_modules(), INGRESS_FACTORY))
+
+
+@functools.cache
+def _ingress_writes() -> tuple[_Write, ...]:
+    return tuple(_ingress_sources().writes(_ingress_reached()))
+
+
+def test_ingress_policy_grants_every_write_the_ingress_reaches() -> None:
+    assert _gated_user_problems(_tofu_texts(), "ingress", _ingress_writes()) == []
+
+
+def test_ingress_derivation_reaches_the_known_reads_and_writes() -> None:
+    reached = {(function.module, function.qualname) for function in _ingress_reached()}
+    writes = _ingress_writes()
+
+    assert reached >= INGRESS_REACHED
+    assert _required(writes) == INGRESS_FLOOR
+    assert {tuple(write.site.split("::")) for write in writes} == INGRESS_WRITE_SITES
+
+
+def test_ingress_scan_covers_every_ingress_module_and_fails_closed() -> None:
+    modules = dict(_ingress_modules())
+    sources = _ingress_sources()
+
+    ingress = {path.relative_to(ROOT).as_posix() for path in INGRESS_PACKAGE.rglob("*.py")}
+    assert ingress <= set(modules)
+    assert not [
+        module
+        for module in modules
+        if not module.startswith(("packages/ingress/src/", "packages/core/src/"))
+    ]
+    assert sources.stray_operations == []
+    assert sources.unclassified_access == []
+    assert sources.table_mutations == []
+    assert _dynamic_sites(modules.items()) == INGRESS_DYNAMIC_ATTRIBUTE_SITES
+
+
+def test_the_api_principal_holds_no_ingress_grant() -> None:
+    blocks = [block for text in _tofu_texts().values() for block in _parse_hcl_body(text)[1]]
+
+    assert not [
+        block.labels
+        for block in blocks
+        if block.kind == "resource"
+        and block.labels[0] == "aws_iam_user_policy_attachment"
+        and _references(block, "aws_iam_user.api")
+        and _references(block, "telemetry_ingress")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "old", "new", "expected"),
+    [
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:PutItem",',
+            "",
+            f"uncovered: {_RECEIPT_CLAIM}",
+            id="drop-put-item",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:UpdateItem",',
+            "",
+            f"uncovered: {_RECEIPT_ENQUEUED}",
+            id="drop-update-item",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            _DOMAIN_RESOURCES,
+            "resources = [aws_dynamodb_table.audit.arn]",
+            f"uncovered: {_RECEIPT_CLAIM}",
+            id="wrong-table",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:UpdateItem",',
+            '"dynamodb:UpdateItem", "dynamodb:DeleteItem",',
+            "unused write grant: dynamodb:deleteitem on domain",
+            id="unused-write-grant",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:PutItem",',
+            '"dynamodb:*",',
+            "wildcard action dynamodb:* in ingress",
+            id="widen-action",
+        ),
+        pytest.param(
+            _INGRESS_ATTACHMENT,
+            "aws_iam_user.ingress[0].name",
+            "aws_iam_user.api.name",
+            "no DynamoDB grant reaches the ingress user",
+            id="detached",
+        ),
+    ],
+)
+def test_ingress_policy_mutants_fail(header: str, old: str, new: str, expected: str) -> None:
+    texts = _tofu_texts()
+    texts["ingestion_queues.tf"] = _edit_block(texts["ingestion_queues.tf"], header, old, new)
+
+    try:
+        problems = _gated_user_problems(texts, "ingress", _ingress_writes())
     except AssertionError as error:
         problems = [str(error)]
 
