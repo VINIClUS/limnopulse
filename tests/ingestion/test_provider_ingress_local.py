@@ -28,7 +28,7 @@ from limnopulse_core.domain.deployments import Deployment
 from limnopulse_core.domain.ingestion import MQTT_DIRECT_PROVIDER_KEY
 from limnopulse_core.domain.integrations import DeviceIntegration, DeviceIntegrationStatus
 from limnopulse_core.domain.provider_audit import ProviderAuditActor, ProviderAuditActorKind
-from limnopulse_core.domain.provider_ingress import provider_ingress_id
+from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 from limnopulse_core.domain.provisioning import DecommissionCommand
 from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
@@ -216,6 +216,7 @@ def ingress_of(body: str) -> str:
     return provider_ingress_id(
         MQTT_DIRECT_PROVIDER_KEY,
         wire["device_integration_id"],
+        ProviderStream(wire["stream"]),
         base64.b64decode(wire["payload_b64"]),
     )
 

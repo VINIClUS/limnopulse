@@ -38,6 +38,7 @@ from limnopulse_core.domain.integrations import (
 )
 from limnopulse_core.domain.provider_ingress import (
     ProviderIngressMessage,
+    ProviderStream,
     provider_ingress_id,
 )
 from limnopulse_core.domain.telemetry_v2 import SourceType
@@ -131,7 +132,7 @@ async def test_a_matching_enabled_credential_is_admitted_with_the_trusted_mappin
     assert isinstance(admission, ProviderAdmitted)
     envelope = admission.envelope
     assert envelope.ingress_id == provider_ingress_id(
-        MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, payload_bytes(document)
+        MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, ProviderStream.TELEMETRY, payload_bytes(document)
     )
     assert envelope.source_type == SourceType.MQTT
     assert int(envelope.received_at.timestamp() * 1000) == RECEIVED_MS
@@ -563,6 +564,39 @@ async def test_the_provider_batch_schema_requires_observed_at_and_forbids_extra_
         ProviderObservationBatch.model_validate(
             {"observations": [{k: v for k, v in reading().items() if k != "observed_at"}]}
         )
+
+
+@pytest.mark.parametrize("stream", list(ProviderStream))
+async def test_the_preliminary_ingress_id_is_the_admitted_envelope_id(
+    stream: ProviderStream,
+) -> None:
+    world = await make_provider_world()
+    document = {"observations": [reading(metric_key="device.rssi", value=-70, source_unit="dBm")]}
+    wire = message(document, stream=stream.value)
+
+    admission = await world.mapping.admit(wire)
+
+    assert isinstance(admission, ProviderAdmitted)
+    assert admission.envelope.ingress_id == world.mapping.ingress_id(wire)
+    assert world.mapping.ingress_id(wire) == provider_ingress_id(
+        MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, stream, payload_bytes(document)
+    )
+
+
+@pytest.mark.parametrize("stream", list(ProviderStream))
+async def test_the_preliminary_ingress_id_is_the_payload_rejection_id(
+    stream: ProviderStream,
+) -> None:
+    world = await make_provider_world()
+    wire = message(b"not json", stream=stream.value)
+
+    admission = await world.mapping.admit(wire)
+
+    assert isinstance(admission, ProviderPayloadRejection)
+    assert admission.ingress_id == world.mapping.ingress_id(wire)
+    assert admission.ingress_id == provider_ingress_id(
+        MQTT_DIRECT_PROVIDER_KEY, INTEGRATION, stream, b"not json"
+    )
 
 
 async def test_the_health_stream_maps_to_device_metric_keys() -> None:
