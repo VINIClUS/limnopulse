@@ -160,7 +160,6 @@ class DeviceCredentialService:
         expected_version: int,
         actor: ProviderAuditActor,
     ) -> None:
-        publisher = self._publisher()
         tenant_id = integration.tenant_id
         device_integration_id = integration.device_integration_id
         command_id = decommission_command_id(tenant_id, device_integration_id)
@@ -172,7 +171,7 @@ class DeviceCredentialService:
                 device_integration_id, command_id
             )
             if stored is not None and stored.tenant_id == tenant_id:
-                await _dispatch(publisher, stored)
+                await self._dispatch_when_configured(stored)
             return
         command = _validated(
             DecommissionCommand,
@@ -181,7 +180,7 @@ class DeviceCredentialService:
         record = await self.provisioning.commit_decommission(
             command, expected_version=expected_version
         )
-        await _dispatch(publisher, record)
+        await self._dispatch_when_configured(record)
 
     async def list_credentials(
         self, tenant_id: str, device_integration_id: str
@@ -204,6 +203,10 @@ class DeviceCredentialService:
         return await self.provisioning.list_audit_events(
             tenant_id, device_integration_id, after_sk=after, limit=limit
         )
+
+    async def _dispatch_when_configured(self, record: ProvisioningCommandRecord) -> None:
+        if self.publisher is not None:
+            await _dispatch(self.publisher, record)
 
     def _publisher(self) -> ProvisioningCommandPublisher:
         if self.publisher is None:
