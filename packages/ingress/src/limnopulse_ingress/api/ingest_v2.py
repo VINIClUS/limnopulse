@@ -8,6 +8,14 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
+from limnopulse_core.domain.ingestion import (
+    CONNECTOR_VERSION_PATTERN,
+    MAX_INGEST_BODY_BYTES,
+    MAX_VALIDATION_ERRORS,
+    IngestErrorDetail,
+    IngestObservationBatch,
+)
+from limnopulse_core.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
 from limnopulse_ingress.api.ingestion_dependencies import (
     get_connector_authenticator,
     get_ingress_entitlement_check,
@@ -21,14 +29,6 @@ from limnopulse_ingress.api.ingestion_dependencies import (
 )
 from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
 from limnopulse_ingress.services.ingestion import IngestRejected, IngressService
-from limnopulse_core.domain.ingestion import (
-    CONNECTOR_VERSION_PATTERN,
-    MAX_INGEST_BODY_BYTES,
-    MAX_VALIDATION_ERRORS,
-    IngestErrorDetail,
-    IngestObservationBatch,
-)
-from limnopulse_core.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
 
 INGEST_OBSERVATIONS_PATH = "/ingest/v2/observations"
 _CONTENT_LENGTH = re.compile(r"[0-9]+")
