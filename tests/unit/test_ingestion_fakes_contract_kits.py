@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.repositories import ingestion as ports
+from limnopulse_core.repositories import ingestion as ports
 from tests.contracts import m1_fakes
 from tests.contracts.m1_fakes import ConditionalDynamoClient
 from tests.support import ingestion_fakes as fakes

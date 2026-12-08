@@ -10,20 +10,20 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_integrations import (
+from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.adapters.dynamodb_integrations import (
     device_integration_from_item,
     device_integration_to_item,
     integration_account_from_item,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_api.repositories import ingestion as ports
-from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.repositories import ingestion as ports
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

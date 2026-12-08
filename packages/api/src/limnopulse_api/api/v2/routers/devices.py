@@ -19,10 +19,10 @@ from limnopulse_api.api.v2.schemas.devices import (
     V2DeviceResponse,
     V2DeviceUpdateRequest,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.devices_v2 import DeviceV2Service
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 
 def _json_safe(value: Any) -> Any:

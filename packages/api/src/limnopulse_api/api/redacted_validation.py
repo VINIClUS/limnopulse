@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
-from limnopulse_api.domain.ingestion import MAX_VALIDATION_ERRORS
+from limnopulse_core.domain.ingestion import MAX_VALIDATION_ERRORS
 
 # Validator messages can embed input (e.g. unknown source_metadata keys), so `/ingest` replaces
 # every message with a fixed string chosen by the error type.

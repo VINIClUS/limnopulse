@@ -3,7 +3,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from limnopulse_api.api.v2.schemas.common import V2ExpectedVersionRequest, V2VersionedResponse
-from limnopulse_api.domain.assets import Site, SiteStatus
+from limnopulse_core.domain.assets import Site, SiteStatus
 
 SITE_ID_PATTERN = r"^site_[0-9a-f]{32}$"
 

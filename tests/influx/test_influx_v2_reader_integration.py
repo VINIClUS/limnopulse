@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.metric_catalog import metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.metric_catalog import metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityFlag,
     QualityProvenance,
@@ -16,8 +16,8 @@ from limnopulse_api.domain.telemetry_v2 import (
     StoredObservation,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line
-from limnopulse_api.repositories.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line
+from limnopulse_core.repositories.telemetry_v2 import (
     MetricSummaryStatistics,
     ObservationSelector,
     ObservationSummary,

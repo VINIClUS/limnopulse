@@ -2,7 +2,7 @@
 name = "limnopulse"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["limnopulse-api"]
+dependencies = ["limnopulse-api", "limnopulse-core"]
 
 [project.optional-dependencies]
 dev = [
@@ -26,15 +26,16 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 limnopulse-api = { workspace = true }
+limnopulse-core = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "packages/api/src"]
+pythonpath = [".", "packages/api/src", "packages/core/src"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = [".", "packages/api/src"]
+src = [".", "packages/api/src", "packages/core/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
@@ -46,8 +47,8 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-files = ["packages/api/src", "scripts"]
-mypy_path = "packages/api/src"
+files = ["packages/api/src", "packages/core/src", "scripts"]
+mypy_path = "packages/api/src:packages/core/src"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]

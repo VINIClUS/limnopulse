@@ -9,17 +9,24 @@ from datetime import UTC, datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
-from limnopulse_api.domain import telemetry_v2 as telemetry_v2_module
-from limnopulse_api.domain import telemetry_v2_schema
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
+from limnopulse_core.domain import telemetry_v2 as telemetry_v2_module
+from limnopulse_core.domain import telemetry_v2_schema
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+    default_probe_profile_id_for_legacy_device,
+    default_site_id,
+    deployment_id_for_legacy_device,
+)
+from limnopulse_core.domain.ingestion import (
     MAX_QUARANTINE_DETAIL_LENGTH,
     bounded_detail,
     bounded_excerpt,
 )
-from limnopulse_api.repositories import telemetry_v2 as telemetry_v2_ports
-from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
     MAX_EXACT_INTEGER,
@@ -57,15 +64,7 @@ from limnopulse_api.domain.telemetry_v2 import (
     TrustedSourceContext,
     observation_event_id,
 )
-from pydantic import BaseModel, ValidationError
-
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
-    default_probe_profile_id_for_legacy_device,
-    default_site_id,
-    deployment_id_for_legacy_device,
-)
+from limnopulse_core.repositories import telemetry_v2 as telemetry_v2_ports
 
 TENANT = "tnt_local_001"
 DEVICE = "local-device-001"
@@ -1249,7 +1248,8 @@ REMOVED_SCHEMA_NAMES = (
 
 
 def test_the_legacy_mqtt_write_path_is_gone() -> None:
-    assert importlib.util.find_spec("limnopulse_api.domain.legacy_telemetry_mapping") is None
+    for package in ("limnopulse_api", "limnopulse_core"):
+        assert importlib.util.find_spec(f"{package}.domain.legacy_telemetry_mapping") is None
     assert "LEGACY_MQTT" not in SourceType.__members__
     assert "legacy_mqtt" not in {member.value for member in SourceType}
     assert not hasattr(telemetry_v2_module, "LEGACY_MQTT_TOPIC_TEMPLATE")

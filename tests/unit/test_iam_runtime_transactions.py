@@ -9,8 +9,9 @@ action at all.
 These tests derive every transaction item and every standalone write from the sources of the two
 runtime principals in `infra/opentofu/iam_runtime.tf`:
 
-- `api`: the Python package `packages/api/src/limnopulse_api`, except `workers/` (the telemetry
-  ingest worker runs as its own IAM user, managed in `ingestion_queues.tf`). The scan also covers
+- `api`: the Python packages `packages/api/src/limnopulse_api`, except `workers/` (the telemetry
+  ingest worker runs as its own IAM user, managed in `ingestion_queues.tf`), and
+  `packages/core/src/limnopulse_core`, whose shared adapters the API runs. The scan also covers
   the operator-run M1 backfill in `migrations/`, which only needs domain-table actions the API
   holds anyway.
 - `workers`: every Go file outside the test files (the binaries under `cmd/` and `internal/`).
@@ -59,6 +60,8 @@ from tests.unit.test_opentofu_infra import _list_items, _matching_brace, _parse_
 ROOT = Path(__file__).resolve().parents[2]
 IAM_RUNTIME = ROOT / "infra" / "opentofu" / "iam_runtime.tf"
 API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
+CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
+PACKAGE_SOURCES = {package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE)}
 API_EXCLUDED = (API_PACKAGE / "workers",)
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
@@ -137,19 +140,19 @@ AUDIT_PUT_SITES = {
         "DynamoNotificationPreferenceRepository.save",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.create_ingest_credential",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.revoke_ingest_credential",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_integration_account",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_device_integration",
     ),
 }
@@ -167,7 +170,7 @@ STANDALONE_WRITE_SITES = {
 }
 # Modules that send transactions built elsewhere: they hold no transaction item of their own.
 TRANSACTION_FORWARDERS = {
-    "packages/api/src/limnopulse_api/adapters/dynamodb_v2.py",
+    "packages/core/src/limnopulse_core/adapters/dynamodb_v2.py",
     "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
 }
 
@@ -273,7 +276,8 @@ class _Write:
 def _api_modules() -> list[Path]:
     return sorted(
         path
-        for path in API_PACKAGE.rglob("*.py")
+        for package in (API_PACKAGE, CORE_PACKAGE)
+        for path in package.rglob("*.py")
         if not any(path.is_relative_to(excluded) for excluded in API_EXCLUDED)
     )
 
@@ -1342,15 +1346,15 @@ TELEMETRY_INGEST_REACHED = {
     ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "main"),
     ("packages/api/src/limnopulse_api/workers/telemetry_ingest.py", "build_worker"),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py",
         "DynamoDeviceComponentRepository.get_component",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.resolve_external_identity",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/dynamodb_deployments.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py",
         "DynamoDeploymentRepository.get_deployment_at",
     ),
 }
@@ -1360,12 +1364,12 @@ _DYNAMIC_ATTRIBUTE_CALLS = {"getattr", "attrgetter", "methodcaller"}
 _DYNAMIC_CODE = {"__import__", "import_module", "exec", "eval"}
 DYNAMIC_ATTRIBUTE_SITES = {
     # Reads the pydantic fields of the envelope it serializes: no function is reached.
-    "packages/api/src/limnopulse_api/domain/ingestion.py::IngressEnvelope.to_json",
+    "packages/core/src/limnopulse_core/domain/ingestion.py::IngressEnvelope.to_json",
 }
 
 
 def _module_path(name: str) -> Path | None:
-    path = API_PACKAGE.parent.joinpath(*name.split("."))
+    path = PACKAGE_SOURCES[name.split(".")[0]].joinpath(*name.split("."))
     if (path / "__init__.py").is_file():
         return path / "__init__.py"
     module = path.parent / f"{path.name}.py"
@@ -1396,7 +1400,7 @@ def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
     pending = [TELEMETRY_INGEST_ENTRY]
     while pending:
         name = pending.pop()
-        if name in found or name.split(".")[0] != API_PACKAGE.name:
+        if name in found or name.split(".")[0] not in PACKAGE_SOURCES:
             continue
         path = _module_path(name)
         if path is None:
@@ -1819,7 +1823,7 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
     [
         pytest.param(
             "devices.create_component",
-            "packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
+            "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::"
             "DynamoDeviceComponentRepository.create_component ConditionCheck"
             " -> dynamodb:ConditionCheckItem on domain",
             "",
@@ -1827,7 +1831,7 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
         ),
         pytest.param(
             "integrations.transition_integration_account",
-            "packages/api/src/limnopulse_api/adapters/dynamodb_integrations.py::"
+            "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
             "DynamoIntegrationRepository.transition_integration_account Put"
             " -> dynamodb:PutItem on audit",
             "",
@@ -1835,7 +1839,7 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
         ),
         pytest.param(
             "DynamoDeploymentRepository(table, dynamodb).end_deployment",
-            "packages/api/src/limnopulse_api/adapters/dynamodb_deployments.py::"
+            "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::"
             "DynamoDeploymentRepository.end_deployment Delete -> dynamodb:DeleteItem on domain",
             "",
             id="deployments",
@@ -1897,7 +1901,7 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))
 
     assert (
-        "uncovered: packages/api/src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
+        "uncovered: packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::"
         "DynamoDeviceComponentRepository.create_component ConditionCheck"
         " -> dynamodb:ConditionCheckItem on domain"
     ) in problems

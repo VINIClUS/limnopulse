@@ -3,7 +3,8 @@ from typing import Literal
 from pydantic import BaseModel
 
 from limnopulse_api.api.v2.schemas.common import UtcTimestamp
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_api.services.capabilities import CapabilityCreateCommand
+from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
     CapabilityOperation,
@@ -11,7 +12,6 @@ from limnopulse_api.domain.devices_v2 import (
     CapabilitySupport,
     CommandRiskClass,
 )
-from limnopulse_api.services.capabilities import CapabilityCreateCommand
 
 
 class V2CapabilityCreateRequest(CapabilityCreateCommand):

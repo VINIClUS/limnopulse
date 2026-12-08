@@ -2,7 +2,7 @@
 
 from typing import Protocol, runtime_checkable
 
-from limnopulse_api.domain.entities import Device, Pond
+from limnopulse_core.domain.entities import Device, Pond
 
 
 @runtime_checkable

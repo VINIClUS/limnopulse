@@ -23,11 +23,11 @@ from limnopulse_api.api.v2.schemas.components import (
     V2ComponentUpdateRequest,
 )
 from limnopulse_api.api.v2.schemas.devices import V2DevicePathId
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.capabilities import CapabilityService
 from limnopulse_api.services.components import ComponentService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}", tags=["v2-components"], route_class=V2JsonSafeRoute

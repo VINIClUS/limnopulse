@@ -9,13 +9,13 @@ from typing import Any
 import pytest
 
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     component_ingest_state_from_item,
     connector_health_from_item,
     device_ingest_state_from_item,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ComponentMark,
     ConnectorHealth,
@@ -24,7 +24,7 @@ from limnopulse_api.domain.ingestion import (
     DeviceMark,
     IngestMarks,
 )
-from limnopulse_api.repositories.ingestion import IngestStateRepository
+from limnopulse_core.repositories.ingestion import IngestStateRepository
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

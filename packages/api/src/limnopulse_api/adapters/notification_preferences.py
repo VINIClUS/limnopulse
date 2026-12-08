@@ -9,14 +9,14 @@ from uuid import uuid4
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.alerts import AuditContext
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     EmailDeliverabilityRecord,
     NotificationPreference,
 )
 from limnopulse_api.domain.telegram import TelegramEligibilityFence
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.audit import AuditContext
 
 AUDIT_RETENTION = timedelta(days=90)
 

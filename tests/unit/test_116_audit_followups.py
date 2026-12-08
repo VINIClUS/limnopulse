@@ -23,12 +23,12 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_integrations import external_identity_lookup_to_item
-from limnopulse_api.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_api.core.errors import ConflictError, IngressQueueError
-from limnopulse_api.domain.ingestion import QuarantineEntryStatus
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus
 from limnopulse_api.workers import telemetry_ingest
+from limnopulse_core.adapters.dynamodb_integrations import external_identity_lookup_to_item
+from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
+from limnopulse_core.core.errors import ConflictError, IngressQueueError
+from limnopulse_core.domain.ingestion import QuarantineEntryStatus
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 from tests.support.ingestion_contract_kits import (
     AUDIT,

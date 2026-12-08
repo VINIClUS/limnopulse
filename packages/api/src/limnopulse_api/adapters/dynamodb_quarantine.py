@@ -21,15 +21,15 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2RepositoryBase,
     canonical_timestamp_key,
     quarantine_entry_from_item,
     quarantine_entry_to_item,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import QuarantineEntry, QuarantineEntryStatus, QuarantinePage
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import QuarantineEntry, QuarantineEntryStatus, QuarantinePage
 
 QUARANTINE_NOT_FOUND = "quarantine entry not found"
 QUARANTINE_TERMINAL = "quarantine entry is terminal"

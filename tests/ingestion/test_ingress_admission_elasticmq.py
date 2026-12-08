@@ -17,23 +17,22 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_v2 import idempotency_key_hash
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.api import ingest_v2
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     IngressEnvelope,
     IngressReceiptState,
     ingest_token,
 )
-from limnopulse_api.domain.telemetry_v2 import NormalizationVersions
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
-from limnopulse_api.services.trusted_mapping import TrustedMappingService
+from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
+from limnopulse_core.services.trusted_mapping import TrustedMappingService
 from tests.api.test_ingest_v2_route import headers, post, reading
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -63,6 +62,7 @@ from tests.support.ingestion_harness import (
     dynamodb_client,
     sqs_client,
 )
+from tests.support.ingress_rate_limits import settings_rate_limiters
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 
 KEY = "elasticmq-key-0001"
@@ -131,7 +131,7 @@ class Stack:
         self.receipts = DynamoIngressReceiptRepository(tables.domain, dynamo)
         self.queue = SqsIngressQueue(client=self.sqs, queue_url=queues.source_url)
         self.metrics = RecordingTelemetryMetrics()
-        limiters = ingress_rate_limiters(Settings(_env_file=None, app_env="test", auth_mode="dev"))
+        limiters = settings_rate_limiters(Settings(_env_file=None, app_env="test", auth_mode="dev"))
         self.app = FastAPI()
         self.app.include_router(ingest_v2.router)
         state = self.app.state

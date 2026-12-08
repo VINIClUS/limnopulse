@@ -5,15 +5,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_probe_profile_id_for_legacy_device,
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
     TELEMETRY_SCHEMA_VERSION,
@@ -31,14 +31,14 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
     OBSERVATION_TAG_KEYS,
     encode_observation_line,
 )
-from limnopulse_api.domain.v2_common import format_utc_timestamp
+from limnopulse_core.domain.v2_common import format_utc_timestamp
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_PATH = REPOSITORY_ROOT / "testdata/telemetry_v2/contract_vectors.json"

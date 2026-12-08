@@ -1,6 +1,6 @@
-from limnopulse_api.domain.entities import Tenant
-from limnopulse_api.domain.ids import new_tenant_id
 from limnopulse_api.repositories.domain import DomainRepository
+from limnopulse_core.domain.entities import Tenant
+from limnopulse_core.domain.ids import new_tenant_id
 
 
 class TenantService:

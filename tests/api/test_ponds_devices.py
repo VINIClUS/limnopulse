@@ -5,18 +5,18 @@ from decimal import Decimal
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Device, Membership, Pond, Tenant
-from limnopulse_api.domain.ids import (
+from limnopulse_api.main import create_app
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
 )
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.main import create_app
+from limnopulse_core.domain.roles import TenantRole
 
 
 class FakeMembershipService:

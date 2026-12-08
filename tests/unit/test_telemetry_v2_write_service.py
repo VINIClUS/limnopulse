@@ -5,9 +5,9 @@ from collections.abc import Sequence
 
 import pytest
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.telemetry_v2 import MAX_OBSERVATIONS_PER_BATCH, CanonicalObservation
-from limnopulse_api.services.telemetry_v2_writes import (
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.telemetry_v2 import MAX_OBSERVATIONS_PER_BATCH, CanonicalObservation
+from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )

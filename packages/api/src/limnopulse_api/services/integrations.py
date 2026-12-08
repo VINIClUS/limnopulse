@@ -24,31 +24,31 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_v2 import (
-    account_scoped_identity_hash,
-    canonical_request_hash,
-    external_identity_hash,
-    idempotency_key_hash,
-    utc_now,
-)
 from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     DeviceIntegrationResponse,
     IntegrationAccountCreate,
     IntegrationAccountResponse,
 )
-from limnopulse_api.core.errors import ConflictError, LimnopulseError, NotFoundError
-from limnopulse_api.domain.devices_v2 import DeviceStatus, DeviceV2
-from limnopulse_api.domain.ids import new_device_integration_id, new_integration_account_id
-from limnopulse_api.domain.ingestion import HTTPS_PROVIDER_KEYS
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.adapters.dynamodb_v2 import (
+    account_scoped_identity_hash,
+    canonical_request_hash,
+    external_identity_hash,
+    idempotency_key_hash,
+    utc_now,
+)
+from limnopulse_core.core.errors import ConflictError, LimnopulseError, NotFoundError
+from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
+from limnopulse_core.domain.ids import new_device_integration_id, new_integration_account_id
+from limnopulse_core.domain.ingestion import HTTPS_PROVIDER_KEYS
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import DeviceReader, IntegrationRepository
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import DeviceReader, IntegrationRepository
 
 INTEGRATION_ACCOUNT_CREATE_SCOPE = "integration-account-create"
 DEVICE_INTEGRATION_CREATE_SCOPE = "device-integration-create"

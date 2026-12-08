@@ -12,10 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import IngestCredential
-from limnopulse_api.domain.integrations import IntegrationAccountStatus
 from limnopulse_api.services.ingest_credentials import IngestCredentialService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import IngestCredential
+from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

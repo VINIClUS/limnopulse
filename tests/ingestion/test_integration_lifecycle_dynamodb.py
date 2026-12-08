@@ -13,12 +13,12 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_v2 import account_scoped_identity_hash
 from limnopulse_api.api.v2.schemas.integrations import DeviceIntegrationCreate
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import IngressAdmission
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import IngressAdmission
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

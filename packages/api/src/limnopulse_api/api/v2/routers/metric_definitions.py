@@ -9,10 +9,10 @@ from limnopulse_api.api.v2.schemas.metric_definitions import (
     V2MetricDefinitionListResponse,
     V2MetricDefinitionResponse,
 )
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.roles import READ_ROLES
-from limnopulse_api.domain.telemetry_v2 import METRIC_CATALOG_VERSION
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.roles import READ_ROLES
+from limnopulse_core.domain.telemetry_v2 import METRIC_CATALOG_VERSION
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}", tags=["v2-telemetry"], route_class=V2JsonSafeRoute

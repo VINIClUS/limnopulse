@@ -5,7 +5,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_deployments import (
+from limnopulse_core.adapters.dynamodb_deployments import (
     DEPLOYMENT_MARKER_SK,
     MARKER_LAST_ENDED_AT_ATTRIBUTE,
     MARKER_SEQ_ATTRIBUTE,
@@ -16,11 +16,11 @@ from limnopulse_api.adapters.dynamodb_deployments import (
     deployment_marker_key,
     deployment_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import DeploymentRepository
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import DeploymentRepository
 
 TABLE = "LimnopulseDomain"
 TENANT = "tnt_a"

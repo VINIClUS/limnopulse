@@ -24,11 +24,11 @@ from limnopulse_api.api.v2.schemas.deployments import (
     V2DeploymentResponse,
     V2DeploymentStartRequest,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.ids import require_canonical_id
-from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.deployments import DeploymentInputError, DeploymentService
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.ids import require_canonical_id
+from limnopulse_core.domain.roles import READ_ROLES, WRITE_ROLES
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}/deployments",

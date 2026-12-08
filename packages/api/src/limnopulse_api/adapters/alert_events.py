@@ -7,11 +7,10 @@ from uuid import uuid4
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
-from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.adapters.alert_event_state import resolved_evaluator_state
 from limnopulse_api.domain.alert_events import AlertEvent, AlertEventStatus
-from limnopulse_api.domain.alerts import AuditContext
-
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
 
 AUDIT_RETENTION = timedelta(days=90)
 ACTIVE_STATUSES = (

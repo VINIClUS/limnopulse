@@ -10,7 +10,7 @@ from limnopulse_api.api.v2.schemas.common import (
     V2ExpectedVersionRequest,
     V2VersionedResponse,
 )
-from limnopulse_api.domain.ingestion import IngestCredential
+from limnopulse_core.domain.ingestion import IngestCredential
 
 
 class IngestCredentialResponse(V2VersionedResponse):

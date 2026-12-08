@@ -20,8 +20,8 @@ from typing import Any
 
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.ids import replay_ingress_id
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ids import replay_ingress_id
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     IngressEnvelope,
     IngressFence,
@@ -32,7 +32,7 @@ from limnopulse_api.domain.ingestion import (
     QuarantineEntryStatus,
     build_quarantine_entries,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation
+from limnopulse_core.domain.telemetry_v2 import SourceObservation
 from scripts.admin import telemetry_dlq, telemetry_quarantine
 from tests.support.ingestion_contract_kits import (
     INGRESS,

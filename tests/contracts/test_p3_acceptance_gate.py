@@ -26,27 +26,26 @@ import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder, idempotency_key_hash
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import (
-    METRICS_LOGGER,
-    StructuredLogTelemetryMetrics,
-)
 from limnopulse_api.api.openapi_contract import (
     iter_effective_api_routes,
     render_v1_openapi_contract,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressMessageTooLarge
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.main import create_app
+from limnopulse_api.workers import telemetry_ingest
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, idempotency_key_hash
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import (
+    METRICS_LOGGER,
+    StructuredLogTelemetryMetrics,
+)
+from limnopulse_core.core.errors import IngressMessageTooLarge
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     MAX_INGEST_BODY_BYTES,
     MAX_INGEST_OBSERVATIONS,
     MAX_INGRESS_MESSAGE_BYTES,
 )
-from limnopulse_api.main import create_app
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
-from limnopulse_api.workers import telemetry_ingest
 from scripts.admin import telemetry_dlq, telemetry_quarantine
 from tests.api.test_ingest_v2_route import (
     Route,
@@ -65,6 +64,7 @@ from tests.support.ingestion_contract_kits import (
     envelope_of_message_bytes,
     oversized_envelope,
 )
+from tests.support.ingress_rate_limits import settings_rate_limiters
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNBOOK = ROOT / "docs/p3-ingestion-rollout-runbook.md"
@@ -147,7 +147,7 @@ async def test_gate11_limits_reject_before_any_queue_admission() -> None:
     assert short_key.json()["detail"][0]["loc"] == ["header", "idempotency-key"]
 
     # 429 with Retry-After from the real per-account limiter, before the receipt and the queue.
-    limiters = ingress_rate_limiters(
+    limiters = settings_rate_limiters(
         Settings(
             _env_file=None,
             app_env="test",
@@ -434,6 +434,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
 # --- G14: storage rules and the optional cache ---------------------------------------------------
 
 SRC = ROOT / "packages/api/src/limnopulse_api"
+CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
 LISTING_PREFIXES = (
     "SITE#",
     "ASSET#",
@@ -472,8 +473,12 @@ P3_MODULES = (
 )
 
 
+def _source_module(relative: str) -> Path:
+    return CORE_SRC / relative if (CORE_SRC / relative).is_file() else SRC / relative
+
+
 def _python_sources() -> dict[Path, str]:
-    roots = [SRC, ROOT / "scripts/admin"]
+    roots = [SRC, CORE_SRC, ROOT / "scripts/admin"]
     return {
         path: path.read_text(encoding="utf-8")
         for root in roots
@@ -530,7 +535,7 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
 
     # No correctness dependency on the optional cache: no P3 module touches it ...
     for module in P3_MODULES:
-        text = (SRC / module).read_text(encoding="utf-8")
+        text = _source_module(module).read_text(encoding="utf-8")
         assert not re.search(
             r"redis|cache_repository|repositories\.cache|CacheRepository", text, re.IGNORECASE
         ), module

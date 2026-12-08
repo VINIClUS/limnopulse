@@ -9,7 +9,7 @@ import math
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_EXACT_INTEGER,
     UNIT_MAPPING_VERSION,
     MetricDefinition,

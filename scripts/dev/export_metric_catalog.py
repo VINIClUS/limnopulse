@@ -2,8 +2,8 @@ import argparse
 import json
 from pathlib import Path
 
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_presentation_pt_br
-from limnopulse_api.domain.telemetry_v2 import METRIC_CATALOG_VERSION
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_presentation_pt_br
+from limnopulse_core.domain.telemetry_v2 import METRIC_CATALOG_VERSION
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_PATH = REPOSITORY_ROOT / "testdata/metric_catalog.json"

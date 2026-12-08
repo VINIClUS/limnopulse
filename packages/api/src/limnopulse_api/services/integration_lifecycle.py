@@ -10,15 +10,15 @@ transition (#116: no tenant-wide listing).
 from collections.abc import Callable
 from datetime import datetime
 
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.repositories.ingestion import IntegrationLifecycleRepository
+from limnopulse_core.repositories.ingestion import IntegrationLifecycleRepository
 
 
 class IntegrationLifecycleService:

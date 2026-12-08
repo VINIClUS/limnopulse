@@ -10,15 +10,15 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2KeyBuilder,
     DynamoV2RepositoryBase,
     canonical_timestamp_key,
     parse_canonical_timestamp,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -27,7 +27,7 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.v2_common import IdempotencyReceipt
+from limnopulse_core.domain.v2_common import IdempotencyReceipt
 
 SITE_ENTITY_TYPE = "site"
 ASSET_ENTITY_TYPE = "asset"

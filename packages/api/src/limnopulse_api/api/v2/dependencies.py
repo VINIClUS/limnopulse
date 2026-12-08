@@ -2,7 +2,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
 
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
     DeviceComponentRepository,

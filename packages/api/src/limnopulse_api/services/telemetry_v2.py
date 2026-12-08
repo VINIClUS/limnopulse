@@ -3,15 +3,15 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from limnopulse_api.core.errors import NotFoundError
-from limnopulse_api.domain.telemetry_v2 import QualityState, StoredObservation
-from limnopulse_api.repositories.telemetry_v2 import (
+from limnopulse_core.core.errors import NotFoundError
+from limnopulse_core.domain.telemetry_v2 import QualityState, StoredObservation
+from limnopulse_core.repositories.telemetry_v2 import (
     ObservationReader,
     ObservationSelector,
     ObservationSummary,
     SummaryPeriod,
 )
-from limnopulse_api.repositories.v2_contracts import ComponentReader, DeviceReader, SiteAssetReader
+from limnopulse_core.repositories.v2_contracts import ComponentReader, DeviceReader, SiteAssetReader
 
 DEFAULT_OBSERVATION_WINDOW = timedelta(hours=1)
 MAX_OBSERVATION_RANGE = timedelta(days=31)

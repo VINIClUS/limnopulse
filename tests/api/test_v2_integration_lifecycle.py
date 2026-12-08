@@ -16,12 +16,12 @@ from fastapi.testclient import TestClient
 from limnopulse_api.api.v2.routers import integration_lifecycle
 from limnopulse_api.api.v2.schemas import integration_lifecycle as schemas
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.roles import TenantRole
+from limnopulse_core.domain.roles import TenantRole
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     CREATED,

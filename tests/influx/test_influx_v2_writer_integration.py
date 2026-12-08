@@ -7,20 +7,20 @@ import pytest
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityProvenance,
     QualityState,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     flux_string_literal,
     observation_tags,
 )
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 from tests.support.influx_harness import influx_clients, influx_settings, write_lines
 from tests.support.telemetry_v2_vectors import load_vectors, scenario
 

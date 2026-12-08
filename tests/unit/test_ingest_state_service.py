@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingest_state import IngestStateService
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ConnectorHealth,
     IngestMarks,
@@ -15,15 +17,13 @@ from limnopulse_api.domain.ingestion import (
     IngressFenceReason,
     SequenceEvent,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityFlag,
     QuarantinedObservation,
     QuarantineReason,
 )
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

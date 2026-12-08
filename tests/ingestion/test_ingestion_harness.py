@@ -26,6 +26,12 @@ import pytest
 from botocore.exceptions import ClientError
 from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
+
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
+from scripts.dev import init_dynamodb
+from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_harness import (
     IngestionQueuePair,
     IngestionTables,
@@ -36,12 +42,6 @@ from tests.support.ingestion_harness import (
     table_pair,
     wait_until_ready,
 )
-
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from scripts.dev import init_dynamodb
-from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.telemetry_v2_vectors import scenario
 
 pytest_plugins = ["pytester"]

@@ -6,11 +6,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_api.api.v2.routers import deployments
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.assets import (
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -18,11 +18,11 @@ from limnopulse_api.domain.assets import (
     PondProfile,
     Site,
 )
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.roles import TenantRole
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.roles import TenantRole
 
 TENANT = "tnt_a"
 OTHER_TENANT = "tnt_b"

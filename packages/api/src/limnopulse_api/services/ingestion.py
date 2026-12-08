@@ -21,9 +21,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
-from limnopulse_api.domain.ids import new_ingress_id as default_new_ingress_id
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingress_rate_limit import PREAUTH_GLOBAL_KEY
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
+from limnopulse_core.domain.ids import new_ingress_id as default_new_ingress_id
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     MAX_INGRESS_MESSAGE_BYTES,
     AuthenticatedSource,
@@ -41,8 +42,8 @@ from limnopulse_api.domain.ingestion import (
     new_ingress_receipt,
     parse_ingest_token,
 )
-from limnopulse_api.domain.telemetry_v2 import NormalizationVersions, SourceType
-from limnopulse_api.repositories.ingestion import (
+from limnopulse_core.domain.telemetry_v2 import NormalizationVersions, SourceType
+from limnopulse_core.repositories.ingestion import (
     ConnectorAuthenticator,
     IngressEntitlementCheck,
     IngressQueueProducer,
@@ -51,7 +52,6 @@ from limnopulse_api.repositories.ingestion import (
     TelemetryMetrics,
     TrustedMapping,
 )
-from limnopulse_api.services.ingress_rate_limit import PREAUTH_GLOBAL_KEY
 
 logger = logging.getLogger(__name__)
 

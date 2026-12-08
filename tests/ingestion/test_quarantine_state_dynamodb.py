@@ -12,16 +12,17 @@ from typing import Any
 
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
+
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from limnopulse_api.services.ingest_state import IngestStateService
-
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     device_ingest_state_from_item,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import (
     QUARANTINE_TTL,
     ComponentMark,
     ConnectorMark,
@@ -33,8 +34,7 @@ from limnopulse_api.domain.ingestion import (
     QuarantineEntryStatus,
     SequenceEvent,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

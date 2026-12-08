@@ -36,9 +36,10 @@ import pytest
 
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError, IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.ids import replay_ingress_id
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_core.core.errors import ConflictError, IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.ids import replay_ingress_id
+from limnopulse_core.domain.ingestion import (
     IngressEnvelope,
     IngressFence,
     IngressFenceReason,
@@ -48,13 +49,12 @@ from limnopulse_api.domain.ingestion import (
     QuarantineEntryStatus,
     build_quarantine_entries,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     QuarantinedObservation,
     QuarantineReason,
     SourceObservation,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
 from scripts.admin import telemetry_quarantine
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,

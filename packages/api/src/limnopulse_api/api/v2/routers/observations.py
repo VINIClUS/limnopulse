@@ -24,11 +24,11 @@ from limnopulse_api.api.v2.schemas.observations import (
     V2ObservationSummaryResponse,
 )
 from limnopulse_api.api.v2.telemetry_dependencies import ClockDep, ObservationReaderDep
-from limnopulse_api.core.errors import NotFoundError, TelemetryQueryError
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.roles import READ_ROLES
-from limnopulse_api.domain.telemetry_v2 import StoredObservation
 from limnopulse_api.services.telemetry_v2 import ObservationReadService, ObservationWindowError
+from limnopulse_core.core.errors import NotFoundError, TelemetryQueryError
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.roles import READ_ROLES
+from limnopulse_core.domain.telemetry_v2 import StoredObservation
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}", tags=["v2-telemetry"], route_class=V2JsonSafeRoute

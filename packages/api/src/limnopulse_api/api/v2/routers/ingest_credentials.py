@@ -23,14 +23,14 @@ from limnopulse_api.api.v2.schemas.ingest_credentials import (
     IngestCredentialResponse,
     IngestCredentialRevokeRequest,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.entities import TenantAccess
-from limnopulse_api.domain.ids import require_canonical_id, require_safe_id
-from limnopulse_api.domain.roles import WRITE_ROLES
-from limnopulse_api.repositories.ingestion import IngestCredentialRepository
 from limnopulse_api.services.ingest_credentials import IngestCredentialService
 from limnopulse_api.services.integrations import IntegrationInputError
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.entities import TenantAccess
+from limnopulse_core.domain.ids import require_canonical_id, require_safe_id
+from limnopulse_core.domain.roles import WRITE_ROLES
+from limnopulse_core.repositories.ingestion import IngestCredentialRepository
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",

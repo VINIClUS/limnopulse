@@ -5,7 +5,7 @@ from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
 
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
-from limnopulse_api.domain.v2_common import (
+from limnopulse_core.domain.v2_common import (
     IDEMPOTENCY_KEY_MAX_LENGTH,
     IDEMPOTENCY_KEY_MIN_LENGTH,
     format_utc_timestamp,

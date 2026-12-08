@@ -5,7 +5,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
     AlertChannel,
@@ -13,14 +12,15 @@ from limnopulse_api.domain.alerts import (
     AlertRule,
     AlertRuleReplacement,
     AlertSeverity,
-    AuditContext,
 )
-from limnopulse_api.domain.assets import Asset, AssetType, AssetWithPondProfile, PondProfile
-from limnopulse_api.domain.deployments import Deployment
-from limnopulse_api.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import Asset, AssetType, AssetWithPondProfile, PondProfile
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
 SITE_ID = "site_1"

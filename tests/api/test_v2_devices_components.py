@@ -8,14 +8,14 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_api.api.v2.routers.components import router as components_router
 from limnopulse_api.api.v2.routers.devices import router as devices_router
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ids import is_canonical_id
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ids import is_canonical_id
+from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 8, 25, 12, 0, 0, 500000, tzinfo=UTC)
 TENANT = "tnt_a"

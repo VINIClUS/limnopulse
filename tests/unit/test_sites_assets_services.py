@@ -2,9 +2,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_api.services.assets import ASSET_CREATE_SCOPE, AssetService
+from limnopulse_api.services.sites import SITE_CREATE_SCOPE, SiteService
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -13,10 +15,8 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.ids import default_site_id, is_canonical_id
-from limnopulse_api.domain.v2_common import IdempotencyReceipt
-from limnopulse_api.services.assets import ASSET_CREATE_SCOPE, AssetService
-from limnopulse_api.services.sites import SITE_CREATE_SCOPE, SiteService
+from limnopulse_core.domain.ids import default_site_id, is_canonical_id
+from limnopulse_core.domain.v2_common import IdempotencyReceipt
 
 NOW = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
 SITE_ID = "site_" + "1" * 32

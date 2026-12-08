@@ -2,9 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Protocol
 
-from limnopulse_api.auth.models import Principal
-from limnopulse_api.core.errors import ConflictError, IdentityServiceUnavailableError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
+from limnopulse_api.domain.alerts import AlertSeverity
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     EmailDeliverabilityRecord,
@@ -27,6 +25,9 @@ from limnopulse_api.repositories.notification_preferences import (
     NotificationPreferenceRepository,
 )
 from limnopulse_api.services.cognito_identity import VerifiedEmailIdentity
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import ConflictError, IdentityServiceUnavailableError
+from limnopulse_core.domain.audit import AuditContext
 
 
 class TelegramPreferenceRepository(Protocol):

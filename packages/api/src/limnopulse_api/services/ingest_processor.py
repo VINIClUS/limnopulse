@@ -31,8 +31,9 @@ from typing import Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
     PERMANENT_VISIBILITY_SECONDS,
     IngressDefer,
@@ -46,13 +47,12 @@ from limnopulse_api.domain.ingestion import (
     build_quarantine_entries,
     ingress_backoff_seconds,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation, TrustedSourceContext
-from limnopulse_api.repositories.ingestion import (
+from limnopulse_core.domain.telemetry_v2 import SourceObservation, TrustedSourceContext
+from limnopulse_core.repositories.ingestion import (
     QuarantineRepository,
     TelemetryMetrics,
     TrustedMapping,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 
 logger = logging.getLogger("limnopulse.telemetry.ingest")
 

@@ -1,6 +1,6 @@
-from limnopulse_api.domain.entities import Device
-from limnopulse_api.domain.ids import new_device_id
 from limnopulse_api.repositories.v1_pond_device_projection import V1PondDeviceProjection
+from limnopulse_core.domain.entities import Device
+from limnopulse_core.domain.ids import new_device_id
 
 
 class DeviceService:

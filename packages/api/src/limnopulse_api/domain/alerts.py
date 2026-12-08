@@ -6,9 +6,9 @@ from typing import Annotated, Any, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from limnopulse_api.domain.entities import VersionedEntity
-from limnopulse_api.domain.metric_catalog import metric_definition
-from limnopulse_api.domain.v2_common import SafeId
+from limnopulse_core.domain.entities import VersionedEntity
+from limnopulse_core.domain.metric_catalog import metric_definition
+from limnopulse_core.domain.v2_common import SafeId
 
 
 class AlertOperator(StrEnum):
@@ -117,14 +117,6 @@ class AlertRule(VersionedEntity):
     def device_metrics_require_component(self) -> Self:
         require_component_for_device_metric(self.metric_key, self.component_id)
         return self
-
-
-class AuditContext(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    actor_id: str
-    ip: str | None = None
-    user_agent: str | None = None
 
 
 class AlertRuleReplacement(BaseModel):

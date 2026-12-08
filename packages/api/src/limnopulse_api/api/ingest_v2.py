@@ -31,15 +31,15 @@ from limnopulse_api.api.ingestion_dependencies import (
     get_trusted_mapping,
 )
 from limnopulse_api.api.redacted_validation import redacted_validation_detail
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingestion import IngestRejected, IngressService
+from limnopulse_core.domain.ingestion import (
     CONNECTOR_VERSION_PATTERN,
     MAX_INGEST_BODY_BYTES,
     MAX_VALIDATION_ERRORS,
     IngestErrorDetail,
     IngestObservationBatch,
 )
-from limnopulse_api.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
-from limnopulse_api.services.ingestion import IngestRejected, IngressService
+from limnopulse_core.domain.v2_common import IDEMPOTENCY_KEY_MAX_LENGTH, IDEMPOTENCY_KEY_MIN_LENGTH
 
 INGEST_OBSERVATIONS_PATH = "/ingest/v2/observations"
 _CONTENT_LENGTH = re.compile(r"[0-9]+")

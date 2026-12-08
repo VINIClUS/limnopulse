@@ -12,11 +12,11 @@ from limnopulse_api.api.v2 import telemetry_dependencies
 from limnopulse_api.api.v2.routers import observations as observations_router
 from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2_schema import flux_string_literal
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2_schema import flux_string_literal
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 TENANT = "tnt_a"

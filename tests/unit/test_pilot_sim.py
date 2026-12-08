@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from limnopulse_api.domain.ingestion import IngestObservationBatch
+from limnopulse_core.domain.ingestion import IngestObservationBatch
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "lpi_ic_00000000000000000000000000000000_test-secret-value"

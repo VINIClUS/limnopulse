@@ -41,25 +41,30 @@ from fastapi import FastAPI
 from influxdb_client import InfluxDBClient
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import deployment_to_item
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_api.core.config import Settings
+from limnopulse_api.main import create_app
+from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
+from limnopulse_api.services.ingest_processor import RetryPolicy
+from limnopulse_api.workers import telemetry_ingest
+from limnopulse_api.workers.telemetry_ingest import build_worker
+from limnopulse_core.adapters.dynamodb_deployments import deployment_to_item
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_v2 import (
     account_scoped_identity_hash,
     component_ingest_state_to_item,
     device_ingest_state_from_item,
     idempotency_key_hash,
 )
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     IngressEnvelope,
     IngressReceiptState,
@@ -68,15 +73,10 @@ from limnopulse_api.domain.ingestion import (
     ingest_secret_sha256,
     ingest_token,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2 import SourceObservation, observation_event_id
-from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from limnopulse_api.main import create_app
-from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
-from limnopulse_api.services.ingest_processor import RetryPolicy
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import SourceObservation, observation_event_id
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from scripts.admin import telemetry_dlq, telemetry_quarantine
 from scripts.dev import seed_ingest_local
 from tests.support.influx_harness import influx_clients, influx_settings

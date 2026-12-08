@@ -119,7 +119,7 @@ def test_runbook_recreates_containers_instead_of_restarting_them() -> None:
 
 def test_runbook_does_not_promise_replay_for_terminal_fences() -> None:
     """Decommissioned and revoked states are terminal, and a replay keeps the original ids."""
-    integrations = (ROOT / "packages/api/src/limnopulse_api/domain/integrations.py").read_text(
+    integrations = (ROOT / "packages/core/src/limnopulse_core/domain/integrations.py").read_text(
         encoding="utf-8"
     )
     for terminal in (

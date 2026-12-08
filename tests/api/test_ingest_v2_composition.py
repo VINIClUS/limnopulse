@@ -12,25 +12,25 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
 from limnopulse_api.api.dependencies import require_tenant_access
 from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.api.openapi_contract import iter_effective_api_routes
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import build_v2_router
 from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app, sqs_client_kwargs
 from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
 from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
 from limnopulse_api.services.ingress_rate_limit import TokenBucketRateLimiter
-from limnopulse_api.services.trusted_mapping import TrustedMappingService
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.services.trusted_mapping import TrustedMappingService
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"

@@ -1,7 +1,7 @@
 from fastapi import Request
 
-from limnopulse_api.auth.models import Principal
-from limnopulse_api.core.errors import AuthError
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import AuthError
 
 
 class DevAuthProvider:

@@ -18,14 +18,14 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2RepositoryBase,
     canonical_timestamp_key,
     component_ingest_state_from_item,
     connector_health_from_item,
 )
-from limnopulse_api.domain.ingestion import ComponentIngestState, ConnectorHealth, IngestMarks
+from limnopulse_core.domain.ingestion import ComponentIngestState, ConnectorHealth, IngestMarks
 
 _SIMPLE = "attribute_not_exists(#m) OR #m < :t"
 _PAIRED = "attribute_not_exists(#m) OR #m < :t OR (#m = :t AND #tb < :tb)"

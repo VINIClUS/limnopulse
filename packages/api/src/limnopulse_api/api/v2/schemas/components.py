@@ -4,9 +4,9 @@ from fastapi import Path
 from pydantic import AfterValidator, BaseModel
 
 from limnopulse_api.api.v2.schemas.common import V2VersionedResponse
-from limnopulse_api.domain.devices_v2 import ComponentKind, ComponentStatus, DeviceComponent
-from limnopulse_api.domain.ids import require_canonical_id
 from limnopulse_api.services.components import ComponentCreateCommand, ComponentUpdateCommand
+from limnopulse_core.domain.devices_v2 import ComponentKind, ComponentStatus, DeviceComponent
+from limnopulse_core.domain.ids import require_canonical_id
 
 
 def _require_component_id(value: str) -> str:

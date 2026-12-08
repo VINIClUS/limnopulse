@@ -7,9 +7,9 @@ from typing import Any
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import Device, Membership, Pond, Tenant
-from limnopulse_api.domain.roles import TenantRole
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
+from limnopulse_core.domain.roles import TenantRole
 
 
 def utc_now() -> datetime:

@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from limnopulse_api.domain.entities import Device, Membership, Pond, Tenant
+from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
 
 
 class DomainRepository(Protocol):

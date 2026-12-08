@@ -6,7 +6,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from limnopulse_api.domain.telemetry_v2 import (
+
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+    default_probe_profile_id_for_legacy_device,
+    default_site_id,
+    deployment_id_for_legacy_device,
+)
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     MIN_TELEMETRY_TIME,
     CanonicalObservation,
@@ -23,7 +31,7 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
@@ -32,14 +40,6 @@ from limnopulse_api.domain.telemetry_v2_schema import (
     flux_string_literal,
     observation_tags,
     validate_observation_tags,
-)
-
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
-    default_probe_profile_id_for_legacy_device,
-    default_site_id,
-    deployment_id_for_legacy_device,
 )
 
 TENANT = "tnt_local_001"

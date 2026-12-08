@@ -21,18 +21,18 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     account_scoped_identity_hash,
     external_identity_hash,
 )
-from limnopulse_api.core.errors import (
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.devices_v2 import (
     ComponentKind,
     ComponentStatus,
     DeviceComponent,
@@ -40,8 +40,8 @@ from limnopulse_api.domain.devices_v2 import (
     DeviceV2,
     ProbeProfile,
 )
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.ingestion import (
     MAX_INGRESS_MESSAGE_BYTES,
     QUARANTINE_TTL,
     AuthenticatedSource,
@@ -76,13 +76,13 @@ from limnopulse_api.domain.ingestion import (
     ingress_message_bytes,
     new_ingress_receipt,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     MetricValueType,
     NormalizationVersions,

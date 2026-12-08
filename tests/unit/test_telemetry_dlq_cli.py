@@ -28,9 +28,9 @@ from uuid import uuid4
 import pytest
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import IngressQueueMessage
 from limnopulse_api.services.ingress_redrive import RedriveReport
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import IngressQueueMessage
 from scripts.admin import telemetry_dlq
 from tests.support.ingestion_contract_kits import INGRESS, envelope, source_observation
 from tests.support.ingestion_fakes import FakeIngressQueue, Faults, RecordingTelemetryMetrics

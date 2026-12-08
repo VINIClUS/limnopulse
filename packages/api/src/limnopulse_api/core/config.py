@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+
 AppEnv = Literal["local", "test", "staging", "prod"]
 AuthMode = Literal["dev", "cognito"]
 
@@ -92,3 +94,19 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.dynamodb_endpoint_url,
+    )
+
+
+def sqs_client_kwargs(settings: Settings) -> dict[str, str]:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.sqs_endpoint_url,
+    )

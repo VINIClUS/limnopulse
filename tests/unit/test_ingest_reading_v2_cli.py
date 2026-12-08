@@ -11,20 +11,20 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.core.config import get_settings
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.telemetry_v2 import (
     SourceObservation,
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import (
+from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )

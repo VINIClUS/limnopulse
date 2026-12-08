@@ -4,20 +4,6 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.devices_v2 import (
-    ActuatorProfile,
-    CapabilityDeclaration,
-    CapabilityOperation,
-    ComponentKind,
-    ComponentStatus,
-    DeviceComponent,
-    DeviceStatus,
-    DeviceV2,
-    ProbeProfile,
-)
-from limnopulse_api.domain.ids import is_canonical_id
 from limnopulse_api.services.capabilities import CapabilityCreateCommand, CapabilityService
 from limnopulse_api.services.components import (
     ComponentCreateCommand,
@@ -30,6 +16,20 @@ from limnopulse_api.services.devices_v2 import (
     DeviceV2UpdateCommand,
     entity_snapshot_json,
 )
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.devices_v2 import (
+    ActuatorProfile,
+    CapabilityDeclaration,
+    CapabilityOperation,
+    ComponentKind,
+    ComponentStatus,
+    DeviceComponent,
+    DeviceStatus,
+    DeviceV2,
+    ProbeProfile,
+)
+from limnopulse_core.domain.ids import is_canonical_id
 
 NOW = datetime(2026, 8, 25, 12, 0, 0, 500000, tzinfo=UTC)
 TENANT_A = "tnt_a"

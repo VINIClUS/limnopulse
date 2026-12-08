@@ -38,26 +38,26 @@ from pydantic import ValidationError
 
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import (
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.ids import replay_ingress_id
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ids import replay_ingress_id
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     IngressEnvelope,
     QuarantineEntry,
     QuarantineEntryStatus,
     require_metric_labels,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.ingestion import (
+from limnopulse_core.domain.telemetry_v2 import SourceObservation
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.ingestion import (
     IngestStateRepository,
     IngressQueueProducer,
     QuarantineRepository,

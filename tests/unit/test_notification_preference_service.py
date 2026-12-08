@@ -3,9 +3,7 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.auth.models import Principal
-from limnopulse_api.core.errors import ConflictError, IdentityEmailError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
+from limnopulse_api.domain.alerts import AlertSeverity
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     EmailDeliverabilityRecord,
@@ -20,6 +18,9 @@ from limnopulse_api.domain.telegram import (
 )
 from limnopulse_api.services.cognito_identity import VerifiedEmailIdentity
 from limnopulse_api.services.notification_preferences import NotificationPreferenceService
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import ConflictError, IdentityEmailError
+from limnopulse_core.domain.audit import AuditContext
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 

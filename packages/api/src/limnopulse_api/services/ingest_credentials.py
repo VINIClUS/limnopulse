@@ -15,11 +15,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.ids import new_ingest_credential_id
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.integrations import IntegrationInputError
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.ids import new_ingest_credential_id
+from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     MAX_ACTIVE_INGEST_CREDENTIALS,
     IngestCredential,
@@ -28,10 +29,9 @@ from limnopulse_api.domain.ingestion import (
     ingest_secret_sha256,
     ingest_token,
 )
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.repositories.ingestion import IngestCredentialRepository
-from limnopulse_api.repositories.v2_contracts import IntegrationRepository
-from limnopulse_api.services.integrations import IntegrationInputError
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.repositories.ingestion import IngestCredentialRepository
+from limnopulse_core.repositories.v2_contracts import IntegrationRepository
 
 ISSUABLE_ACCOUNT_STATUSES = frozenset(
     {IntegrationAccountStatus.PENDING, IntegrationAccountStatus.ACTIVE}

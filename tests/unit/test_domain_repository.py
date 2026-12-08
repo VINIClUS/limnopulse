@@ -4,8 +4,8 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository, DynamoKeyBuilder
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.entities import Tenant
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.entities import Tenant
 
 
 def test_key_builder_uses_limnopulse_domain_shapes() -> None:

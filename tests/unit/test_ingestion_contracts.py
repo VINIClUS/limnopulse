@@ -17,23 +17,24 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_timestamp_key
 from limnopulse_api.api.redacted_validation import redacted_validation_detail
 from limnopulse_api.api.v2.schemas import integrations as integration_schemas
-from limnopulse_api.core.errors import (
+from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_core.adapters.dynamodb_v2 import canonical_timestamp_key
+from limnopulse_core.core.errors import (
     IngressMessageTooLarge,
     IngressQueueError,
     LimnopulseError,
 )
-from limnopulse_api.domain import ingestion, v2_common
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain import ingestion, v2_common
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ids import (
     new_ingest_credential_id,
     new_ingress_id,
     quarantine_entry_id,
     replay_ingress_id,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     INGEST_METRICS,
     INGRESS_FAILURE_TABLE,
@@ -94,11 +95,11 @@ from limnopulse_api.domain.ingestion import (
     require_metric_labels,
     resolve_component_selectors,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     NormalizationVersions,
     QualityFlag,
@@ -108,7 +109,6 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -652,8 +652,8 @@ def test_external_identity_constants_moved_to_the_domain_layer() -> None:
     source = Path(v2_common.__file__).read_text(encoding="utf-8") + Path(
         ingestion.__file__
     ).read_text(encoding="utf-8")
-    assert "limnopulse_api.api" not in source
-    assert "limnopulse_api.adapters" not in source
+    assert "limnopulse_api" not in source
+    assert "limnopulse_core.adapters" not in source
 
 
 @pytest.mark.parametrize(
@@ -1998,7 +1998,7 @@ async def test_pipeline_reports_the_accepted_observations() -> None:
 
     class _Normalizer:
         async def normalize(self, context: TrustedSourceContext, observations: Any) -> Any:
-            from limnopulse_api.domain.telemetry_v2 import NormalizationResult
+            from limnopulse_core.domain.telemetry_v2 import NormalizationResult
 
             return NormalizationResult(accepted=accepted, quarantined=())
 

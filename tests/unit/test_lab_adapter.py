@@ -16,8 +16,8 @@ from urllib.request import Request
 import pytest
 import yaml
 
-from limnopulse_api.domain.ingestion import CONNECTOR_VERSION_PATTERN, IngestObservationBatch
-from limnopulse_api.domain.metric_catalog import metric_definition
+from limnopulse_core.domain.ingestion import CONNECTOR_VERSION_PATTERN, IngestObservationBatch
+from limnopulse_core.domain.metric_catalog import metric_definition
 from ops.lab import smoke
 
 ROOT = Path(__file__).resolve().parents[2]

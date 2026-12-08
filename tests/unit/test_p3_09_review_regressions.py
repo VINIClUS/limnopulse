@@ -18,7 +18,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     IngressFence,
     IngressFenceReason,
     QuarantineEntry,

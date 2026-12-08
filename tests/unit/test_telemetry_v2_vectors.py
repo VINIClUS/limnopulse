@@ -5,8 +5,13 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+)
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
     TELEMETRY_SCHEMA_VERSION,
@@ -18,17 +23,12 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
     OBSERVATION_TAG_KEYS,
     encode_observation_line,
-)
-
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
 )
 from scripts.dev import export_telemetry_v2_vectors as exporter
 from tests.support.telemetry_v2_vectors import (
