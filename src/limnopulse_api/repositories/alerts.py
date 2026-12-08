@@ -6,6 +6,7 @@ from limnopulse_api.domain.alerts import (
     AlertRuleUpdates,
     AuditContext,
 )
+from limnopulse_api.domain.deployments import Deployment
 
 
 class AlertRuleRepository(Protocol):
@@ -43,4 +44,11 @@ class AlertRuleRepository(Protocol):
         request_hash: str,
         audit: AuditContext,
     ) -> AlertRuleReplacement:
+        raise NotImplementedError
+
+
+class CurrentDeploymentReader(Protocol):
+    async def get_current_deployment(
+        self, tenant_id: str, component_id: str
+    ) -> Deployment | None:
         raise NotImplementedError

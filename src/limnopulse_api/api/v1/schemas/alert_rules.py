@@ -7,19 +7,21 @@ from limnopulse_api.domain.alerts import (
     AlertAggregation,
     AlertChannel,
     AlertDuration,
-    AlertMetric,
+    AlertMetricKey,
     AlertOperator,
     AlertRuleName,
     AlertSeverity,
+    require_component_for_device_metric,
 )
+from limnopulse_api.domain.v2_common import SafeId
 
 
 class AlertRuleDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    pond_id: str
-    device_id: str | None = None
-    metric: AlertMetric
+    asset_id: SafeId
+    component_id: SafeId | None = None
+    metric_key: AlertMetricKey
     name: AlertRuleName
     operator: AlertOperator
     threshold: float = Field(allow_inf_nan=False)
@@ -42,9 +44,8 @@ class AlertRuleDefinition(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def device_metrics_require_device(self) -> Self:
-        if self.metric in {AlertMetric.BATTERY_V, AlertMetric.RSSI} and self.device_id is None:
-            raise ValueError("device_id is required for battery_v and rssi alert rules")
+    def device_metrics_require_component(self) -> Self:
+        require_component_for_device_metric(self.metric_key, self.component_id)
         return self
 
 
@@ -101,9 +102,9 @@ class AlertRuleReplace(AlertRuleDefinition):
 class AlertRuleResponse(VersionedResponse):
     tenant_id: str
     rule_id: str
-    pond_id: str
-    device_id: str | None = None
-    metric: AlertMetric
+    asset_id: str
+    component_id: str | None = None
+    metric_key: str
     name: str
     operator: AlertOperator
     threshold: float

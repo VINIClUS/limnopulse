@@ -7,8 +7,8 @@ from typing import Any
 from limnopulse_api.core.errors import NotFoundError
 from limnopulse_api.domain.alerts import AlertRule, AlertRuleReplacement, AuditContext
 from limnopulse_api.domain.ids import new_alert_rule_id
-from limnopulse_api.repositories.alerts import AlertRuleRepository
-from limnopulse_api.repositories.domain import DomainRepository
+from limnopulse_api.repositories.alerts import AlertRuleRepository, CurrentDeploymentReader
+from limnopulse_api.repositories.v2_contracts import ComponentReader, SiteAssetReader
 
 
 def utc_now() -> datetime:
@@ -19,13 +19,17 @@ class AlertRuleService:
     def __init__(
         self,
         repository: AlertRuleRepository,
-        domain_repository: DomainRepository,
         *,
+        assets: SiteAssetReader,
+        components: ComponentReader,
+        deployments: CurrentDeploymentReader,
         clock: Callable[[], datetime] = utc_now,
         id_factory: Callable[[], str] = new_alert_rule_id,
     ) -> None:
         self.repository = repository
-        self.domain_repository = domain_repository
+        self.assets = assets
+        self.components = components
+        self.deployments = deployments
         self.clock = clock
         self.id_factory = id_factory
 
@@ -40,8 +44,8 @@ class AlertRuleService:
     ) -> AlertRule:
         await self._validate_target(
             tenant_id,
-            pond_id=str(definition["pond_id"]),
-            device_id=self._optional_string(definition.get("device_id")),
+            asset_id=str(definition["asset_id"]),
+            component_id=self._optional_string(definition.get("component_id")),
         )
         now = self.clock()
         rule = AlertRule.model_validate(
@@ -97,8 +101,8 @@ class AlertRuleService:
             return replay
         await self._validate_target(
             tenant_id,
-            pond_id=str(definition["pond_id"]),
-            device_id=self._optional_string(definition.get("device_id")),
+            asset_id=str(definition["asset_id"]),
+            component_id=self._optional_string(definition.get("component_id")),
         )
         now = self.clock()
         replacement = AlertRule.model_validate(
@@ -127,16 +131,16 @@ class AlertRuleService:
         self,
         tenant_id: str,
         *,
-        pond_id: str,
-        device_id: str | None,
+        asset_id: str,
+        component_id: str | None,
     ) -> None:
-        pond = await self.domain_repository.get_pond(tenant_id, pond_id)
-        if pond is None:
+        if await self.assets.get_asset(tenant_id, asset_id) is None:
             raise NotFoundError("alert rule target not found")
-        if device_id is None:
+        if component_id is None:
             return
-        device = await self.domain_repository.get_device(tenant_id, device_id)
-        if device is None or device.pond_id != pond_id:
+        component = await self.components.get_component(tenant_id, component_id)
+        deployment = await self.deployments.get_current_deployment(tenant_id, component_id)
+        if component is None or deployment is None or deployment.asset_id != asset_id:
             raise NotFoundError("alert rule target not found")
 
     def _replacement_request_hash(
