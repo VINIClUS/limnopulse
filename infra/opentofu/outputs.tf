@@ -233,3 +233,7 @@ output "aws_iot_device_policy_name" {
   value       = try(aws_iot_policy.device[0].name, null)
 }
 
+output "aws_account_id" {
+  description = "AWS_ACCOUNT_ID"
+  value       = try(data.aws_caller_identity.iot[0].account_id, null)
+}

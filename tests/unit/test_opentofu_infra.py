@@ -1597,6 +1597,7 @@ IOT_OUTPUTS = {
         "try(aws_iam_user.aws_iot_provisioning[0].name, null)",
     ),
     "aws_iot_device_policy_name": (None, "try(aws_iot_policy.device[0].name, null)"),
+    "aws_account_id": ('"AWS_ACCOUNT_ID"', "try(data.aws_caller_identity.iot[0].account_id, null)"),
 }
 IOT_LOCALS = {
     "iot_account_id": 'try(data.aws_caller_identity.iot[0].account_id, "")',
@@ -1612,8 +1613,8 @@ IOT_WORKER_ALLOW = {
         ["local.iot_thing_arn"],
         None,
     ),
-    "IssueCertificatesFromDeviceCsrs": (
-        ["iot:CreateCertificateFromCsr", "iot:ListAttachedPolicies"],
+    "CallsWithoutAResourceType": (
+        ["iot:CreateCertificateFromCsr", "iot:ListAttachedPolicies", "iot:ListThings"],
         ['"*"'],
         None,
     ),
@@ -1968,7 +1969,7 @@ def test_iot_work_queues_use_sse_bounded_retention_and_a_dead_letter_queue() -> 
         main, dlq = queues[queue], queues[f"{queue}_dlq"]
         assert main.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{dashed}"'
         assert dlq.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{dashed}-dlq"'
-        assert main.attrs["visibility_timeout_seconds"] == "60"
+        assert main.attrs["visibility_timeout_seconds"] == "120"
         assert main.attrs["message_retention_seconds"] == "345600"
         assert main.attrs["receive_wait_time_seconds"] == "20"
         assert main.attrs["max_message_size"] == "262144"

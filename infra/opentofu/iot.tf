@@ -25,7 +25,7 @@ resource "aws_sqs_queue" "provisioning_commands" {
   count = var.aws_iot ? 1 : 0
 
   name                       = "${var.project_name}-${var.environment}-provisioning-commands"
-  visibility_timeout_seconds = 60
+  visibility_timeout_seconds = 120
   message_retention_seconds  = 345600
   receive_wait_time_seconds  = 20
   max_message_size           = 262144
@@ -62,7 +62,7 @@ resource "aws_sqs_queue" "device_connection_events" {
   count = var.aws_iot ? 1 : 0
 
   name                       = "${var.project_name}-${var.environment}-device-connection-events"
-  visibility_timeout_seconds = 60
+  visibility_timeout_seconds = 120
   message_retention_seconds  = 345600
   receive_wait_time_seconds  = 20
   max_message_size           = 262144
@@ -548,11 +548,12 @@ data "aws_iam_policy_document" "aws_iot_provisioning" {
   }
 
   statement {
-    sid    = "IssueCertificatesFromDeviceCsrs"
+    sid    = "CallsWithoutAResourceType"
     effect = "Allow"
     actions = [
       "iot:CreateCertificateFromCsr",
       "iot:ListAttachedPolicies",
+      "iot:ListThings",
     ]
     resources = ["*"]
   }
