@@ -31,7 +31,7 @@ from limnopulse_api.api.v2.schemas.integrations import (
     IntegrationAccountCreate,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.devices_v2 import DeviceStatus
 from limnopulse_api.domain.ingestion import IngestCredentialStatus
 from limnopulse_api.domain.integrations import (

@@ -24,7 +24,7 @@ from limnopulse_api.core.errors import (
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
 from limnopulse_api.domain.ids import default_component_id_for_legacy_device
 from limnopulse_api.domain.ingestion import (

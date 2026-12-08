@@ -1,7 +1,7 @@
 from typing import Protocol
 
 from limnopulse_api.domain.alert_events import AlertEvent
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 
 
 class AlertEventRepository(Protocol):

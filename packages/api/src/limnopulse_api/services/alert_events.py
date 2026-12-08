@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from limnopulse_api.core.errors import NotFoundError
 from limnopulse_api.domain.alert_events import AlertEvent
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.repositories.alert_events import AlertEventRepository
 
 

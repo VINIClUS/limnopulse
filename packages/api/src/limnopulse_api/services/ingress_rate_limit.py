@@ -1,20 +1,6 @@
-"""In-process ingress rate limiters (P3 D13).
-
-`TokenBucketRateLimiter` implements the `IngressRateLimiter` port: one token bucket per key,
-refilled continuously, with at most `max_keys` buckets kept in LRU order. The caller passes
-`now` from an injected monotonic clock. There is no distributed cache (ADR-019), so with N API
-replicas the bound is N x the limit.
-
-`ingress_rate_limiters(settings)` builds the three limiters of the route order with the frozen
-Settings formulas: the process-global pre-auth bucket (single key `"*"`) and the per-`ic_`
-pre-auth bucket have capacity `max(1, per_minute // 10)`, and the per-account bucket has
-capacity `ingest_rate_limit_burst`; every bucket refills at `per_minute / 60` per second.
-"""
-
 from collections import OrderedDict
 from typing import NamedTuple
 
-from limnopulse_api.core.config import Settings
 from limnopulse_api.domain.ingestion import bucket_refill_per_second, preauth_bucket_capacity
 
 PREAUTH_GLOBAL_KEY = "*"
@@ -65,15 +51,18 @@ class IngressRateLimiters(NamedTuple):
     account: TokenBucketRateLimiter
 
 
-def ingress_rate_limiters(settings: Settings) -> IngressRateLimiters:
-    global_per_minute = settings.ingest_preauth_global_per_minute
-    preauth_per_minute = settings.ingest_preauth_rate_limit_per_minute
-    account_per_minute = settings.ingest_rate_limit_per_minute
-    max_keys = settings.ingest_rate_limiter_max_keys
+def ingress_rate_limiters(
+    *,
+    preauth_global_per_minute: int,
+    preauth_per_minute: int,
+    account_per_minute: int,
+    account_burst: int,
+    max_keys: int,
+) -> IngressRateLimiters:
     return IngressRateLimiters(
         preauth_global=TokenBucketRateLimiter(
-            capacity=preauth_bucket_capacity(global_per_minute),
-            refill_per_second=bucket_refill_per_second(global_per_minute),
+            capacity=preauth_bucket_capacity(preauth_global_per_minute),
+            refill_per_second=bucket_refill_per_second(preauth_global_per_minute),
             max_keys=_GLOBAL_KEYS,
         ),
         preauth=TokenBucketRateLimiter(
@@ -82,7 +71,7 @@ def ingress_rate_limiters(settings: Settings) -> IngressRateLimiters:
             max_keys=max_keys,
         ),
         account=TokenBucketRateLimiter(
-            capacity=settings.ingest_rate_limit_burst,
+            capacity=account_burst,
             refill_per_second=bucket_refill_per_second(account_per_minute),
             max_keys=max_keys,
         ),

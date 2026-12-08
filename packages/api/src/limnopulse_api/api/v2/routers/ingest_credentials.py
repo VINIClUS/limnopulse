@@ -24,7 +24,7 @@ from limnopulse_api.api.v2.schemas.ingest_credentials import (
     IngestCredentialRevokeRequest,
 )
 from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.entities import TenantAccess
 from limnopulse_api.domain.ids import require_canonical_id, require_safe_id
 from limnopulse_api.domain.roles import WRITE_ROLES

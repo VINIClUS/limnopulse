@@ -14,7 +14,6 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
-from limnopulse_api.adapters.aws_clients import dynamodb_client_kwargs, sqs_client_kwargs
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
@@ -39,7 +38,12 @@ from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
 from limnopulse_api.auth.providers import build_auth_provider
-from limnopulse_api.core.config import Settings, get_settings
+from limnopulse_api.core.config import (
+    Settings,
+    dynamodb_client_kwargs,
+    get_settings,
+    sqs_client_kwargs,
+)
 from limnopulse_api.core.errors import TelemetryQueryError
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
@@ -97,7 +101,13 @@ def _wire_ingestion(app: FastAPI, settings: Settings, dynamodb_client: object) -
     )
     integrations = DynamoIntegrationRepository(table, dynamodb_client)
     devices = DynamoDeviceComponentRepository(table, dynamodb_client)
-    limiters = ingress_rate_limiters(settings)
+    limiters = ingress_rate_limiters(
+        preauth_global_per_minute=settings.ingest_preauth_global_per_minute,
+        preauth_per_minute=settings.ingest_preauth_rate_limit_per_minute,
+        account_per_minute=settings.ingest_rate_limit_per_minute,
+        account_burst=settings.ingest_rate_limit_burst,
+        max_keys=settings.ingest_rate_limiter_max_keys,
+    )
     # Fail fast during an SQS brownout: admission answers 503 instead of holding the request.
     sqs_client = boto3.client("sqs", **sqs_client_kwargs(settings), config=_INGRESS_SQS_CONFIG)
     app.state.ingest_credential_repository = credentials

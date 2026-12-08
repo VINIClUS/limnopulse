@@ -31,7 +31,7 @@ from limnopulse_api.core.errors import (
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.devices_v2 import (
     ComponentKind,
     ComponentStatus,

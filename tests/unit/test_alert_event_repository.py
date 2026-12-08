@@ -8,7 +8,7 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 
 
 NOW = datetime(2026, 7, 15, 12, 5, tzinfo=UTC)

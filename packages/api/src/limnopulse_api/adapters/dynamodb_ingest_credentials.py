@@ -22,7 +22,7 @@ from limnopulse_api.adapters.dynamodb_v2 import (
     utc_now,
 )
 from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.ingestion import (
     HTTPS_PROVIDER_KEYS,
     IngestCredential,

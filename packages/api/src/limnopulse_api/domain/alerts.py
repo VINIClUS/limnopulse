@@ -119,14 +119,6 @@ class AlertRule(VersionedEntity):
         return self
 
 
-class AuditContext(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    actor_id: str
-    ip: str | None = None
-    user_agent: str | None = None
-
-
 class AlertRuleReplacement(BaseModel):
     model_config = ConfigDict(frozen=True)
 

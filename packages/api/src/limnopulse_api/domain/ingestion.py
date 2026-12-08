@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.devices_v2 import DeviceStatus, DeviceV2
 from limnopulse_api.domain.ids import quarantine_entry_id, require_canonical_id
 from limnopulse_api.domain.integrations import (

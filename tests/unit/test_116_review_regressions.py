@@ -1133,15 +1133,15 @@ def test_api_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
 def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
     """#116 P3-10: `main` and the worker compose their boto3 clients through one helper."""
     from limnopulse_api import main
-    from limnopulse_api.adapters import aws_clients
+    from limnopulse_api.core import config
 
     assert not hasattr(main, "_dynamodb_client_kwargs")
-    for helper in (aws_clients.dynamodb_client_kwargs, aws_clients.sqs_client_kwargs):
-        assert helper.__module__ == "limnopulse_api.adapters.aws_clients"  # defined, not re-exported
-    assert main.dynamodb_client_kwargs is aws_clients.dynamodb_client_kwargs
-    assert telemetry_ingest.dynamodb_client_kwargs is aws_clients.dynamodb_client_kwargs
-    assert telemetry_ingest.sqs_client_kwargs is aws_clients.sqs_client_kwargs
-    assert main.sqs_client_kwargs is aws_clients.sqs_client_kwargs
+    for helper in (config.dynamodb_client_kwargs, config.sqs_client_kwargs):
+        assert helper.__module__ == "limnopulse_api.core.config"
+    assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
+    assert telemetry_ingest.dynamodb_client_kwargs is config.dynamodb_client_kwargs
+    assert telemetry_ingest.sqs_client_kwargs is config.sqs_client_kwargs
+    assert main.sqs_client_kwargs is config.sqs_client_kwargs
 
 
 @pytest.mark.parametrize(
@@ -1159,7 +1159,8 @@ def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
 def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
     service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
 ) -> None:
-    from limnopulse_api.adapters import aws_clients
+    from limnopulse_api.adapters.aws_clients import aws_client_kwargs
+    from limnopulse_api.core import config
 
     settings = Settings.model_construct(
         aws_region="us-east-2",
@@ -1167,7 +1168,7 @@ def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
         dynamodb_endpoint_url=endpoint if service == "dynamodb" else "http://other.invalid",
         sqs_endpoint_url=endpoint if service == "sqs" else "http://other.invalid",
     )
-    helper = getattr(aws_clients, f"{service}_client_kwargs")
+    helper = getattr(config, f"{service}_client_kwargs")
     wanted: dict[str, str] = {"region_name": "us-east-2"}
     if "endpoint_url" in expected:
         wanted["endpoint_url"] = expected["endpoint_url"]
@@ -1175,6 +1176,8 @@ def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
         wanted |= {"aws_access_key_id": "local", "aws_secret_access_key": "local"}
 
     assert helper(settings) == wanted
+    plain = aws_client_kwargs(region_name="us-east-2", app_env=app_env, endpoint_url=endpoint)
+    assert plain == wanted
 
 
 class _WorkerInflux:

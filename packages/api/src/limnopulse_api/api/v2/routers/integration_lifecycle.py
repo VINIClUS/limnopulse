@@ -26,7 +26,7 @@ from limnopulse_api.api.v2.schemas.integrations import (
     IntegrationAccountResponse,
 )
 from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.entities import TenantAccess
 from limnopulse_api.domain.ids import require_canonical_id
 from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus

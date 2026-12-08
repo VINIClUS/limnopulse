@@ -47,7 +47,6 @@ from limnopulse_api.domain.v2_common import format_utc_timestamp
 from limnopulse_api.repositories.ingestion import IngressEntitlementCheck
 from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
 from limnopulse_api.services.ingestion import IngestAccepted, IngestRejected, IngressService
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -84,6 +83,7 @@ from tests.support.ingestion_fakes import (
     KitSubject,
     RecordingTelemetryMetrics,
 )
+from tests.support.ingress_rate_limits import settings_rate_limiters
 
 TOKEN = ingest_token(CREDENTIAL, SECRET)
 BEARER = f"Bearer {TOKEN}"
@@ -572,7 +572,7 @@ async def test_step4_account_bucket_is_429_after_authentication() -> None:
 @pytest.mark.asyncio
 async def test_random_credential_ids_cannot_amplify_store_reads() -> None:
     global_per_minute = 600
-    limiters = ingress_rate_limiters(
+    limiters = settings_rate_limiters(
         Settings(
             _env_file=None,
             app_env="test",

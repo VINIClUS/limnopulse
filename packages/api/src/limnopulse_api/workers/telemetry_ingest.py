@@ -49,7 +49,6 @@ from influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.aws_clients import dynamodb_client_kwargs, sqs_client_kwargs
 from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
@@ -59,7 +58,7 @@ from limnopulse_api.adapters.dynamodb_v2 import utc_now
 from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_api.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
-from limnopulse_api.core.config import Settings
+from limnopulse_api.core.config import Settings, dynamodb_client_kwargs, sqs_client_kwargs
 from limnopulse_api.services.ingest_processor import IngestMessageProcessor, RetryPolicy
 from limnopulse_api.services.ingest_state import IngestStateService
 from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer

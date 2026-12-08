@@ -17,12 +17,8 @@ from limnopulse_api.adapters.alert_event_state import (
     reset_pending_evaluator_state,
     resolved_evaluator_state,
 )
-from limnopulse_api.domain.alerts import (
-    AlertRule,
-    AlertRuleReplacement,
-    AlertRuleUpdates,
-    AuditContext,
-)
+from limnopulse_api.domain.alerts import AlertRule, AlertRuleReplacement, AlertRuleUpdates
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.alert_scheduling import (
     EVALUATION_SCHEDULE_FIELDS,
     EVALUATION_SEMANTIC_FIELDS,

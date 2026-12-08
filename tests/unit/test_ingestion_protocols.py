@@ -16,7 +16,7 @@ from limnopulse_api.api import ingestion_dependencies
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v2.routers import integrations as integrations_router
 from limnopulse_api.domain import ingestion as domain
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.devices_v2 import DeviceV2
 from limnopulse_api.domain.ingestion import (
     AuthenticatedSource,

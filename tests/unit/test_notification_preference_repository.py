@@ -13,7 +13,8 @@ from limnopulse_api.adapters.notification_preferences import (
     DynamoNotificationPreferenceRepository,
 )
 from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
+from limnopulse_api.domain.alerts import AlertSeverity
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     NotificationPreference,

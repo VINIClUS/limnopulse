@@ -10,7 +10,8 @@ from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.auth.models import Principal
 from limnopulse_api.core.config import Settings
 from limnopulse_api.core.errors import AuthError, ConflictError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
+from limnopulse_api.domain.alerts import AlertSeverity
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.entities import Membership
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,

@@ -16,8 +16,8 @@ from limnopulse_api.domain.alerts import (
     AlertOperator,
     AlertRule,
     AlertSeverity,
-    AuditContext,
 )
+from limnopulse_api.domain.audit import AuditContext
 
 
 class TransactionFailure(Exception):

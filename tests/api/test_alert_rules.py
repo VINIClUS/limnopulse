@@ -13,9 +13,9 @@ from limnopulse_api.domain.alerts import (
     AlertRule,
     AlertRuleReplacement,
     AlertSeverity,
-    AuditContext,
 )
 from limnopulse_api.domain.assets import Asset, AssetType, AssetWithPondProfile, PondProfile
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.deployments import Deployment
 from limnopulse_api.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
 from limnopulse_api.domain.entities import Membership

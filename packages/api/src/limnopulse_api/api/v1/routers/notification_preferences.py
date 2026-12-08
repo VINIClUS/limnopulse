@@ -17,7 +17,7 @@ from limnopulse_api.core.errors import (
     IdentityEmailError,
     IdentityServiceUnavailableError,
 )
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.entities import TenantAccess
 from limnopulse_api.domain.notification_preferences import NotificationPreferenceView
 from limnopulse_api.services.notification_preferences import NotificationPreferenceService

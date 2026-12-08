@@ -45,7 +45,6 @@ from limnopulse_api.domain.ingestion import (
     MAX_INGRESS_MESSAGE_BYTES,
 )
 from limnopulse_api.main import create_app
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
 from limnopulse_api.workers import telemetry_ingest
 from scripts.admin import telemetry_dlq, telemetry_quarantine
 from tests.api.test_ingest_v2_route import (
@@ -65,6 +64,7 @@ from tests.support.ingestion_contract_kits import (
     envelope_of_message_bytes,
     oversized_envelope,
 )
+from tests.support.ingress_rate_limits import settings_rate_limiters
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNBOOK = ROOT / "docs/p3-ingestion-rollout-runbook.md"
@@ -147,7 +147,7 @@ async def test_gate11_limits_reject_before_any_queue_admission() -> None:
     assert short_key.json()["detail"][0]["loc"] == ["header", "idempotency-key"]
 
     # 429 with Retry-After from the real per-account limiter, before the receipt and the queue.
-    limiters = ingress_rate_limiters(
+    limiters = settings_rate_limiters(
         Settings(
             _env_file=None,
             app_env="test",

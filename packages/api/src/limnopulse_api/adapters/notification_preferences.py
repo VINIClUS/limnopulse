@@ -10,7 +10,7 @@ from uuid import uuid4
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.alerts import AuditContext
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     EmailDeliverabilityRecord,

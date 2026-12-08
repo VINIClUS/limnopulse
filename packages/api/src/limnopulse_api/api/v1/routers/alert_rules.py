@@ -18,7 +18,8 @@ from limnopulse_api.api.v2.dependencies import (
     SiteAssetReaderDep,
 )
 from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.alerts import AlertRule, AuditContext
+from limnopulse_api.domain.alerts import AlertRule
+from limnopulse_api.domain.audit import AuditContext
 from limnopulse_api.domain.entities import TenantAccess
 from limnopulse_api.domain.roles import READ_ROLES, WRITE_ROLES
 from limnopulse_api.services.alert_rules import AlertRuleService
