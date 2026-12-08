@@ -164,7 +164,7 @@ ADR_001_GATE_NAMES = (
 LOCAL_INGESTION_SCENARIOS = (
     "test_a_provider_ingress_message_produces_an_observation_in_observation_numeric",
     "test_a_duplicate_provider_ingress_message_is_a_noop",
-    "test_a_message_queued_after_decommission_is_fenced",
+    "test_a_message_consumed_after_decommission_is_denied_as_integration_inactive",
     "test_a_decommission_committed_during_the_write_fences_the_message",
     "test_a_principal_bound_to_another_device_integration_is_rejected",
 )

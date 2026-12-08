@@ -443,7 +443,9 @@ async def test_a_duplicate_provider_ingress_message_is_a_noop(local: ProviderLoc
     assert local.metrics.total("ingress_observations_total") == 1
 
 
-async def test_a_message_queued_after_decommission_is_fenced(local: ProviderLocal) -> None:
+async def test_a_message_consumed_after_decommission_is_denied_as_integration_inactive(
+    local: ProviderLocal,
+) -> None:
     observed_at = recent()
     queued_before = message(observed_at=observed_at, sequence=1)
     local.send(queued_before)
