@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager, closing
 
 import boto3
 import redis.asyncio as redis
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -21,11 +22,17 @@ from limnopulse_api.adapters.notification_preferences import (
     DynamoNotificationPreferenceRepository,
 )
 from limnopulse_api.adapters.redis import RedisCacheRepository
+from limnopulse_api.adapters.sqs_provisioning_commands import SqsProvisioningCommandPublisher
 from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
 from limnopulse_api.auth.providers import build_auth_provider
-from limnopulse_api.core.config import Settings, dynamodb_client_kwargs, get_settings
+from limnopulse_api.core.config import (
+    Settings,
+    dynamodb_client_kwargs,
+    get_settings,
+    sqs_client_kwargs,
+)
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_api.services.telegram_bindings import TelegramBindingService
@@ -34,7 +41,11 @@ from limnopulse_api.services.telegram_webhook_secret import (
     StaticTelegramWebhookSecretVerifier,
 )
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
+from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    DynamoDeviceProvisioningRepository,
+)
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -43,6 +54,10 @@ from limnopulse_core.core.errors import TelemetryQueryError
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
+
+_PROVISIONING_SQS_CONFIG = Config(
+    connect_timeout=3, read_timeout=5, retries={"mode": "standard", "total_max_attempts": 2}
+)
 
 
 def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
@@ -88,6 +103,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "observation_write_service",
                 "ingest_credential_repository",
                 "integration_lifecycle_repository",
+                "device_provisioning_repository",
+                "provider_identity_naming",
+                "provisioning_command_publisher",
             )
         ):
             yield
@@ -148,6 +166,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dynamodb_client,
             audit_table_name=resolved_settings.dynamodb_audit_table,
         )
+        app.state.device_provisioning_repository = DynamoDeviceProvisioningRepository(
+            resolved_settings.dynamodb_domain_table,
+            dynamodb_client,
+            audit_table_name=resolved_settings.dynamodb_audit_table,
+        )
+        app.state.provider_identity_naming = AwsIotThingNaming(resolved_settings.environment_name)
+        if resolved_settings.provisioning_commands_queue_url:
+            sqs_client = boto3.client(
+                "sqs",
+                **sqs_client_kwargs(resolved_settings),
+                config=_PROVISIONING_SQS_CONFIG,
+            )
+            app.state.provisioning_command_publisher = SqsProvisioningCommandPublisher(
+                client=sqs_client,
+                queue_url=resolved_settings.provisioning_commands_queue_url,
+            )
         if resolved_settings.auth_mode == "dev":
             app.state.cognito_identity_verifier = DevIdentityVerifier()
         else:

@@ -41,7 +41,13 @@ M1_REPOSITORY_TYPES = {
     "deployment_repository": DynamoDeploymentRepository,
 }
 P2_STATE_NAMES = ("observation_reader", "observation_writer", "observation_write_service")
-CONTROL_PLANE_STATE_NAMES = ("ingest_credential_repository", "integration_lifecycle_repository")
+CONTROL_PLANE_STATE_NAMES = (
+    "ingest_credential_repository",
+    "integration_lifecycle_repository",
+    "device_provisioning_repository",
+    "provider_identity_naming",
+    "provisioning_command_publisher",
+)
 
 
 class FakeRedisClient:
@@ -281,6 +287,7 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
     settings = Settings(
         app_env="prod",
         auth_mode="cognito",
+        environment_name="cloud",
         aws_region="us-east-1",
         cognito_user_pool_id="pool_1",
         cognito_client_id="client_1",

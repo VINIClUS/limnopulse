@@ -16,6 +16,10 @@ from limnopulse_api.repositories.notification_preferences import (
 from limnopulse_api.repositories.telegram_bindings import TelegramBindingRepository
 from limnopulse_api.repositories.v1_pond_device_projection import V1PondDeviceProjection
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier
+from limnopulse_api.services.device_credentials import (
+    DeviceCredentialService,
+    ProvisioningCommandPublisher,
+)
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_api.services.telegram_bindings import TelegramBindingService
 from limnopulse_core.auth.models import Principal
@@ -26,6 +30,11 @@ from limnopulse_core.repositories.ingestion import (
     IngestCredentialRepository,
     IntegrationLifecycleRepository,
 )
+from limnopulse_core.services.device_provisioning import (
+    DeviceProvisioningService,
+    ProvisioningStore,
+)
+from limnopulse_core.services.provider_identity_naming import ProviderIdentityNaming
 
 
 async def get_current_principal(request: Request) -> Principal:
@@ -88,6 +97,45 @@ def get_integration_lifecycle_repository(request: Request) -> IntegrationLifecyc
         request, "integration_lifecycle_repository"
     )
     return repository
+
+
+def get_device_provisioning_store(request: Request) -> ProvisioningStore:
+    store: ProvisioningStore = _get_state_dependency(request, "device_provisioning_repository")
+    return store
+
+
+def get_provisioning_command_publisher(request: Request) -> ProvisioningCommandPublisher | None:
+    publisher: ProvisioningCommandPublisher | None = getattr(
+        request.app.state, "provisioning_command_publisher", None
+    )
+    return publisher
+
+
+def get_provider_identity_naming(request: Request) -> ProviderIdentityNaming | None:
+    naming: ProviderIdentityNaming | None = getattr(
+        request.app.state, "provider_identity_naming", None
+    )
+    return naming
+
+
+ProvisioningStoreDep = Annotated[ProvisioningStore, Depends(get_device_provisioning_store)]
+ProvisioningCommandPublisherDep = Annotated[
+    ProvisioningCommandPublisher | None, Depends(get_provisioning_command_publisher)
+]
+ProviderIdentityNamingDep = Annotated[
+    ProviderIdentityNaming | None, Depends(get_provider_identity_naming)
+]
+
+
+def get_device_credential_service(
+    store: ProvisioningStoreDep, publisher: ProvisioningCommandPublisherDep
+) -> DeviceCredentialService:
+    return DeviceCredentialService(DeviceProvisioningService(store), publisher)
+
+
+DeviceCredentialServiceDep = Annotated[
+    DeviceCredentialService, Depends(get_device_credential_service)
+]
 
 
 def get_membership_service(request: Request) -> MembershipService:

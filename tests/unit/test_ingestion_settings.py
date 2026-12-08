@@ -25,6 +25,7 @@ SHARED_WITH_THE_API = {
     "dynamodb_domain_table",
     "dynamodb_audit_table",
     "dynamodb_endpoint_url",
+    "sqs_endpoint_url",
 }
 
 
@@ -125,6 +126,9 @@ def test_the_api_settings_hold_no_worker_only_setting() -> None:
         "influxdb_token",
         "influxdb_org",
         "influxdb_bucket_raw",
+        "sqs_endpoint_url",
+        "environment_name",
+        "provisioning_commands_queue_url",
     }
 
     assert worker_only

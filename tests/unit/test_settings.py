@@ -51,11 +51,12 @@ def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
     app_env: str,
 ) -> None:
     with pytest.raises(ValidationError):
-        Settings(app_env=app_env, auth_mode="cognito")
+        Settings(app_env=app_env, auth_mode="cognito", environment_name="cloud")
     with pytest.raises(ValidationError):
         Settings(
             app_env=app_env,
             auth_mode="cognito",
+            environment_name="cloud",
             telegram_webhook_secret="must-not-be-direct",
             telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
         )
@@ -63,12 +64,14 @@ def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
         Settings(
             app_env=app_env,
             auth_mode="cognito",
+            environment_name="cloud",
             telegram_webhook_secret_arn=("arn:aws:secretsmanager:region:account:secret:webhook"),
         )
 
     settings = Settings(
         app_env=app_env,
         auth_mode="cognito",
+        environment_name="cloud",
         telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
         telegram_bot_username="limnopulse_staging_bot",
     )
@@ -82,6 +85,7 @@ def test_disabled_telegram_webhook_skips_secret_and_username_requirements(
     settings = Settings(
         app_env=app_env,
         auth_mode="cognito",
+        environment_name="cloud",
         telegram_webhook_enabled=False,
     )
 

@@ -1,16 +1,13 @@
-"""IntegrationAccount and DeviceIntegration status changes (P3-04, ADR-001, D23).
-
-The repository applies the domain transition rules and the optimistic version, and writes one
-D23 audit item in the same transaction; a same-status target is a no-op. The service stamps
-`updated_at` and, for a DeviceIntegration, passes the path Device so the repository checks
-ownership on its consistent pre-read: a DeviceIntegration of another Device is 404, never a
-transition (#116: no tenant-wide listing).
-"""
-
 from collections.abc import Callable
 from datetime import datetime
 
+from limnopulse_api.services.device_credentials import (
+    DeviceCredentialService,
+    provisioned_by_command,
+    user_actor,
+)
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
@@ -21,14 +18,20 @@ from limnopulse_core.domain.integrations import (
 from limnopulse_core.repositories.ingestion import IntegrationLifecycleRepository
 
 
+class ProviderManagedStatus(ConflictError):
+    pass
+
+
 class IntegrationLifecycleService:
     def __init__(
         self,
         repository: IntegrationLifecycleRepository,
         *,
+        credentials: DeviceCredentialService | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.repository = repository
+        self.credentials = credentials
         self.clock = clock
 
     async def transition_integration_account(
@@ -59,12 +62,28 @@ class IntegrationLifecycleService:
         expected_version: int,
         audit: AuditContext,
     ) -> DeviceIntegration:
-        return await self.repository.transition_device_integration(
-            tenant_id,
-            device_integration_id,
-            target,
-            expected_version=expected_version,
-            updated_at=self.clock(),
-            audit=audit,
-            device_id=device_id,
+        credentials = self._credentials()
+        integration = await credentials.device_integration(tenant_id, device_integration_id)
+        if integration.device_id != device_id:
+            raise NotFoundError("device integration not found")
+        if not provisioned_by_command(integration):
+            return await self.repository.transition_device_integration(
+                tenant_id,
+                device_integration_id,
+                target,
+                expected_version=expected_version,
+                updated_at=self.clock(),
+                audit=audit,
+                device_id=device_id,
+            )
+        if target is not DeviceIntegrationStatus.DECOMMISSIONED:
+            raise ProviderManagedStatus("device integration status is managed by its provider")
+        await credentials.decommission(
+            integration, expected_version=expected_version, actor=user_actor(audit.actor_id)
         )
+        return await credentials.device_integration(tenant_id, device_integration_id)
+
+    def _credentials(self) -> DeviceCredentialService:
+        if self.credentials is None:
+            raise RuntimeError("device credentials are required for device integrations")
+        return self.credentials

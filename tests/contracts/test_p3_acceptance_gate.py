@@ -397,7 +397,7 @@ def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_inge
     golden = GOLDEN.read_text(encoding="utf-8")
     api = _operations(_api_app())
 
-    assert len([op for op in api if "{tenant_id}" in op[0]]) == 53 + 5
+    assert len([op for op in api if "{tenant_id}" in op[0]]) == 53 + 5 + 5
     assert CONTROL_PLANE_OPERATIONS <= api
     assert not any(path.startswith("/ingest") for path, _ in api)
     assert render_v1_openapi_contract(_api_app()) == golden

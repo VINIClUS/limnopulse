@@ -5,17 +5,18 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
+from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 AuthMode = Literal["dev", "cognito"]
 
 
 class Settings(BaseSettings):
-    # Validation errors never echo input values: the settings carry tokens and secrets.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     app_env: AppEnv = "local"
     auth_mode: AuthMode = "dev"
+    environment_name: str = Field(default="local", pattern=ENVIRONMENT_NAME_PATTERN)
     aws_region: str = "us-east-1"
     cognito_user_pool_id: str = ""
     cognito_client_id: str = ""
@@ -23,6 +24,8 @@ class Settings(BaseSettings):
     dynamodb_domain_table: str = "LimnopulseDomain"
     dynamodb_audit_table: str = "LimnopulseAudit"
     dynamodb_endpoint_url: str | None = None
+    sqs_endpoint_url: str | None = None
+    provisioning_commands_queue_url: str = ""
     lead_rate_limit_per_minute: int = Field(default=5, ge=1, le=100)
     redis_url: str = "redis://localhost:6379/0"
     influxdb_url: str = "http://localhost:8086"
@@ -64,6 +67,12 @@ class Settings(BaseSettings):
                 raise ValueError("TELEGRAM_BOT_USERNAME must be configured")
         return self
 
+    @model_validator(mode="after")
+    def validate_environment_name_in_prod(self) -> "Settings":
+        if self.app_env == "prod" and self.environment_name == "local":
+            raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -75,4 +84,12 @@ def dynamodb_client_kwargs(settings: Settings) -> AwsClientKwargs:
         region_name=settings.aws_region,
         app_env=settings.app_env,
         endpoint_url=settings.dynamodb_endpoint_url,
+    )
+
+
+def sqs_client_kwargs(settings: Settings) -> AwsClientKwargs:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.sqs_endpoint_url,
     )
