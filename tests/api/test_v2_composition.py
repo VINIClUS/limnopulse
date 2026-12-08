@@ -1,16 +1,21 @@
+import inspect
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 
-from limnopulse_api.api.dependencies import require_tenant_access
+from limnopulse_api.adapters.dynamodb_v1_pond_device_projection import (
+    DynamoV1PondDeviceProjection,
+)
+from limnopulse_api.api.dependencies import get_v1_pond_device_projection, require_tenant_access
 from limnopulse_api.api.openapi_contract import build_v1_openapi_contract, iter_effective_api_routes
 from limnopulse_api.api.router import build_api_router
-from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
+from limnopulse_api.api.v2.router import build_v2_router, v2_safe_request_validation_exception_handler
 from limnopulse_api.core.config import Settings
 from limnopulse_api.domain.entities import Membership
 from limnopulse_api.domain.roles import TenantRole
@@ -285,3 +290,65 @@ def test_non_finite_body_returns_json_422_behind_root_path() -> None:
     assert json.loads(response.text)["detail"]
     assert v1_response.status_code == 422
     assert v1_response.json()["detail"][0]["input"] == "x"
+
+
+TELEMETRY_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
+    ("/v2/tenants/{tenant_id}/observations", "get"),
+    ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+}
+PROJECTION_STATE = (
+    "site_asset_repository",
+    "device_component_repository",
+    "integration_repository",
+    "deployment_repository",
+)
+
+
+def test_the_default_app_mounts_the_m1_and_telemetry_v2_routes() -> None:
+    paths = create_app(_settings()).openapi()["paths"]
+    v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
+
+    assert _operations(v2_paths) == M1_V2_OPERATIONS | TELEMETRY_OPERATIONS
+
+
+def test_the_router_factories_take_no_v2_or_telemetry_switch() -> None:
+    assert list(inspect.signature(build_v2_router).parameters) == ["enable_ingest"]
+    assert list(inspect.signature(build_api_router).parameters) == [
+        "telegram_webhook_enabled",
+        "enable_ingest",
+    ]
+
+
+class _ProjectionTable:
+    table_name = "LimnopulseDomain"
+    client = object()
+
+
+def _projection_request(**state: object) -> SimpleNamespace:
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(**state)))
+
+
+def test_the_v1_projection_dependency_needs_no_setting() -> None:
+    state: dict[str, object] = {name: object() for name in PROJECTION_STATE}
+    state["site_asset_repository"] = _ProjectionTable()
+
+    projection = get_v1_pond_device_projection(_projection_request(**state))
+
+    assert isinstance(projection, DynamoV1PondDeviceProjection)
+    assert projection.table_name == _ProjectionTable.table_name
+    assert projection.client is _ProjectionTable.client
+
+
+@pytest.mark.parametrize("missing", PROJECTION_STATE)
+def test_the_v1_projection_dependency_is_unavailable_without_its_state(missing: str) -> None:
+    state: dict[str, object] = {name: object() for name in PROJECTION_STATE if name != missing}
+    if missing != "site_asset_repository":
+        state["site_asset_repository"] = _ProjectionTable()
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_v1_pond_device_projection(
+            _projection_request(domain_repository=object(), **state)
+        )
+
+    assert exc_info.value.status_code == 503

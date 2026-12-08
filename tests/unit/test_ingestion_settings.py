@@ -32,20 +32,13 @@ BOUNDED = [
 ]
 ENABLED = {
     "ingest_v2_enabled": True,
-    "api_v2_enabled": True,
-    "telemetry_v2_write_enabled": True,
     "sqs_telemetry_ingress_queue_url": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
 }
 
 
 @pytest.fixture(autouse=True)
 def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in {
-        *INGESTION_FIELDS,
-        "api_v2_enabled",
-        "telemetry_v2_write_enabled",
-        "influxdb_token",
-    }:
+    for name in {*INGESTION_FIELDS, "influxdb_token"}:
         monkeypatch.delenv(name.upper(), raising=False)
 
 
@@ -106,8 +99,6 @@ def test_fields_read_their_exact_env_names(
 
 def test_ingest_switch_reads_its_env_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("INGEST_V2_ENABLED", "true")
-    monkeypatch.setenv("API_V2_ENABLED", "true")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", "http://q/ingress")
 
     assert _settings().ingest_v2_enabled is True
@@ -119,20 +110,11 @@ def test_ingest_switch_with_every_requirement_is_accepted() -> None:
     assert settings.ingest_v2_enabled is True
 
 
-@pytest.mark.parametrize(
-    "missing",
-    [
-        {"api_v2_enabled": False},
-        {"telemetry_v2_write_enabled": False},
-        {"sqs_telemetry_ingress_queue_url": ""},
-    ],
-    ids=["api_v2", "telemetry_write", "queue_url"],
-)
-def test_ingest_switch_requires_its_dependencies(missing: dict[str, Any]) -> None:
+def test_ingest_switch_requires_the_queue_url() -> None:
     with pytest.raises(ValidationError) as exc_info:
-        _settings(**{**ENABLED, **missing})
+        _settings(**{**ENABLED, "sqs_telemetry_ingress_queue_url": ""})
 
-    assert "INGEST_V2_ENABLED" in str(exc_info.value)
+    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" in str(exc_info.value)
 
 
 def test_retry_base_must_not_exceed_the_cap() -> None:

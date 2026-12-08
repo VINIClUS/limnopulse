@@ -1224,3 +1224,43 @@ def test_normalization_versions_must_be_non_empty_printable(overrides) -> None:
 def test_quarantine_truncated_is_a_strict_boolean(truncated) -> None:
     with pytest.raises(ValidationError):
         quarantined(truncated=truncated)
+
+
+REMOVED_SCHEMA_NAMES = (
+    "LEGACY_MEASUREMENT",
+    "LEGACY_TAG_KEYS",
+    "LEGACY_INTEGER_FIELDS",
+    "LEGACY_SOURCE",
+    "LEGACY_SCHEMA_VERSION",
+    "LegacyPoint",
+    "build_legacy_points",
+    "is_legacy_eligible",
+    "encode_legacy_line",
+)
+
+
+def test_the_legacy_mqtt_write_path_is_gone() -> None:
+    import importlib.util
+
+    from limnopulse_api.domain import telemetry_v2, telemetry_v2_schema
+    from limnopulse_api.repositories import telemetry_v2 as telemetry_v2_ports
+    from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
+
+    assert importlib.util.find_spec("limnopulse_api.domain.legacy_telemetry_mapping") is None
+    assert "LEGACY_MQTT" not in SourceType.__members__
+    assert "legacy_mqtt" not in {member.value for member in SourceType}
+    assert not hasattr(telemetry_v2, "LEGACY_MQTT_TOPIC_TEMPLATE")
+    assert not hasattr(telemetry_v2_ports, "LegacyObservationWriter")
+    assert not hasattr(TelemetryPipeline, "ingest_legacy_reading")
+    for name in REMOVED_SCHEMA_NAMES:
+        assert not hasattr(telemetry_v2_schema, name), name
+
+
+def test_quarantine_bounds_live_in_the_ingestion_domain() -> None:
+    from limnopulse_api.domain import ingestion
+
+    excerpt, truncated = ingestion.bounded_excerpt({"b": 1, "a": float("nan")})
+
+    assert (excerpt, truncated) == ('{"a": "nan", "b": 1}', False)
+    assert ingestion.bounded_detail("x" * 1000) == "x" * ingestion.MAX_QUARANTINE_DETAIL_LENGTH
+    assert ingestion.MAX_QUARANTINE_DETAIL_LENGTH == 256

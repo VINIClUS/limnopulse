@@ -418,3 +418,7 @@ async def test_status_zero_log_is_not_a_schema_conflict(caplog: pytest.LogCaptur
 
     assert caplog.records
     assert all("schema" not in record.getMessage().lower() for record in caplog.records)
+
+
+def test_the_writer_has_no_legacy_point_path() -> None:
+    assert not hasattr(InfluxObservationWriter, "write_legacy_points")

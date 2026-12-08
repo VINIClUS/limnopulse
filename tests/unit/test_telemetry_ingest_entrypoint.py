@@ -105,7 +105,6 @@ def _settings(**overrides: object) -> Settings:
         "dynamodb_endpoint_url": DYNAMO_ENDPOINT,
         "sqs_endpoint_url": SQS_ENDPOINT,
         "sqs_telemetry_ingress_queue_url": QUEUE_URL,
-        "telemetry_v2_write_enabled": True,
         "influxdb_url": INFLUX["url"],
         "influxdb_token": INFLUX["token"],
         "influxdb_org": INFLUX["org"],
@@ -951,3 +950,15 @@ def test_the_stall_exit_grace_is_the_a47_stop_budget() -> None:
         + defaults.telemetry_ingest_drain_seconds
         + telemetry_ingest.shutdown_call_budget_seconds(defaults)
     )
+
+
+def test_main_starts_with_only_the_queue_configured(
+    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers
+) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
+    fake = FakeLoop(signal.SIGTERM)
+    monkeypatch.setattr(telemetry_ingest, "build_worker", lambda settings, **kwargs: fake)
+
+    assert main() == 0
+    assert fake.drained is True

@@ -650,3 +650,15 @@ async def test_an_asset_of_one_tenant_never_makes_another_tenant_eligible() -> N
     assert point.tenant_id == owned.resolved.tenant_id
     assert point.pond_id == "pond_local_001"
     assert (other_tenant, owned.resolved.asset_id) in harness.site_assets.lookups
+
+
+def test_the_write_service_takes_only_the_observation_writer() -> None:
+    import inspect
+
+    assert list(inspect.signature(ObservationWriteService).parameters) == ["writer"]
+
+
+def test_the_write_outcome_counts_only_v2_points() -> None:
+    import dataclasses
+
+    assert [field.name for field in dataclasses.fields(TelemetryWriteOutcome)] == ["v2_points"]
