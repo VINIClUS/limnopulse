@@ -71,13 +71,14 @@ func RenderTelegramAlertForEnvironment(
 		"Evento: " + strings.TrimSpace(data.EventID),
 		link,
 	}
+	const newlinesAroundRuleLine = 2
 	fixedRunes := utf8.RuneCountInString(strings.Join(fixedBeforeRule, "\n")) +
 		utf8.RuneCountInString(strings.Join(fixedAfterRule, "\n")) +
-		2 // newlines around the rule line
+		newlinesAroundRuleLine
 	rulePrefix := "Regra: "
 	availableRuleRunes := MaxTelegramBodyRunes - fixedRunes - utf8.RuneCountInString(rulePrefix)
 	if availableRuleRunes < 1 {
-		return TelegramRenderedContent{}, fmt.Errorf("Telegram required content exceeds internal limit")
+		return TelegramRenderedContent{}, fmt.Errorf("telegram required content exceeds internal limit")
 	}
 	ruleName := truncateRunes(strings.TrimSpace(data.RuleName), availableRuleRunes)
 	lines := append(fixedBeforeRule, rulePrefix+ruleName)
@@ -96,7 +97,7 @@ func BuildAlertEventURL(
 		return "", fmt.Errorf("invalid Limnopulse web URL")
 	}
 	if parsed.Scheme != "https" && !(allowInsecure && parsed.Scheme == "http") {
-		return "", fmt.Errorf("Limnopulse web URL must use HTTPS")
+		return "", fmt.Errorf("limnopulse web URL must use HTTPS")
 	}
 	if err := validateIdentityField("tenant ID", tenantID); err != nil {
 		return "", err

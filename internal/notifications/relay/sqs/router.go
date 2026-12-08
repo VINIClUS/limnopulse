@@ -20,7 +20,7 @@ func (router Router) Publish(ctx context.Context, request relay.PublishRequest) 
 		return router.Email.Publish(ctx, request)
 	case notifications.ChannelTelegram:
 		if !router.TelegramEnabled {
-			return "", fmt.Errorf("Telegram delivery is disabled")
+			return "", fmt.Errorf("telegram delivery is disabled")
 		}
 		return router.Telegram.Publish(ctx, request)
 	default:

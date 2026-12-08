@@ -139,25 +139,23 @@ func RedisOptions(config telegramworkerconfig.RunConfig) (*redis.Options, error)
 	return options, nil
 }
 
-// LoadBotToken reads the current bot token. A secret that cannot be a token is a
-// configuration error; the error never carries the secret's value.
 func LoadBotToken(ctx context.Context, client SecretClient, secretARN string) (string, error) {
 	if client == nil || strings.TrimSpace(secretARN) == "" {
-		return "", workerproc.Configuration(errors.New("Telegram bot secret configuration is invalid"))
+		return "", workerproc.Configuration(errors.New("telegram bot secret configuration is invalid"))
 	}
 	output, err := client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(secretARN)})
 	if err != nil {
 		return "", fmt.Errorf("retrieve Telegram bot secret: %w", err)
 	}
 	if output == nil {
-		return "", errors.New("Telegram bot secret response is empty")
+		return "", errors.New("telegram bot secret response is empty")
 	}
 	value := strings.TrimSpace(aws.ToString(output.SecretString))
 	if value == "" && len(output.SecretBinary) > 0 {
 		value = strings.TrimSpace(string(output.SecretBinary))
 	}
 	if value == "" || strings.ContainsAny(value, "\r\n\x00/?#") {
-		return "", workerproc.Configuration(errors.New("Telegram bot secret value is invalid"))
+		return "", workerproc.Configuration(errors.New("telegram bot secret value is invalid"))
 	}
 	return value, nil
 }
