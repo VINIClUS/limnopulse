@@ -130,7 +130,7 @@ def test_pt_br_presentation_of_unknown_key_is_none(key: str) -> None:
 def test_pt_br_presentation_is_frozen() -> None:
     presentation = METRIC_PRESENTATIONS_PT_BR["water.ph"]
     with pytest.raises(ValidationError):
-        presentation.label_pt_br = "Changed"  # type: ignore[misc]
+        setattr(presentation, "label_pt_br", "Changed")
 
 
 def _run_exporter(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
