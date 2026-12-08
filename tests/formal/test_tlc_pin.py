@@ -22,4 +22,4 @@ def test_tlc_runner_downloads_tla2tools_v1_8_0() -> None:
 
 def test_tlc_runner_pins_the_tla2tools_sha256() -> None:
     assert _assignment("JAR_SHA256") == PINNED_JAR_SHA256
-    assert 'sha256sum -c' in TLC_SCRIPT.read_text(encoding="utf-8")
+    assert "sha256sum -c" in TLC_SCRIPT.read_text(encoding="utf-8")

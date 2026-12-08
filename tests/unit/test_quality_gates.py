@@ -56,9 +56,7 @@ def _actions(job: dict[str, Any]) -> list[str]:
 
 
 def _step(job: dict[str, Any], action: str) -> dict[str, Any]:
-    return next(
-        step for step in job["steps"] if step.get("uses", "").partition("@")[0] == action
-    )
+    return next(step for step in job["steps"] if step.get("uses", "").partition("@")[0] == action)
 
 
 def _make_dry_run(target: str) -> list[str]:
@@ -245,9 +243,7 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     assert mypy["files"] == ["src", "scripts"]
     assert mypy["mypy_path"] == "src"
     assert mypy["explicit_package_bases"] is True
-    assert mypy["overrides"] == [
-        {"module": ["influxdb_client.*"], "ignore_missing_imports": True}
-    ]
+    assert mypy["overrides"] == [{"module": ["influxdb_client.*"], "ignore_missing_imports": True}]
     assert pyproject["tool"]["pydantic-mypy"] == {
         "init_forbid_extra": True,
         "init_typed": True,
