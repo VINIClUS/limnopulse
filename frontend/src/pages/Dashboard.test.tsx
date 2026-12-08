@@ -238,6 +238,37 @@ it("shows the summary statistics of the selected metric and asset", async () => 
     await screen.findByText("Sem telemetria neste período."),
   ).toBeInTheDocument();
 });
+it("judges the freshness of the selected metric by its own reading", async () => {
+  const fallback = v2.getMockImplementation()!;
+  v2.mockImplementation((path: string) => {
+    if (path === latestPath("ast_1"))
+      return Promise.resolve({
+        items: [
+          observation(
+            "ast_1",
+            "cmp_1",
+            "water.dissolved_oxygen",
+            4.2,
+            minutesAgo(20),
+          ),
+          observation("ast_1", "cmp_1", "water.ph", 7.1, minutesAgo(2)),
+          observation("ast_1", "cmp_1", "water.temperature", 26, minutesAgo(2)),
+        ],
+      });
+    return fallback(path);
+  });
+  renderDashboard();
+  const summary = await screen.findByText("Último valor");
+  const panel = summary.closest(".metric-summary") as HTMLElement;
+  const badge = () => panel.querySelector(".badge") as HTMLElement;
+  await waitFor(() => expect(panel).toHaveTextContent("4,2"));
+  expect(badge()).toHaveTextContent("Leitura antiga");
+  expect(badge()).toHaveClass("warning");
+  fireEvent.click(screen.getByRole("tab", { name: /Temperatura/ }));
+  await waitFor(() => expect(panel).toHaveTextContent("26,0"));
+  expect(badge()).not.toHaveTextContent("Leitura antiga");
+  expect(badge()).not.toHaveClass("warning");
+});
 it("matches alerts to ponds by asset_id and names their metric_key", async () => {
   renderDashboard();
   expect(
