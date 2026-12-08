@@ -319,9 +319,9 @@ class _Encoding:
         ]
         return [*self.devices(), self.x.identifier != self.y.identifier, z3.Or(*overlaps)]
 
-    def cross_device(self) -> list[z3.BoolRef]:
+    def cross_device(self, actions: tuple[str, ...] = tuple(RESOURCE_TYPES)) -> list[z3.BoolRef]:
         branches = []
-        for action in RESOURCE_TYPES:
+        for action in actions:
             owned = self.own(self.y, action)
             if not owned:
                 continue
@@ -449,10 +449,13 @@ def _drop_publish(index: int) -> Callable[[Document], None]:
 
 
 CROSSING_MUTANTS = {
-    "publish-telemetry-glob": _set_publish(0, _arn("topic/lp/v2/*/telemetry")),
-    "connect-any-client": _set_connect(_arn("client/*")),
-    "connect-environment-glob": _set_connect(_arn("client/lp-*")),
-    "publish-health-single-character": _set_publish(1, _arn("topic/lp/v2/di_?*/health")),
+    "publish-telemetry-glob": (_set_publish(0, _arn("topic/lp/v2/*/telemetry")), "iot:publish"),
+    "connect-any-client": (_set_connect(_arn("client/*")), "iot:connect"),
+    "connect-environment-glob": (_set_connect(_arn("client/lp-*")), "iot:connect"),
+    "publish-health-single-character": (
+        _set_publish(1, _arn("topic/lp/v2/di_?*/health")),
+        "iot:publish",
+    ),
 }
 
 SEMANTIC_MUTANTS = {
@@ -588,10 +591,11 @@ def test_a_device_is_allowed_its_own_connect_and_three_publish_topics() -> None:
 def test_a_widened_device_segment_yields_a_witness_with_two_distinct_devices(
     mutant: str,
 ) -> None:
-    document = _mutated(CROSSING_MUTANTS[mutant])
+    mutate, action = CROSSING_MUTANTS[mutant]
+    document = _mutated(mutate)
     assert _structural_problems(document) == []
     encoding = _Encoding(document)
-    query = encoding.cross_device()
+    query = encoding.cross_device((action,))
     result, solver = _solve([*query, encoding.distinct_split()])
     assert result == z3.sat, solver.reason_unknown()
     model = solver.model()
