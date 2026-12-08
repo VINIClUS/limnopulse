@@ -122,9 +122,6 @@ def words(path: Path) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", path.read_text(encoding="utf-8").lower().replace("_", " ")))
 
 
-# Provider details on the DeviceIntegration --------------------------------------------------
-
-
 def test_device_integrations_default_to_no_provider_details() -> None:
     assert dict(device_integration().provider_details) == {}
 
@@ -174,9 +171,6 @@ def test_provider_details_are_bounded(details: dict[str, Any], accepted: bool) -
     else:
         with pytest.raises(ValidationError):
             device_integration(provider_details=details)
-
-
-# Transport → provider keys ------------------------------------------------------------------
 
 
 def test_each_transport_names_its_provider_keys() -> None:
@@ -262,9 +256,6 @@ def test_the_credential_denials_exist() -> None:
     assert IngressAdmissionDenied.CREDENTIAL_MISMATCH.value == "credential_mismatch"
 
 
-# Audit actions -------------------------------------------------------------------------------
-
-
 def test_the_audit_action_set_includes_every_provider_action() -> None:
     provider = {action.value for action in ProviderAuditAction}
 
@@ -307,9 +298,6 @@ def test_provider_actions_have_an_audit_resource_type(action: str, resource_type
 
     assert item["action"] == action
     assert item["resource_type"] == resource_type
-
-
-# provisioning-command@1 ------------------------------------------------------------------------
 
 
 def command(**overrides: Any) -> dict[str, Any]:
@@ -453,9 +441,6 @@ def test_a_command_whose_wire_form_exceeds_the_cap_cannot_be_built() -> None:
         RotateCommand.model_validate(body)
 
 
-# connection-event@1 ------------------------------------------------------------------------
-
-
 def connection(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "schema": CONNECTION_EVENT_SCHEMA,
@@ -521,9 +506,6 @@ def test_any_bounded_principal_parses_so_admission_can_classify_it(principal: st
 def test_the_connection_event_rejects_malformed_fields(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         ConnectionEvent.model_validate(connection(**overrides))
-
-
-# provider-ingress@1 ---------------------------------------------------------------------------
 
 
 def ingress(**overrides: Any) -> dict[str, Any]:
@@ -653,9 +635,6 @@ def test_the_ingress_id_refuses_non_canonical_inputs() -> None:
         provider_ingress_id("Vendor Cloud", DI, PAYLOAD)
 
 
-# Principal normalization ---------------------------------------------------------------------
-
-
 def test_a_thumbprint_principal_is_normalized_to_lowercase() -> None:
     assert normalize_principal(THUMBPRINT) == THUMBPRINT
     assert normalize_principal(THUMBPRINT.upper()) == THUMBPRINT
@@ -690,9 +669,6 @@ def test_a_thumbprint_principal_is_normalized_to_lowercase() -> None:
 )
 def test_anything_but_a_thumbprint_is_a_credential_mismatch(principal: str) -> None:
     assert normalize_principal(principal) is IngressAdmissionDenied.CREDENTIAL_MISMATCH
-
-
-# Provider identity naming --------------------------------------------------------------------
 
 
 def test_the_naming_port_is_provider_neutral_and_implemented_by_the_adapter() -> None:
@@ -752,9 +728,6 @@ def test_device_topics_are_the_three_publish_topics() -> None:
         device_topics("di_1")
 
 
-# Rule SQL ------------------------------------------------------------------------------------
-
-
 def test_the_telemetry_rule_sql_is_frozen() -> None:
     assert TELEMETRY_RULE_SQL == (
         "SELECT encode(*, 'base64') AS payload_b64, topic(3) AS device_integration_id, "
@@ -790,9 +763,6 @@ def test_the_presence_rule_sql_is_frozen() -> None:
     )
 
 
-# Provider neutrality -------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("path", NEUTRAL_MODULES, ids=lambda path: path.name)
 def test_the_neutral_modules_never_name_the_provider(path: Path) -> None:
     assert path.is_file()
@@ -803,9 +773,6 @@ def test_only_the_adapter_names_the_provider() -> None:
     adapter = CORE / "adapters/aws_iot_naming.py"
 
     assert {"aws"} <= words(adapter)
-
-
-# Shared W3 identifiers -----------------------------------------------------------------------
 
 
 def test_the_w3_identifiers_are_frozen() -> None:
