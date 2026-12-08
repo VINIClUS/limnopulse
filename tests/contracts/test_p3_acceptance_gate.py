@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
@@ -673,6 +674,22 @@ def test_runbook_production_environment_covers_the_worker_env_and_principal() ->
         r"`--env-file`",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
+
+
+def _ingress_interpolations() -> set[str]:
+    ingress = yaml.safe_load(COMPOSE_PRODUCTION.read_text(encoding="utf-8"))["services"]["ingress"]
+    return set(re.findall(r"\$\{([A-Z0-9_]+)", json.dumps(ingress)))
+
+
+def test_runbook_production_environment_covers_the_ingress_env_and_principal() -> None:
+    text = section("Production environment")
+    names = _ingress_interpolations()
+    assert {"INGRESS_AWS_ACCESS_KEY_ID", "INGRESS_AWS_SECRET_ACCESS_KEY", "INGRESS_ENABLED"} <= names
+    for name in sorted(names - {"IMAGE_TAG"}):
+        assert f"`{name}`" in text, name
+    for pattern in (r"`ingress_iam_user_name`", r"`--profile ingress`", r"`limnopulse-ingress`"):
+        assert re.search(pattern, text), pattern
+    assert "INGEST_V2_ENABLED" not in runbook()
 
 
 def test_runbook_alarms_and_deadlines() -> None:

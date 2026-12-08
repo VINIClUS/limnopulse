@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -569,7 +570,9 @@ def test_control_plane_component_names_never_collide_with_a_v1_component() -> No
         for route in iter_effective_api_routes(full)
         if route.original_route.endpoint.__module__ not in control_plane_modules
     )
-    new = _schemas(full) - _schemas(without)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Duplicate Operation ID", category=UserWarning)
+        new = _schemas(full) - _schemas(without)
 
     assert new, "the control-plane routes must add their own component schemas"
     assert new.isdisjoint(v1_schemas)
