@@ -448,24 +448,13 @@ def seed(bucket: str, now: datetime) -> Seeded:
     assert len(shard_groups) >= 2
     assert all(o.observation.observed_at < now - timedelta(hours=25) for o in shard_observations)
     batches.append(tuple(shard_observations))
-    site_assets = _site_assets(devices)
     settings = influx_settings()
     with influx_clients(bucket) as (_query_api, write_api):
         writer = InfluxObservationWriter(write_api=write_api, bucket=bucket, org=settings.org)
-        service = ObservationWriteService(
-            writer=writer,
-            legacy_writer=writer,
-            site_assets=site_assets,
-            v2_write_enabled=True,
-            legacy_dual_write_enabled=True,
-        )
-        excluded = 0
+        service = ObservationWriteService(writer=writer)
         for batch in batches:
             outcome = _run(service.write(batch))
             assert outcome.v2_points == len(batch)
-            excluded += outcome.legacy_excluded
-    # The three native observations and the unknown-Asset point stay out of `water_quality`.
-    assert excluded == 4
     return Seeded(
         now=now,
         devices=devices,

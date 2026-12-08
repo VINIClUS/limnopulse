@@ -678,16 +678,16 @@ def test_infrastructure_errors_are_503_without_botocore_detail() -> None:
     assert response.json() == {"detail": "service unavailable"}
 
 
-def test_routers_are_not_mounted_and_v1_is_unchanged() -> None:
+def test_routers_are_mounted_beside_the_v1_devices() -> None:
     from limnopulse_api.core.config import Settings
 
     app = create_app(Settings(app_env="test", auth_mode="dev"))
-    document = app.openapi()
-    paths = set(document["paths"])
-    assert not any(path.startswith("/v2") for path in paths)
+    paths = set(app.openapi()["paths"])
     assert "/v1/tenants/{tenant_id}/devices" in paths
-    schemas = document["components"]["schemas"]
-    assert not any(name.startswith("V2") for name in schemas)
+    assert {
+        "/v2/tenants/{tenant_id}/devices",
+        "/v2/tenants/{tenant_id}/devices/{device_id}/components",
+    } <= paths
 
 
 # Audit round 1 ----------------------------------------------------------------------------------

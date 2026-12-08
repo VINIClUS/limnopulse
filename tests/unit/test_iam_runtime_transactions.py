@@ -1346,7 +1346,6 @@ TELEMETRY_INGEST_REACHED = {
         "src/limnopulse_api/adapters/dynamodb_deployments.py",
         "DynamoDeploymentRepository.get_deployment_at",
     ),
-    ("src/limnopulse_api/adapters/dynamodb_sites_assets.py", "DynamoSiteAssetRepository.get_asset"),
 }
 # Calls that name an attribute or a module at run time. A constant name counts as a mention.
 # Anything else must be reviewed here by hand, because the walk cannot follow it.
@@ -1808,13 +1807,14 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
 
 
 @pytest.mark.parametrize(
-    ("reference", "expected"),
+    ("reference", "expected", "imports"),
     [
         pytest.param(
             "devices.create_component",
             "src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
             "DynamoDeviceComponentRepository.create_component ConditionCheck"
             " -> dynamodb:ConditionCheckItem on domain",
+            "",
             id="devices",
         ),
         pytest.param(
@@ -1822,12 +1822,14 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
             "src/limnopulse_api/adapters/dynamodb_integrations.py::"
             "DynamoIntegrationRepository.transition_integration_account Put"
             " -> dynamodb:PutItem on audit",
+            "",
             id="integrations",
         ),
         pytest.param(
             "DynamoDeploymentRepository(table, dynamodb).end_deployment",
             "src/limnopulse_api/adapters/dynamodb_deployments.py::"
             "DynamoDeploymentRepository.end_deployment Delete -> dynamodb:DeleteItem on domain",
+            "",
             id="deployments",
         ),
         pytest.param(
@@ -1835,19 +1837,24 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
             "src/limnopulse_api/adapters/dynamodb_sites_assets.py::"
             "DynamoSiteAssetRepository.create_asset ConditionCheck"
             " -> dynamodb:ConditionCheckItem on domain",
+            "from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository\n",
             id="site-assets",
         ),
     ],
 )
 def test_a_transactional_write_the_worker_starts_to_reach_fails(
-    reference: str, expected: str
+    reference: str, expected: str, imports: str
 ) -> None:
     """The worker uses these repositories for reads only. Reaching one of their transactions
     needs an item action that `telemetry_ingest` lacks, and would fail with AccessDenied."""
     modules = dict(_telemetry_ingest_modules())
     assert modules[_WORKER_MODULE].count(_WORKER_ANCHOR) == 1
-    modules[_WORKER_MODULE] = modules[_WORKER_MODULE].replace(
-        _WORKER_ANCHOR, f"    write = {reference}\n{_WORKER_ANCHOR}"
+    adapter = expected.split("::")[0]
+    modules.setdefault(adapter, (ROOT / adapter).read_text(encoding="utf-8"))
+    modules[_WORKER_MODULE] = (
+        modules[_WORKER_MODULE]
+        .replace(_WORKER_IMPORT_ANCHOR, f"{_WORKER_IMPORT_ANCHOR}{imports}")
+        .replace(_WORKER_ANCHOR, f"    write = {reference}\n{_WORKER_ANCHOR}")
     )
 
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))

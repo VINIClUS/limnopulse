@@ -504,7 +504,7 @@ async def test_rows_parse_every_field_into_stored_observations_in_returned_order
     assert all(isinstance(item, StoredObservation) for item in result)
     rssi = next(item for item in result if item.metric_key == "device.rssi")
     assert rssi.value == -67.0 and rssi.canonical_unit == "dBm"
-    assert rssi.sequence == 1 and rssi.source_type is SourceType.LEGACY_MQTT
+    assert rssi.sequence == 1 and rssi.source_type is SourceType.MQTT
 
 
 @pytest.mark.asyncio

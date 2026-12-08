@@ -71,6 +71,7 @@ from limnopulse_api.domain.ingestion import (
     QuarantinePage,
     SequenceEvent,
     TrustedIngress,
+    bounded_excerpt,
     bucket_refill_per_second,
     build_quarantine_entries,
     build_trusted_context,
@@ -97,7 +98,6 @@ from limnopulse_api.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.legacy_telemetry_mapping import bounded_excerpt
 from limnopulse_api.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     NormalizationVersions,
@@ -131,12 +131,12 @@ from tests.support.ingestion_contract_kits import (
     TENANT,
     canonical_observation,
     credential,
-    envelope_of_message_bytes,
-    multibyte_envelope,
     device,
     device_integration,
     envelope,
+    envelope_of_message_bytes,
     integration_account,
+    multibyte_envelope,
     source_observation,
 )
 

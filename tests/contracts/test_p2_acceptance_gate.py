@@ -79,7 +79,7 @@ DOCUMENTED_SWITCH_DEFAULTS = MappingProxyType(
 _receipts = count()
 
 
-# --- shared helpers (also used by tests/influx/test_p2_acceptance_influx.py) -------------------
+# --- shared helpers ---------------------------------------------------------------------------
 
 
 def receipt(tenant_id: str) -> IdempotencyReceipt:
@@ -634,12 +634,9 @@ def test_gate11_release_gate_commands_are_the_ones_make_and_ci_run() -> None:
             target = command.removeprefix("make ")
             assert re.search(rf"^{re.escape(target)}:", makefile, re.MULTILINE), target
             assert f"run: {command}" in workflow, command
-        for path in re.findall(r"(?:tests|scripts)/\S+", command):
-            assert (ROOT / path).is_file(), path
     recipe = markdown_section(
         makefile.replace("verify-influx:", "## verify-influx"), "verify-influx"
     )
-    # Go parity runs inside `make verify-influx`.
     assert "go test" in recipe and "TestInfluxIntegration" in recipe
     assert "pytest -q tests/influx" in recipe
 

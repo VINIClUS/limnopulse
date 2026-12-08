@@ -151,10 +151,6 @@ class Stack:
                 writer=InfluxObservationWriter(
                     write_api=self.write_api, bucket=self.bucket, org=influx_settings().org
                 ),
-                legacy_writer=None,
-                site_assets=None,  # type: ignore[arg-type] - unused without legacy dual-write
-                v2_write_enabled=True,
-                legacy_dual_write_enabled=False,
             ),
         )
 

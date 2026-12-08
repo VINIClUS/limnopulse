@@ -229,21 +229,17 @@ def query_kwargs(harness: Harness) -> dict[str, object]:
     return kwargs
 
 
-# --- routers stay unmounted ----------------------------------------------------------------
-
-
 def _settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
 
 
-@pytest.mark.parametrize("overrides", [{}, {"api_v2_enabled": True}])
-def test_routers_are_not_mounted_by_the_application(
-    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, object]
-) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
-    paths = create_app(_settings(**overrides)).openapi()["paths"]
-    assert not [p for p in paths if "observations" in p or "metric-definitions" in p]
+def test_the_application_always_mounts_the_telemetry_routers() -> None:
+    paths = create_app(_settings()).openapi()["paths"]
+    assert sorted(p for p in paths if "observations" in p or "metric-definitions" in p) == [
+        "/v2/tenants/{tenant_id}/metric-definitions",
+        "/v2/tenants/{tenant_id}/observations",
+        "/v2/tenants/{tenant_id}/observations/latest",
+    ]
 
 
 def test_routers_follow_m1_route_conventions() -> None:
@@ -803,14 +799,8 @@ def test_openapi_schema_names_are_v2_prefixed_and_disjoint_from_v1() -> None:
         assert name not in v1_names, name
 
 
-def test_mounting_the_routers_next_to_v1_keeps_the_v1_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
+def test_mounting_the_routers_next_to_v1_keeps_the_v1_contract() -> None:
     app = create_app(_settings())
-    app.include_router(metric_definitions_router.router, prefix="/v2")
-    app.include_router(observations_router.router, prefix="/v2")
 
     assert build_v1_openapi_contract(app) == json.loads(GOLDEN.read_text(encoding="utf-8"))
     paths = app.openapi()["paths"]

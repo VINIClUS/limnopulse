@@ -278,13 +278,7 @@ async def make_world(
     pipeline = PipelineSpy(
         TelemetryPipeline(
             normalizer=TelemetryNormalizer(components=repos, deployments=repos, clock=lambda: NOW),
-            write_service=ObservationWriteService(
-                writer=writer,
-                legacy_writer=None,
-                site_assets=repos,
-                v2_write_enabled=True,
-                legacy_dual_write_enabled=False,
-            ),
+            write_service=ObservationWriteService(writer=writer),
         ),
         events,
     )
