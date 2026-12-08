@@ -120,35 +120,16 @@ invocations.
 
 ## Telemetry source
 
-`ALERT_EVALUATOR_TELEMETRY_SOURCE` (or `--telemetry-source`) selects the
-window reader. The value must be exactly `legacy` or `v2`; anything else,
-including an empty value, is a configuration error. The default is `legacy`,
-so staging and production need no new setting.
+The evaluator reads `observation_numeric` windows. A rule selects the points of
+its `asset_id` and `metric_key`, and of its `component_id` when it has one.
+Only `quality_state == "valid"` points count, so an out-of-range value never
+reaches a rule (D15). An absent sequence (`-1`) is read as 0.
 
-- `legacy` reads the `water_quality` measurement. Its Flux and behavior are
-  unchanged.
-- `v2` reads `observation_numeric` for the same `/v1` rules (P2 plan D12). The rule's pond
-  maps to `asset_id_for_legacy_pond` and its legacy metric to `metric_key`.
-  Only rows from the device's legacy default Component are kept, so native v2
-  probes never reach `/v1` rules; they reach alerts only through AlertRuleV2,
-  which is deferred. Only `quality_state == "valid"` points count. An
-  out-of-range value is therefore visible to the legacy reader but excluded
-  by `v2`; this divergence is intentional (D15). An absent sequence (`-1`) is read
-  as 0, like a legacy point without `seq`.
-
-Coverage, staleness and aggregation are shared by both readers. The
+Coverage, staleness and aggregation are computed from those points. The
 completeness delay is the existing `AllowedLateness` setting
-(`ALERT_EVALUATOR_ALLOWED_LATENESS`, `--allowed-lateness`). Alert events keep
-the legacy metric names. A query failure on either reader is recorded as
-`query_error`.
-
-Enable `v2` only where a producer writes every legacy device to
-`observation_numeric` and the keyed divergence check reports zero missing or
-different tuples over the longer of the longest rule window and the legacy read
-window (D16). In production the owner sets it only through the P3 runbook's
-[D16 owner gate](p3-ingestion-rollout-runbook.md#d16-owner-gate): legacy devices
-are HTTPS only (#104). To roll back, set the value to `legacy` or remove it; under
-HTTPS only, follow the [P3 rollback](p3-ingestion-rollout-runbook.md#rollback).
+(`ALERT_EVALUATOR_ALLOWED_LATENESS`, `--allowed-lateness`). Alert events carry
+the rule's `asset_id`, `component_id` and `metric_key`. A query failure is
+recorded as `query_error`.
 
 ## Results and observability
 

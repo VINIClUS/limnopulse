@@ -1,6 +1,6 @@
 # LimnoPulse frontend
 
-React 19, TypeScript, Vite, React Router, TanStack Query, Recharts, Lucide e Inter local. As telas estão integradas aos contratos `/v1` da API Python. Não há cobrança, criação automática de conta, envio de e-mail, CRM ou deploy nesta entrega.
+React 19, TypeScript, Vite, React Router, TanStack Query, Recharts, Lucide e Inter local. As telas estão integradas aos contratos `/v1` e `/v2` da API Python. Não há cobrança, criação automática de conta, envio de e-mail, CRM ou deploy nesta entrega.
 
 ## Executar localmente
 
@@ -20,7 +20,7 @@ npm ci
 VITE_DEV_AUTH=true VITE_DEV_USER_SUB=local-user npm run dev
 ```
 
-Abra http://127.0.0.1:3000. No modo local, qualquer e-mail/senha não vazia entra como o `VITE_DEV_USER_SUB` configurado; isso é um simulador de identidade local, não uma autenticação real. Cadastre uma propriedade no onboarding. O proxy encaminha `/v1` para `127.0.0.1:8000` (alterável por `API_PROXY_TARGET`). Os dados iniciais estão vazios; o dashboard não insere telemetria fictícia.
+Abra http://127.0.0.1:3000. No modo local, qualquer e-mail/senha não vazia entra como o `VITE_DEV_USER_SUB` configurado; isso é um simulador de identidade local, não uma autenticação real. Cadastre uma propriedade no onboarding. O proxy encaminha `/v1` e `/v2` para `127.0.0.1:8000` (alterável por `API_PROXY_TARGET`). Os dados iniciais estão vazios; o dashboard não insere telemetria fictícia.
 
 O modo de desenvolvimento exige servidor Vite dev ou modo `test`, `VITE_DEV_AUTH=true` e hostname de loopback. Um build de produção ignora essa opção. A API também exige `APP_ENV=local|test` para `AUTH_MODE=dev`.
 
@@ -61,23 +61,7 @@ O dashboard tem caches separados por usuário/propriedade/viveiro/período, atua
 
 `city` é opcional nos contratos de propriedade. É armazenada em `Tenant.settings.city`; PATCH omitindo cidade preserva, `null` remove apenas a cidade. Outros settings, inclusive valores nulos, permanecem.
 
-`GET /v1/tenants/{tenant_id}/ponds/{pond_id}/metrics/summary?period=24h|7d|30d` exige a mesma associação/permissão das leituras atuais. Retorna:
-
-```json
-{
-  "tenant_id": "tnt_...", "pond_id": "pond_...", "period": "24h", "interval": "5m",
-  "series": [{"measured_at": "2026-09-19T15:00:00Z", "do_mg_l": 6.4, "ph": 7.3, "temp_c": 28.1}],
-  "statistics": {
-    "do_mg_l": {"mean": 6.1, "min": 4.8, "max": 7.9, "count": 1800},
-    "ph": {"mean": 7.3, "min": 7.0, "max": 7.6, "count": 1800},
-    "temp_c": {"mean": 28.1, "min": 27.0, "max": 29.0, "count": 1800}
-  }
-}
-```
-
-Janelas de 5 minutos para 24h; 1 hora para 7d e 30d. Estatísticas calculadas no Influx sobre todas as amostras originais, incluindo todos os dispositivos do viveiro; não sobre médias de janelas nem leituras limitadas. Sem amostras: série vazia, estatísticas nulas, contagem zero.
-
-`GET /v1/tenants/{tenant_id}/metrics/latest` retorna `{ "items": [...] }` com a última leitura disponível por viveiro em uma consulta agrupada por propriedade. O dashboard usa essa visão única e atualiza os dados a cada minuto.
+A telemetria vem só de `/v2`, com a associação/permissão de leitura do tenant. `GET /v2/tenants/{tenant_id}/observations/latest?asset_id=…&metric_key=…` traz a última observação de cada viveiro, e `GET /v2/tenants/{tenant_id}/observations/summary?asset_id=…&metric_key=…&period=24h|7d|30d` traz o resumo `{asset_id, period, interval, statistics, series}`, com janelas de 5 minutos para 24h e 1 hora para 7d e 30d. Só observações com `quality_state=valid` contam.
 
 `POST /v1/leads` é público. Campos: `name`, `email`, `phone?`, `property_name?`, `source`, `consent: true`. Campos extras, inclusive CPF/cartão, são rejeitados. Só responde 201 depois de persistir no DynamoDB, partição `LEADS#YYYY-MM`, chave de ordenação data UTC + UUID. Nenhuma listagem pública. Redis indisponível retorna 503; excesso retorna 429 e `Retry-After`. Limite em janelas fixas de minuto por IP, padrão 5, configurável com `LEAD_RATE_LIMIT_PER_MINUTE`. Não armazena IP no lead; chave temporária usa hash do IP.
 

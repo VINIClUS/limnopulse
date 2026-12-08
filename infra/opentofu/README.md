@@ -32,7 +32,7 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
 
 - Redis cloud provisioning.
 - InfluxDB managed provisioning.
-- Production MQTT TLS/mTLS, broker ACLs, or device credential rotation.
+- Device credential rotation.
 - SES identity verification, production sending-access requests, DNS records or
   sandbox-recipient verification. `SES_FROM_EMAIL` is a runtime secret/config
   chosen per environment, not a generic stack default.
