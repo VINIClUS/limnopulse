@@ -2,6 +2,7 @@ import { Link, useParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, type AlertEvent } from "../lib/api";
 import { Brand, Empty, ErrorNotice } from "../components/ui";
+import { metricName } from "../components/WaterChart";
 
 export function AlertEventDetail() {
   const { tenantId, eventId } = useParams();
@@ -25,7 +26,7 @@ export function AlertEventDetail() {
         <article className="card">
           <p className="eyebrow">Detalhe do alerta</p>
           <h1 id="alert-detail-title">{event.data.rule_name || "Alerta"}</h1>
-          <p>{event.data.metric || "Métrica não informada"}</p>
+          <p>{metricName(event.data.metric_key) || "Métrica não informada"}</p>
           <dl>
             <div>
               <dt>Status</dt>
@@ -33,7 +34,11 @@ export function AlertEventDetail() {
             </div>
             <div>
               <dt>Viveiro</dt>
-              <dd>{event.data.pond_id}</dd>
+              <dd>{event.data.asset_id}</dd>
+            </div>
+            <div>
+              <dt>Componente</dt>
+              <dd>{event.data.component_id || "—"}</dd>
             </div>
             <div>
               <dt>Severidade</dt>

@@ -7,10 +7,10 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function api<T>(
-  path: string,
-  options: RequestInit = {},
-  isPublic = false,
+async function request<T>(
+  url: string,
+  options: RequestInit,
+  isPublic: boolean,
 ): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set("Content-Type", "application/json");
@@ -41,10 +41,10 @@ export async function api<T>(
     }
   };
   await authenticate();
-  let response = await fetch(`/v1${path}`, { ...options, headers });
+  let response = await fetch(url, { ...options, headers });
   if (response.status === 401 && !isPublic && !devAuthEnabled()) {
     await authenticate(true);
-    response = await fetch(`/v1${path}`, { ...options, headers });
+    response = await fetch(url, { ...options, headers });
   }
   if (!response.ok) {
     if (response.status === 401 && !isPublic)
@@ -65,6 +65,13 @@ export async function api<T>(
   }
   return response.json() as Promise<T>;
 }
+export const api = <T>(
+  path: string,
+  options: RequestInit = {},
+  isPublic = false,
+) => request<T>(`/v1${path}`, options, isPublic);
+export const v2 = <T>(path: string, options: RequestInit = {}) =>
+  request<T>(`/v2${path}`, options, false);
 export type Tenant = {
   tenant_id: string;
   name: string;
@@ -74,6 +81,7 @@ export type Tenant = {
 };
 export type Pond = {
   pond_id: string;
+  asset_id: string;
   tenant_id: string;
   name: string;
   status: string;
@@ -81,37 +89,62 @@ export type Pond = {
 };
 export type Device = {
   device_id: string;
+  default_component_id: string;
   pond_id: string;
   name: string;
   status: string;
 };
-export type Metric = "do_mg_l" | "ph" | "temp_c";
-export type Latest = {
-  measured_at: string | null;
-  tenant_id: string;
-  pond_id: string;
-} & Record<Metric, number | null>;
+export type MetricKey =
+  | "water.temperature"
+  | "water.ph"
+  | "water.dissolved_oxygen"
+  | "water.turbidity"
+  | "water.salinity"
+  | "device.battery_voltage"
+  | "device.rssi";
+export type Metric = Extract<
+  MetricKey,
+  "water.dissolved_oxygen" | "water.ph" | "water.temperature"
+>;
+export type Observation = {
+  event_id: string;
+  observed_at: string;
+  metric_key: MetricKey;
+  value: number;
+  unit: string;
+  asset_id: string;
+  component_id: string;
+  quality: { state: string; flags: string[]; provenance: string[] };
+};
 export type Stats = {
-  mean: number | null;
+  unit: string;
+  count: number;
   min: number | null;
   max: number | null;
-  count: number;
+  mean: number | null;
+};
+export type SummaryPoint = {
+  observed_at: string;
+  metric_key: MetricKey;
+  mean: number;
 };
 export type Summary = {
-  series: ({ measured_at: string } & Record<Metric, number | null>)[];
-  statistics: Record<Metric, Stats>;
+  asset_id: string;
   period: string;
   interval: string;
+  statistics: Partial<Record<MetricKey, Stats>>;
+  series: SummaryPoint[];
 };
 export type AlertEvent = {
   event_id: string;
   tenant_id?: string;
   rule_id?: string;
   rule_name?: string;
-  pond_id: string;
+  asset_id: string;
+  component_id?: string | null;
+  metric_key?: string;
   status: string;
   state?: string;
-  metric?: string;
   severity?: string;
   opened_at?: string;
   [key: string]: unknown;
