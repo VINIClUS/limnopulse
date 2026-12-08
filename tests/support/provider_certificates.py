@@ -40,6 +40,7 @@ def _algorithm(key: PrivateKey) -> hashes.SHA256 | None:
     return None if isinstance(key, ed25519.Ed25519PrivateKey) else hashes.SHA256()
 
 
+@cache
 def csr_pem(key: PrivateKey) -> str:
     request = (
         x509.CertificateSigningRequestBuilder().subject_name(_SUBJECT).sign(key, _algorithm(key))
@@ -47,6 +48,7 @@ def csr_pem(key: PrivateKey) -> str:
     return request.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
+@cache
 def csr_pem_with_names(key: PrivateKey, count: int) -> str:
     names = [x509.DNSName(f"device-{index:04d}.example.invalid") for index in range(count)]
     request = (
@@ -58,6 +60,7 @@ def csr_pem_with_names(key: PrivateKey, count: int) -> str:
     return request.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
+@cache
 def certificate_pem(key: PrivateKey) -> str:
     certificate = (
         x509.CertificateBuilder()

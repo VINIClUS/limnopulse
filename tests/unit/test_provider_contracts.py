@@ -10,6 +10,8 @@ from uuid import UUID, uuid5
 
 import pytest
 import yaml
+from pydantic import BaseModel, ValidationError
+
 from limnopulse_core.adapters.aws_iot_naming import (
     TELEMETRY_RULE_SQL,
     AwsIotThingNaming,
@@ -17,6 +19,23 @@ from limnopulse_core.adapters.aws_iot_naming import (
     presence_rule_sql,
 )
 from limnopulse_core.domain.certificate_requests import verify_certificate_request
+from limnopulse_core.domain.ids import new_device_integration_id
+from limnopulse_core.domain.ingestion import (
+    AUDIT_ACTIONS,
+    HTTPS_DIRECT_PROVIDER_KEY,
+    MAX_INGEST_BODY_BYTES,
+    MQTT_DIRECT_PROVIDER_KEY,
+    TRANSPORT_PROVIDER_KEYS,
+    IngressAdmissionDenied,
+    IngressFence,
+    IngressFenceReason,
+    classify_admission,
+    classify_fence,
+    ingest_audit_item,
+    provider_keys_for,
+    transport_for_provider,
+)
+from limnopulse_core.domain.integrations import DeviceIntegration
 from limnopulse_core.domain.provider_audit import ProviderAuditAction
 from limnopulse_core.domain.provider_ingress import (
     PROVIDER_INGRESS_NAMESPACE,
@@ -39,31 +58,12 @@ from limnopulse_core.domain.provisioning import (
     new_provisioning_command_id,
     parse_provisioning_command,
 )
+from limnopulse_core.domain.telemetry_v2 import SourceType
+from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN
 from limnopulse_core.services.provider_identity_naming import (
     ENVIRONMENT_NAME_PATTERN,
     ProviderIdentityNaming,
 )
-from pydantic import BaseModel, ValidationError
-
-from limnopulse_core.domain.ids import new_device_integration_id
-from limnopulse_core.domain.ingestion import (
-    AUDIT_ACTIONS,
-    HTTPS_DIRECT_PROVIDER_KEY,
-    MAX_INGEST_BODY_BYTES,
-    MQTT_DIRECT_PROVIDER_KEY,
-    TRANSPORT_PROVIDER_KEYS,
-    IngressAdmissionDenied,
-    IngressFence,
-    IngressFenceReason,
-    classify_admission,
-    classify_fence,
-    ingest_audit_item,
-    provider_keys_for,
-    transport_for_provider,
-)
-from limnopulse_core.domain.integrations import DeviceIntegration
-from limnopulse_core.domain.telemetry_v2 import SourceType
-from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN
 from limnopulse_workers.settings import WorkerSettings
 from tests.support import provider_identifiers as ids
 from tests.support.ingestion_contract_kits import (
@@ -115,7 +115,7 @@ def aliases(model: type[BaseModel]) -> set[str]:
 
 
 def sql_aliases(sql: str) -> set[str]:
-    return set(re.findall(r"\bAS\s+([a-z_]+)", sql))
+    return set(re.findall(r"\bAS\s+([a-z][a-z0-9_]*)", sql))
 
 
 def words(path: Path) -> set[str]:

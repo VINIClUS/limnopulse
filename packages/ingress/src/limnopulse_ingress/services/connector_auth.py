@@ -1,13 +1,14 @@
 import hmac
 
 from limnopulse_core.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
     IngestCredentialStatus,
     ingest_secret_sha256,
     parse_ingest_token,
 )
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.repositories.ingestion import IngestCredentialRepository
 from limnopulse_core.repositories.v2_contracts import IntegrationRepository
 
@@ -41,7 +42,7 @@ class IngestCredentialAuthenticator:
         if (
             account is None
             or account.status != IntegrationAccountStatus.ACTIVE
-            or account.provider_key not in HTTPS_PROVIDER_KEYS
+            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
         ):
             return None
         return AuthenticatedSource(

@@ -15,6 +15,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from hashlib import sha256
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol
 from uuid import uuid4
 
@@ -29,6 +30,7 @@ from limnopulse_core.domain.integrations import (
     IntegrationAccount,
     IntegrationAccountStatus,
 )
+from limnopulse_core.domain.provider_audit import ProviderAuditAction
 from limnopulse_core.domain.telemetry_v2 import (
     MAX_QUARANTINE_EXCERPT_BYTES,
     CanonicalObservation,
@@ -66,7 +68,14 @@ from limnopulse_core.domain.v2_common import (
 # Versions and limits ---------------------------------------------------------------------------
 
 INGRESS_ENVELOPE_SCHEMA = "telemetry-ingress@1"
-HTTPS_PROVIDER_KEYS = frozenset({"https_direct"})
+HTTPS_DIRECT_PROVIDER_KEY = "https_direct"
+MQTT_DIRECT_PROVIDER_KEY = "mqtt_direct"
+TRANSPORT_PROVIDER_KEYS: Mapping[SourceType, frozenset[str]] = MappingProxyType(
+    {
+        SourceType.HTTPS: frozenset({HTTPS_DIRECT_PROVIDER_KEY}),
+        SourceType.MQTT: frozenset({MQTT_DIRECT_PROVIDER_KEY}),
+    }
+)
 MAX_INGEST_BODY_BYTES = 163_840  # 160 KiB, bounded streaming read
 MAX_INGEST_OBSERVATIONS = 1_000  # == MAX_OBSERVATIONS_PER_BATCH (P2)
 MAX_INGEST_DISTINCT_COMPONENTS = 32  # bounded GetItem reads at admission
@@ -164,8 +173,6 @@ class IngressDeferReason(StrEnum):
 
 
 class IngressAdmissionDenied(StrEnum):
-    """Admission-time 403/422 causes; metric labels only."""
-
     IDENTITY_UNRESOLVED = "identity_unresolved"
     INTEGRATION_MISMATCH = "integration_mismatch"
     INTEGRATION_INACTIVE = "integration_inactive"
@@ -174,6 +181,8 @@ class IngressAdmissionDenied(StrEnum):
     COMPONENT_REQUIRED = "component_required"
     COMPONENT_INVALID = "component_invalid"
     ENTITLEMENT_DENIED = "entitlement_denied"
+    CREDENTIAL_INACTIVE = "credential_inactive"
+    CREDENTIAL_MISMATCH = "credential_mismatch"
 
 
 class QuarantineEntryKind(StrEnum):
@@ -522,10 +531,21 @@ class IngressQueueMessage(_Frozen):
     sent_at: datetime
 
 
-def _account_is_https_active(account: IntegrationAccount) -> bool:
+def provider_keys_for(transport: SourceType) -> frozenset[str]:
+    return TRANSPORT_PROVIDER_KEYS.get(transport, frozenset())
+
+
+def transport_for_provider(provider_key: str) -> SourceType | None:
+    for transport, provider_keys in TRANSPORT_PROVIDER_KEYS.items():
+        if provider_key in provider_keys:
+            return transport
+    return None
+
+
+def _account_is_active_for(account: IntegrationAccount, transport: SourceType) -> bool:
     return (
         account.status == IntegrationAccountStatus.ACTIVE
-        and account.provider_key in HTTPS_PROVIDER_KEYS
+        and account.provider_key in provider_keys_for(transport)
     )
 
 
@@ -565,7 +585,7 @@ def admitted_device(
         account is None
         or (account.tenant_id, account.integration_account_id)
         != (source.tenant_id, source.integration_account_id)
-        or not _account_is_https_active(account)
+        or not _account_is_active_for(account, SourceType.HTTPS)
     ):
         return IngressAdmissionDenied.ACCOUNT_INACTIVE
     if (
@@ -625,7 +645,7 @@ def trusted_integration(
         return IngressFence(reason=IngressFenceReason.IDENTITY_UNRESOLVED, account_verified=False)
     if (
         verified_account.status == IntegrationAccountStatus.REVOKED
-        or verified_account.provider_key not in HTTPS_PROVIDER_KEYS
+        or verified_account.provider_key not in provider_keys_for(envelope.source_type)
     ):
         return IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
     if verified_account.status != IntegrationAccountStatus.ACTIVE:
@@ -994,7 +1014,14 @@ _AUDIT_RESOURCE_TYPES = {
     "ingest_credential.revoked": "ingest_credential",
     "integration_account.status_changed": "integration_account",
     "device_integration.status_changed": "device_integration",
+    ProviderAuditAction.CREDENTIAL_LINKED.value: "device_credential",
+    ProviderAuditAction.CREDENTIAL_ACTIVATED.value: "device_credential",
+    ProviderAuditAction.CREDENTIAL_ROTATED.value: "device_credential",
+    ProviderAuditAction.CREDENTIAL_REVOKED.value: "device_credential",
+    ProviderAuditAction.DEVICE_PROVISIONED.value: "device_integration",
+    ProviderAuditAction.DEVICE_DECOMMISSIONED.value: "device_integration",
 }
+AUDIT_ACTIONS = frozenset(_AUDIT_RESOURCE_TYPES)
 
 
 def ingest_audit_item(

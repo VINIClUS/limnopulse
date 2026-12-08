@@ -4,6 +4,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
+from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
 
@@ -12,12 +13,15 @@ class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     app_env: AppEnv = "local"
+    environment_name: str = Field(default="local", pattern=ENVIRONMENT_NAME_PATTERN)
     aws_region: str = "us-east-1"
     dynamodb_domain_table: str = "LimnopulseDomain"
     dynamodb_endpoint_url: str | None = None
     sqs_endpoint_url: str | None = None
     sqs_telemetry_ingress_queue_url: str = ""
     sqs_telemetry_ingress_dlq_url: str = ""
+    provisioning_commands_queue_url: str = ""
+    device_connection_events_queue_url: str = ""
     influxdb_url: str = "http://localhost:8086"
     influxdb_token: str = "local-dev-token"
     influxdb_org: str = "limnopulse"
