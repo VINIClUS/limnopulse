@@ -368,7 +368,7 @@ host needs a fix by hand: activate the recorded release as root, or correct
 
 Next it reads each profiled worker's host switch through
 `docker compose config`. For the telemetry ingest worker that switch is
-`TELEMETRY_V2_WRITE_ENABLED` in `.env`. A value the worker could not parse as a
+`TELEMETRY_INGEST_WORKER_ENABLED` in `.env`. A value the worker could not parse as a
 boolean stops the deploy before anything changes. It then stages the workers
 bundle. A missing or tampered bundle, a bad `SHA256SUMS` or a rollback floor
 stops it before anything changes, with the helper's exit code.
@@ -408,10 +408,10 @@ services, preserving all volumes, and deactivates the bundle if its activation
 ran. Inspect
 `/var/log/limnopulse-deploy.log` before retrying a failed promotion.
 
-With `TELEMETRY_V2_WRITE_ENABLED=false`, the ingest worker's state after the P3
+With `TELEMETRY_INGEST_WORKER_ENABLED=false`, the ingest worker's state after the P3
 rollback, the deploy removes the worker and neither starts nor waits for it.
 With the switch on, the worker must turn healthy. One parked on a configuration
-error (exit `78`), such as writes on with no queue URL, never does, so the
+error (exit `78`), such as no queue URL, never does, so the
 promotion fails its health wait and rolls back.
 
 For isolated testing, the script accepts `LIMNOPULSE_STACK_DIR`,

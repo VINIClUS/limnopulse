@@ -36,7 +36,7 @@ like this:
 - its principal exists or not, as its delivery flag decides, and holds no access key;
 - its alarms have `actions_enabled = false`.
 
-The ingest worker runs while its host switch, `TELEMETRY_V2_WRITE_ENABLED`, is on. The
+The ingest worker runs while its host switch, `TELEMETRY_INGEST_WORKER_ENABLED`, is on. The
 deploy removes it while the switch is off.
 
 ## Look at the workers
@@ -290,7 +290,7 @@ bundle back", while the `workers` package is still private. Make the package pub
 The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `ingestion`.
 
 - **Running.** Every deploy starts it and waits for it to be healthy while
-  `TELEMETRY_V2_WRITE_ENABLED` is on in `/opt/limnopulse/.env`. Docker restarts it
+  `TELEMETRY_INGEST_WORKER_ENABLED` is on in `/opt/limnopulse/.env`. Docker restarts it
   `unless-stopped`.
 - **Health.** Its healthcheck reads the liveness stamp that the loop writes every turn.
   A stalled loop exits `1`, and Docker restarts it.
@@ -306,7 +306,7 @@ The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `
 
 - **Turning it off.** Follow the P3 runbook's
   [Rollback](p3-ingestion-rollout-runbook.md#rollback) in full:
-  1. Route pilots back and stop dual write.
+  1. Stop the pilots.
   2. Set `INGEST_V2_ENABLED=false` and recreate the API.
   3. Let the worker drain the queue.
   4. Stop the worker:
@@ -317,11 +317,10 @@ The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `
        stop telemetry-ingest-worker
      ```
 
-  5. Set `TELEMETRY_V2_WRITE_ENABLED=false`. Later deploys then remove the worker instead
+  5. Set `TELEMETRY_INGEST_WORKER_ENABLED=false`. Later deploys then remove the worker instead
      of starting it.
 
-  Never stop the worker or dual write while either read switch is `v2`. Changing the
-  switch alone does nothing until the next deploy.
+  Changing the switch alone does nothing until the next deploy.
 
 The ingest worker publishes no `UnitHealthy`. Its Compose healthcheck and its own queue
 alarms observe it.

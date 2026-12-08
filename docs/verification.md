@@ -27,9 +27,9 @@ skip locally and fail in CI.
 - `make verify-compose-production` parses `compose.production.yaml` with
   `.env.production.example` and a dummy image tag. It does not start, build,
   pull, or create services. The build workflow uses this same target.
-- `make verify` runs these five boundaries. Frontend checks remain separate:
-  run `npm ci`, `npm test`, `npm run typecheck` and `npm run build` inside
-  `frontend/` with Node 22, matching CI.
+- `make verify` runs these five boundaries plus `make lint` and `make formal`.
+  Frontend checks remain separate: run `npm ci`, `npm test`, `npm run typecheck`
+  and `npm run build` inside `frontend/` with Node 22, matching CI.
 
 `tests/unit/test_vps_deploy.py` executes the real deployment script in a
 temporary stack, replacing only Docker and SSH at the command boundary.
@@ -68,10 +68,8 @@ installs the units on its systemd and starts each one once. The trivy
 workflow's `workers` job scans the executables with a rootfs scan.
 
 Leave rollout variables unset for the normal test command so each test can
-choose its settings. Forcing `V1_POND_DEVICE_PROJECTION_ENABLED=false` in the
-process environment also overrides the deliberately enabled defaults of test
-Settings subclasses. Keep local `.env` rollout flags absent or at their
-documented defaults; use explicit flags for the opt-in E2E processes below.
+choose its settings. Keep local `.env` rollout flags absent or at their
+documented defaults.
 
 The Python suite includes `tests/integration/test_notifications_local.py`, but
 that multiprocess integration remains opt-in. It is skipped unless
@@ -241,114 +239,3 @@ credential-free does not mean offline.
 Passing these checks does not establish AWS sandbox or production readiness.
 Cloud deployment, remote-state configuration, environment smoke tests, and
 operational readiness remain a later gate.
-
-## Optional M1 end-to-end harness
-
-`ops/e2e/` holds an opt-in end-to-end check for the M1 Site/Asset/Deployment
-model. It is not part of `make verify` and it does not start services by
-itself. Readings are published with MQTTX (directly, or replayed from a Wokwi
-serial log by `ops/e2e/wokwi/replay.py`), a headless Node-RED flow
-(`ops/e2e/node-red/flows.json`, generated from `functions/*.js` by
-`build_flows.py`) asks the API which deployment owned the device at the
-reading's `ts`, and every reading yields one verdict on
-`limnopulse/e2e/verdicts`. Legacy devices resolve through `/v1` and the
-deterministic default component (reason `match`); canonical `dev_` devices
-unknown to `/v1` resolve through `/v2` only (reason `v2-native`).
-
-To run it locally, start the compose dependencies, initialize and seed
-DynamoDB, run the M1 backfill
-(`python -m scripts.migrations.m1_backfill_default_site_assets --tenant
-tnt_local_001`, then again with `--apply`), and start the API with
-`API_V2_ENABLED=true` and `V1_POND_DEVICE_PROJECTION_ENABLED=true`. With
-`node-red`, `mqttx` and `curl` on `PATH`, run:
-
-```
-LIMNOPULSE_API_URL=http://127.0.0.1:8000 bash ops/e2e/run_m1_e2e.sh
-RUN_M1_E2E=1 uv run --locked --extra dev pytest -q tests/e2e/test_m1_e2e_stack.py
-```
-
-Besides the replayed readings for `local-device-001`, the harness creates a
-pond and a new device through `/v1`, moves that device West to East and
-expects its readings before and after the move to resolve to each pond's
-asset, and creates a native `/v2` device with a deployment. These writes stay
-in the table, so use a disposable one (`DYNAMODB_DOMAIN_TABLE`).
-`ALLOW_V2_UNAVAILABLE=1` accepts `ok=null` verdicts while `/v2` is off; the
-default is strict.
-
-The harness runs from the repository root and keeps its run files (Node-RED
-user directory, MQTTX capture, verdicts, CI logs) in the ignored `.e2e-out/`
-directory. `E2E_WORK_DIR` is deleted and recreated on every run, so it must be
-a subdirectory of `.e2e-out/`; the Python tools only read files inside the
-working directory, so `WOKWI_SERIAL_LOG` must point inside the repository. Each published reading is identified by its device, `seq` and
-`ts`, and must get exactly one verdict; duplicates from QoS-1 redelivery are
-accepted only when they agree.
-
-Telegraf limitation: Telegraf enriches readings from the static registry in
-`infra/telegraf/device_registry.star`, which only knows `local-device-001`.
-Readings of the devices the harness creates reach the verdict flow but are not
-ingested into Influx, and `local-device-001` is never moved. Registry-driven
-or `/v2`-driven enrichment is P2/P3 work and out of scope for M1.
-
-The `e2e-m1` workflow (`.github/workflows/e2e-m1.yml`) runs on manual dispatch
-and on a weekly schedule only. `ops/e2e/ci_stack.sh up` starts the compose
-dependencies on the disposable runner, seeds, runs the M1 backfill (dry-run,
-apply, apply again) and starts the API with both M1 flags. The run is strict
-unless the dispatch input `allow_v2_unavailable` or the repository variable
-`M1_E2E_ALLOW_V2_UNAVAILABLE=1` is set. The optional `wokwi` job compiles and
-simulates the probe sketch and replays its serial output, and it runs only
-when the `WOKWI_CLI_TOKEN` secret is configured; a separate gate job checks
-for the secret, and only the simulation step receives it.
-
-### Local Wokwi toolchain and access
-
-Use the versions and SHA-256 checksums in `.github/workflows/e2e-m1.yml`:
-Arduino CLI 1.3.1, ESP32 core 3.0.7, Wokwi CLI 0.28.1, MQTTX CLI 1.13.1,
-Node-RED 5.0.8, pyserial 3.5 and the four Arduino libraries pinned there.
-Install binaries and libraries in a user-owned tool directory; an isolated
-Python environment for pyserial avoids changing system Python. Keep Node 22
-available for these tools without changing an existing global Node default.
-
-Create a free account at https://wokwi.com/login and a CI token at
-https://wokwi.com/dashboard/ci. The Free allowance is 50 simulation minutes
-in a rolling 30-day window, with a five-minute maximum per session. Store the
-token outside the checkout in a mode-0600 file and register it as the Actions
-secret `WOKWI_CLI_TOKEN`. Feed it to `gh secret set` through stdin and to the
-simulator through its process environment; never put the value in a command
-argument, `.env`, shell history or serial log.
-
-Compile and lint without a token:
-
-```bash
-arduino-cli compile --fqbn esp32:esp32:esp32 --warnings default \
-  --output-dir ops/e2e/wokwi/build ops/e2e/wokwi/sketch/limnopulse_probe
-wokwi-cli lint --warnings-as-errors ops/e2e/wokwi
-```
-
-With `WOKWI_CLI_TOKEN` securely loaded into the simulator's environment:
-
-```bash
-wokwi-cli ops/e2e/wokwi --scenario scenario.yaml \
-  --serial-log-file ops/e2e/wokwi/serial.log --timeout 120000
-WOKWI_SERIAL_LOG=ops/e2e/wokwi/serial.log \
-  uv run --locked --no-sync python -m pytest -q tests/e2e/test_wokwi_capture.py
-```
-
-The scenario waits for the end of each JSON line; the strict replay parser
-consumes the capture without dropping malformed records. MQTT access from
-inside the simulator is optional: replay the serial output through the local
-MQTTX/Node-RED harness. A Private IoT Gateway is not required. Run the M1 E2E
-with `WOKWI_SERIAL_LOG` pointing to the capture, and dispatch `e2e-m1` to verify
-the GitHub secret too. A skipped job or the deterministic fixture alone does
-not establish that online simulation works.
-
-For local integration, select a dedicated `COMPOSE_PROJECT_NAME`, an explicit
-Compose file list, disposable DynamoDB tables and local endpoints. Check port
-conflicts first. Use the same project/files during cleanup; preserve the
-default development stack's volumes. Influx integration uses the exact
-2.7.11 digest above, independently of mutable development tags.
-
-`ops/e2e/ci_stack.sh down` stops the API and runs `docker compose down -v`,
-which deletes the local compose volumes (DynamoDB, Influx and broker data). It
-therefore refuses to run unless `CI=true` or `GITHUB_ACTIONS=true` is set, as
-on a disposable runner; on a workstation it needs an explicit
-`bash ops/e2e/ci_stack.sh down --force`.

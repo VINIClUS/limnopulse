@@ -656,8 +656,8 @@ ARCHITECTURE_HEADINGS_BEFORE_P3_10 = (
     "## Delivery status",
     "## System view",
     "## Canonical names",
-    "## M1 v2 domain foundation (behind disabled rollout flags)",
-    "## P2 canonical telemetry (behind disabled rollout switches)",
+    "## M1 v2 domain foundation",
+    "## P2 canonical telemetry",
     "## Authentication and tenant authorization",
     "## Phase 3A: Alert Rule configuration",
     "## Phase 3B: evaluation",
@@ -679,8 +679,7 @@ def _p3_section(text: str) -> str:
 def _assert_documents_p3_wiring(section: str) -> None:
     for needle in (
         "INGEST_V2_ENABLED",
-        "API_V2_ENABLED",
-        "TELEMETRY_V2_WRITE_ENABLED",
+        "TELEMETRY_INGEST_WORKER_ENABLED",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL",
         "/ingest/v2/observations",
         WORKER,

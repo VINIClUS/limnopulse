@@ -138,11 +138,12 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments", "post"),
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
-V1_TENANT_ROUTE_COUNT = 28
+V1_TENANT_ROUTE_COUNT = 24
 TELEMETRY_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),
     ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+    ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
 FORBIDDEN_CORE_WORDS = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
 M1_MODULES = (
@@ -1746,16 +1747,6 @@ def runbook_fenced_delete(tenant_id: str, device_id: str, version: int) -> list[
     )
 
 
-def runbook_fenced_pond_delete(tenant_id: str, pond_id: str, version: int) -> list[dict]:
-    """The runbook's `delete-legacy-pond.json`, with its placeholders filled in."""
-    return runbook_json(
-        "### Retiring an unsafe legacy Pond",
-        tenant=tenant_id,
-        pond=pond_id,
-        **{"observed-version": str(version)},
-    )
-
-
 def test_empty_tenant_migrates_with_nothing_to_count() -> None:
     client = ConditionalDynamoClient()
     client.seed(legacy_tenant_item())
@@ -1773,59 +1764,6 @@ def test_empty_tenant_migrates_with_nothing_to_count() -> None:
             for name in counts
             if name.endswith("_created") and name != "default_sites_created"
         )
-
-
-UNSAFE_POND = "pond west"
-
-
-def test_unsafe_pond_retirement_sequence() -> None:
-    client = ConditionalDynamoClient()
-    client.seed(legacy_tenant_item())
-    client.seed(legacy_pond_item(UNSAFE_POND))
-    for item in legacy_device_items(LEGACY_DEVICE, UNSAFE_POND):
-        client.seed(item)
-    legacy = DynamoDomainRepository(TABLE, client)
-    projection = v1_projection(client, Clock(NOW))
-
-    def conflicts() -> list[tuple[str, str]]:
-        return [(c.kind, c.key) for c in migrate(client, apply=False).conflicts]
-
-    assert conflicts() == [("pond_invalid", f"TENANT#{TENANT}/POND#{UNSAFE_POND}")]
-    # Step 2: the replacement Pond (flag off here; flag on would also work).
-    asyncio.run(legacy.create_pond(TENANT, WEST_POND, "West", None))
-    # Step 3: the flag-on move reads the unsafe source Pond and is refused; flag off works.
-    with pytest.raises(ConflictError, match="pond is not compatible"):
-        asyncio.run(
-            projection.update_device(
-                TENANT, LEGACY_DEVICE, 1, name=None, pond_id=WEST_POND, firmware_version=None
-            )
-        )
-    asyncio.run(
-        legacy.update_device(
-            TENANT, LEGACY_DEVICE, 1, name=None, pond_id=WEST_POND, firmware_version=None
-        )
-    )
-    assert conflicts() == [("pond_invalid", f"TENANT#{TENANT}/POND#{UNSAFE_POND}")]
-    # Step 4: a stale observed version cancels the fenced delete; the observed one succeeds.
-    with pytest.raises(ClientError):
-        client.transact_write_items(
-            TransactItems=runbook_fenced_pond_delete(TENANT, UNSAFE_POND, 7)
-        )
-    client.transact_write_items(TransactItems=runbook_fenced_pond_delete(TENANT, UNSAFE_POND, 1))
-    assert client.item(f"TENANT#{TENANT}", f"POND#{UNSAFE_POND}") is None
-    # Step 5: the tenant converges.
-    assert conflicts() == []
-    applied = migrate(client, apply=True)
-    assert applied.result == "success"
-    assert (applied.assets_created, applied.devices_projected) == (1, 1)
-
-
-def test_runbook_fenced_pond_delete_refuses_a_linked_pond() -> None:
-    client = migrated_store()
-    before = client.snapshot()
-    with pytest.raises(ClientError):
-        client.transact_write_items(TransactItems=runbook_fenced_pond_delete(TENANT, WEST_POND, 1))
-    assert client.snapshot() == before
 
 
 def _legacy_device_rows(client: ConditionalDynamoClient, device_id: str) -> list:
@@ -1932,8 +1870,8 @@ def test_v2_mounts_exactly_the_m1_and_telemetry_groups() -> None:
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
     operations = {(path, method) for path, methods in v2_paths.items() for method in methods}
 
-    assert len(v2_paths) == 16
-    assert len(operations) == 28
+    assert len(v2_paths) == 17
+    assert len(operations) == 29
     assert operations == M1_V2_OPERATIONS | TELEMETRY_V2_OPERATIONS
 
 

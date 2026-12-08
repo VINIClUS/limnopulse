@@ -54,8 +54,7 @@
       "canonical_unit": "degC",
       "value_type": "float",
       "plausible_min": -5.0,
-      "plausible_max": 60.0,
-      "legacy_field": "temp_c"
+      "plausible_max": 60.0
     },
     {
       "metric_key": "water.ph",
@@ -63,8 +62,7 @@
       "canonical_unit": "pH",
       "value_type": "float",
       "plausible_min": 0.0,
-      "plausible_max": 14.0,
-      "legacy_field": "ph"
+      "plausible_max": 14.0
     },
     {
       "metric_key": "water.dissolved_oxygen",
@@ -72,8 +70,7 @@
       "canonical_unit": "mg/L",
       "value_type": "float",
       "plausible_min": 0.0,
-      "plausible_max": 50.0,
-      "legacy_field": "do_mg_l"
+      "plausible_max": 50.0
     },
     {
       "metric_key": "water.turbidity",
@@ -81,8 +78,7 @@
       "canonical_unit": "NTU",
       "value_type": "float",
       "plausible_min": 0.0,
-      "plausible_max": 4000.0,
-      "legacy_field": "turbidity_ntu"
+      "plausible_max": 4000.0
     },
     {
       "metric_key": "water.salinity",
@@ -90,8 +86,7 @@
       "canonical_unit": "ppt",
       "value_type": "float",
       "plausible_min": 0.0,
-      "plausible_max": 70.0,
-      "legacy_field": "salinity_ppt"
+      "plausible_max": 70.0
     },
     {
       "metric_key": "device.battery_voltage",
@@ -99,8 +94,7 @@
       "canonical_unit": "V",
       "value_type": "float",
       "plausible_min": 0.0,
-      "plausible_max": 60.0,
-      "legacy_field": "battery_v"
+      "plausible_max": 60.0
     },
     {
       "metric_key": "device.rssi",
@@ -108,8 +102,7 @@
       "canonical_unit": "dBm",
       "value_type": "integer",
       "plausible_min": -150.0,
-      "plausible_max": 0.0,
-      "legacy_field": "rssi"
+      "plausible_max": 0.0
     }
   ],
   "id_vectors": {

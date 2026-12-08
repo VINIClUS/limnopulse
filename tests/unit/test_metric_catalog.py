@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from limnopulse_api.domain import metric_catalog as catalog_module
 from limnopulse_api.domain.metric_catalog import (
     METRIC_CATALOGS,
     METRIC_PRESENTATIONS_PT_BR,
     MetricPresentation,
     metric_catalog,
     metric_definition,
-    metric_for_legacy_field,
     metric_presentation_pt_br,
 )
 from limnopulse_api.domain.telemetry_v2 import (
@@ -38,13 +38,13 @@ EXPECTED_PRESENTATIONS = [
 ]
 
 EXPECTED_ROWS = [
-    ("water.temperature", "Water temperature", "degC", "float", -5, 60, "temp_c"),
-    ("water.ph", "pH", "pH", "float", 0, 14, "ph"),
-    ("water.dissolved_oxygen", "Dissolved oxygen", "mg/L", "float", 0, 50, "do_mg_l"),
-    ("water.turbidity", "Turbidity", "NTU", "float", 0, 4000, "turbidity_ntu"),
-    ("water.salinity", "Salinity", "ppt", "float", 0, 70, "salinity_ppt"),
-    ("device.battery_voltage", "Battery voltage", "V", "float", 0, 60, "battery_v"),
-    ("device.rssi", "Signal strength (RSSI)", "dBm", "integer", -150, 0, "rssi"),
+    ("water.temperature", "Water temperature", "degC", "float", -5, 60),
+    ("water.ph", "pH", "pH", "float", 0, 14),
+    ("water.dissolved_oxygen", "Dissolved oxygen", "mg/L", "float", 0, 50),
+    ("water.turbidity", "Turbidity", "NTU", "float", 0, 4000),
+    ("water.salinity", "Salinity", "ppt", "float", 0, 70),
+    ("device.battery_voltage", "Battery voltage", "V", "float", 0, 60),
+    ("device.rssi", "Signal strength (RSSI)", "dBm", "integer", -150, 0),
 ]
 
 
@@ -56,7 +56,6 @@ def _row(definition: MetricDefinition) -> tuple[object, ...]:
         definition.value_type.value,
         definition.plausible_min,
         definition.plausible_max,
-        definition.legacy_field,
     )
 
 
@@ -69,7 +68,6 @@ def _test_catalog_v2() -> tuple[MetricDefinition, ...]:
             value_type=MetricValueType.FLOAT,
             plausible_min=0,
             plausible_max=500,
-            legacy_field=None,
         ),
     )
 
@@ -181,14 +179,12 @@ def test_exporter_writes_the_rendered_catalog(
 
 
 @pytest.mark.parametrize("row", EXPECTED_ROWS, ids=[row[0] for row in EXPECTED_ROWS])
-def test_metric_lookup_by_key_and_legacy_field(row) -> None:
-    key, legacy_field = row[0], row[6]
+def test_metric_lookup_by_key(row) -> None:
+    key = row[0]
     definition = metric_definition(key)
     assert definition is not None
     assert _row(definition) == row
-    assert metric_for_legacy_field(legacy_field) == definition
     assert metric_definition(key, version=METRIC_CATALOG_VERSION) == definition
-    assert metric_for_legacy_field(legacy_field, version=METRIC_CATALOG_VERSION) == definition
 
 
 @pytest.mark.parametrize("key", ["water.chlorophyll", "temp_c", "Water.Temperature", ""])
@@ -196,9 +192,9 @@ def test_unknown_metric_key_returns_none(key) -> None:
     assert metric_definition(key) is None
 
 
-@pytest.mark.parametrize("field", ["seq", "water.temperature", "TEMP_C", ""])
-def test_unknown_legacy_field_returns_none(field) -> None:
-    assert metric_for_legacy_field(field) is None
+def test_the_legacy_field_lookup_is_gone() -> None:
+    assert not hasattr(catalog_module, "metric_for_legacy_field")
+    assert "legacy_field" not in MetricDefinition.model_fields
 
 
 def test_unknown_catalog_version_raises() -> None:
@@ -206,8 +202,6 @@ def test_unknown_catalog_version_raises() -> None:
         metric_catalog("metric-catalog@2")
     with pytest.raises(ValueError):
         metric_definition("water.temperature", version="metric-catalog@2")
-    with pytest.raises(ValueError):
-        metric_for_legacy_field("temp_c", version="metric-catalog@2")
 
 
 def test_injected_catalog_registry_is_honored() -> None:
@@ -223,7 +217,6 @@ def test_injected_catalog_registry_is_honored() -> None:
         metric_definition("water.temperature", version="metric-catalog@2", catalogs=catalogs)
         is None
     )
-    assert metric_for_legacy_field("temp_c", version="metric-catalog@2", catalogs=catalogs) is None
     assert metric_definition("water.chlorophyll") is None
     with pytest.raises(ValueError):
         metric_catalog(catalogs={"metric-catalog@2": _test_catalog_v2()})
@@ -232,8 +225,6 @@ def test_injected_catalog_registry_is_honored() -> None:
 def test_catalog_api_is_keyword_only_for_registry_parameters() -> None:
     with pytest.raises(TypeError):
         metric_definition("water.temperature", METRIC_CATALOG_VERSION)  # type: ignore[misc]
-    with pytest.raises(TypeError):
-        metric_for_legacy_field("temp_c", METRIC_CATALOG_VERSION)  # type: ignore[misc]
     with pytest.raises(TypeError):
         metric_catalog(METRIC_CATALOG_VERSION, METRIC_CATALOGS)  # type: ignore[misc]
 
@@ -248,7 +239,6 @@ def test_metric_definition_rejects_unknown_value_type(value_type) -> None:
             value_type=value_type,
             plausible_min=0,
             plausible_max=500,
-            legacy_field=None,
         )
 
 

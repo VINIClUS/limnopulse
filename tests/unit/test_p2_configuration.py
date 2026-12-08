@@ -10,7 +10,6 @@ from limnopulse_api.core.config import Settings
 ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = ROOT / ".env.example"
 ENV_EXAMPLES = (ENV_EXAMPLE, ROOT / ".env.production.example")
-README = ROOT / "README.md"
 ARCHITECTURE = ROOT / "docs/architecture.md"
 
 REMOVED_FLAGS = {
@@ -21,24 +20,27 @@ REMOVED_FLAGS = {
     "V1_TELEMETRY_READ_SOURCE": "v1_telemetry_read_source",
     "V1_POND_DEVICE_PROJECTION_ENABLED": "v1_pond_device_projection_enabled",
 }
-DOCUMENTED_P2_SWITCHES = (
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
-    "API_V2_TELEMETRY_ENABLED",
-    "V1_TELEMETRY_READ_SOURCE",
+REMOVED_FLAG_NAMES = (*REMOVED_FLAGS, "ALERT_EVALUATOR_TELEMETRY_SOURCE")
+OPERATOR_DOCUMENT_PATTERNS = (
+    "README.md",
+    "docs/*.md",
+    "docs/backlog/*.md",
+    "docs/runbooks/*.md",
+    "frontend/*.md",
+    "infra/**/*.md",
+    "ops/**/*.md",
 )
-DEV_CLI = "scripts/dev/ingest_reading_v2.py"
-REMOVED_README_SENTENCE = "There are no `/v2` telemetry"
-KEPT_README_GUARANTEE = "does not change any `/v1` path"
+OPERATOR_DOCUMENTS = tuple(
+    sorted({path for pattern in OPERATOR_DOCUMENT_PATTERNS for path in ROOT.glob(pattern)})
+)
 P2_HEADING = r"^(?P<level>#{2,3}) .*\b(?:P2|Phase 2)\b.*$"
 HEADING = r"^#{2,3} .+$"
-DRY_RUN = re.compile(r"dry[- ]run")
 ARCHITECTURE_HEADINGS_BEFORE_P2_08 = (
     "## V4 architecture baseline",
     "## Delivery status",
     "## System view",
     "## Canonical names",
-    "## M1 v2 domain foundation (behind disabled rollout flags)",
+    "## M1 v2 domain foundation",
     "## Authentication and tenant authorization",
     "## Phase 3A: Alert Rule configuration",
     "## Phase 3B: evaluation",
@@ -111,9 +113,18 @@ def _env_assignments(path: Path) -> dict[str, str]:
 def test_env_examples_neither_assign_nor_mention_a_removed_flag(example: Path) -> None:
     text = example.read_text(encoding="utf-8")
 
-    assert set(_env_assignments(example)).isdisjoint(REMOVED_FLAGS)
-    for name in REMOVED_FLAGS:
+    assert set(_env_assignments(example)).isdisjoint(REMOVED_FLAG_NAMES)
+    for name in REMOVED_FLAG_NAMES:
         assert name not in text, name
+
+
+@pytest.mark.parametrize(
+    "document", OPERATOR_DOCUMENTS, ids=lambda path: str(path.relative_to(ROOT))
+)
+def test_operator_documents_never_name_a_removed_flag(document: Path) -> None:
+    text = document.read_text(encoding="utf-8")
+
+    assert [name for name in REMOVED_FLAG_NAMES if name in text] == []
 
 
 def test_env_example_loads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -160,37 +171,6 @@ def _section(text: str) -> str:
     return text[start:end]
 
 
-def _assert_documents_p2_rollout(section: str) -> None:
-    for env_name in DOCUMENTED_P2_SWITCHES:
-        assert env_name in section, env_name
-    assert DEV_CLI in section
-    assert "D16" in section
-    assert "ships dark" in section.lower()
-    assert "rollback" in section.lower()
-    assert "restart" in section.lower()
-    assert "ALERT_EVALUATOR_TELEMETRY_SOURCE" in section
-
-
-def test_readme_replaces_the_no_v2_telemetry_sentence() -> None:
-    readme = README.read_text(encoding="utf-8")
-
-    assert REMOVED_README_SENTENCE not in readme
-    assert KEPT_README_GUARANTEE in readme
-    assert "API_V2_TELEMETRY_ENABLED" in readme
-
-
-def test_readme_p2_section_documents_switches_cli_d16_and_rollback() -> None:
-    section = _section(README.read_text(encoding="utf-8"))
-
-    _assert_documents_p2_rollout(section)
-
-
-def test_readme_p2_section_documents_the_both_switches_off_dry_run() -> None:
-    section = " ".join(_section(README.read_text(encoding="utf-8")).split()).lower()
-
-    assert DRY_RUN.search(section), "the README P2 section must describe the CLI dry run"
-
-
 def test_section_search_ignores_headings_inside_fenced_code() -> None:
     text = (
         "## Intro\n\n```bash\n## P2 not a heading\n# comment\n```\n\n"
@@ -210,7 +190,7 @@ def test_architecture_adds_a_p2_section_and_keeps_its_pinned_header() -> None:
 
     assert "**Version:** 1.4" in architecture
     assert "**Updated:** 2026-08-25" in architecture
-    _assert_documents_p2_rollout(_section(architecture))
+    assert _section(architecture).startswith("## P2 ")
 
 
 def test_architecture_keeps_every_existing_section_in_order() -> None:

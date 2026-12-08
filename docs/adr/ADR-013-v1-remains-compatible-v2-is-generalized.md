@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Superseded in part by P5 (#18).** `/v2` is always mounted and has no flag rollback. P5 removed the `/v1` readings and metrics routes; `/v1` Pond responses carry `asset_id`, Device responses carry `default_component_id`, and `/v1` alert rules and events use `asset_id`, `component_id` and `metric_key`.
+
 ## Context
 
 Current clients depend on Pond, Device, telemetry, alert, and notification shapes. Generalizing those contracts in place would turn domain migration into an externally breaking rewrite.

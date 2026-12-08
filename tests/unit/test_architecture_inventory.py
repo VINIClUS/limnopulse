@@ -2123,7 +2123,7 @@ def assert_architecture_baseline_metadata(
         "Telegram webhook behavior"
     ) in current_state
     assert (
-        "The nine rows below intentionally inventory V4 domain surfaces rather than "
+        "The eight rows below intentionally inventory V4 domain surfaces rather than "
         "every runtime feature"
     ) in current_state
     assert "documentation and tests after that baseline do not change runtime behavior" in current_state

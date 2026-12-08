@@ -253,7 +253,6 @@ class MetricDefinition(_TelemetryModel):
     value_type: MetricValueType
     plausible_min: float
     plausible_max: float
-    legacy_field: str | None
 
 
 class NormalizationVersions(_TelemetryModel):

@@ -282,7 +282,6 @@ def test_metric_definitions_equal_the_catalog_in_order() -> None:
         "value_type",
         "plausible_min",
         "plausible_max",
-        "legacy_field",
         "catalog_version",
     }
     assert first["metric_key"] == "water.temperature" and first["plausible_min"] == -5.0

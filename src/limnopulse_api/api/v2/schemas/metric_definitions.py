@@ -13,7 +13,6 @@ class V2MetricDefinitionResponse(BaseModel):
     value_type: Literal["float", "integer"]
     plausible_min: float
     plausible_max: float
-    legacy_field: str | None
     catalog_version: str
 
     @classmethod
