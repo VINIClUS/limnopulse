@@ -13,13 +13,21 @@ from tests.support.worker_roles import load_roles
 ROOT = Path(__file__).resolve().parents[2]
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 GO_DOCKERFILES = ("Dockerfile.alert-evaluator", "Dockerfile.notifications")
-IMAGE_APPS = {"api", "frontend", "python-workers"}
+IMAGE_APPS = {"api", "frontend", "ingress", "python-workers"}
 BUNDLE_REPOSITORY = "ghcr.io/viniclus/limnopulse/workers"
 WORKER_SYNCS = [
     "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-workers",
     "RUN uv sync --locked --no-dev --no-editable --package limnopulse-workers",
 ]
 WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.telemetry_ingest"]'
+INGRESS_SYNCS = [
+    "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-ingress",
+    "RUN uv sync --locked --no-dev --no-editable --package limnopulse-ingress",
+]
+INGRESS_ENTRYPOINT = (
+    'ENTRYPOINT ["uvicorn", "--factory", "limnopulse_ingress.main:create_app", '
+    '"--host", "0.0.0.0", "--port", "8000"]'
+)
 
 
 def _workflow(name: str) -> dict:
@@ -275,7 +283,8 @@ def test_trivy_scans_the_worker_executables_as_a_rootfs():
 def test_release_executables_build_with_the_latest_patch_of_go_mods_minor():
     go_mod = (ROOT / "go.mod").read_text()
     minor = next(
-        ".".join(line.split()[1].split(".")[:2]) for line in go_mod.splitlines()
+        ".".join(line.split()[1].split(".")[:2])
+        for line in go_mod.splitlines()
         if line.startswith("go ")
     )
     jobs = [
@@ -324,6 +333,49 @@ def test_python_workers_image_installs_only_the_workers_member_as_a_non_root_use
     assert not any(line.startswith("EXPOSE") for line in lines)
     assert "STOPSIGNAL SIGTERM" in lines
     assert lines[-1] == WORKER_ENTRYPOINT
+
+
+def test_ingress_image_installs_only_the_ingress_member_as_a_non_root_user():
+    lines = [line.strip() for line in (ROOT / "Dockerfile.ingress").read_text().splitlines()]
+    api = [line.strip() for line in (ROOT / "Dockerfile.api").read_text().splitlines()]
+    syncs = [index for index, line in enumerate(lines) if line.startswith("RUN uv sync")]
+
+    assert [lines[index] for index in syncs] == INGRESS_SYNCS
+    copied_before_dependencies = {
+        token for line in lines[: syncs[0]] if line.startswith("COPY ") for token in line.split()
+    }
+    assert "packages/ingress/pyproject.toml" in _member_manifests()
+    for manifest in ("pyproject.toml", "uv.lock", *_member_manifests()):
+        assert manifest in copied_before_dependencies, manifest
+    assert lines[syncs[0] + 1 : syncs[1]] == [
+        "",
+        "COPY packages/core ./packages/core",
+        "COPY packages/ingress ./packages/ingress",
+    ]
+    assert [line for line in lines if line.startswith("FROM ")] == [
+        line for line in api if line.startswith("FROM ")
+    ]
+    assert [line for line in lines if line.startswith("COPY --from=build")] == [
+        "COPY --from=build /app/.venv /app/.venv"
+    ]
+    assert "USER nonroot:nonroot" in lines
+    assert lines.index("USER nonroot:nonroot") < lines.index(INGRESS_ENTRYPOINT)
+    assert "EXPOSE 8000" in lines
+    assert "STOPSIGNAL SIGTERM" in lines
+    assert "HEALTHCHECK NONE" in lines
+    assert lines[-1] == INGRESS_ENTRYPOINT
+
+
+def test_sonar_covers_every_python_member():
+    sonar = _workflow("sonar.yml")
+    coverage = next(
+        step["run"]
+        for job in sonar["jobs"].values()
+        for step in job["steps"]
+        if "--cov=" in step.get("run", "")
+    )
+    for member in sorted(path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")):
+        assert f"--cov=packages/{member}/src/limnopulse_{member}" in coverage, member
 
 
 def test_the_go_bundle_repository_is_never_an_image_name():

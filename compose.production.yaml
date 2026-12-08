@@ -241,6 +241,49 @@ services:
           pids: 128
     logging: *default-logging
 
+  ingress:
+    image: ghcr.io/viniclus/limnopulse/ingress:${IMAGE_TAG}
+    profiles: ["ingress"]
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV}
+      AWS_REGION: ${AWS_REGION}
+      AWS_ACCESS_KEY_ID: ${INGRESS_AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${INGRESS_AWS_SECRET_ACCESS_KEY}
+      AWS_EC2_METADATA_DISABLED: "true"
+      DYNAMODB_DOMAIN_TABLE: ${DYNAMODB_DOMAIN_TABLE}
+      DYNAMODB_AUDIT_TABLE: ${DYNAMODB_AUDIT_TABLE}
+      SQS_TELEMETRY_INGRESS_QUEUE_URL: ${SQS_TELEMETRY_INGRESS_QUEUE_URL}
+      INGEST_RATE_LIMIT_PER_MINUTE: ${INGEST_RATE_LIMIT_PER_MINUTE:-120}
+      INGEST_RATE_LIMIT_BURST: ${INGEST_RATE_LIMIT_BURST:-20}
+      INGEST_RATE_LIMITER_MAX_KEYS: ${INGEST_RATE_LIMITER_MAX_KEYS:-10000}
+      INGEST_PREAUTH_RATE_LIMIT_PER_MINUTE: ${INGEST_PREAUTH_RATE_LIMIT_PER_MINUTE:-60}
+      INGEST_PREAUTH_GLOBAL_PER_MINUTE: ${INGEST_PREAUTH_GLOBAL_PER_MINUTE:-600}
+      INGRESS_ENABLED: ${INGRESS_ENABLED:-false}
+    networks:
+      default: {}
+      edge:
+        aliases: [limnopulse-ingress]
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    logging: *default-logging
+
 networks:
   default:
     name: limnopulse_internal
