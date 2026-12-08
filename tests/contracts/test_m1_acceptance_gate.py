@@ -342,9 +342,6 @@ def projection_app(client: ConditionalDynamoClient, *, missing: str | None = Non
     return app
 
 
-# 1) A Gateway exposes two distinct Probe Components ------------------------------------------------
-
-
 @pytest.mark.parametrize("backend", ["in_memory", "dynamo"])
 def test_gateway_can_expose_multiple_probes(backend: str) -> None:
     store = scenario(backend, Clock(NOW))
@@ -1429,9 +1426,6 @@ def test_parity_scenarios_exercise_both_outcomes() -> None:
     assert kinds == {"raises", "returns"}
 
 
-# 2) West -> East relocation keeps the old event-time assignment ------------------------------------
-
-
 @pytest.mark.parametrize("backend", ["in_memory", "dynamo"])
 def test_relocation_preserves_old_event_time_assignment(backend: str) -> None:
     store = scenario(backend, Clock(NOW))
@@ -1529,9 +1523,6 @@ def test_v1_pond_move_keeps_the_old_assignment_on_the_real_adapters() -> None:
     assert client.scan_calls == 0
 
 
-# 3) Device v2 has no canonical Pond; the /v1 projection keeps it -----------------------------------
-
-
 def test_device_v2_has_no_pond_but_the_v1_projection_retains_it() -> None:
     assert "pond_id" not in DeviceV2.model_fields
     assert "pond_id" in Device.model_fields
@@ -1545,9 +1536,6 @@ def test_device_v2_has_no_pond_but_the_v1_projection_retains_it() -> None:
     assert projected is not None and projected.pond_id == WEST_POND
 
 
-# 4) Future quota dimensions are representable ------------------------------------------------------
-
-
 def test_future_quota_dimensions_are_stable() -> None:
     assert {
         "sites",
@@ -1556,9 +1544,6 @@ def test_future_quota_dimensions_are_stable() -> None:
         "components",
         "notification_destinations",
     } <= {dimension.value for dimension in QuotaDimension}
-
-
-# 5) The pure core has no AWS IoT or Redis authority ------------------------------------------------
 
 
 def source_module(relative: str) -> Path:
@@ -1592,9 +1577,6 @@ def test_pure_core_has_no_aws_thing_certificate_shadow_or_redis_authority() -> N
         if word in path.read_text(encoding="utf-8").lower()
     ]
     assert offenders == []
-
-
-# 6) Applying the migration twice duplicates nothing ------------------------------------------------
 
 
 MIGRATION_RECEIPT_KEY = (f"TENANT#{TENANT}", "MIGRATION#M1#DEFAULT_SITE_ASSET_DEVICE")
@@ -1869,9 +1851,6 @@ def test_missing_pond_and_unsafe_device_id_remedies() -> None:
     assert migrate(client, apply=True).result == "success"
 
 
-# 7) Projection flag with incomplete repository state returns 503 -----------------------------------
-
-
 def test_projection_flag_with_complete_state_serves_v1_from_the_projection() -> None:
     client = migrated_store()
     http = TestClient(projection_app(client))
@@ -1908,9 +1887,6 @@ def test_v2_mounts_exactly_the_m1_telemetry_and_ingest_control_plane_groups() ->
     assert operations == (
         M1_V2_OPERATIONS | TELEMETRY_V2_OPERATIONS | INGEST_CONTROL_PLANE_V2_OPERATIONS
     )
-
-
-# 9) Contract and guard coverage --------------------------------------------------------------------
 
 
 def test_v1_contract_matches_the_p0_golden() -> None:

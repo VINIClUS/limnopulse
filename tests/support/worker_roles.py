@@ -416,7 +416,6 @@ def _validate_queues(
                 problems.append(f"{name}: no role reads the SES routing DLQ")
             if queue.get("access") == "consume":
                 consumers.setdefault(queue.get("queue"), set()).add(name)
-        # Unit roles and the Compose role alike: OpenTofu gates their alarms on it.
         if "enable_variable" in role and role["enable_variable"] not in variables:
             problems.append(
                 f"{name}: enable_variable {role.get('enable_variable')} is not an OpenTofu variable"
@@ -426,10 +425,14 @@ def _validate_queues(
             problems.append(f"queue {queue} has more than one consumer role: {sorted(members)}")
     for alarm in table.get("standalone_alarms", []):
         if alarm.get("queue") not in queues:
-            problems.append(f"{alarm.get('name')}: queue {alarm.get('queue')} is not an OpenTofu SQS queue")
+            problems.append(
+                f"{alarm.get('name')}: queue {alarm.get('queue')} "
+                "is not an OpenTofu SQS queue"
+            )
         if alarm.get("gate_variable") not in variables:
             problems.append(
-                f"{alarm.get('name')}: gate_variable {alarm.get('gate_variable')} is not an OpenTofu variable"
+                f"{alarm.get('name')}: gate_variable {alarm.get('gate_variable')} "
+                "is not an OpenTofu variable"
             )
     return problems
 
@@ -450,11 +453,13 @@ def _validate_compose(roles: list[dict[str, Any]], bundle_repository: str | None
             )
         if service is None:
             problems.append(
-                f"{name}: compose_service {role.get('compose_service')} is not in compose.production.yaml"
+                f"{name}: compose_service {role.get('compose_service')} "
+                "is not in compose.production.yaml"
             )
         elif role.get("compose_profile") not in service.get("profiles", []):
             problems.append(
-                f"{name}: compose.production.yaml does not put it in profile {role.get('compose_profile')}"
+                f"{name}: compose.production.yaml does not put it in profile "
+                f"{role.get('compose_profile')}"
             )
         if service is not None and role.get("host_enable_env") not in (
             service.get("environment") or {}

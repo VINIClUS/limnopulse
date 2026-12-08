@@ -75,11 +75,11 @@ async def test_account_bucket_reads_the_clock_after_authentication() -> None:
     ingress.mono = 50.0
     original = ingress.store.get_ingest_credential
 
-    def slow_read(ingest_credential_id: str):  # the store read takes 2.5 s of monotonic time
+    def slow_read(ingest_credential_id: str):
         ingress.mono += 2.5
         return original(ingest_credential_id)
 
-    ingress.store.get_ingest_credential = slow_read  # type: ignore[method-assign]
+    ingress.store.get_ingest_credential = slow_read
 
     assert await ingress.service.authenticate(BEARER) == SOURCE
 

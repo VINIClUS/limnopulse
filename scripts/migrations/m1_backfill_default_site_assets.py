@@ -64,8 +64,10 @@ def _bounded_int(minimum: int, maximum: int) -> Callable[[str], int]:
     def parse(value: str) -> int:
         try:
             parsed = int(value)
-        except ValueError:
-            raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(
+                f"must be an integer in {minimum}..{maximum}"
+            ) from error
         if not minimum <= parsed <= maximum:
             raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
         return parsed

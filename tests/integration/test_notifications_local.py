@@ -198,10 +198,10 @@ def runtime(notification_binaries: Path) -> Iterator[Runtime]:
         sqs.list_queues()
     except EndpointConnectionError as error:
         pytest.fail(
-            "local notification integration requires `docker compose up -d dynamodb-local elasticmq`: "
+            "local notification integration requires "
+            "`docker compose up -d dynamodb-local elasticmq`: "
             f"{error}"
         )
-    # Each test creates its own queues; the Compose defaults need not exist.
     queue_urls = _create_queue_set(sqs, f"limnopulse-it-{suffix}")
 
     resource = boto3.resource(

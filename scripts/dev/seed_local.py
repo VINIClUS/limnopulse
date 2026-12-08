@@ -37,7 +37,8 @@ async def seed() -> None:
         error_code = exc.response.get("Error", {}).get("Code")
         if error_code == "ResourceNotFoundException":
             print(
-                "Domain table not found. Run scripts/dev/init_dynamodb.py before seeding local data."
+                "Domain table not found. "
+                "Run scripts/dev/init_dynamodb.py before seeding local data."
             )
             return
         raise

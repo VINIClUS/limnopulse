@@ -710,7 +710,8 @@ def test_receipt_put_request_allows_only_absent_or_expired_receipts() -> None:
     assert request["ConditionExpression"] == "attribute_not_exists(PK) OR #expires_at <= :now"
     assert request["ExpressionAttributeNames"] == {"#expires_at": "expires_at"}
     assert plain(request["ExpressionAttributeValues"]) == {":now": int(NOW.timestamp())}
-    assert plain(request["Item"])["expires_at"] == math.ceil((NOW + timedelta(hours=24)).timestamp())
+    expires_at = math.ceil((NOW + timedelta(hours=24)).timestamp())
+    assert plain(request["Item"])["expires_at"] == expires_at
 
 
 def test_get_idempotency_replay_returns_snapshot_for_same_request() -> None:

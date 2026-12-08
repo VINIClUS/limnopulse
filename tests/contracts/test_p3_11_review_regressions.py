@@ -188,8 +188,6 @@ def test_runbook_says_a_rerun_after_a_partial_mark_gets_a_new_replay_id() -> Non
     assert re.search(r"After a partial mark.{0,300}new replay id", text)
 
 
-# --- ADR-020 (S5): the ingest worker's restart policy, liveness and park-on-78 ---------------------
-
 PLAN = ROOT / "docs/superpowers/plans/2026-10-30-limnopulse-v4-p3-ingress-integration.md"
 
 

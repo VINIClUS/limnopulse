@@ -163,11 +163,17 @@ def test_healthcheck_uses_the_threshold_the_worker_wrote(tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     "content",
-    [None, "", "not json", "[]", '{"marked_at": 1}', '{"marked_at": "x", "stall_after_seconds": 9}'],
+    [
+        None,
+        "",
+        "not json",
+        "[]",
+        '{"marked_at": 1}',
+        '{"marked_at": "x", "stall_after_seconds": 9}',
+    ],
     ids=["missing", "empty", "garbage", "list", "no-threshold", "not-a-number"],
 )
 def test_healthcheck_fails_without_a_readable_stamp(tmp_path: Path, content: str | None) -> None:
-    """A parked (exit 78) or not yet running worker has no stamp, so it is never healthy."""
     path = tmp_path / "worker.liveness"
     if content is not None:
         path.write_text(content, encoding="utf-8")

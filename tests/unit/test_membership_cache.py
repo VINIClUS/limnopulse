@@ -107,7 +107,7 @@ async def test_invalid_cached_membership_falls_back_to_dynamodb() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cached_membership_with_mismatched_subject_is_not_authorized_without_dynamodb_confirmation() -> None:
+async def test_cached_membership_with_mismatched_subject_needs_dynamodb_confirmation() -> None:
     repo = FakeDomainRepository(None)
     cache = FakeCache()
     cache.values["user:sub_1:memberships"] = [

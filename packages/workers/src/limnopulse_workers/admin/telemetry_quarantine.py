@@ -21,7 +21,6 @@ from limnopulse_core.core.errors import (
 )
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
-    INGRESS_ENVELOPE_SCHEMA,
     IngressEnvelope,
     QuarantineEntry,
     QuarantineEntryStatus,
@@ -250,7 +249,7 @@ class _Results:
 def _replay_envelope(group: Sequence[QuarantineEntry], ingress_id: str) -> IngressEnvelope:
     first = group[0]
     return IngressEnvelope(
-        schema=INGRESS_ENVELOPE_SCHEMA,
+        schema_="telemetry-ingress@1",
         ingress_id=ingress_id,
         replay_of=first.replay_of or first.ingress_id,
         tenant_id=first.tenant_id,

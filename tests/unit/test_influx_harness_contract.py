@@ -546,12 +546,6 @@ def test_verification_docs_describe_the_influx_gate() -> None:
         assert phrase in lowered, phrase
 
 
-# PATH shims for the runner's behaviour. The fake curl answers like curl:
-# -o writes the body, -w prints %{http_code} and expands escapes such as \n,
-# -f/--fail suppresses the body and exits 22 on HTTP >= 400, --fail-with-body
-# keeps it, and loopback URLs fail with exit 7 unless FAKE_HEALTHY=1 or the
-# FAKE_UP_FILE exists. /health reports FAKE_HEALTH_VERSION (default v2.7.11;
-# set it empty to omit the version).
 FAKE_CURL = r"""#!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$FAKE_LOG"
 out=""; fmt=""; fail=0; keep_body=0; url=""
@@ -574,7 +568,8 @@ code=404; body=""
 case "$url" in
   https://dl.influxdata.com/*) code=200; body="this is not the influxdb tarball" ;;
   http://127.0.0.1:*)
-    if [ "${FAKE_HEALTHY:-0}" != 1 ] && { [ -z "${FAKE_UP_FILE:-}" ] || [ ! -e "${FAKE_UP_FILE}" ]; }; then
+    if [ "${FAKE_HEALTHY:-0}" != 1 ] &&
+      { [ -z "${FAKE_UP_FILE:-}" ] || [ ! -e "${FAKE_UP_FILE}" ]; }; then
       # Nothing listens: behave like curl against a closed port.
       echo "curl: (7) Failed to connect to 127.0.0.1: Connection refused" >&2
       if [ -n "$fmt" ]; then printf '%b' "${fmt//%\{http_code\}/000}"; fi

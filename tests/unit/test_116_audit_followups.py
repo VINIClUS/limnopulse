@@ -28,6 +28,7 @@ from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
 from limnopulse_core.core.errors import ConflictError, IngressQueueError
 from limnopulse_core.domain.ingestion import QuarantineEntryStatus
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_ingress.main import _MetricsLineHandler
 from limnopulse_workers import telemetry_ingest
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 from tests.support.ingestion_contract_kits import (
@@ -314,8 +315,6 @@ async def test_a_drifted_lookup_row_version_fails_the_transition(
 def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#116 audit finding 4: `_enable_metrics_logging` runs on every ingest-on app; its guard
-    keeps one handler, or every metric line would print once per app."""
     logger = logging.getLogger(METRICS_LOGGER)
     monkeypatch.setattr(logger, "handlers", [])
 
@@ -323,7 +322,7 @@ def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
         with TestClient(_ingest_app(monkeypatch, {})):
             pass
 
-    owned = [h for h in logger.handlers if getattr(h, "_limnopulse_metrics", False)]
+    owned = [h for h in logger.handlers if isinstance(h, _MetricsLineHandler)]
     assert len(owned) == 1
 
 

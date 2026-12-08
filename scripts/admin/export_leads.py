@@ -5,6 +5,7 @@ import csv
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TextIO
 
 import boto3
 
@@ -25,12 +26,13 @@ def validate_output_name(value: str) -> str:
     return value
 
 
-def export_csv(repository, start, end, output):
+def export_csv(
+    repository: DynamoLeadRepository, start: datetime, end: datetime, output: TextIO
+) -> None:
     writer = csv.DictWriter(output, fieldnames=FIELDS)
     writer.writeheader()
     for item in repository.iter_between(start, end):
-        # Prevent spreadsheet formula injection while preserving embedded newlines/commas.
-        row = {}
+        row: dict[str, object] = {}
         for field in FIELDS:
             value = item.get(field, "")
             if isinstance(value, str) and value.lstrip().startswith(
@@ -41,7 +43,7 @@ def export_csv(repository, start, end, output):
         writer.writerow(row)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Export leads. Dates inclusive, in UTC; AWS credential chain."
     )
@@ -68,7 +70,6 @@ def main():
         args.table,
         boto3.client("dynamodb", region_name=args.region, endpoint_url=args.endpoint_url),
     )
-    # Exclusive creation avoids overwriting an existing contact export.
     fd = os.open(output_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", newline="", encoding="utf-8-sig") as output:
         export_csv(repo, args.start, args.end + timedelta(days=1), output)

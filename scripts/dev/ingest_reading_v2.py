@@ -3,13 +3,14 @@ import asyncio
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
 import boto3
-from influxdb_client import InfluxDBClient
+from influxdb_client.client.influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -123,10 +124,11 @@ async def _ingest(
 ) -> PipelineOutcome:
     dynamodb_client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     table_name = settings.dynamodb_domain_table
-    influxdb_client = InfluxDBClient(
-        url=settings.influxdb_url, token=settings.influxdb_token, org=settings.influxdb_org
-    )
-    try:
+    with closing(
+        InfluxDBClient(
+            url=settings.influxdb_url, token=settings.influxdb_token, org=settings.influxdb_org
+        )
+    ) as influxdb_client:
         writer = InfluxObservationWriter(
             write_api=influxdb_client.write_api(write_options=SYNCHRONOUS),
             bucket=settings.influxdb_bucket_raw,
@@ -141,8 +143,6 @@ async def _ingest(
             write_service=ObservationWriteService(writer=writer),
         )
         return await pipeline.ingest(context, observations)
-    finally:
-        influxdb_client.close()
 
 
 def _summary(outcome: PipelineOutcome) -> dict[str, Any]:

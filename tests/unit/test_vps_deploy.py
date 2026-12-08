@@ -55,12 +55,6 @@ BUNDLE_STATUS = (
 )
 NO_BUNDLE_STATUS = "current none\n"
 
-# Parses `compose --env-file .env --env-file <file> -f compose.production.yaml
-# [--profile ingestion]... <operation> <args>`. The candidate env file is the promotion; the
-# recorded .env.image is the rollback. Like Compose, the active profiles are the --profile
-# flags, else COMPOSE_PROFILES from the environment when set (even empty), else from the env
-# files; `config` lists the profiled worker only with its profile active, and `ps`/`rm` refuse
-# it without the profile. FAKE_WORKER_STATE exists while the worker has a container.
 FAKE_DOCKER = """\
 import json, os, pathlib, sys
 args = sys.argv[1:]
@@ -80,7 +74,8 @@ if args[:1] == ["compose"]:
     while args[index:index + 1] == ["--profile"]:
         entry["profiles"].append(args[index + 1])
         index += 2
-    entry["op"], entry["rest"] = (args[index], args[index + 1:]) if index < len(args) else (None, [])
+    if index < len(args):
+        entry["op"], entry["rest"] = args[index], args[index + 1:]
 with open(os.environ["FAKE_CALLS"], "a") as log:
     log.write(json.dumps(entry) + "\\n")
 worker = "telemetry-ingest-worker"
@@ -1264,7 +1259,8 @@ def test_the_bootstrap_covers_the_helper_dirs_and_every_unit_role():
     assert table["activation"]["helper"] in readme
     assert "visudo -c -f" in readme and "\nvisudo -c\n" in readme
     assert (
-        f"install -d -o root -g root -m 0755 {paths['workers_root']} {paths['releases']} {paths['state']}"
+        "install -d -o root -g root -m 0755 "
+        f"{paths['workers_root']} {paths['releases']} {paths['state']}"
         in readme
     )
     assert f"install -d -o root -g root -m 0700 {paths['credentials']}" in readme

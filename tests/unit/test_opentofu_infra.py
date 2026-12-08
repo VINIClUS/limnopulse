@@ -248,7 +248,8 @@ def test_email_worker_policy_scopes_send_email_to_configured_sender() -> None:
     ses = _read("ses.tf")
 
     policy_match = re.search(
-        r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource |\Z)',
+        r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource '
+        r'|\Z)',
         ses,
         re.DOTALL,
     )

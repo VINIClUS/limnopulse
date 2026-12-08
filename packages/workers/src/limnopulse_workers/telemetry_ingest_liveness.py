@@ -23,6 +23,7 @@ The watchdog writes its two lines straight to file descriptor 2: a blocked loop 
 the logging lock. Lines carry closed text only.
 """
 
+import contextlib
 import json
 import logging
 import math
@@ -168,10 +169,8 @@ class LivenessWatchdog:
                 f"telemetry ingest worker stalled: no liveness mark for {int(silent)} s "
                 f"(threshold {int(self._stamp.stall_after_seconds)} s)"
             )
-            try:
+            with contextlib.suppress(Exception):
                 self._on_stall()
-            except Exception:
-                pass
             time.sleep(self._exit_grace)
             _say("telemetry ingest worker did not exit after the stall; forcing exit 1")
             self._force_exit(_EXIT_STALLED)
@@ -179,7 +178,5 @@ class LivenessWatchdog:
 
 
 def _say(line: str) -> None:
-    try:
+    with contextlib.suppress(OSError):
         os.write(2, f"{line}\n".encode())
-    except OSError:
-        pass

@@ -792,8 +792,6 @@ async def test_the_fake_queue_rejects_what_elasticmq_lets_through() -> None:
 _TABLE = "LimnopulseDomain"
 _KEY = {"PK": {"S": "P#1"}, "SK": {"S": "S#1"}}
 _X = {":v": {"S": "x"}}
-# Each case names an unaliased reserved word somewhere DynamoDB parses an expression. The
-# DynamoDB Local twin (`tests/ingestion/test_116_review_regressions_dynamodb.py`) replays them.
 _RESERVED_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "update_set": ("update_item", {"Key": _KEY, "UpdateExpression": "SET state = :v"}),
     "update_remove": (
@@ -830,7 +828,22 @@ _RESERVED_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     **{
         f"word_{word}": ("update_item", {"Key": _KEY, "UpdateExpression": f"SET {word} = :v"})
-        for word in ["abort", "count", "comment", "date", "hash", "owner", "region", "role", "timestamp", "token", "url", "user", "value", "zone"]
+        for word in [
+            "abort",
+            "count",
+            "comment",
+            "date",
+            "hash",
+            "owner",
+            "region",
+            "role",
+            "timestamp",
+            "token",
+            "url",
+            "user",
+            "value",
+            "zone",
+        ]
     },
 }
 _TRANSACT_BODIES = {
@@ -1124,7 +1137,11 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
 @pytest.mark.parametrize(
     ("app_env", "endpoint", "expected"),
     [
-        ("local", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001", "local": True}),
+        (
+            "local",
+            "http://127.0.0.1:8001",
+            {"endpoint_url": "http://127.0.0.1:8001", "local": True},
+        ),
         ("test", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001", "local": True}),
         ("production", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001"}),
         ("local", None, {}),
