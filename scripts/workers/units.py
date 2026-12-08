@@ -82,7 +82,8 @@ HARDENING = (
 
 
 def load_roles(path: Path = ROLES_PATH) -> dict[str, Any]:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    roles: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return roles
 
 
 def unit_roles(table: dict[str, Any]) -> list[dict[str, Any]]:

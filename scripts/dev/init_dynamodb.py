@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import time
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import boto3
 
 from limnopulse_api.core.config import get_settings
 
-ALERT_INDEXES = (
+if TYPE_CHECKING:
+    from types_boto3_dynamodb.client import DynamoDBClient
+    from types_boto3_dynamodb.type_defs import (
+        GlobalSecondaryIndexTypeDef,
+        TableDescriptionTypeDef,
+    )
+
+ALERT_INDEXES: tuple[GlobalSecondaryIndexTypeDef, ...] = (
     {
         "IndexName": "AlertEvaluationByDue",
         "KeySchema": [
@@ -84,7 +91,7 @@ def table_request(table_name: str, *, include_alert_indexes: bool = False) -> di
 
 
 def ensure_table(
-    client: boto3.client,
+    client: DynamoDBClient,
     table_name: str,
     *,
     include_alert_indexes: bool = False,
@@ -111,7 +118,7 @@ def ensure_table(
         ensure_ttl(client, table_name)
 
 
-def ensure_alert_indexes(client: boto3.client, table_name: str) -> None:
+def ensure_alert_indexes(client: DynamoDBClient, table_name: str) -> None:
     for index in ALERT_INDEXES:
         index_name = index["IndexName"]
         description = client.describe_table(TableName=table_name)["Table"]
@@ -135,7 +142,7 @@ def ensure_alert_indexes(client: boto3.client, table_name: str) -> None:
 
 
 def wait_for_index_active(
-    client: boto3.client,
+    client: DynamoDBClient,
     table_name: str,
     index_name: str,
 ) -> None:
@@ -152,7 +159,7 @@ def wait_for_index_active(
     )
 
 
-def index_status(description: dict[str, Any], index_name: str) -> str | None:
+def index_status(description: TableDescriptionTypeDef, index_name: str) -> str | None:
     return next(
         (
             str(index.get("IndexStatus", "UNKNOWN"))
@@ -164,8 +171,8 @@ def index_status(description: dict[str, Any], index_name: str) -> str | None:
 
 
 def validate_index_definition(
-    description: dict[str, Any],
-    expected: dict[str, Any],
+    description: TableDescriptionTypeDef,
+    expected: GlobalSecondaryIndexTypeDef,
     table_name: str,
 ) -> None:
     actual = next(
@@ -176,8 +183,6 @@ def validate_index_definition(
         ),
         None,
     )
-    # Lightweight unit-test fakes may model lifecycle status only. Real
-    # DescribeTable responses always carry both fields.
     if actual is None or "KeySchema" not in actual or "Projection" not in actual:
         return
     actual_projection = actual["Projection"]
@@ -195,7 +200,7 @@ def validate_index_definition(
         )
 
 
-def ensure_ttl(client: boto3.client, table_name: str) -> None:
+def ensure_ttl(client: DynamoDBClient, table_name: str) -> None:
     response = client.describe_time_to_live(TableName=table_name)
     status = response.get("TimeToLiveDescription", {}).get("TimeToLiveStatus")
     if status in {"ENABLED", "ENABLING"}:

@@ -3,13 +3,14 @@ import asyncio
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, NoReturn, Required, TypedDict
 
 import boto3
-from influxdb_client import InfluxDBClient
+from influxdb_client.client.influxdb_client import InfluxDBClient
 from influxdb_client.client.write_api import SYNCHRONOUS
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -104,9 +105,15 @@ def _read_observations(path: Path) -> list[SourceObservation]:
     return _OBSERVATIONS.validate_python(payload["observations"])
 
 
-def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
-    """Mirror of the application's DynamoDB client construction (without importing the app)."""
-    kwargs: dict[str, str] = {"region_name": settings.aws_region}
+class DynamoDBClientKwargs(TypedDict, total=False):
+    region_name: Required[str]
+    endpoint_url: str
+    aws_access_key_id: str
+    aws_secret_access_key: str
+
+
+def dynamodb_client_kwargs(settings: WorkerSettings) -> DynamoDBClientKwargs:
+    kwargs: DynamoDBClientKwargs = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:
@@ -122,10 +129,11 @@ async def _ingest(
 ) -> PipelineOutcome:
     dynamodb_client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     table_name = settings.dynamodb_domain_table
-    influxdb_client = InfluxDBClient(
-        url=settings.influxdb_url, token=settings.influxdb_token, org=settings.influxdb_org
-    )
-    try:
+    with closing(
+        InfluxDBClient(
+            url=settings.influxdb_url, token=settings.influxdb_token, org=settings.influxdb_org
+        )
+    ) as influxdb_client:
         writer = InfluxObservationWriter(
             write_api=influxdb_client.write_api(write_options=SYNCHRONOUS),
             bucket=settings.influxdb_bucket_raw,
@@ -140,8 +148,6 @@ async def _ingest(
             write_service=ObservationWriteService(writer=writer),
         )
         return await pipeline.ingest(context, observations)
-    finally:
-        influxdb_client.close()
 
 
 def _summary(outcome: PipelineOutcome) -> dict[str, Any]:

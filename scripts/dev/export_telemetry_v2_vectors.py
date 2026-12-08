@@ -213,7 +213,7 @@ def _out_of_range() -> tuple[str, list[CanonicalObservation]]:
                 asset_id=asset_id_for_legacy_pond(LOCAL_TENANT, LOCAL_POND),
                 sequence=2,
                 state=QualityState.OUT_OF_RANGE,
-                provenance=BASE_PROVENANCE + (QualityProvenance.PLAUSIBLE_RANGE,),
+                provenance=(*BASE_PROVENANCE, QualityProvenance.PLAUSIBLE_RANGE),
             )
         ],
     )
@@ -235,8 +235,11 @@ def _delayed_replay() -> tuple[str, list[CanonicalObservation]]:
                 received_after=timedelta(minutes=10),
                 ingested_after=timedelta(minutes=10, seconds=1),
                 flags=(QualityFlag.DELAYED, QualityFlag.REPLAY),
-                provenance=BASE_PROVENANCE
-                + (QualityProvenance.TIMELINESS, QualityProvenance.REPLAY),
+                provenance=(
+                    *BASE_PROVENANCE,
+                    QualityProvenance.TIMELINESS,
+                    QualityProvenance.REPLAY,
+                ),
             )
             for metric_key, value in (("water.temperature", 24.8), ("water.ph", 7.1))
         ],

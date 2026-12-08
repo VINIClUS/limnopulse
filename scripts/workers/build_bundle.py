@@ -74,7 +74,8 @@ def env_key(role: str) -> str:
 
 
 def bundle_file(roles: dict[str, Any], tag: str) -> str:
-    return roles["bundle"]["file"].format(tag=tag)
+    file_template: str = roles["bundle"]["file"]
+    return file_template.format(tag=tag)
 
 
 def check_tag(tag: str) -> str:

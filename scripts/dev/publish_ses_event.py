@@ -5,7 +5,7 @@ import json
 import os
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 
 import boto3
 
@@ -19,8 +19,12 @@ SUPPORTED_EVENT_TYPES = (
 )
 
 
+class SentMessage(TypedDict):
+    MessageId: str
+
+
 class SQSClient(Protocol):
-    def send_message(self, **request: str) -> dict[str, str]: ...
+    def send_message(self, *, QueueUrl: str, MessageBody: str) -> SentMessage: ...
 
 
 def _require_identity(name: str, value: str) -> str:

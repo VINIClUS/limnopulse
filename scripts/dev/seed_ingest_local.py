@@ -57,8 +57,14 @@ def _status(message: str) -> None:
 
 
 async def seed(settings: Settings) -> str:
-    # The worker's helper: dummy credentials only for a local endpoint in APP_ENV local/test.
-    client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
+    client_kwargs = dynamodb_client_kwargs(settings)
+    client = boto3.client(
+        "dynamodb",
+        region_name=client_kwargs["region_name"],
+        endpoint_url=client_kwargs.get("endpoint_url"),
+        aws_access_key_id=client_kwargs.get("aws_access_key_id"),
+        aws_secret_access_key=client_kwargs.get("aws_secret_access_key"),
+    )
     table = settings.dynamodb_domain_table
     audit_table = settings.dynamodb_audit_table
     integrations = DynamoIntegrationRepository(table, client, audit_table_name=audit_table)
@@ -91,10 +97,11 @@ async def seed(settings: Settings) -> str:
             IntegrationAccountCreate(provider_key=PROVIDER_KEY, display_name=ACCOUNT_NAME),
             ACCOUNT_KEY,
         )
-        account = await integrations.get_integration_account(
+        created_account = await integrations.get_integration_account(
             TENANT_ID, json.loads(created.snapshot_json)["integration_account_id"]
         )
-        assert account is not None
+        assert created_account is not None
+        account = created_account
     if account.status is not IntegrationAccountStatus.ACTIVE:
         account = await integrations.transition_integration_account(
             TENANT_ID,

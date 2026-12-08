@@ -20,7 +20,7 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, NoReturn, Protocol
+from typing import NoReturn, Protocol, Required, TypedDict
 
 import boto3
 
@@ -63,8 +63,10 @@ def _bounded_int(minimum: int, maximum: int) -> Callable[[str], int]:
     def parse(value: str) -> int:
         try:
             parsed = int(value)
-        except ValueError:
-            raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(
+                f"must be an integer in {minimum}..{maximum}"
+            ) from error
         if not minimum <= parsed <= maximum:
             raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
         return parsed
@@ -133,9 +135,15 @@ def resolve_tenants(tenants: Sequence[str], tenant_file: Path | None) -> list[st
         raise _UsageError(str(exc)) from exc
 
 
-def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
-    """Mirror of the application's DynamoDB client construction (without importing the app)."""
-    kwargs: dict[str, str] = {"region_name": settings.aws_region}
+class DynamoDBClientKwargs(TypedDict, total=False):
+    region_name: Required[str]
+    endpoint_url: str
+    aws_access_key_id: str
+    aws_secret_access_key: str
+
+
+def dynamodb_client_kwargs(settings: Settings) -> DynamoDBClientKwargs:
+    kwargs: DynamoDBClientKwargs = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:
@@ -146,7 +154,7 @@ def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
 
 def build_migrator() -> Migrator:
     settings = Settings()
-    client: Any = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
+    client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     return DefaultSiteAssetMigrator(client, table_name=settings.dynamodb_domain_table)
 
 
