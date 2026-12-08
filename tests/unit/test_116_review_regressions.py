@@ -23,7 +23,11 @@ from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
+from limnopulse_api.services.device_credentials import DeviceCredentialService
 from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    DynamoDeviceProvisioningRepository,
+)
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
@@ -44,6 +48,7 @@ from limnopulse_core.domain.ingestion import (
     QuarantineEntryStatus,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.services.device_provisioning import DeviceProvisioningService
 from limnopulse_ingress.main import create_app as create_ingress_app
 from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
@@ -269,7 +274,14 @@ async def test_the_service_checks_ownership_without_a_tenant_wide_query() -> Non
     """#116 P3-04: the service no longer lists the tenant's DeviceIntegrations."""
     subject = dynamo_lifecycle_subject()
     await subject.seed_device_integration(device_integration())
-    service = IntegrationLifecycleService(subject.repository, clock=lambda: LATER)
+    provisioning = DynamoDeviceProvisioningRepository(
+        subject.domain_table, subject.client, audit_table_name=subject.audit_table
+    )
+    service = IntegrationLifecycleService(
+        subject.repository,
+        credentials=DeviceCredentialService(DeviceProvisioningService(provisioning), None),
+        clock=lambda: LATER,
+    )
 
     with pytest.raises(NotFoundError):
         await service.transition_device_integration(
@@ -1117,9 +1129,8 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
     from limnopulse_workers import settings as worker_settings
 
     assert not hasattr(main, "_dynamodb_client_kwargs")
-    assert not hasattr(config, "sqs_client_kwargs")
     for owner, services in (
-        (config, ("dynamodb",)),
+        (config, ("dynamodb", "sqs")),
         (ingress_settings, ("dynamodb", "sqs")),
         (worker_settings, ("dynamodb", "sqs")),
     ):
@@ -1128,6 +1139,7 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
             assert helper.__module__ == owner.__name__
             assert "aws_client_kwargs" in helper.__code__.co_names
     assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
+    assert main.sqs_client_kwargs is config.sqs_client_kwargs
     assert ingress_main.dynamodb_client_kwargs is ingress_settings.dynamodb_client_kwargs
     assert ingress_main.sqs_client_kwargs is ingress_settings.sqs_client_kwargs
     assert telemetry_ingest.dynamodb_client_kwargs is worker_settings.dynamodb_client_kwargs

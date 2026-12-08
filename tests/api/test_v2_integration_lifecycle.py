@@ -16,6 +16,9 @@ from fastapi.testclient import TestClient
 from limnopulse_api.api.v2.routers import integration_lifecycle
 from limnopulse_api.api.v2.schemas import integration_lifecycle as schemas
 from limnopulse_api.auth.dev import DevAuthProvider
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    DynamoDeviceProvisioningRepository,
+)
 from limnopulse_core.domain.entities import Membership
 from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
@@ -87,6 +90,9 @@ def client_for(subject: DynamoIngestionSubject, role: str = "owner") -> TestClie
     app.state.membership_service = FakeMembershipService(TenantRole(role))
     app.state.integration_repository = subject.integrations
     app.state.integration_lifecycle_repository = subject.integrations
+    app.state.device_provisioning_repository = DynamoDeviceProvisioningRepository(
+        subject.domain_table, subject.client, audit_table_name=subject.audit_table
+    )
     return TestClient(app, headers=AUTH)
 
 

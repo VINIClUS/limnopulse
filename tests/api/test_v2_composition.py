@@ -86,7 +86,27 @@ CONTROL_PLANE_OPERATIONS = {
         "post",
     ),
 }
-V2_OPERATIONS = M1_V2_OPERATIONS | TELEMETRY_OPERATIONS | CONTROL_PLANE_OPERATIONS
+DEVICE_CREDENTIAL_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials", "get"),
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials", "post"),
+    (
+        "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials"
+        "/{credential_id}/rotations",
+        "post",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}"
+        "/provisioning-commands/{command_id}",
+        "get",
+    ),
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events", "get"),
+}
+V2_OPERATIONS = (
+    M1_V2_OPERATIONS
+    | TELEMETRY_OPERATIONS
+    | CONTROL_PLANE_OPERATIONS
+    | DEVICE_CREDENTIAL_OPERATIONS
+)
 TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(V2_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (
     "telemetry",

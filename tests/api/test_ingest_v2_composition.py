@@ -513,7 +513,8 @@ def test_api_settings_have_no_ingest_switch_or_ingress_setting() -> None:
     fields = set(Settings.model_fields)
 
     assert "ingest_v2_enabled" not in fields
-    assert not any(field.startswith(("ingest_", "sqs_")) for field in fields)
+    assert not any(field.startswith(("ingest_", "sqs_telemetry")) for field in fields)
+    assert {field for field in fields if field.startswith("sqs_")} == {"sqs_endpoint_url"}
 
 
 def test_api_always_mounts_the_control_plane_credential_and_lifecycle_routes() -> None:
