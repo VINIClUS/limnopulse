@@ -8,6 +8,9 @@ CACHE_DIR="${HOME}/.cache/limnopulse"
 JAR_PATH="${CACHE_DIR}/tla2tools.jar"
 RUN_ROOT="${RUNNER_TEMP:-${CACHE_DIR}}"
 PASS_MARKER="Model checking completed. No error has been found."
+VIOLATION_KINDS="(Invariant|Action property|Temporal property|Property)"
+VIOLATION_TAIL="(is|was) violated( by the initial state:|\\.)"
+IDENTIFIER="[A-Za-z_][A-Za-z0-9_]*"
 DOWNLOAD_DIR=""
 RUN_DIR=""
 
@@ -39,6 +42,23 @@ done
 for cfg in "${passing_cfgs[@]}" "${failing_cfgs[@]}"; do
   if [[ ! -f "$(module_of "${cfg}")" ]]; then
     echo "layout error: ${cfg} has no module $(module_of "${cfg}")" >&2
+    layout_ok=0
+  fi
+done
+expected_name() {
+  local first_line
+  first_line="$(head -n 1 "$1")"
+  if [[ "${first_line}" =~ ^\\\*[[:space:]]*expect: ]]; then
+    if [[ "${first_line}" =~ ^\\\*[[:space:]]*expect:[[:space:]]*(${IDENTIFIER})[[:space:]]*$ ]]; then
+      echo "${BASH_REMATCH[1]}"
+    else
+      return 1
+    fi
+  fi
+}
+for cfg in "${failing_cfgs[@]}"; do
+  if ! expected_name "${cfg}" >/dev/null; then
+    echo "layout error: ${cfg} has a malformed expect header: $(head -n 1 "${cfg}")" >&2
     layout_ok=0
   fi
 done
@@ -101,12 +121,27 @@ for cfg in "${passing_cfgs[@]}"; do
   fi
 done
 
+reports_violation() {
+  local log="$1" name="$2"
+  if [[ -n "${name}" ]]; then
+    grep -qE "^Error: ${VIOLATION_KINDS} ${name} ${VIOLATION_TAIL}$" "${log}"
+  else
+    grep -qE "^Error: (${VIOLATION_KINDS} ${IDENTIFIER} ${VIOLATION_TAIL}|Deadlock reached\\.)$" "${log}"
+  fi
+}
+
 for cfg in "${failing_cfgs[@]}"; do
   label="expect-fail.$(basename "${cfg}" .cfg)"
+  name="$(expected_name "${cfg}")"
   run_tlc "${cfg}" "${label}"
   case "${TLC_STATUS}" in
     11|12|13)
-      echo "tlc: PASS ${label} (violation found as expected, exit ${TLC_STATUS}, ${TLC_DISTINCT:-?} distinct states)"
+      if reports_violation "${TLC_LOG}" "${name}"; then
+        echo "tlc: PASS ${label} (violation ${name:-found} as expected, exit ${TLC_STATUS}, ${TLC_DISTINCT:-?} distinct states)"
+      else
+        echo "tlc: FAIL ${label} (exit ${TLC_STATUS}, but TLC did not report the expected violation ${name:-line})" >&2
+        failures+=("${label}")
+      fi
       ;;
     *)
       echo "tlc: FAIL ${label} (exit ${TLC_STATUS}, expected a TLC violation exit 11, 12 or 13)" >&2

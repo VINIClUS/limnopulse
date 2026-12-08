@@ -220,6 +220,137 @@ def test_tlc_runner_rejects_a_broken_layout_before_running_tlc(
     assert not calls.exists()
 
 
+FAKE_JAVA = """#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-config" ]; then cfg="$2"; fi
+  shift
+done
+cat "${cfg}.out"
+exit "$(cat "${cfg}.code")"
+"""
+CLEAN_RUN = (0, f"{TLC_PASS_MARKER}\n3 states generated, 3 distinct states found\n")
+INVARIANT_VIOLATED = (12, "Error: Invariant Small is violated.\n")
+INVARIANT_VIOLATED_INITIALLY = (12, "Error: Invariant Small is violated by the initial state:\n")
+ACTION_VIOLATED = (13, "Error: Action property NeverMoves is violated.\n")
+TEMPORAL_VIOLATED = (13, "Error: Temporal property Reaches was violated.\n")
+PROPERTY_VIOLATED_INITIALLY = (13, "Error: Property Reaches is violated by the initial state:\n")
+DEADLOCK = (11, "Error: Deadlock reached.\n")
+
+
+def _scripted_tlc(tmp_path: Path, cfgs: dict[str, tuple[str, tuple[int, str]]]) -> Path:
+    tla_dir = tmp_path / "formal/tla"
+    (tla_dir / "expect-fail").mkdir(parents=True)
+    (tla_dir / "Spec.tla").write_text("", encoding="utf-8")
+    for name, (header, (code, output)) in {"Spec.cfg": ("", CLEAN_RUN), **cfgs}.items():
+        cfg = tla_dir / name
+        cfg.write_text(f"{header}SPECIFICATION Spec\n", encoding="utf-8")
+        Path(f"{cfg}.code").write_text(str(code), encoding="utf-8")
+        Path(f"{cfg}.out").write_text(output, encoding="utf-8")
+    return tla_dir
+
+
+def _scripted_toolchain(tmp_path: Path) -> dict[str, str]:
+    env, _ = _fake_toolchain(tmp_path)
+    bin_dir = tmp_path / "bin"
+    scripts = {
+        "java": FAKE_JAVA,
+        "curl": '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-o" ]; then : > "$2"; fi\n'
+        "  shift\ndone\n",
+        "sha256sum": "#!/bin/sh\ncat > /dev/null\nexit 0\n",
+    }
+    for tool, script in scripts.items():
+        (bin_dir / tool).write_text(script, encoding="utf-8")
+        (bin_dir / tool).chmod(0o755)
+    return env
+
+
+@pytest.mark.parametrize(
+    ("header", "outcome"),
+    [
+        ("", INVARIANT_VIOLATED),
+        ("", INVARIANT_VIOLATED_INITIALLY),
+        ("", DEADLOCK),
+        ("\\* expect: Small\n", INVARIANT_VIOLATED),
+        ("\\* expect: Small\n", INVARIANT_VIOLATED_INITIALLY),
+        ("\\* expect: NeverMoves\n", ACTION_VIOLATED),
+        ("\\* expect: Reaches\n", TEMPORAL_VIOLATED),
+        ("\\* expect: Reaches\n", PROPERTY_VIOLATED_INITIALLY),
+    ],
+)
+def test_tlc_runner_accepts_an_expect_fail_config_that_reports_its_violation(
+    tmp_path: Path, header: str, outcome: tuple[int, str]
+) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"expect-fail/Spec.Mutation.cfg": (header, outcome)})
+
+    result = _run_tlc(tla_dir, _scripted_toolchain(tmp_path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("header", "outcome"),
+    [
+        ("", CLEAN_RUN),
+        (
+            "",
+            (
+                151,
+                "Error: The invariant Missing is not defined.\n",
+            ),
+        ),
+        ("", (150, "***Parse Error***\n")),
+        ("", (12, "Error: something else entirely\n")),
+        ("", (11, "3 distinct states found\n")),
+        ("", (13, TLC_PASS_MARKER + "\n")),
+        ("\\* expect: Small\n", DEADLOCK),
+        ("\\* expect: Small\n", (12, "Error: Invariant SmallOther is violated.\n")),
+        ("\\* expect: Small\n", (12, "Error: Invariant Other is violated.\n")),
+        ("\\* expect: Reaches\n", ACTION_VIOLATED),
+    ],
+)
+def test_tlc_runner_rejects_an_expect_fail_config_without_its_expected_violation(
+    tmp_path: Path, header: str, outcome: tuple[int, str]
+) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"expect-fail/Spec.Mutation.cfg": (header, outcome)})
+
+    result = _run_tlc(tla_dir, _scripted_toolchain(tmp_path))
+
+    assert result.returncode != 0
+    assert "expect-fail.Spec.Mutation" in result.stderr
+
+
+@pytest.mark.parametrize("outcome", [(0, "3 distinct states found\n"), INVARIANT_VIOLATED])
+def test_tlc_runner_requires_a_clean_completion_for_passing_configs(
+    tmp_path: Path, outcome: tuple[int, str]
+) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"Spec.Variant.cfg": ("", outcome)})
+
+    result = _run_tlc(tla_dir, _scripted_toolchain(tmp_path))
+
+    assert result.returncode != 0
+    assert "Spec.Variant" in result.stderr
+
+
+@pytest.mark.parametrize("header", ["\\* expect:\n", "\\* expect: Not-An-Identifier\n"])
+def test_tlc_runner_rejects_a_malformed_expect_header_before_running_tlc(
+    tmp_path: Path, header: str
+) -> None:
+    tla_dir = _scripted_tlc(
+        tmp_path, {"expect-fail/Spec.Mutation.cfg": (header, INVARIANT_VIOLATED)}
+    )
+    env = _scripted_toolchain(tmp_path)
+    calls = tmp_path / "java-calls.log"
+    (tmp_path / "bin/java").write_text(
+        f'#!/bin/sh\necho java >> "{calls}"\nexit 97\n', encoding="utf-8"
+    )
+
+    result = _run_tlc(tla_dir, env)
+
+    assert result.returncode != 0
+    assert "Spec.Mutation" in result.stderr
+    assert not calls.exists()
+
+
 def test_required_tla_modules_have_specs_and_configs() -> None:
     if not TLA_DIR.is_dir():
         pytest.skip("formal/tla lands with P5-01 and P5-02")
