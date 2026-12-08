@@ -9,12 +9,12 @@ import pytest
 from fastapi import FastAPI, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-from scripts.dev import export_v1_openapi
 from limnopulse_api.api import openapi_contract
 from limnopulse_api.api.openapi_contract import build_v1_openapi_contract
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
+from scripts.dev import export_v1_openapi
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"

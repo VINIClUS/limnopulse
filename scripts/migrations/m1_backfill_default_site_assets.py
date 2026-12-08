@@ -171,7 +171,7 @@ def main(
     factory = migrator_factory or build_migrator
     try:
         migrator = factory()
-    except Exception as exc:  # noqa: BLE001 - configuration failures map to exit 1.
+    except Exception as exc:
         sys.stderr.write(f"configuration error: {type(exc).__name__}\n")
         return _emit(
             empty_summary(

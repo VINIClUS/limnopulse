@@ -179,7 +179,7 @@ class IngestWorkerLoop:
             return []
         try:
             return receive.result()
-        except Exception as error:  # noqa: BLE001 - a failed poll must not stop the worker.
+        except Exception as error:
             logger.warning("ingress receive failed (%s)", type(error).__name__)
             if not stopped.done():
                 with contextlib.suppress(TimeoutError):
@@ -191,14 +191,14 @@ class IngestWorkerLoop:
         for message in messages:
             try:
                 await self.consumer.change_visibility(message, 0)
-            except Exception as error:  # noqa: BLE001 - the message reappears anyway.
+            except Exception as error:
                 self.final_action_failures += 1
                 logger.warning("ingress release on stop failed (%s)", type(error).__name__)
 
     def _mark_alive(self) -> None:
         try:
             self.liveness()
-        except Exception as error:  # noqa: BLE001 - liveness never decides.
+        except Exception as error:
             logger.warning("ingress liveness mark failed (%s)", type(error).__name__)
 
     def _overdue(self, in_flight: dict[asyncio.Task[None], float]) -> bool:
@@ -241,7 +241,7 @@ class IngestWorkerLoop:
         try:
             age = (self.clock() - message.sent_at).total_seconds()
             self.metrics.observe("ingress_queue_age_seconds", max(age, 0.0))
-        except Exception as error:  # noqa: BLE001 - metrics never decide.
+        except Exception as error:
             _metric_failed("ingress_queue_age_seconds", error)
 
     async def _decide(self, message: IngressQueueMessage) -> ProcessDecision:
@@ -249,7 +249,7 @@ class IngestWorkerLoop:
             return await asyncio.wait_for(
                 self.processor.process(message), self.config.processing_deadline_seconds
             )
-        except Exception as error:  # noqa: BLE001 - the deadline (TimeoutError) or a processor bug.
+        except Exception as error:
             category = IngressFailureCategory.UNEXPECTED
             logger.warning(
                 "ingress message not processed: category=%s (%s)",
@@ -268,7 +268,7 @@ class IngestWorkerLoop:
             await asyncio.sleep(seconds / 2)
             try:
                 await self.consumer.heartbeat(message, seconds)
-            except Exception as error:  # noqa: BLE001 - the next beat retries.
+            except Exception as error:
                 logger.warning("ingress heartbeat failed (%s)", type(error).__name__)
 
     async def _finish(self, message: IngressQueueMessage, decision: ProcessDecision) -> None:
@@ -281,7 +281,7 @@ class IngestWorkerLoop:
                 if seconds is None:  # never an immediate redelivery loop
                     seconds = self.processor.retry.backoff(message.receive_count)
                 await self.consumer.change_visibility(message, seconds)
-        except Exception as error:  # noqa: BLE001 - A45: counted, never raised.
+        except Exception as error:
             self.final_action_failures += 1
             logger.warning(
                 "ingress final action failed: action=%s category=%s (%s)",
@@ -294,7 +294,7 @@ class IngestWorkerLoop:
             self.metrics.increment(
                 "ingress_messages_total", outcome=outcome.value, category=decision.category.value
             )
-        except Exception as error:  # noqa: BLE001 - metrics never decide.
+        except Exception as error:
             _metric_failed("ingress_messages_total", error)
 
 

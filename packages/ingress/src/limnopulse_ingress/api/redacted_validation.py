@@ -1,5 +1,3 @@
-"""Redacted validation errors: 422 bodies never echo rejected input."""
-
 from collections.abc import Sequence
 from typing import Any
 
@@ -7,15 +5,11 @@ from pydantic import ValidationError
 
 from limnopulse_core.domain.ingestion import MAX_VALIDATION_ERRORS
 
-# Validator messages can embed input (e.g. unknown source_metadata keys), so `/ingest` replaces
-# every message with a fixed string chosen by the error type.
 _FIXED_MESSAGES = {"missing": "field required", "extra_forbidden": "extra fields not permitted"}
 _DEFAULT_MESSAGE = "invalid value"
 
 
-def _redacted_loc(loc: Sequence[str | int], error_type: str) -> list[str | int]:
-    """Locations name only schema fields: client-chosen keys (an unknown field, a
-    `source_metadata` key) are cut off, so the body never echoes them."""
+def _loc_without_client_keys(loc: Sequence[str | int], error_type: str) -> list[str | int]:
     redacted = list(loc[:-1] if error_type == "extra_forbidden" else loc)
     if "source_metadata" in redacted:
         redacted = redacted[: redacted.index("source_metadata") + 1]
@@ -25,11 +19,10 @@ def _redacted_loc(loc: Sequence[str | int], error_type: str) -> list[str | int]:
 def redacted_validation_detail(
     exc: ValidationError, *, loc_prefix: Sequence[str | int] = ("body",)
 ) -> list[dict[str, Any]]:
-    """At most 20 `{loc, msg, type}` entries with fixed messages; never `input`, `ctx` or `url`."""
     errors = exc.errors(include_input=False, include_context=False, include_url=False)
     return [
         {
-            "loc": [*loc_prefix, *_redacted_loc(error["loc"], error["type"])],
+            "loc": [*loc_prefix, *_loc_without_client_keys(error["loc"], error["type"])],
             "msg": _FIXED_MESSAGES.get(error["type"], _DEFAULT_MESSAGE),
             "type": error["type"],
         }

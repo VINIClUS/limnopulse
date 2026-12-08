@@ -1,18 +1,3 @@
-"""DynamoDB persistence for per-request ingress receipts (P3 D5).
-
-Key: `INGRESS_RECEIPT#<integration_account_id>` / `<key_sha256>`. Liveness is decided only on
-`created_at_us` (a receipt is live iff `created_at_us > now_us - 24 h`); `expires_at` drives TTL
-cleanup only.
-
-- `claim` is one conditional `PutItem` with the same predicate the service applies at route
-  step 8: `attribute_not_exists(PK) OR created_at_us <= :cutoff_us`. When it loses, the winner
-  comes from `ALL_OLD`, or from one strongly consistent read if that is unavailable.
-- `mark_enqueued` is a conditional `UpdateItem` on `ingress_id = :id AND state = :pending`; a
-  condition failure is a no-op, so it never touches another request's receipt.
-
-Errors other than a lost condition propagate unchanged: nothing is retried or re-wrapped here.
-"""
-
 from collections.abc import Mapping
 from datetime import datetime
 
@@ -81,7 +66,7 @@ class DynamoIngressReceiptRepository(DynamoV2RepositoryBase):
         try:
             await self.update_item(request)
         except DynamoConditionalConflict:
-            return  # another request's receipt, already enqueued, or absent: a no-op
+            return
 
     def _old_item(self, conflict: DynamoConditionalConflict) -> IngressReceipt | None:
         response = getattr(conflict.__cause__, "response", None)

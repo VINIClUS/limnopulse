@@ -1,7 +1,7 @@
-from datetime import datetime
 import json
-from typing import Any, Mapping
-
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
 
 ZERO_TIME = "0001-01-01T00:00:00Z"
 

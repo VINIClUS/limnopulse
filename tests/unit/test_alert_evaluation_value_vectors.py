@@ -7,8 +7,8 @@ state document so that Go decodes the same value, and must read DynamoDB value
 attributes with the same presence semantics.
 """
 
-from datetime import UTC, datetime
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 

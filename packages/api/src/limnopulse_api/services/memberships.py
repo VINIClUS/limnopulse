@@ -23,7 +23,7 @@ class MembershipService:
         if self.cache is not None:
             try:
                 cached = await self.cache.get_json(cache_key)
-            except Exception:  # noqa: BLE001 - cache is a best-effort optimization.
+            except Exception:
                 cached = None
             else:
                 membership = self._membership_from_cached(cached, cognito_sub, tenant_id)
@@ -41,7 +41,7 @@ class MembershipService:
                     [membership.model_dump(mode="json")],
                     self.membership_ttl_seconds,
                 )
-            except Exception:  # noqa: BLE001, S110 - cache failure must not deny access.
+            except Exception:
                 pass
         return membership
 

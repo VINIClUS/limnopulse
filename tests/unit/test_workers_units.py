@@ -20,7 +20,7 @@ import pytest
 
 from scripts.workers import units
 from tests.support.go_sources import closure_files
-from tests.support.worker_roles import ROOT, load_roles, load_credential_lines, roles_by_name
+from tests.support.worker_roles import ROOT, load_credential_lines, load_roles, roles_by_name
 
 UNITS_DIR = ROOT / "ops/workers/systemd"
 ENV_DIR = ROOT / "ops/workers/env"

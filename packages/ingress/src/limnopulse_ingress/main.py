@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TextIO
 
 import boto3
 from botocore.config import Config
@@ -37,14 +38,17 @@ _INGRESS_SQS_CONFIG = Config(
 )
 
 
+class _MetricsLineHandler(logging.StreamHandler[TextIO]):
+    _limnopulse_metrics = True
+
+
 def _enable_metrics_logging() -> None:
     metrics_logger = logging.getLogger(METRICS_LOGGER)
     metrics_logger.setLevel(logging.INFO)
     metrics_logger.propagate = False
     if not any(getattr(h, "_limnopulse_metrics", False) for h in metrics_logger.handlers):
-        handler = logging.StreamHandler()
+        handler = _MetricsLineHandler()
         handler.setFormatter(logging.Formatter("%(message)s"))
-        handler._limnopulse_metrics = True  # type: ignore[attr-defined]
         metrics_logger.addHandler(handler)
 
 

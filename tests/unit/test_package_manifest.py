@@ -1,48 +1,16 @@
 import ast
-import tomllib
-from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
 from scripts.dev.package_manifest import MODULE_PACKAGES, Package
+from tests.support.package_imports import ROOT, imported_modules, modules_in, package_sources
 
-ROOT = Path(__file__).resolve().parents[2]
-SOURCES = {
-    "limnopulse_core": ROOT / "packages/core/src/limnopulse_core",
-    "limnopulse_api": ROOT / "packages/api/src/limnopulse_api",
-    "limnopulse_ingress": ROOT / "packages/ingress/src/limnopulse_ingress",
-    "limnopulse_workers": ROOT / "packages/workers/src/limnopulse_workers",
-}
 HOMES = {
     Package.CORE: "limnopulse_core",
     Package.API: "limnopulse_api",
     Package.INGRESS: "limnopulse_ingress",
     Package.WORKERS: "limnopulse_workers",
 }
-CORE_FORBIDDEN_IMPORTS = frozenset(
-    {
-        "fastapi",
-        "starlette",
-        "uvicorn",
-        "redis",
-        "pydantic_settings",
-        "limnopulse_api",
-        "limnopulse_ingress",
-        "limnopulse_workers",
-    }
-)
-CORE_FORBIDDEN_DISTRIBUTIONS = frozenset(
-    {"fastapi", "starlette", "uvicorn", "redis", "pydantic-settings"}
-)
-WORKERS_FORBIDDEN_IMPORTS = frozenset(
-    {"fastapi", "starlette", "uvicorn", "redis", "limnopulse_api", "limnopulse_ingress"}
-)
-WORKERS_DECLARED_DISTRIBUTIONS = frozenset({"limnopulse-core", "pydantic-settings"})
-INGRESS_FORBIDDEN_IMPORTS = frozenset({"redis", "limnopulse_api", "limnopulse_workers"})
-INGRESS_DECLARED_DISTRIBUTIONS = frozenset(
-    {"limnopulse-core", "fastapi", "uvicorn", "pydantic-settings"}
-)
 WORKER_RULE_RESULT = {
     "limnopulse_workers.services.ingest_processor": Package.WORKERS,
     "limnopulse_workers.services.ingest_state": Package.WORKERS,
@@ -88,37 +56,7 @@ def home_of(package: Package) -> str:
     return HOMES[package]
 
 
-def modules_in(source: Path) -> dict[str, Path]:
-    modules: dict[str, Path] = {}
-    for path in sorted(source.rglob("*.py")):
-        parts = path.relative_to(source).with_suffix("").parts
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        if parts:
-            modules[".".join((source.name, *parts))] = path
-    return modules
-
-
-def is_package(path: Path) -> bool:
-    return path.name == "__init__.py"
-
-
-def imported_modules(module: str, path: Path) -> Iterator[str]:
-    package = module.split(".") if is_package(path) else module.split(".")[:-1]
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            yield from (alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package[: len(package) - node.level + 1]
-                target = ".".join([*base, node.module] if node.module else base)
-            else:
-                target = node.module or ""
-            yield target
-            yield from (f"{target}.{alias.name}" for alias in node.names)
-
-
-SOURCE_MODULES = {root: modules_in(source) for root, source in SOURCES.items()}
+SOURCE_MODULES = {root: modules_in(source) for root, source in package_sources().items()}
 
 
 def test_every_module_is_classified() -> None:
@@ -140,100 +78,6 @@ def test_each_module_lives_in_the_package_its_class_names(module: str) -> None:
 
     assert module.split(".")[0] == home, f"{module} is not under {home}"
     assert module in SOURCE_MODULES[home], f"{module} is not under {home}"
-
-
-def test_core_imports_only_core_and_neutral_libraries() -> None:
-    offenders = [
-        f"{module}: {name}"
-        for module, path in SOURCE_MODULES["limnopulse_core"].items()
-        for name in imported_modules(module, path)
-        if name.split(".")[0] in CORE_FORBIDDEN_IMPORTS
-    ]
-
-    assert SOURCE_MODULES["limnopulse_core"]
-    assert offenders == []
-
-
-def declared_distributions(member: str) -> tuple[str, set[str]]:
-    manifest = tomllib.loads(
-        (ROOT / "packages" / member / "pyproject.toml").read_text(encoding="utf-8")
-    )
-    project = manifest["project"]
-    return project["name"], {
-        requirement.split(">")[0].split("=")[0].split("[")[0].strip().lower()
-        for requirement in project["dependencies"]
-    }
-
-
-def test_core_declares_no_web_framework_redis_or_settings_dependency() -> None:
-    name, declared = declared_distributions("core")
-
-    assert name == "limnopulse-core"
-    assert declared & CORE_FORBIDDEN_DISTRIBUTIONS == set()
-
-
-def test_workers_declare_only_core_and_pydantic_settings() -> None:
-    name, declared = declared_distributions("workers")
-
-    assert name == "limnopulse-workers"
-    assert declared == WORKERS_DECLARED_DISTRIBUTIONS
-
-
-def test_workers_import_only_core_workers_and_neutral_libraries() -> None:
-    offenders = [
-        f"{module}: {name}"
-        for module, path in SOURCE_MODULES["limnopulse_workers"].items()
-        for name in imported_modules(module, path)
-        if name.split(".")[0] in WORKERS_FORBIDDEN_IMPORTS
-    ]
-
-    assert SOURCE_MODULES["limnopulse_workers"]
-    assert offenders == []
-
-
-def test_only_the_workers_package_imports_worker_modules() -> None:
-    offenders = [
-        f"{root}.{module} -> {name}"
-        for root, modules in SOURCE_MODULES.items()
-        if root != "limnopulse_workers"
-        for module, path in modules.items()
-        for name in imported_modules(module, path)
-        if name.split(".")[0] == "limnopulse_workers"
-    ]
-
-    assert offenders == []
-
-
-def test_ingress_declares_only_core_fastapi_uvicorn_and_pydantic_settings() -> None:
-    name, declared = declared_distributions("ingress")
-
-    assert name == "limnopulse-ingress"
-    assert declared == INGRESS_DECLARED_DISTRIBUTIONS
-
-
-def test_ingress_imports_no_api_workers_or_redis() -> None:
-    offenders = [
-        f"{module}: {name}"
-        for module, path in SOURCE_MODULES["limnopulse_ingress"].items()
-        for name in imported_modules(module, path)
-        if name.split(".")[0] in INGRESS_FORBIDDEN_IMPORTS
-    ]
-
-    assert SOURCE_MODULES["limnopulse_ingress"]
-    assert offenders == []
-
-
-def test_only_the_ingress_package_imports_ingress_modules() -> None:
-    offenders = [
-        f"{module} -> {name}"
-        for root, modules in SOURCE_MODULES.items()
-        if root != "limnopulse_ingress"
-        for module, path in modules.items()
-        for name in imported_modules(module, path)
-        if name.split(".")[0] == "limnopulse_ingress"
-    ]
-
-    assert offenders == []
 
 
 @pytest.mark.parametrize("module", REQUIRED_INGRESS)

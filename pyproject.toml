@@ -6,7 +6,9 @@ dependencies = ["limnopulse-api", "limnopulse-core", "limnopulse-ingress", "limn
 
 [project.optional-dependencies]
 dev = [
+  "cryptography>=42",
   "fakeredis>=2.23",
+  "httpx>=0.27",
   "mypy>=2.4",
   "PyYAML>=6.0",
   "pytest>=8.2",

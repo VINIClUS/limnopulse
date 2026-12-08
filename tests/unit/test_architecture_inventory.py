@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_EXECUTION_BASELINE = (
     "141e108a479c983ed3a5efcbe729a30a43ab0ecb"

@@ -148,9 +148,6 @@ def _schemas(app: FastAPI) -> set[str]:
     return set(app.openapi().get("components", {}).get("schemas", {}))
 
 
-# --- The ingress app: its route set ---------------------------------------------------------------
-
-
 def test_ingress_app_serves_only_the_ingest_route_and_health() -> None:
     app = create_app(_settings())
 
@@ -200,9 +197,6 @@ def test_ingress_component_names_never_collide_with_a_v1_component() -> None:
     assert ingress.isdisjoint(v1_schemas)
     for name in ingress:
         assert name.startswith(ALLOWED_SCHEMA_PREFIXES), name
-
-
-# --- The ingress settings ------------------------------------------------------------------------
 
 
 def test_ingress_without_the_queue_url_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,9 +249,6 @@ def test_ingress_creates_no_client_before_its_lifespan(monkeypatch: pytest.Monke
     assert _routes(app) == INGRESS_ROUTES
     for name in INGESTION_STATE_NAMES:
         assert not hasattr(app.state, name), name
-
-
-# --- The ingress lifespan ------------------------------------------------------------------------
 
 
 class FakeRedisClient:
@@ -480,9 +471,6 @@ def test_composed_ingest_route_authenticates_through_the_credential_store(
     assert runtime.sqs.sent == []
 
 
-# --- sqs_client_kwargs ---------------------------------------------------------------------------
-
-
 def test_ingress_and_worker_sqs_client_kwargs_agree_for_the_same_values() -> None:
     from limnopulse_workers.settings import WorkerSettings
     from limnopulse_workers.settings import sqs_client_kwargs as worker_sqs_client_kwargs
@@ -512,9 +500,6 @@ def test_sqs_client_kwargs_never_inject_dummy_credentials_outside_local_and_test
     settings = _settings(app_env="prod", aws_region="us-east-2", sqs_endpoint_url=SQS_ENDPOINT)
 
     assert sqs_client_kwargs(settings) == {"region_name": "us-east-2", "endpoint_url": SQS_ENDPOINT}
-
-
-# --- The control API: no ingest route, the control-plane routes always mounted -------------------
 
 
 def test_api_app_has_no_ingest_route() -> None:

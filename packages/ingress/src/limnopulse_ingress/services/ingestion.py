@@ -1,19 +1,3 @@
-"""HTTPS ingress admission (P3 D2-D6, D13; ADR-016): the frozen route order and replay table.
-
-`IngressService.authenticate` runs route steps 1-4: the token grammar, the process-global and
-per-`ic_` pre-auth buckets (no store read before them), the authenticator, then the
-per-account bucket. `IngressService.admit` runs steps 8-16 on a parsed batch: the receipt
-lookup, trusted admission, the component rule, the entitlement hook, the envelope and its size
-guard, the receipt claim, the SQS send and the mark. The router owns steps 5-7 (media type,
-bounded body, redacted validation) and reports them through `reject`.
-
-`202 Accepted` is answered only after the queue write succeeds (G1); a failed mark after a
-successful send is logged and still answered 202. A store failure fails closed with 503. Each
-request reads the wall clock once, so steps 8 and 13 judge liveness at the same instant, and
-`received_at`/`created_at` are that instant. Nothing here logs or emits a token, a raw
-Idempotency-Key or a raw `external_device_id`: logs carry error categories only.
-"""
-
 import logging
 import math
 from collections.abc import Callable
@@ -61,17 +45,10 @@ _ADMITTED = "ingest_observations_admitted_total"
 _COMPONENT_DENIALS = frozenset(
     {IngressAdmissionDenied.COMPONENT_REQUIRED, IngressAdmissionDenied.COMPONENT_INVALID}
 )
-# A lost claim returns the winner, which the replay table then decides. The adapter's claim
-# condition and `decide_receipt_replay` use the same cutoff at the same `now`, so a winner it
-# returns is live and the table never says ADMIT again: the second attempt (and the "lost twice"
-# 503) is reachable only if the two ever disagree on liveness. It stays as a bounded guard; if
-# they are made provably equal by construction, the loop can become a single claim.
 _CLAIM_ATTEMPTS = 2
 
 
 class IngestRejected(Exception):
-    """A fixed route-order rejection: status, body `detail`, headers and the metric outcome."""
-
     def __init__(
         self,
         status_code: int,
@@ -95,7 +72,6 @@ class IngestAccepted:
 
 
 def ingest_request_sha256(batch: IngestObservationBatch, connector_version: str | None) -> str:
-    """D5: canonical hash of the client request, taken before the default component fill."""
     return canonical_request_hash(
         {
             "external_device_id": batch.external_device_id,
@@ -146,8 +122,6 @@ class IngressService:
         self.monotonic = monotonic
         self.new_ingress_id = new_ingress_id
 
-    # Rejections ------------------------------------------------------------------------------
-
     def reject(
         self,
         status_code: int,
@@ -156,7 +130,6 @@ class IngressService:
         outcome: str,
         headers: dict[str, str] | None = None,
     ) -> IngestRejected:
-        """Count the outcome and build the rejection; the caller raises it."""
         self.metrics.increment(_REQUESTS, outcome=outcome)
         return IngestRejected(status_code, detail, outcome=outcome, headers=headers)
 
@@ -187,8 +160,6 @@ class IngressService:
                 headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
             )
 
-    # Steps 1-4 ------------------------------------------------------------------------------
-
     async def authenticate(self, authorization: str | None) -> AuthenticatedSource:
         token = _bearer_token(authorization)
         parsed = None if token is None else parse_ingest_token(token)
@@ -199,15 +170,13 @@ class IngressService:
         self._limit(self.preauth_limiter, parsed[0], now)
         try:
             source = await self.authenticator.authenticate(token)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("authentication", error) from None
         if source is None:
             raise self._unauthorized()
-        # Read the clock again: the authenticator awaited the store in between.
-        self._limit(self.account_limiter, source.integration_account_id, self.monotonic())
+        after_authentication = self.monotonic()
+        self._limit(self.account_limiter, source.integration_account_id, after_authentication)
         return source
-
-    # Steps 8-16 -----------------------------------------------------------------------------
 
     async def admit(
         self,
@@ -224,7 +193,7 @@ class IngressService:
         count = len(batch.observations)
         try:
             receipt = await self.receipts.get_ingress_receipt(account_id, key_sha256)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("receipt lookup", error) from None
         action = decide_receipt_replay(receipt, request_sha256=request_sha256, now=now)
         if action == IngressReceiptAction.CONFLICT:
@@ -238,7 +207,7 @@ class IngressService:
             envelope = self._guarded_envelope(admission, connector_version, receipt)
             return await self._send(envelope, key_sha256, count, now=now, replayed=True)
 
-        mapping_versions = NormalizationVersions()  # admission pins the normalizer defaults
+        default_mapping_versions = NormalizationVersions()
         claim = new_ingress_receipt(
             integration_account_id=account_id,
             tenant_id=source.tenant_id,
@@ -246,14 +215,14 @@ class IngressService:
             request_sha256=request_sha256,
             ingress_id=self.new_ingress_id(),
             received_at=now,
-            mapping_versions=mapping_versions,
+            mapping_versions=default_mapping_versions,
             created_at=now,
         )
-        envelope = self._guarded_envelope(admission, connector_version, claim)  # before claim
+        envelope = self._guarded_envelope(admission, connector_version, claim)
         for _ in range(_CLAIM_ATTEMPTS):
             try:
                 winner = await self.receipts.claim_ingress_receipt(claim, now=now)
-            except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+            except Exception as error:
                 raise self._unavailable("receipt claim", error) from None
             if winner.ingress_id == claim.ingress_id:
                 return await self._send(envelope, key_sha256, count, now=now, replayed=False)
@@ -280,7 +249,7 @@ class IngressService:
     ) -> IngressAdmission:
         try:
             result = await self.trusted_mapping.admit(source, batch)
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("admission", error) from None
         if isinstance(result, IngressDenial):
             if result.reason in _COMPONENT_DENIALS:
@@ -293,7 +262,7 @@ class IngressService:
             allowed = await self.entitlements.allows(
                 source.tenant_id, source.integration_account_id, count
             )
-        except Exception as error:  # noqa: BLE001 - a store failure fails closed (503)
+        except Exception as error:
             raise self._unavailable("entitlement check", error) from None
         if not allowed:
             raise self._denied(
@@ -306,8 +275,6 @@ class IngressService:
         connector_version: str | None,
         receipt: IngressReceipt,
     ) -> IngressEnvelope:
-        """Step 12: the envelope with the receipt's id, first `received_at` and pinned mapping
-        versions; over the D6 size guard it is a 413, before any claim or send."""
         integration = admission.device_integration
         envelope = IngressEnvelope.model_validate(
             {
@@ -341,13 +308,13 @@ class IngressService:
     ) -> IngestAccepted:
         try:
             await self.producer.send(envelope)
-        except Exception as error:  # noqa: BLE001 - never 202 without the write; stays pending
+        except Exception as error:
             raise self._unavailable("queue send", error) from None
         try:
             await self.receipts.mark_ingress_receipt_enqueued(
                 envelope.integration_account_id, key_sha256, envelope.ingress_id, at=now
             )
-        except Exception as error:  # noqa: BLE001 - the message is durable: still 202 (G1)
+        except Exception as error:
             logger.warning("ingest receipt mark failed after the send: %s", type(error).__name__)
         self.metrics.increment(_REQUESTS, outcome="replayed" if replayed else "accepted")
         self.metrics.increment(_ADMITTED, count)

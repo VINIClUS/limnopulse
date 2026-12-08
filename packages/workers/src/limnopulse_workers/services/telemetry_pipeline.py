@@ -4,7 +4,6 @@ from types import MappingProxyType
 
 from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
-    NormalizationResult,
     QuarantinedObservation,
     SourceObservation,
     TrustedSourceContext,

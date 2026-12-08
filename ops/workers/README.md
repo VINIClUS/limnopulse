@@ -251,8 +251,8 @@ a configuration error for example, never turns healthy, so it fails the deploy.
 **Refinement of ADR-020.** ADR-020 says the deploy passes the ingest worker's profile
 explicitly on promotion and rollback. That holds only while the worker's host switch is
 on. With the switch off, the worker would park on exit 78, never turn healthy, and so fail
-every promotion. The deploy therefore removes it instead. ADR-020 itself is unchanged, and
-this section is the rule.
+every promotion. The deploy therefore removes it instead. ADR-020 does not record this
+refinement, so this section is the rule.
 
 Rollback moves the API and the profiled Compose workers back to the previous tag, applying
 the same host-switch rule with the switch as it is at rollback time. If the registry fails

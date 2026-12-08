@@ -163,7 +163,7 @@ class IngestMessageProcessor:
             return _Category.STORE_UNAVAILABLE
         except _ContractViolation:
             return _Category.CONTRACT_VIOLATION
-        except Exception:  # noqa: BLE001 - failure table: any other exception is unexpected.
+        except Exception:
             return _Category.UNEXPECTED
 
     async def _process(
@@ -227,13 +227,13 @@ class IngestMessageProcessor:
             self._increment("ingress_sequence_events_total", count, event=event)
         try:
             self.metrics.observe("ingress_normalization_duration_seconds", duration)
-        except Exception as error:  # noqa: BLE001 - metrics never decide.
+        except Exception as error:
             _metric_failed("ingress_normalization_duration_seconds", error)
 
     def _increment(self, name: str, value: int = 1, **labels: str) -> None:
         try:
             self.metrics.increment(name, value, **labels)
-        except Exception as error:  # noqa: BLE001 - metrics never decide.
+        except Exception as error:
             _metric_failed(name, error)
 
 

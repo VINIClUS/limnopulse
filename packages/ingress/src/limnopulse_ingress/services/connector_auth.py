@@ -1,12 +1,3 @@
-"""ADR-016 connector authentication with a per-IntegrationAccount bearer ingest credential.
-
-The token is parsed with `INGEST_TOKEN_PATTERN` before any store read. Digests are compared in
-constant time, and an unknown credential still costs one dummy comparison. Nothing is cached, so
-a revoke is effective on the very next call. A store failure propagates (503); only a missing,
-invalid or mismatched credential, or an account that is not an active HTTPS account, is `None`
-(401). The token, its secret and its digest are never logged.
-"""
-
 import hmac
 
 from limnopulse_core.domain.ingestion import (

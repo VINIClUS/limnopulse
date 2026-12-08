@@ -85,7 +85,7 @@ def _invalid(detail: str) -> UnitConversionError:
 
 def convert_to_canonical(
     metric: MetricDefinition,
-    value: int | float,  # noqa: PYI041 - the locked contract signature
+    value: int | float,
     source_unit: str,
     *,
     unit_mapping_version: str = UNIT_MAPPING_VERSION,

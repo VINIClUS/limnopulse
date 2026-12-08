@@ -58,7 +58,7 @@ def _aware_utc(value: datetime) -> datetime:
 def _reject_epoch_numbers(value: object) -> object:
     if not isinstance(value, (str, datetime)):
         # Pydantic maps only ValueError to a 422; a TypeError would surface as a 500.
-        raise ValueError("timestamp must be an ISO 8601 string")  # noqa: TRY004
+        raise ValueError("timestamp must be an ISO 8601 string")
     return value
 
 

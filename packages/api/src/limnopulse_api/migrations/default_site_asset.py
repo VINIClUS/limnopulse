@@ -544,7 +544,7 @@ class DefaultSiteAssetMigrator:
         except (ClientError, BotoCoreError) as exc:
             _LOGGER.error("migration aborted by DynamoDB error: %s", type(exc).__name__)
             fatal = "dynamodb_error"
-        except Exception as exc:  # noqa: BLE001 - any other failure maps to exit 1.
+        except Exception as exc:
             _LOGGER.error("migration aborted by unclassified error: %s", type(exc).__name__)
             fatal = "failed"
         return state.summary(fatal)

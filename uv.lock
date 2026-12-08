@@ -694,7 +694,9 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "fakeredis" },
+    { name = "httpx" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -708,7 +710,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=42" },
     { name = "fakeredis", marker = "extra == 'dev'", specifier = ">=2.23" },
+    { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "limnopulse-api", editable = "packages/api" },
     { name = "limnopulse-core", editable = "packages/core" },
     { name = "limnopulse-ingress", editable = "packages/ingress" },
@@ -730,33 +734,35 @@ name = "limnopulse-api"
 version = "0.1.0"
 source = { editable = "packages/api" }
 dependencies = [
+    { name = "anyio" },
     { name = "boto3" },
-    { name = "cryptography" },
+    { name = "botocore" },
     { name = "email-validator" },
     { name = "fastapi" },
-    { name = "httpx" },
     { name = "influxdb-client" },
     { name = "limnopulse-core" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyjwt" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "redis" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4" },
     { name = "boto3", specifier = ">=1.34" },
-    { name = "cryptography", specifier = ">=42" },
+    { name = "botocore", specifier = ">=1.34" },
     { name = "email-validator", specifier = ">=2.2" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "httpx", specifier = ">=0.27" },
     { name = "influxdb-client", specifier = ">=1.49" },
     { name = "limnopulse-core", editable = "packages/core" },
     { name = "pydantic", specifier = ">=2.8" },
     { name = "pydantic-settings", specifier = ">=2.4" },
-    { name = "pyjwt", specifier = ">=2.8" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
     { name = "redis", specifier = ">=5" },
+    { name = "starlette", specifier = ">=0.40" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 
@@ -767,16 +773,20 @@ source = { editable = "packages/core" }
 dependencies = [
     { name = "anyio" },
     { name = "boto3" },
+    { name = "botocore" },
     { name = "influxdb-client" },
     { name = "pydantic" },
+    { name = "urllib3" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4" },
     { name = "boto3", specifier = ">=1.34" },
+    { name = "botocore", specifier = ">=1.34" },
     { name = "influxdb-client", specifier = ">=1.49" },
     { name = "pydantic", specifier = ">=2.8" },
+    { name = "urllib3", specifier = ">=2" },
 ]
 
 [[package]]
@@ -784,17 +794,25 @@ name = "limnopulse-ingress"
 version = "0.1.0"
 source = { editable = "packages/ingress" }
 dependencies = [
+    { name = "boto3" },
+    { name = "botocore" },
     { name = "fastapi" },
     { name = "limnopulse-core" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "boto3", specifier = ">=1.34" },
+    { name = "botocore", specifier = ">=1.34" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "limnopulse-core", editable = "packages/core" },
+    { name = "pydantic", specifier = ">=2.8" },
     { name = "pydantic-settings", specifier = ">=2.4" },
+    { name = "starlette", specifier = ">=0.40" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
 
@@ -803,13 +821,21 @@ name = "limnopulse-workers"
 version = "0.1.0"
 source = { editable = "packages/workers" }
 dependencies = [
+    { name = "boto3" },
+    { name = "botocore" },
+    { name = "influxdb-client" },
     { name = "limnopulse-core" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "boto3", specifier = ">=1.34" },
+    { name = "botocore", specifier = ">=1.34" },
+    { name = "influxdb-client", specifier = ">=1.49" },
     { name = "limnopulse-core", editable = "packages/core" },
+    { name = "pydantic", specifier = ">=2.8" },
     { name = "pydantic-settings", specifier = ">=2.4" },
 ]
 
@@ -1032,6 +1058,11 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/43/ea/5194e52748b0da83d71e082d75496eaec6e58f419f5e184786ded517e6a9/pyjwt-2.15.1.tar.gz", hash = "sha256:4f259e80cdfb6b3fc18a7de51fd1ef9ec79652f25019bae68975ca2468a34df8", size = 121252, upload-time = "2026-09-28T18:40:42.598Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl", hash = "sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193", size = 33860, upload-time = "2026-09-28T18:40:41.429Z" },
+]
+
+[package.optional-dependencies]
+crypto = [
+    { name = "cryptography" },
 ]
 
 [[package]]

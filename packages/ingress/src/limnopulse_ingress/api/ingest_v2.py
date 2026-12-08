@@ -45,8 +45,6 @@ def _utc_now() -> datetime:
 
 
 def get_ingress_service(request: Request) -> IngressService:
-    """Composes the service from the frozen `app.state` ports. A missing port is a
-    misconfiguration, answered 503 (fail closed) before any route step runs."""
     return IngressService(
         authenticator=get_connector_authenticator(request),
         preauth_global_limiter=get_ingress_preauth_global_rate_limiter(request),
@@ -62,8 +60,7 @@ def get_ingress_service(request: Request) -> IngressService:
     )
 
 
-def _check_media_type(service: IngressService, headers: Headers) -> None:
-    """Step 5: `application/json` (optionally `charset=utf-8`), no content coding."""
+def _require_json_media_type(service: IngressService, headers: Headers) -> None:
     content_type = headers.get("content-type")
     supported = content_type is not None
     if supported:
@@ -71,7 +68,7 @@ def _check_media_type(service: IngressService, headers: Headers) -> None:
         supported = media_type.lower() == "application/json" and all(
             parameter.lower().replace('"', "") == "charset=utf-8"
             for parameter in parameters
-            if parameter  # RFC 9110 allows empty parameters ("application/json;")
+            if parameter
         )
     encodings = headers.getlist("content-encoding")
     if not supported or any(value.strip().lower() != "identity" for value in encodings):
@@ -81,7 +78,6 @@ def _check_media_type(service: IngressService, headers: Headers) -> None:
 
 
 def _declared_length_fits(declared: str) -> bool:
-    """Digits only, within the limit; never `int()` on unbounded text (4300-digit cap)."""
     if _CONTENT_LENGTH.fullmatch(declared) is None:
         return False
     significant = declared.lstrip("0") or "0"
@@ -92,8 +88,7 @@ def _too_large(service: IngressService) -> IngestRejected:
     return service.reject(413, IngestErrorDetail.TOO_LARGE.value, outcome="too_large")
 
 
-async def _read_body(service: IngressService, request: Request) -> bytes:
-    """Step 6: a declared length is checked before reading; the stream stops at the limit."""
+async def _read_body_within_limit(service: IngressService, request: Request) -> bytes:
     declared = request.headers.get("content-length")
     if declared is not None and not _declared_length_fits(declared):
         raise _too_large(service)
@@ -122,10 +117,9 @@ def _header_errors(headers: Headers) -> list[dict[str, Any]]:
     return errors
 
 
-def _parse(
+def _parse_headers_and_body(
     service: IngressService, headers: Headers, body: bytes
 ) -> tuple[IngestObservationBatch, str, str | None]:
-    """Step 7: headers and body together; at most 20 redacted entries, never the input."""
     errors = _header_errors(headers)
     batch = None
     try:
@@ -144,9 +138,9 @@ async def ingest_observations(
     headers = request.headers
     try:
         source = await service.authenticate(headers.get("authorization"))
-        _check_media_type(service, headers)
-        body = await _read_body(service, request)
-        batch, idempotency_key, connector_version = _parse(service, headers, body)
+        _require_json_media_type(service, headers)
+        body = await _read_body_within_limit(service, request)
+        batch, idempotency_key, connector_version = _parse_headers_and_body(service, headers, body)
         accepted = await service.admit(
             source,
             batch,

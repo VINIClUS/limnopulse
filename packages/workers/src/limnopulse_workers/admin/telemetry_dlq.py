@@ -115,7 +115,7 @@ async def run(
     except IngressQueueError:
         _emit(out, {"error": "queue_unavailable"})
         return EXIT_ERROR
-    except Exception:  # noqa: BLE001 - never the text: a cause can carry a receipt handle
+    except Exception:
         _emit(out, {"error": "unexpected"})
         return EXIT_ERROR
 
@@ -251,7 +251,7 @@ def main(
         client = sqs_client or boto3.client(
             "sqs", region_name=settings.aws_region, endpoint_url=settings.sqs_endpoint_url
         )
-    except Exception:  # noqa: BLE001 - a bad endpoint error quotes the URL, which may hold a secret
+    except Exception:
         _emit(out, {"error": "settings"})
         return EXIT_ERROR
     source_url = settings.sqs_telemetry_ingress_queue_url
