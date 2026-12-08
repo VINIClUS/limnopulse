@@ -208,9 +208,9 @@ async def test_the_intent_claims_the_command_and_public_key_with_attribute_not_e
     conditions = {
         _plain(subject, action["Put"]["Item"])["PK"].split("#")[0]
         + "/"
-        + _plain(subject, action["Put"]["Item"])["SK"].split("#")[0]: action["Put"][
+        + _plain(subject, action["Put"]["Item"])["SK"].split("#")[0]: action["Put"].get(
             "ConditionExpression"
-        ]
+        )
         for action in actions
         if "Put" in action
     }
@@ -218,6 +218,7 @@ async def test_the_intent_claims_the_command_and_public_key_with_attribute_not_e
         "DEVICE_INTEGRATION/COMMAND": "attribute_not_exists(PK)",
         "DEVICE_INTEGRATION/CREDENTIAL": "attribute_not_exists(PK)",
         "PUBLIC_KEY/META": "attribute_not_exists(PK)",
+        "RECONCILE/PENDING": None,
     }
     checks = [action["ConditionCheck"] for action in actions if "ConditionCheck" in action]
     assert len(checks) == 1
@@ -241,8 +242,15 @@ async def test_the_decommission_commit_marks_every_live_credential() -> None:
     assert state["fenced_credential_ids"] == [kits.credential_id(1), kits.credential_id(2)]
     commit = _transactions(subject)[-1]
     assert len(commit) <= 100
-    assert not any(
-        "Delete" in action for transaction in _transactions(subject) for action in transaction
+    assert not any("Delete" in action for action in commit)
+    deleted = [
+        _plain(subject, action["Delete"]["Key"])
+        for transaction in _transactions(subject)
+        for action in transaction
+        if "Delete" in action
+    ]
+    assert deleted and all(
+        key == keys.pending_provisioning(kits.PROVIDER_KEY, kits.INTEGRATION) for key in deleted
     )
 
 

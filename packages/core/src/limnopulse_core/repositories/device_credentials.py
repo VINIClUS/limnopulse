@@ -71,6 +71,15 @@ class ReconcileCursor(BaseModel):
     version: int = Field(ge=1)
 
 
+class PendingProvisioning(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider_key: ProviderKey
+    device_integration_id: IntegrationId
+    credential_id: CredentialId
+    requested_at: UtcDatetime
+
+
 def _is_live(status: CredentialStatus) -> int:
     return 1 if status in LIVE_CREDENTIAL_STATUSES else 0
 
@@ -295,3 +304,7 @@ class ReconcileCursorRepository(Protocol):
     async def get_reconcile_cursor(self, provider_key: str) -> ReconcileCursor | None: ...
 
     async def advance_reconcile_cursor(self, cursor: ReconcileCursor) -> None: ...
+
+    async def list_pending_provisioning(
+        self, provider_key: str
+    ) -> tuple[PendingProvisioning, ...]: ...

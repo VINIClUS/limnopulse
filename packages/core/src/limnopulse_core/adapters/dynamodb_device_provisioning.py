@@ -31,6 +31,7 @@ from limnopulse_core.repositories.device_credentials import (
     CredentialTransition,
     DecommissionCommit,
     IntegrationDetailsChange,
+    PendingProvisioning,
     ProvisioningConflict,
     ProvisioningConflictReason,
     ProvisioningState,
@@ -54,6 +55,7 @@ PROVISIONING_STATE_ENTITY_TYPE = "provisioning_state"
 PROVISIONING_COMMAND_ENTITY_TYPE = "provisioning_command"
 PROVIDER_AUDIT_ENTITY_TYPE = "provider_audit_event"
 RECONCILE_CURSOR_ENTITY_TYPE = "reconcile_cursor"
+PENDING_PROVISIONING_ENTITY_TYPE = "pending_provisioning"
 AUDIT_PUT_CONDITION = "attribute_not_exists(PK) AND attribute_not_exists(SK)"
 
 Reason = ProvisioningConflictReason
@@ -183,6 +185,28 @@ def provisioning_state_from_item(item: Mapping[str, object]) -> ProvisioningStat
 def reconcile_cursor_from_item(item: Mapping[str, object]) -> ReconcileCursor:
     return ReconcileCursor.model_validate(
         {name: item[name] for name in ("provider_key", "device_integration_id", "version")}
+    )
+
+
+def pending_provisioning_to_item(pending: PendingProvisioning, keys: DynamoV2KeyBuilder) -> Item:
+    return {
+        **keys.pending_provisioning(pending.provider_key, pending.device_integration_id),
+        "entity_type": PENDING_PROVISIONING_ENTITY_TYPE,
+        "provider_key": pending.provider_key,
+        "device_integration_id": pending.device_integration_id,
+        "credential_id": pending.credential_id,
+        "requested_at": canonical_timestamp_key(pending.requested_at),
+    }
+
+
+def pending_provisioning_from_item(item: Mapping[str, object]) -> PendingProvisioning:
+    return PendingProvisioning.model_validate(
+        {
+            "provider_key": item["provider_key"],
+            "device_integration_id": item["device_integration_id"],
+            "credential_id": item["credential_id"],
+            "requested_at": parse_canonical_timestamp(_text(item["requested_at"])),
+        }
     )
 
 
@@ -395,6 +419,18 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
         except DynamoConditionalConflict as exc:
             raise ConflictError("reconcile cursor moved") from exc
 
+    async def list_pending_provisioning(self, provider_key: str) -> tuple[PendingProvisioning, ...]:
+        items = await self.query_prefix(
+            self.keys.reconcile_partition(provider_key),
+            self.keys.PENDING_PROVISIONING_PREFIX,
+            consistent=True,
+        )
+        return tuple(
+            pending_provisioning_from_item(item)
+            for item in items
+            if item.get("entity_type") == PENDING_PROVISIONING_ENTITY_TYPE
+        )
+
     async def record_credential_intent(self, intent: CredentialIntent) -> None:
         credential = intent.credential
         owner = credential.device_integration_id
@@ -466,6 +502,22 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
             (
                 {"Put": self.put_new_request(public_key_claim_to_item(credential, self.keys))},
                 Reason.PUBLIC_KEY_REUSED,
+            ),
+            (
+                {
+                    "Put": self.put_request(
+                        pending_provisioning_to_item(
+                            PendingProvisioning(
+                                provider_key=intent.integration.provider_key,
+                                device_integration_id=owner,
+                                credential_id=credential.credential_id,
+                                requested_at=credential.created_at,
+                            ),
+                            self.keys,
+                        )
+                    )
+                },
+                Reason.CREDENTIAL_STATUS,
             ),
         ]
         if intent.replaced is not None:
@@ -543,6 +595,8 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
         delta = transition.live_delta()
         if transition.released_marker is not None or delta:
             actions.append(self._state_release(owner, transition.released_marker, delta))
+        if transition.released_marker is not None:
+            actions.append(self._pending_release(target.provider_key, owner))
         actions.extend(
             ({"Put": self._audit_put(event)}, Reason.AUDIT_EVENT_REUSED)
             for event in transition.events
@@ -818,6 +872,17 @@ class DynamoDeviceProvisioningRepository(DynamoV2RepositoryBase):
                     names=names,
                     values=values,
                 )
+            },
+            Reason.CREDENTIAL_STATUS,
+        )
+
+    def _pending_release(self, provider_key: str, owner: str) -> Action:
+        return (
+            {
+                "Delete": {
+                    "TableName": self.table_name,
+                    "Key": self.serialize_item(self.keys.pending_provisioning(provider_key, owner)),
+                }
             },
             Reason.CREDENTIAL_STATUS,
         )

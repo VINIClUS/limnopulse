@@ -132,7 +132,9 @@ class ProvisioningFlows:
     async def reconcile_all(self, directory: DeviceIdentityDirectory) -> ReconcilePass:
         provider_key = self.provider.provider_key
         cursor = await self.cursors.get_reconcile_cursor(provider_key)
-        identities = sorted(await directory.list_device_integration_ids())
+        identities = sorted(
+            await directory.list_device_integration_ids() | await self._stranded(provider_key)
+        )
         if cursor is not None:
             pivot = bisect_right(identities, cursor.device_integration_id)
             identities = identities[pivot:] + identities[:pivot]
@@ -154,6 +156,14 @@ class ProvisioningFlows:
                 failed,
             )
         return ReconcilePass(visited=visited, total=len(identities), failed=failed)
+
+    async def _stranded(self, provider_key: str) -> frozenset[str]:
+        now = self.service.clock()
+        return frozenset(
+            pending.device_integration_id
+            for pending in await self.cursors.list_pending_provisioning(provider_key)
+            if now - pending.requested_at > self.in_flight_timeout
+        )
 
     async def _advance_cursor(
         self, provider_key: str, device_integration_id: str, cursor: ReconcileCursor | None
