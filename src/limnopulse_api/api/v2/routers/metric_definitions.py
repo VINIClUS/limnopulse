@@ -1,5 +1,3 @@
-"""Unmounted `/v2` metric-definition router; P2-08 mounts it behind `API_V2_TELEMETRY_ENABLED`."""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
