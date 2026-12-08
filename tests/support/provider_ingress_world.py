@@ -18,6 +18,7 @@ from limnopulse_core.repositories.device_credentials import CertificateBinding
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 from limnopulse_core.services.trusted_mapping import (
     ProviderIngressMapping,
+    TrustedMappingService,
     provider_identity_hash,
 )
 from limnopulse_workers.services.ingest_processor import (
@@ -231,6 +232,7 @@ async def make_provider_world(
     capacity: int = 1_000,
     per_minute: int = 60_000,
     with_binding: bool = True,
+    production_fence: bool = False,
 ) -> ProviderWorld:
     subject = KitSubject(
         mapping=lambda s: FakeTrustedMapping(s.store),
@@ -257,8 +259,18 @@ async def make_provider_world(
         bindings=subject.state,
     )
     monotonic = SteppingClock()
+    trusted = (
+        TrustedMappingService(
+            resolver=FakeExternalIdentityResolver(subject.store),
+            integrations=StoreAccounts(subject.store),
+            devices=FakeConsistentDeviceReader(subject.store),
+            components=repos,
+        )
+        if production_fence
+        else subject.mapping
+    )
     processor = IngestMessageProcessor(
-        mapping=subject.mapping,
+        mapping=trusted,
         pipeline=TelemetryPipeline(
             normalizer=TelemetryNormalizer(
                 components=repos, deployments=repos, clock=lambda: clock[0]

@@ -454,10 +454,11 @@ async def test_concurrent_ties_resolve_by_the_tie_breaker_on_dynamodb_local(
 async def _accept_until_settled(
     local: LocalSubject, acceptance: IngressAcceptance
 ) -> IngressAcceptanceResult:
-    while True:
+    for _ in range(50):
         result = await local.state.accept_ingress(acceptance)
         if result is not IngressAcceptanceResult.CONTENDED:
             return result
+    raise AssertionError("the acceptance stayed contended for 50 rounds")
 
 
 @pytest.mark.asyncio

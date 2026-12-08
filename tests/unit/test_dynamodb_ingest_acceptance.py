@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from limnopulse_core.adapters.dynamodb_deployments import (
     RESOLUTION_HORIZON_ATTRIBUTE,
@@ -30,6 +31,7 @@ from limnopulse_core.domain.ingestion import (
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 from limnopulse_core.repositories.device_credentials import CertificateBinding
 from limnopulse_core.repositories.ingestion import IngestStateRepository
+from limnopulse_workers.adapters import dynamodb_ingest_state as ingest_state_adapter
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -294,6 +296,59 @@ async def test_a_concurrent_raise_is_retried_and_keeps_the_maximum(
     assert connector is not None
     assert connector["last_received_at"] == newer
     assert connector["last_accepted_at"] == canonical_timestamp_key(RECEIVED)
+
+
+def transaction_cancelled(*codes: str) -> ClientError:
+    return ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
+            "CancellationReasons": [{"Code": code} for code in codes],
+        },
+        "TransactWriteItems",
+    )
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ("TransactionConflict", "None", "None", "None", "None"),
+        ("None", "TransactionConflict", "None", "None", "None"),
+        ("None", "None", "TransactionConflict", "TransactionConflict", "None"),
+    ],
+    ids=["ledger", "integration", "marks"],
+)
+async def test_a_transaction_conflict_is_retried_and_never_read_as_a_verdict(
+    subject: Subject, codes: tuple[str, ...]
+) -> None:
+    subject.client.fail_next("transact_write_items", transaction_cancelled(*codes))
+
+    result = await subject.repository.accept_ingress(acceptance())
+
+    assert result is IngressAcceptanceResult.ACCEPTED
+    assert await subject.repository.is_ingress_completed(INGRESS)
+
+
+async def test_conflicts_on_every_attempt_are_contended_and_complete_nothing(
+    subject: Subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pauses: list[int] = []
+
+    async def pause(attempt: int) -> None:
+        pauses.append(attempt)
+
+    monkeypatch.setattr(ingest_state_adapter, "_contention_pause", pause)
+    for _ in range(4):
+        subject.client.fail_next(
+            "transact_write_items",
+            transaction_cancelled("TransactionConflict", "None", "None", "None", "None"),
+        )
+
+    result = await subject.repository.accept_ingress(acceptance())
+
+    assert result is IngressAcceptanceResult.CONTENDED
+    assert pauses == [1, 2, 3]
+    assert not await subject.repository.is_ingress_completed(INGRESS)
+    assert subject.raw(KEYS.component_ingest_state(COMPONENT)) is None
 
 
 async def test_a_horizon_raised_concurrently_does_not_invalidate_the_marks(

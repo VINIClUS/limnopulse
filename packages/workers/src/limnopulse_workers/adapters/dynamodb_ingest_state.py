@@ -1,3 +1,5 @@
+import asyncio
+import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +30,7 @@ from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 _SIMPLE = "attribute_not_exists(#m) OR #m < :t"
 _PAIRED = "attribute_not_exists(#m) OR #m < :t OR (#m = :t AND #tb < :tb)"
 _ACCEPT_ATTEMPTS = 4
+_CONTENTION_PAUSE_SECONDS = 0.025
 _COMPLETION_ENTITY_TYPE = "ingress_completion"
 _CERTIFICATE_BINDING_ENTITY_TYPE = "certificate_binding"
 _LEDGER_INDEX = 0
@@ -161,6 +164,10 @@ def _pending_raise(row: _MarkRow, stored: Mapping[str, object] | None) -> _Raise
     return _Raise(tuple(assignments), tuple(conditions), names, values)
 
 
+async def _contention_pause(attempt: int) -> None:
+    await asyncio.sleep(random.uniform(0, _CONTENTION_PAUSE_SECONDS * (1 << attempt)))
+
+
 def _tie_raises(previous: object, tie: object) -> bool:
     if isinstance(previous, int) and isinstance(tie, int):
         return previous < tie
@@ -270,7 +277,9 @@ class DynamoIngestStateRepository(DynamoV2RepositoryBase):
 
     async def accept_ingress(self, acceptance: IngressAcceptance) -> IngressAcceptanceResult:
         rows = _mark_rows(acceptance.marks, self.keys)
-        for _ in range(_ACCEPT_ATTEMPTS):
+        for attempt in range(_ACCEPT_ATTEMPTS):
+            if attempt:
+                await _contention_pause(attempt)
             raises = [(row, await self._raise_for(row)) for row in rows]
             actions, integration_index, certificate_index = self._acceptance_actions(
                 acceptance, [(row, pending) for row, pending in raises if pending is not None]

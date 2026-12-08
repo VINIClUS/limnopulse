@@ -19,6 +19,7 @@ from limnopulse_core.domain.ingestion import (
     PROVIDER_PENDING_RETRY_FLOOR_SECONDS,
     IngressAdmissionDenied,
     IngressFailureCategory,
+    IngressFence,
     IngressFenceReason,
     ProviderAdmitted,
     ProviderObservationBatch,
@@ -26,6 +27,7 @@ from limnopulse_core.domain.ingestion import (
     ProviderPending,
     ProviderRejected,
     QuarantineEntryKind,
+    TrustedIngress,
     carries_ownership_field,
 )
 from limnopulse_core.domain.integrations import (
@@ -61,6 +63,7 @@ from tests.support.provider_ingress_world import (
     THING,
     ProviderWorld,
     make_provider_world,
+    mqtt_account,
     payload_bytes,
     provider_body,
     queue_message,
@@ -779,6 +782,36 @@ async def test_a_decommission_between_admission_and_acceptance_fences_the_messag
     assert decision.category == IngressFailureCategory.FENCED
     assert "last_accepted_at" not in world.store.connector_health.get(ACCOUNT, {})
     assert {row.reason for row in world.quarantine_rows} == {"fenced_integration_decommissioned"}
+
+
+async def test_the_production_trusted_mapping_refences_a_decommissioned_mqtt_message() -> None:
+    world = await make_provider_world(production_fence=True)
+    world.writer.before_write = lambda: world.set_integration(
+        status=DeviceIntegrationStatus.DECOMMISSIONED
+    )
+
+    decision = await world.processor.process(queue_message(provider_body()))
+
+    assert decision.category == IngressFailureCategory.FENCED
+    assert "last_accepted_at" not in world.store.connector_health.get(ACCOUNT, {})
+    assert {row.reason for row in world.quarantine_rows} == {"fenced_integration_decommissioned"}
+    assert {row.tenant_id for row in world.quarantine_rows} == {TENANT}
+
+
+async def test_the_production_trusted_mapping_fences_an_mqtt_envelope_by_its_transport() -> None:
+    world = await make_provider_world(production_fence=True)
+    wire = ProviderIngressMessage.model_validate_json(provider_body())
+    admitted = await world.mapping.admit(wire)
+    assert isinstance(admitted, ProviderAdmitted)
+
+    trusted = await world.processor.mapping.fence(admitted.envelope)
+    world.store.accounts[(TENANT, ACCOUNT)] = mqtt_account(status=IntegrationAccountStatus.REVOKED)
+    revoked = await world.processor.mapping.fence(admitted.envelope)
+
+    assert isinstance(trusted, TrustedIngress)
+    assert trusted.context.source_type is SourceType.MQTT
+    assert isinstance(revoked, IngressFence)
+    assert (revoked.reason, revoked.account_verified) == (IngressFenceReason.ACCOUNT_REVOKED, True)
 
 
 async def test_a_processor_without_provider_ingress_refuses_provider_messages() -> None:
