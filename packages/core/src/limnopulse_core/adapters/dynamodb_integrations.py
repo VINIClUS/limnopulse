@@ -99,7 +99,7 @@ def integration_account_from_item(item: Mapping[str, Any]) -> IntegrationAccount
 
 
 def device_integration_to_item(integration: DeviceIntegration, keys: Any) -> dict[str, Any]:
-    return {
+    item: dict[str, Any] = {
         **keys.device_integration(integration.tenant_id, integration.device_integration_id),
         "entity_type": DEVICE_INTEGRATION_ENTITY_TYPE,
         "tenant_id": integration.tenant_id,
@@ -111,6 +111,9 @@ def device_integration_to_item(integration: DeviceIntegration, keys: Any) -> dic
         "status": integration.status.value,
         **_stamps(integration),
     }
+    if integration.provider_details:
+        item["provider_details"] = dict(integration.provider_details)
+    return item
 
 
 def device_integration_from_item(item: Mapping[str, Any]) -> DeviceIntegration:
@@ -122,6 +125,7 @@ def device_integration_from_item(item: Mapping[str, Any]) -> DeviceIntegration:
         provider_key=item["provider_key"],
         external_identity_hash=item["external_identity_hash"],
         status=item["status"],
+        provider_details=item.get("provider_details", {}),
         **_parsed_stamps(item),
     )
 
