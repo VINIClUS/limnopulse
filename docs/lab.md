@@ -24,6 +24,8 @@ production endpoints in this path.
 
 The smoke test waits for the API health check. When
 `LIMNOPULSE_LAB_INGEST_TOKEN_FILE` names an ingest token, it also posts one
-synthetic batch to `POST /ingest/v2/observations` and requires a `202` that
-accepts every observation. The evaluator remains a one-shot process; this lab
+synthetic batch to `POST /ingest/v2/observations` on the local ingress
+(`http://127.0.0.1:8002`, started with `docker compose --profile ingestion up -d
+ingress`; `LIMNOPULSE_LAB_INGEST_URL` overrides the URL) and requires a `202`
+that accepts every observation. The evaluator remains a one-shot process; this lab
 does not install a production scheduler.

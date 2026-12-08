@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LAB = ROOT / "ops" / "lab"
 LAB_SERVICES = "redis dynamodb-local influxdb elasticmq"
 LAB_API_URL = "http://lab.test:8000"
+LOCAL_INGRESS_URL = "http://127.0.0.1:8002/ingest/v2/observations"
 INGEST_TOKEN = "lpi_labsmoke_0123456789abcdef0123456789abcdef"
 TOKEN_FILE_VARIABLE = "LIMNOPULSE_LAB_INGEST_TOKEN_FILE"
 INGEST_URL_VARIABLE = "LIMNOPULSE_LAB_INGEST_URL"
@@ -329,10 +330,7 @@ def test_lab_smoke_posts_one_batch_with_the_ingest_credential(
     assert smoke.main() == 0
     health, ingest = requests
     assert (health.get_method(), health.full_url) == ("GET", f"{LAB_API_URL}/healthz")
-    assert (ingest.get_method(), ingest.full_url) == (
-        "POST",
-        f"{LAB_API_URL}/ingest/v2/observations",
-    )
+    assert (ingest.get_method(), ingest.full_url) == ("POST", LOCAL_INGRESS_URL)
     headers = _headers(ingest)
     assert headers["authorization"] == f"Bearer {INGEST_TOKEN}"
     assert headers["content-type"] == "application/json"
