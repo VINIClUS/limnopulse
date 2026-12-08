@@ -13,6 +13,13 @@ from tests.support.worker_roles import load_roles
 ROOT = Path(__file__).resolve().parents[2]
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 GO_DOCKERFILES = ("Dockerfile.alert-evaluator", "Dockerfile.notifications")
+IMAGE_APPS = {"api", "frontend", "python-workers"}
+BUNDLE_REPOSITORY = "ghcr.io/viniclus/limnopulse/workers"
+WORKER_SYNCS = [
+    "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-workers",
+    "RUN uv sync --locked --no-dev --no-editable --package limnopulse-workers",
+]
+WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.telemetry_ingest"]'
 
 
 def _workflow(name: str) -> dict:
@@ -79,7 +86,7 @@ def test_pr_controlled_build_jobs_cannot_publish_or_persist_checkout_credentials
     assert publisher["needs"] in ("compose-production-config", ["compose-production-config"])
     assert publisher["strategy"] == workflow["jobs"]["image"]["strategy"]
     # ADR-020: the Go workers ship in the workers bundle; no Go image is built.
-    assert set(publisher["strategy"]["matrix"]["app"]) == {"api", "frontend"}
+    assert set(publisher["strategy"]["matrix"]["app"]) == IMAGE_APPS
     for job_name in ("image", "publish"):
         builder = next(
             step
@@ -243,7 +250,7 @@ def test_no_go_image_is_built_or_scanned():
     for path in GO_DOCKERFILES:
         assert not (ROOT / path).exists(), path
     trivy = _workflow("trivy.yml")["jobs"]
-    assert set(trivy["image"]["strategy"]["matrix"]["app"]) == {"api", "frontend"}
+    assert set(trivy["image"]["strategy"]["matrix"]["app"]) == IMAGE_APPS
     text = "\n".join(
         (ROOT / ".github/workflows" / name).read_text() for name in ("build.yml", "trivy.yml")
     )
@@ -281,3 +288,65 @@ def test_release_executables_build_with_the_latest_patch_of_go_mods_minor():
             step for step in job["steps"] if step.get("uses", "").startswith("actions/setup-go@")
         )
         assert setup["with"] == {"go-version": minor, "check-latest": "true"}
+
+
+def _member_manifests() -> list[str]:
+    return sorted(
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "packages").glob("*/pyproject.toml")
+    )
+
+
+def test_python_workers_image_installs_only_the_workers_member_as_a_non_root_user():
+    lines = [line.strip() for line in (ROOT / "Dockerfile.python-workers").read_text().splitlines()]
+    api = [line.strip() for line in (ROOT / "Dockerfile.api").read_text().splitlines()]
+    syncs = [index for index, line in enumerate(lines) if line.startswith("RUN uv sync")]
+
+    assert [lines[index] for index in syncs] == WORKER_SYNCS
+    copied_before_dependencies = {
+        token for line in lines[: syncs[0]] if line.startswith("COPY ") for token in line.split()
+    }
+    assert "packages/workers/pyproject.toml" in _member_manifests()
+    for manifest in ("pyproject.toml", "uv.lock", *_member_manifests()):
+        assert manifest in copied_before_dependencies, manifest
+    assert lines[syncs[0] + 1 : syncs[1]] == [
+        "",
+        "COPY packages/core ./packages/core",
+        "COPY packages/workers ./packages/workers",
+    ]
+    assert [line for line in lines if line.startswith("FROM ")] == [
+        line for line in api if line.startswith("FROM ")
+    ]
+    assert [line for line in lines if line.startswith("COPY --from=build")] == [
+        "COPY --from=build /app/.venv /app/.venv"
+    ]
+    assert "USER nonroot:nonroot" in lines
+    assert lines.index("USER nonroot:nonroot") < lines.index(WORKER_ENTRYPOINT)
+    assert not any(line.startswith("EXPOSE") for line in lines)
+    assert "STOPSIGNAL SIGTERM" in lines
+    assert lines[-1] == WORKER_ENTRYPOINT
+
+
+def test_the_go_bundle_repository_is_never_an_image_name():
+    assert load_roles()["bundle"]["oci_repository"] == BUNDLE_REPOSITORY
+    for name in ("build.yml", "trivy.yml", "deploy.yml"):
+        for job_name, job in _workflow(name)["jobs"].items():
+            matrix = job.get("strategy", {}).get("matrix", {}).get("app", [])
+            assert "workers" not in matrix, (name, job_name)
+            for step in job["steps"]:
+                for line in step.get("run", "").splitlines():
+                    if BUNDLE_REPOSITORY in line:
+                        assert line.strip().startswith(("oras ", "if ! oras pull", '"ghcr.io')), (
+                            name,
+                            line,
+                        )
+                assert BUNDLE_REPOSITORY + ":" not in step.get("with", {}).get("tags", ""), name
+    publisher = _workflow("build.yml")["jobs"]["publish"]
+    builder = next(
+        step
+        for step in publisher["steps"]
+        if step.get("uses", "").startswith("docker/build-push-action@")
+    )
+    assert builder["with"]["file"] == "Dockerfile.${{ matrix.app }}"
+    assert builder["with"]["tags"].startswith("ghcr.io/viniclus/limnopulse/${{ matrix.app }}:")
+    for app in IMAGE_APPS:
+        assert (ROOT / f"Dockerfile.{app}").is_file(), app

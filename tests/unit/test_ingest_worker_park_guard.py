@@ -96,7 +96,7 @@ def test_exit_78_parks_the_container_instead_of_exiting(tmp_path: Path) -> None:
 
     result = guard.run()
 
-    assert guard.lines() == ["python -m limnopulse_api.workers.telemetry_ingest", "sleep infinity"]
+    assert guard.lines() == ["python -m limnopulse_workers.telemetry_ingest", "sleep infinity"]
     assert PARK_LINE in result.stderr
     # The fake `sleep` returns; the real one never does, so Docker never sees the 78.
     assert result.returncode == 0
@@ -109,7 +109,7 @@ def test_every_other_exit_passes_through_to_the_restart_policy(tmp_path: Path, c
     result = guard.run()
 
     assert result.returncode == code
-    assert guard.lines() == ["python -m limnopulse_api.workers.telemetry_ingest"]
+    assert guard.lines() == ["python -m limnopulse_workers.telemetry_ingest"]
     assert PARK_LINE not in result.stderr
 
 

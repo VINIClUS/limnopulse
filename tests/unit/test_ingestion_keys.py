@@ -320,7 +320,7 @@ def test_quarantine_entry_item_round_trip() -> None:
         source_excerpt_json='{"metric_key":"nope"}',
         truncated=False,
     )
-    from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
+    from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 
     observation_rows = build_quarantine_entries(
         envelope(received_at=RECEIVED + timedelta(microseconds=3)),

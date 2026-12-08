@@ -1,28 +1,3 @@
-"""Operator reconciliation CLI for telemetry quarantine rows (P3-09, D9/D10, §10.2).
-
-Run from an operator checkout (repository root, AWS credential chain):
-
-    python -m scripts.admin.telemetry_quarantine list --tenant T [--status open] [--reason R]
-        [--limit 50] [--after SK] [--show-excerpt]
-    python -m scripts.admin.telemetry_quarantine replay --tenant T --entry KEY... [--apply]
-    python -m scripts.admin.telemetry_quarantine dismiss --tenant T --entry KEY... [--apply]
-    python -m scripts.admin.telemetry_quarantine health --tenant T --account IA
-
-`replay` and `dismiss` are dry runs unless `--apply` is given. A replay groups the requested open,
-replayable rows by `(ingress_id, device_integration_id)` and sends one NEW `telemetry-ingress@1`
-envelope per group through the normal producer: a deterministic `ingress_id` derived from the
-group's entry keys (a rerun after a crash before any row was marked reuses it), `replay_of` the original ingress id,
-`replay=true`, the first `received_at`, the stored mapping versions and the stored observations.
-Rows are marked `replayed` only after their group's send succeeded. `dismiss` is versioned on the
-row it read. `health` prints the D11 connector-health row and writes nothing.
-
-Output is JSON lines on stdout: one object per entry and a final summary carrying `command`.
-Excerpts are printed only by `list --show-excerpt`; errors are reported as a fixed category and
-argv is never echoed. Exit codes: 0 ok (a dry run included), 1 error, 3 partial (an applied replay
-or dismiss with a skipped or failed entry). Metrics go to an injected `TelemetryMetrics`; the
-default sink writes JSON lines to stderr.
-"""
-
 import argparse
 import asyncio
 import json
@@ -36,9 +11,6 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.core.config import Settings
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.core.errors import (
@@ -63,6 +35,9 @@ from limnopulse_core.repositories.ingestion import (
     QuarantineRepository,
     TelemetryMetrics,
 )
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.settings import WorkerSettings
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -399,7 +374,7 @@ _COMMANDS = {"list": _list, "replay": _replay, "dismiss": _dismiss, "health": _h
 def main(
     argv: Sequence[str] | None = None,
     *,
-    settings: Settings | None = None,
+    settings: WorkerSettings | None = None,
     dynamodb_client: Any = None,
     sqs_client: Any = None,
     metrics: TelemetryMetrics | None = None,
@@ -410,7 +385,7 @@ def main(
     out = out or sys.stdout
     err = err or sys.stderr
     try:
-        settings = settings or Settings()
+        settings = settings or WorkerSettings()
     except ValidationError:
         _emit(out, {"error": "settings"})
         return EXIT_ERROR

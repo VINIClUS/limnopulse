@@ -16,11 +16,11 @@ from typing import Any
 import pytest
 from botocore.exceptions import EndpointConnectionError
 
-from limnopulse_api.services.ingress_redrive import RedriveReport
-from limnopulse_api.services.ingress_redrive import redrive_dlq as _redrive_dlq
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
 from limnopulse_core.domain.ingestion import INGRESS_ENVELOPE_SCHEMA, IngressQueueMessage
+from limnopulse_workers.services.ingress_redrive import RedriveReport
+from limnopulse_workers.services.ingress_redrive import redrive_dlq as _redrive_dlq
 from tests.support.ingestion_contract_kits import (
     INGRESS_QUEUE_CONTRACT,
     envelope,

@@ -11,6 +11,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {
     "limnopulse_core": ROOT / "packages/core/src/limnopulse_core",
     "limnopulse_api": ROOT / "packages/api/src/limnopulse_api",
+    "limnopulse_workers": ROOT / "packages/workers/src/limnopulse_workers",
+}
+HOMES = {
+    Package.CORE: "limnopulse_core",
+    Package.API: "limnopulse_api",
+    Package.INGRESS_PENDING: "limnopulse_api",
+    Package.WORKERS: "limnopulse_workers",
 }
 CORE_FORBIDDEN_IMPORTS = frozenset(
     {
@@ -27,14 +34,20 @@ CORE_FORBIDDEN_IMPORTS = frozenset(
 CORE_FORBIDDEN_DISTRIBUTIONS = frozenset(
     {"fastapi", "starlette", "uvicorn", "redis", "pydantic-settings"}
 )
+WORKERS_FORBIDDEN_IMPORTS = frozenset(
+    {"fastapi", "starlette", "uvicorn", "redis", "limnopulse_api", "limnopulse_ingress"}
+)
+WORKERS_DECLARED_DISTRIBUTIONS = frozenset({"limnopulse-core", "pydantic-settings"})
 WORKER_RULE_RESULT = {
-    "services.ingest_processor": Package.WORKERS_PENDING,
-    "services.ingest_state": Package.WORKERS_PENDING,
-    "services.telemetry_pipeline": Package.WORKERS_PENDING,
-    "workers.telemetry_ingest": Package.WORKERS_PENDING,
-    "workers.telemetry_ingest_liveness": Package.WORKERS_PENDING,
-    "workers.telemetry_ingest_loop": Package.WORKERS_PENDING,
+    "services.ingest_processor": Package.WORKERS,
+    "services.ingest_state": Package.WORKERS,
+    "services.telemetry_pipeline": Package.WORKERS,
+    "settings": Package.WORKERS,
+    "telemetry_ingest": Package.WORKERS,
+    "telemetry_ingest_liveness": Package.WORKERS,
+    "telemetry_ingest_loop": Package.WORKERS,
 }
+OPERATOR_TOOLS = ("admin.telemetry_dlq", "admin.telemetry_quarantine")
 REQUIRED_INGRESS_PENDING = (
     "api.ingestion_dependencies",
     "api.redacted_validation",
@@ -44,7 +57,7 @@ REQUIRED_CORE_CLASSES = {"Principal": "auth.models", "AuditContext": "domain.aud
 
 
 def home_of(package: Package) -> str:
-    return "limnopulse_core" if package is Package.CORE else "limnopulse_api"
+    return HOMES[package]
 
 
 def modules_in(source: Path) -> dict[str, Path]:
@@ -79,15 +92,6 @@ def imported_modules(root: str, module: str, path: Path) -> Iterator[str]:
                 target = node.module or ""
             yield target
             yield from (f"{target}.{alias.name}" for alias in node.names)
-
-
-def internal_modules(root: str, module: str, path: Path) -> set[str]:
-    prefix = f"{root}."
-    return {
-        name.removeprefix(prefix)
-        for name in imported_modules(root, module, path)
-        if name.startswith(prefix) and name.removeprefix(prefix) in MODULE_PACKAGES
-    }
 
 
 SOURCE_MODULES = {root: modules_in(source) for root, source in SOURCES.items()}
@@ -129,26 +133,51 @@ def test_core_imports_only_core_and_neutral_libraries() -> None:
     assert offenders == []
 
 
-def test_core_declares_no_web_framework_redis_or_settings_dependency() -> None:
-    manifest = tomllib.loads((ROOT / "packages/core/pyproject.toml").read_text(encoding="utf-8"))
+def declared_distributions(member: str) -> tuple[str, set[str]]:
+    manifest = tomllib.loads(
+        (ROOT / "packages" / member / "pyproject.toml").read_text(encoding="utf-8")
+    )
     project = manifest["project"]
-    declared = {
+    return project["name"], {
         requirement.split(">")[0].split("=")[0].split("[")[0].strip().lower()
         for requirement in project["dependencies"]
     }
 
-    assert project["name"] == "limnopulse-core"
+
+def test_core_declares_no_web_framework_redis_or_settings_dependency() -> None:
+    name, declared = declared_distributions("core")
+
+    assert name == "limnopulse-core"
     assert declared & CORE_FORBIDDEN_DISTRIBUTIONS == set()
 
 
-def test_only_the_worker_imports_workers_pending_modules() -> None:
+def test_workers_declare_only_core_and_pydantic_settings() -> None:
+    name, declared = declared_distributions("workers")
+
+    assert name == "limnopulse-workers"
+    assert declared == WORKERS_DECLARED_DISTRIBUTIONS
+
+
+def test_workers_import_only_core_workers_and_neutral_libraries() -> None:
     offenders = [
-        f"{module} -> {imported}"
+        f"{module}: {name}"
+        for module, path in SOURCE_MODULES["limnopulse_workers"].items()
+        for name in imported_modules("limnopulse_workers", module, path)
+        if name.split(".")[0] in WORKERS_FORBIDDEN_IMPORTS
+    ]
+
+    assert SOURCE_MODULES["limnopulse_workers"]
+    assert offenders == []
+
+
+def test_only_the_workers_package_imports_worker_modules() -> None:
+    offenders = [
+        f"{root}.{module} -> {name}"
         for root, modules in SOURCE_MODULES.items()
+        if root != "limnopulse_workers"
         for module, path in modules.items()
-        if MODULE_PACKAGES.get(module) is not Package.WORKERS_PENDING
-        for imported in internal_modules(root, module, path)
-        if MODULE_PACKAGES[imported] is Package.WORKERS_PENDING
+        for name in imported_modules(root, module, path)
+        if name.split(".")[0] == "limnopulse_workers"
     ]
 
     assert offenders == []
@@ -157,12 +186,20 @@ def test_only_the_worker_imports_workers_pending_modules() -> None:
 def test_worker_modules_follow_the_two_runtime_rule() -> None:
     worker_modules = {
         module
-        for module in SOURCE_MODULES["limnopulse_api"]
-        if module.startswith("workers.telemetry_ingest")
+        for module in SOURCE_MODULES["limnopulse_workers"]
+        if module.startswith("telemetry_ingest")
     }
 
+    assert worker_modules
     assert worker_modules <= WORKER_RULE_RESULT.keys()
     assert {module: MODULE_PACKAGES[module] for module in WORKER_RULE_RESULT} == WORKER_RULE_RESULT
+
+
+@pytest.mark.parametrize("module", OPERATOR_TOOLS)
+def test_the_operator_tools_live_in_the_workers_package(module: str) -> None:
+    assert MODULE_PACKAGES[module] is Package.WORKERS
+    assert module in SOURCE_MODULES["limnopulse_workers"]
+    assert not (ROOT / "scripts/admin" / f"{module.rpartition('.')[2]}.py").exists()
 
 
 def test_ingress_modules_stay_in_the_api_until_the_ingress_package_exists() -> None:

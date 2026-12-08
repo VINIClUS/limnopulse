@@ -13,10 +13,6 @@ from typing import Any
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     device_ingest_state_from_item,
@@ -35,6 +31,10 @@ from limnopulse_core.domain.ingestion import (
     SequenceEvent,
 )
 from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

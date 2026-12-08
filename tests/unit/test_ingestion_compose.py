@@ -14,7 +14,8 @@ import pytest
 import yaml
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.workers.telemetry_ingest_liveness import LIVENESS_FILE_NAME, liveness_path
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest_liveness import LIVENESS_FILE_NAME, liveness_path
 from tests.support.worker_roles import load_roles, roles_by_name
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,11 +29,17 @@ REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
 HOST_SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
-ENTRYPOINT = ["python", "-m", "limnopulse_api.workers.telemetry_ingest"]
+ENTRYPOINT = ["python", "-m", "limnopulse_workers.telemetry_ingest"]
 # ADR-020: production runs the same command under the park-on-78 shell guard.
 GUARD_SHELL = ["/bin/sh", "-c"]
 IMAGE_TAG = "main-0000000000000000000000000000000000000000"
 API_IMAGE = "ghcr.io/viniclus/limnopulse/api:${IMAGE_TAG}"
+WORKER_IMAGE = "ghcr.io/viniclus/limnopulse/python-workers:${IMAGE_TAG}"
+WORKER_DOCKERFILE = "Dockerfile.python-workers"
+AWS_SDK_VARIABLES = frozenset(
+    {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}
+)
+API_ONLY_SETTINGS = frozenset({"AUTH_MODE", "TELEGRAM_WEBHOOK_ENABLED", "DYNAMODB_AUDIT_TABLE"})
 WORKER_CREDENTIALS = {
     "AWS_ACCESS_KEY_ID": "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY": "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
@@ -51,7 +58,7 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
 }
 PRODUCTION_SERVICES_BEFORE_P3_10 = {"api", "web", "redis", "influxdb"}
 HARDENING_KEYS = ("read_only", "tmpfs", "security_opt", "cap_drop", "logging")
-# env name -> Settings field for every P3 setting (P3-00 adds the fields; P3-10 documents them).
+# env name -> Settings or WorkerSettings field for every P3 setting (P3-10 documents them).
 P3_SETTINGS = {
     "INGEST_V2_ENABLED": "ingest_v2_enabled",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "sqs_telemetry_ingress_queue_url",
@@ -104,6 +111,7 @@ def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     Settings model knows is cleared."""
     names = {*_assignments(ENV_EXAMPLE), *_assignments(PRODUCTION_ENV_EXAMPLE)}
     names |= {field.upper() for field in Settings.model_fields}
+    names |= {field.upper() for field in WorkerSettings.model_fields}
     for name in names:
         monkeypatch.delenv(name, raising=False)
 
@@ -150,10 +158,10 @@ def _environment(service: dict[str, Any]) -> dict[str, str]:
     return {str(key): str(value) for key, value in environment.items()}
 
 
-def _settings_from(environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Settings:
+def _settings_from(environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> WorkerSettings:
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
-    return Settings(_env_file=None)
+    return WorkerSettings(_env_file=None)
 
 
 def _depends_on(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -166,11 +174,12 @@ def _depends_on(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # --- Local compose -----------------------------------------------------------------------------
 
 
-def test_local_worker_is_profile_gated_and_built_from_the_api_dockerfile() -> None:
+def test_local_worker_is_profile_gated_and_built_from_the_python_workers_dockerfile() -> None:
     worker = _services(COMPOSE)[WORKER]
 
     assert worker["profiles"] == [PROFILE]
-    assert worker["build"] == {"context": ".", "dockerfile": "Dockerfile.api"}
+    assert worker["build"] == {"context": ".", "dockerfile": WORKER_DOCKERFILE}
+    assert "image" not in worker
     assert worker["entrypoint"] == ENTRYPOINT
     assert worker["restart"] == "no"
     assert "ports" not in worker
@@ -258,12 +267,15 @@ def _guard_script(worker: dict[str, Any]) -> str:
     return script
 
 
-def test_production_worker_is_profile_gated_and_reuses_the_api_image() -> None:
+def test_production_worker_is_profile_gated_and_runs_the_python_workers_image() -> None:
     services = _services(PRODUCTION_COMPOSE)
     worker = services[WORKER]
+    bundle_repository = load_roles()["bundle"]["oci_repository"]
 
     assert worker["profiles"] == [PROFILE]
-    assert worker["image"] == API_IMAGE == services["api"]["image"]
+    assert worker["image"] == WORKER_IMAGE
+    assert services["api"]["image"] == API_IMAGE
+    assert worker["image"].partition(":")[0] != bundle_repository
     assert "build" not in worker
     # ADR-020 supersedes D7's bounded `on-failure:5`: a crash or a stall always restarts.
     assert worker["restart"] == "unless-stopped"
@@ -417,10 +429,8 @@ def test_production_worker_environment_validates_from_the_production_example(
     settings = _settings_from(environment, monkeypatch)
 
     assert settings.app_env == "prod"
-    assert settings.auth_mode == "cognito"
     assert settings.sqs_telemetry_ingress_queue_url == variables["SQS_TELEMETRY_INGRESS_QUEUE_URL"]
     assert settings.dynamodb_domain_table == variables["DYNAMODB_DOMAIN_TABLE"]
-    assert settings.dynamodb_audit_table == variables["DYNAMODB_AUDIT_TABLE"]
     assert settings.aws_region == variables["AWS_REGION"]
     assert settings.influxdb_url == "http://influxdb:8086"
     assert settings.influxdb_org == variables["INFLUXDB_ORG"]
@@ -430,6 +440,17 @@ def test_production_worker_environment_validates_from_the_production_example(
     assert settings.sqs_endpoint_url is None
     assert environment["AWS_ACCESS_KEY_ID"] == variables["TELEMETRY_INGEST_AWS_ACCESS_KEY_ID"]
     assert environment["AWS_ACCESS_KEY_ID"] != variables["AWS_ACCESS_KEY_ID"]
+
+
+@pytest.mark.parametrize("compose", [COMPOSE, PRODUCTION_COMPOSE], ids=lambda path: path.name)
+def test_the_worker_environment_holds_only_worker_settings(compose: Path) -> None:
+    environment = _environment(_services(compose)[WORKER])
+    worker_names = {field.upper() for field in WorkerSettings.model_fields}
+    host_switch = {HOST_SWITCH} if compose == PRODUCTION_COMPOSE else set()
+
+    assert not API_ONLY_SETTINGS & environment.keys()
+    assert set(environment) <= worker_names | AWS_SDK_VARIABLES | host_switch
+    assert set(environment) - AWS_SDK_VARIABLES - host_switch
 
 
 @pytest.mark.parametrize("compose", [COMPOSE, PRODUCTION_COMPOSE], ids=lambda path: path.name)
@@ -443,8 +464,8 @@ def test_the_production_worker_carries_its_host_switch_off_by_default() -> None:
     environment = _environment(_services(PRODUCTION_COMPOSE)[WORKER])
 
     assert environment[HOST_SWITCH] == "${TELEMETRY_INGEST_WORKER_ENABLED:-false}"
-    assert HOST_SWITCH not in Settings.model_fields
-    assert HOST_SWITCH.lower() not in Settings.model_fields
+    for model in (Settings, WorkerSettings):
+        assert HOST_SWITCH.lower() not in model.model_fields
     assert _assignments(PRODUCTION_ENV_EXAMPLE)[HOST_SWITCH] == "false"
     assert HOST_SWITCH not in _assignments(ENV_EXAMPLE)
     assert HOST_SWITCH not in _environment(_services(COMPOSE)[WORKER])
@@ -503,7 +524,7 @@ def test_rendered_production_worker_never_receives_the_api_credentials(tmp_path:
         assert api_secret not in rendered
     # The rendered config keeps compose's `$$` escape, so it equals the file's guard.
     assert worker["entrypoint"] == _services(PRODUCTION_COMPOSE)[WORKER]["entrypoint"]
-    assert worker["image"] == f"ghcr.io/viniclus/limnopulse/api:{IMAGE_TAG}"
+    assert worker["image"] == f"ghcr.io/viniclus/limnopulse/python-workers:{IMAGE_TAG}"
 
 
 @requires_docker
@@ -541,7 +562,7 @@ def _seconds(duration: str) -> float:
     return int(match.group("m") or 0) * 60 + int(match.group("s") or 0)
 
 
-# Mirrors `_POLL_GRACE_SECONDS` in `workers/telemetry_ingest_loop.py`: how long past
+# Mirrors `_POLL_GRACE_SECONDS` in `limnopulse_workers/telemetry_ingest_loop.py`: how long past
 # `wait_seconds` a stop waits for an in-flight long poll before the drain starts.
 POLL_GRACE_SECONDS = 5
 
@@ -552,7 +573,7 @@ def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) ->
     `wait_seconds + POLL_GRACE_SECONDS`, then in-flight messages get `drain_seconds`; Docker's
     SIGKILL after `stop_grace_period` must come later (more than 55 s at the defaults)."""
     worker = _services(path)[WORKER]
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None)
     bound = (
         defaults.telemetry_ingest_drain_seconds
         + defaults.telemetry_ingest_worker_wait_seconds
@@ -567,11 +588,14 @@ def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) ->
 
 def test_env_example_lists_every_p3_setting_once_at_its_default() -> None:
     assignments = _assignments(ENV_EXAMPLE)
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = {
+        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
+        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
+    }
 
     for env_name, field in P3_SETTINGS.items():
         assert env_name in assignments, env_name
-        default = getattr(defaults, field)
+        default = defaults[field]
         if isinstance(default, bool):
             assert assignments[env_name] == str(default).lower(), env_name
         else:
@@ -614,11 +638,16 @@ def test_env_example_loads_with_ingestion_dark(
         monkeypatch.delenv(name, raising=False)
 
     settings = Settings(_env_file=ENV_EXAMPLE)
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    worker = WorkerSettings(_env_file=ENV_EXAMPLE)
+    loaded = {**worker.model_dump(), **settings.model_dump()}
+    defaults = {
+        **WorkerSettings(_env_file=None, app_env="test").model_dump(),
+        **Settings(_env_file=None, app_env="test", auth_mode="dev").model_dump(),
+    }
 
     assert settings.ingest_v2_enabled is False
     for field in P3_SETTINGS.values():
-        assert getattr(settings, field) == getattr(defaults, field), field
+        assert loaded[field] == defaults[field], field
 
 
 def test_production_env_example_documents_the_worker_principal_placeholders() -> None:

@@ -11,7 +11,6 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_core.domain import telemetry_v2 as telemetry_v2_module
 from limnopulse_core.domain import telemetry_v2_schema
 from limnopulse_core.domain.ids import (
@@ -65,6 +64,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     observation_event_id,
 )
 from limnopulse_core.repositories import telemetry_v2 as telemetry_v2_ports
+from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
 
 TENANT = "tnt_local_001"
 DEVICE = "local-device-001"
@@ -1248,7 +1248,7 @@ REMOVED_SCHEMA_NAMES = (
 
 
 def test_the_legacy_mqtt_write_path_is_gone() -> None:
-    for package in ("limnopulse_api", "limnopulse_core"):
+    for package in ("limnopulse_api", "limnopulse_core", "limnopulse_workers"):
         assert importlib.util.find_spec(f"{package}.domain.legacy_telemetry_mapping") is None
     assert "LEGACY_MQTT" not in SourceType.__members__
     assert "legacy_mqtt" not in {member.value for member in SourceType}

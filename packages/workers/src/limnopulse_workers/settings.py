@@ -1,0 +1,57 @@
+from typing import Literal
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+
+AppEnv = Literal["local", "test", "staging", "prod"]
+
+
+class WorkerSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
+
+    app_env: AppEnv = "local"
+    aws_region: str = "us-east-1"
+    dynamodb_domain_table: str = "LimnopulseDomain"
+    dynamodb_endpoint_url: str | None = None
+    sqs_endpoint_url: str | None = None
+    sqs_telemetry_ingress_queue_url: str = ""
+    sqs_telemetry_ingress_dlq_url: str = ""
+    influxdb_url: str = "http://localhost:8086"
+    influxdb_token: str = "local-dev-token"
+    influxdb_org: str = "limnopulse"
+    influxdb_bucket_raw: str = "limnopulse_raw"
+    telemetry_ingest_processing_deadline_seconds: int = Field(default=45, ge=5, le=900)
+    telemetry_ingest_worker_concurrency: int = Field(default=4, ge=1, le=10)
+    telemetry_ingest_worker_max_messages: int = Field(default=10, ge=1, le=10)
+    telemetry_ingest_worker_wait_seconds: int = Field(default=20, ge=0, le=20)
+    telemetry_ingest_worker_visibility_seconds: int = Field(default=60, ge=10, le=43_200)
+    telemetry_ingest_retry_base_seconds: int = Field(default=30, ge=1, le=900)
+    telemetry_ingest_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
+    telemetry_ingest_drain_seconds: int = Field(default=30, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def validate_retry_base_within_cap(self) -> "WorkerSettings":
+        if self.telemetry_ingest_retry_base_seconds > self.telemetry_ingest_retry_cap_seconds:
+            raise ValueError(
+                "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed "
+                "TELEMETRY_INGEST_RETRY_CAP_SECONDS"
+            )
+        return self
+
+
+def dynamodb_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.dynamodb_endpoint_url,
+    )
+
+
+def sqs_client_kwargs(settings: WorkerSettings) -> dict[str, str]:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.sqs_endpoint_url,
+    )

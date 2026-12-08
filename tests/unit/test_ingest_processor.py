@@ -18,14 +18,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.services.ingest_processor import (
-    IngestMessageProcessor,
-    ProcessDecision,
-    RetryPolicy,
-)
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from limnopulse_core.core.errors import TelemetryWriteError
 from limnopulse_core.domain.devices_v2 import DeviceStatus
 from limnopulse_core.domain.ids import (
@@ -59,6 +51,14 @@ from limnopulse_core.domain.telemetry_v2 import (
     TrustedSourceContext,
 )
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_workers.services.ingest_processor import (
+    IngestMessageProcessor,
+    ProcessDecision,
+    RetryPolicy,
+)
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 from tests.contracts.test_p2_acceptance_gate import seed_legacy_device
 from tests.support.ingestion_contract_kits import (

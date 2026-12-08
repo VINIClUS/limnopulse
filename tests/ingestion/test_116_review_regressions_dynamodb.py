@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from tests.support.ingestion_contract_kits import RECEIVED, TENANT, fenced_entries
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_harness import IngestionTables, dynamodb_client

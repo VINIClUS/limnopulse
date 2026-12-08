@@ -520,10 +520,16 @@ def test_prewired_ingestion_state_skips_runtime_wiring(
 # --- sqs_client_kwargs -----------------------------------------------------------------------------
 
 
-def test_api_and_worker_share_one_sqs_client_kwargs_helper() -> None:
-    from limnopulse_api.workers import telemetry_ingest
+def test_api_and_worker_sqs_client_kwargs_agree_for_the_same_values() -> None:
+    from limnopulse_workers.settings import WorkerSettings
+    from limnopulse_workers.settings import sqs_client_kwargs as worker_sqs_client_kwargs
 
-    assert sqs_client_kwargs is telemetry_ingest.sqs_client_kwargs
+    for app_env in ("test", "prod"):
+        values = {"app_env": app_env, "aws_region": "us-east-2", "sqs_endpoint_url": SQS_ENDPOINT}
+        api = _settings(**values, auth_mode="cognito", telegram_webhook_enabled=False)
+        worker = WorkerSettings(_env_file=None, **values)
+
+        assert sqs_client_kwargs(api) == worker_sqs_client_kwargs(worker)
 
 
 def test_sqs_client_kwargs_use_local_credentials_only_for_a_local_endpoint() -> None:

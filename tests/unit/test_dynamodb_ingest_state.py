@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     component_ingest_state_from_item,
@@ -25,6 +24,7 @@ from limnopulse_core.domain.ingestion import (
     IngestMarks,
 )
 from limnopulse_core.repositories.ingestion import IngestStateRepository
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

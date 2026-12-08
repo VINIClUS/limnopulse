@@ -231,7 +231,8 @@ roles:
       floor: 0
 
   - name: telemetry-ingest
-    entrypoint: python -m limnopulse_api.workers.telemetry_ingest
+    entrypoint: python -m limnopulse_workers.telemetry_ingest
+    image: ghcr.io/viniclus/limnopulse/python-workers
     lifecycle: compose
     work: SQS telemetry ingress → observations
     compose_service: telemetry-ingest-worker
@@ -241,7 +242,7 @@ roles:
     # and recorded in the stamp itself. A stall exits 1, a configuration error exits 78 and
     # the Compose entrypoint guard then parks the container.
     liveness_file: /tmp/limnopulse-telemetry-ingest.liveness
-    healthcheck: python -m limnopulse_api.workers.telemetry_ingest healthcheck
+    healthcheck: python -m limnopulse_workers.telemetry_ingest healthcheck
     configuration_error: park
     iam_principal: telemetry_ingest
     enable_variable: telemetry_ingress

@@ -21,9 +21,9 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.services.ingest_processor import ProcessDecision
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig
 from limnopulse_core.domain.ingestion import IngressFailureCategory
+from limnopulse_workers.services.ingest_processor import ProcessDecision
+from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig
 from tests.support.ingestion_contract_kits import envelope
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
 from tests.unit.test_ingest_processor import make_world, message_for, reading

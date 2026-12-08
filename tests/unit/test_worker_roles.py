@@ -117,6 +117,15 @@ def test_the_ingest_worker_has_a_host_switch_in_its_compose_environment(table):
     )
 
 
+def test_the_ingest_worker_runs_the_python_workers_image_and_module(table):
+    ingest = roles_by_name(table)["telemetry-ingest"]
+    assert ingest["image"] == "ghcr.io/viniclus/limnopulse/python-workers"
+    assert ingest["image"] != table["bundle"]["oci_repository"]
+    assert ingest["entrypoint"] == "python -m limnopulse_workers.telemetry_ingest"
+    service = compose_services()[ingest["compose_service"]]
+    assert service["image"] == f"{ingest['image']}:${{IMAGE_TAG}}"
+
+
 def test_the_ingest_worker_parks_on_configuration_errors(table):
     ingest = roles_by_name(table)["telemetry-ingest"]
     assert ingest["restart"] == "unless-stopped"
@@ -134,6 +143,7 @@ def test_the_ingest_worker_parks_on_configuration_errors(table):
         ("telemetry-ingest", "unit_health_reason"),
         ("telemetry-ingest", "liveness_file"),
         ("telemetry-ingest", "host_enable_env"),
+        ("telemetry-ingest", "image"),
         ("limnopulse-admin", "rollback"),
     ),
 )
@@ -316,6 +326,21 @@ def test_a_duplicate_unit_is_rejected(table):
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(restart="on-failure:5"),
             "telemetry-ingest: a Compose worker restarts unless-stopped",
+        ),
+        (
+            lambda t: roles_by_name(t)["telemetry-ingest"].update(
+                image="ghcr.io/viniclus/limnopulse/api"
+            ),
+            (
+                "telemetry-ingest: compose.production.yaml runs it from another image than "
+                "ghcr.io/viniclus/limnopulse/api:${IMAGE_TAG}"
+            ),
+        ),
+        (
+            lambda t: roles_by_name(t)["telemetry-ingest"].update(
+                image="ghcr.io/viniclus/limnopulse/workers"
+            ),
+            "telemetry-ingest: image must not be the workers bundle repository",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(configuration_error="restart"),

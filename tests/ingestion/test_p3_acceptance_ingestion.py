@@ -8,7 +8,7 @@ Every test drives the merged production composition, never a hand-built stack:
 - the worker is `build_worker(settings)` (the P3-10 entrypoint composition) over the same tables,
   queue and an InfluxDB bucket. The one test seam is the processor's permanent visibility (60 s in
   production), shortened to 1 s so a permanent failure reaches the DLQ within the test budget;
-- the operator CLIs are `scripts/admin/telemetry_dlq.py` and `telemetry_quarantine.py` `main`.
+- the operator CLIs are `limnopulse_workers.admin.telemetry_dlq` and `telemetry_quarantine` `main`.
 
 Gates that need no service (G11, G13, G14, the closed metric sets of G12 and the documents) live
 in `tests/contracts/test_p3_acceptance_gate.py`.
@@ -41,15 +41,10 @@ from fastapi import FastAPI
 from influxdb_client import InfluxDBClient
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
-from limnopulse_api.services.ingest_processor import RetryPolicy
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker
 from limnopulse_core.adapters.dynamodb_deployments import deployment_to_item
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_v2 import (
@@ -77,7 +72,13 @@ from limnopulse_core.domain.integrations import DeviceIntegrationStatus, Integra
 from limnopulse_core.domain.roles import TenantRole
 from limnopulse_core.domain.telemetry_v2 import SourceObservation, observation_event_id
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.services.ingest_processor import RetryPolicy
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker
 from scripts.dev import seed_ingest_local
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import (
@@ -221,6 +222,10 @@ def metric_lines() -> Iterator[MetricLines]:
 # --- Settings, API and worker --------------------------------------------------------------------
 
 
+class GateSettings(Settings, WorkerSettings):
+    pass
+
+
 def gate_settings(
     tables: IngestionTables,
     queues: IngestionQueuePair,
@@ -228,7 +233,7 @@ def gate_settings(
     *,
     influx_url: str | None = None,
     **overrides: Any,
-) -> Settings:
+) -> GateSettings:
     influx = influx_settings()
     values: dict[str, Any] = {
         "app_env": "test",
@@ -258,7 +263,7 @@ def gate_settings(
         "telemetry_ingest_processing_deadline_seconds": 20,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    return GateSettings(_env_file=None, **values)
 
 
 @asynccontextmanager

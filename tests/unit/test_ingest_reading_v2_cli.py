@@ -11,9 +11,6 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 from influxdb_client.client.write_api import SYNCHRONOUS, WriteOptions, WriteType
 
-from limnopulse_api.core.config import get_settings
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -28,6 +25,8 @@ from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from scripts.dev import ingest_reading_v2
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +38,8 @@ FIXED_RECEIVED_AT = "2026-10-18T12:00:05Z"
 ISOLATED_ENVIRONMENT = (
     "INGEST_V2_ENABLED",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
+    "TELEMETRY_INGEST_RETRY_BASE_SECONDS",
+    "TELEMETRY_INGEST_RETRY_CAP_SECONDS",
     "TELEMETRY_V2_WRITE_ENABLED",
     "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
 )
@@ -141,9 +142,7 @@ def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     for name in ISOLATED_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
-    get_settings.cache_clear()
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("AUTH_MODE", "dev")
     monkeypatch.setenv("INFLUXDB_URL", "http://influx.test:8086")
     monkeypatch.setenv("INFLUXDB_TOKEN", TOKEN)
     monkeypatch.setenv("INFLUXDB_ORG", "org_cli")
@@ -158,7 +157,6 @@ def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     batch = tmp_path / "batch.json"
     batch.write_text(json.dumps(BATCH), encoding="utf-8")
     yield SimpleNamespace(dynamo=fake_dynamo, boto_calls=boto_calls, batch=batch, tmp_path=tmp_path)
-    get_settings.cache_clear()
 
 
 def _run(*, file: Path, tenant: str = TENANT) -> int:
@@ -343,15 +341,16 @@ def test_an_invalid_received_at_exits_1_not_2(cli, value: str) -> None:
     assert _nothing_ingested()
 
 
-def test_an_invalid_setting_exits_1_naming_the_switch(
+def test_an_invalid_setting_exits_1_naming_the_setting(
     cli, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("INGEST_V2_ENABLED", "true")
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "600")
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_CAP_SECONDS", "300")
 
     assert _run(file=cli.batch) == 1
 
     out, err = capsys.readouterr()
-    assert "INGEST_V2_ENABLED" in err
+    assert "TELEMETRY_INGEST_RETRY_BASE_SECONDS" in err
     assert TOKEN not in out and TOKEN not in err
     assert _nothing_ingested()
 

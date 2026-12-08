@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ComponentMark,
@@ -26,6 +25,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     QuarantinedObservation,
     QuarantineReason,
 )
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

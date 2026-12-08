@@ -1,0 +1,195 @@
+import io
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
+
+WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
+    "app_env": ("local", None, None),
+    "aws_region": ("us-east-1", None, None),
+    "dynamodb_domain_table": ("LimnopulseDomain", None, None),
+    "dynamodb_endpoint_url": (None, None, None),
+    "sqs_endpoint_url": (None, None, None),
+    "sqs_telemetry_ingress_queue_url": ("", None, None),
+    "sqs_telemetry_ingress_dlq_url": ("", None, None),
+    "influxdb_url": ("http://localhost:8086", None, None),
+    "influxdb_token": ("local-dev-token", None, None),
+    "influxdb_org": ("limnopulse", None, None),
+    "influxdb_bucket_raw": ("limnopulse_raw", None, None),
+    "telemetry_ingest_processing_deadline_seconds": (45, 5, 900),
+    "telemetry_ingest_worker_concurrency": (4, 1, 10),
+    "telemetry_ingest_worker_max_messages": (10, 1, 10),
+    "telemetry_ingest_worker_wait_seconds": (20, 0, 20),
+    "telemetry_ingest_worker_visibility_seconds": (60, 10, 43_200),
+    "telemetry_ingest_retry_base_seconds": (30, 1, 900),
+    "telemetry_ingest_retry_cap_seconds": (900, 1, 43_200),
+    "telemetry_ingest_drain_seconds": (30, 1, 300),
+}
+BOUNDED = [(name, low, high) for name, (_, low, high) in WORKER_FIELDS.items() if low is not None]
+API_ONLY_ENVIRONMENT = {
+    "AUTH_MODE": "dev",
+    "TELEGRAM_WEBHOOK_ENABLED": "true",
+    "TELEGRAM_WEBHOOK_SECRET": "only-local",
+    "TELEGRAM_BOT_USERNAME": "limnopulse_local_bot",
+    "INGEST_V2_ENABLED": "true",
+}
+
+
+@pytest.fixture(autouse=True)
+def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in {*WORKER_FIELDS, *(key.lower() for key in API_ONLY_ENVIRONMENT)}:
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+def _settings(**overrides: Any) -> WorkerSettings:
+    return WorkerSettings(_env_file=None, **overrides)
+
+
+def test_worker_settings_hold_exactly_the_fields_the_worker_reads() -> None:
+    assert set(WorkerSettings.model_fields) == set(WORKER_FIELDS)
+
+
+def test_worker_settings_defaults() -> None:
+    settings = _settings()
+
+    for name, (default, _, _) in WORKER_FIELDS.items():
+        assert getattr(settings, name) == default, name
+
+
+@pytest.mark.parametrize(("name", "low", "high"), BOUNDED, ids=[item[0] for item in BOUNDED])
+def test_integer_bounds_accept_the_edges_and_reject_beyond(name: str, low: int, high: int) -> None:
+    extra: dict[str, Any] = {}
+    if name == "telemetry_ingest_retry_cap_seconds":
+        extra["telemetry_ingest_retry_base_seconds"] = 1
+    if name == "telemetry_ingest_retry_base_seconds":
+        extra["telemetry_ingest_retry_cap_seconds"] = 43_200
+
+    assert getattr(_settings(**{name: low}, **extra), name) == low
+    assert getattr(_settings(**{name: high}, **extra), name) == high
+    for value in (low - 1, high + 1):
+        with pytest.raises(ValidationError):
+            _settings(**{name: value}, **extra)
+
+
+@pytest.mark.parametrize("name", sorted(WORKER_FIELDS))
+def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    default = WORKER_FIELDS[name][0]
+    raw, expected = {
+        int: ("7", 7),
+        str: ("prod", "prod") if name == "app_env" else ("value-from-env", "value-from-env"),
+        type(None): ("http://127.0.0.1:1", "http://127.0.0.1:1"),
+    }[type(default)]
+    if name == "telemetry_ingest_retry_cap_seconds":
+        monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "7")
+    if name == "telemetry_ingest_worker_visibility_seconds":
+        raw, expected = "70", 70
+    monkeypatch.setenv(name.upper(), raw)
+
+    assert getattr(_settings(), name) == expected
+
+
+def test_app_env_accepts_only_the_known_environments() -> None:
+    for app_env in ("local", "test", "staging", "prod"):
+        assert _settings(app_env=app_env).app_env == app_env
+    with pytest.raises(ValidationError):
+        _settings(app_env="production")
+
+
+def test_retry_base_must_not_exceed_the_cap() -> None:
+    assert (
+        _settings(
+            telemetry_ingest_retry_base_seconds=900, telemetry_ingest_retry_cap_seconds=900
+        ).telemetry_ingest_retry_cap_seconds
+        == 900
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        _settings(telemetry_ingest_retry_base_seconds=600, telemetry_ingest_retry_cap_seconds=300)
+
+    assert "TELEMETRY_INGEST_RETRY_BASE_SECONDS" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("app_env", ["staging", "prod"])
+def test_the_api_validators_never_apply_to_the_worker(
+    monkeypatch: pytest.MonkeyPatch, app_env: str
+) -> None:
+    for key, value in API_ONLY_ENVIRONMENT.items():
+        monkeypatch.setenv(key, value)
+
+    settings = _settings(app_env=app_env)
+
+    assert settings.app_env == app_env
+    assert not hasattr(settings, "auth_mode")
+    assert not hasattr(settings, "telegram_webhook_enabled")
+
+
+def test_worker_settings_errors_never_echo_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "zq9x-queue-secret-must-not-leak"
+    monkeypatch.setenv("INFLUXDB_TOKEN", secret)
+    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_DLQ_URL", f"https://sqs/{secret}")
+    monkeypatch.setenv("TELEMETRY_INGEST_WORKER_CONCURRENCY", f"{secret}-not-a-number")
+
+    with pytest.raises(ValidationError) as exc_info:
+        WorkerSettings(_env_file=None)
+
+    assert "zq9x" not in str(exc_info.value)
+    assert "telemetry_ingest_worker_concurrency" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("app_env", ["local", "test", "staging", "prod"])
+@pytest.mark.parametrize("endpoint", [None, "http://127.0.0.1:9"])
+def test_client_kwargs_wrap_the_core_helper_with_each_service_endpoint(
+    app_env: str, endpoint: str | None
+) -> None:
+    settings = _settings(
+        app_env=app_env,
+        aws_region="us-east-2",
+        dynamodb_endpoint_url=endpoint,
+        sqs_endpoint_url=endpoint and f"{endpoint}1",
+    )
+
+    assert dynamodb_client_kwargs(settings) == aws_client_kwargs(
+        region_name="us-east-2", app_env=app_env, endpoint_url=endpoint
+    )
+    assert sqs_client_kwargs(settings) == aws_client_kwargs(
+        region_name="us-east-2", app_env=app_env, endpoint_url=endpoint and f"{endpoint}1"
+    )
+
+
+OPERATOR_COMMANDS: dict[str, tuple[Callable[..., int], list[str]]] = {
+    "telemetry_dlq": (telemetry_dlq.main, ["sample"]),
+    "telemetry_quarantine": (telemetry_quarantine.main, ["list", "--tenant", "tnt_local_001"]),
+}
+
+
+@pytest.mark.parametrize("command", sorted(OPERATOR_COMMANDS))
+def test_operator_tools_refuse_an_invalid_worker_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "600")
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_CAP_SECONDS", "300")
+    main, argv = OPERATOR_COMMANDS[command]
+    out, err = io.StringIO(), io.StringIO()
+
+    assert main(argv, out=out, err=err) == 1
+    assert json.loads(out.getvalue()) == {"error": "settings"}
+
+
+def test_operator_tools_ignore_api_only_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_ENV", "prod")
+    for key, value in API_ONLY_ENVIRONMENT.items():
+        monkeypatch.setenv(key, value)
+    out, err = io.StringIO(), io.StringIO()
+
+    assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
+    assert json.loads(out.getvalue()) == {"error": "queue_not_configured"}

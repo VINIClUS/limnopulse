@@ -32,7 +32,6 @@ from limnopulse_api.api.openapi_contract import (
 )
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
-from limnopulse_api.workers import telemetry_ingest
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, idempotency_key_hash
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
@@ -46,7 +45,8 @@ from limnopulse_core.domain.ingestion import (
     MAX_INGEST_OBSERVATIONS,
     MAX_INGRESS_MESSAGE_BYTES,
 )
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
 from tests.api.test_ingest_v2_route import (
     Route,
     encode,
@@ -417,7 +417,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
     }
     env.update({"APP_ENV": "test", "AUTH_MODE": "dev", **environment})
     completed = subprocess.run(
-        [sys.executable, "-m", "limnopulse_api.workers.telemetry_ingest"],
+        [sys.executable, "-m", "limnopulse_workers.telemetry_ingest"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -435,6 +435,7 @@ def test_gate13_worker_exits_78_unless_it_can_write(
 
 SRC = ROOT / "packages/api/src/limnopulse_api"
 CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
+WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
 LISTING_PREFIXES = (
     "SITE#",
     "ASSET#",
@@ -468,17 +469,20 @@ P3_MODULES = (
     "services/ingress_redrive.py",
     "services/integration_lifecycle.py",
     "services/trusted_mapping.py",
-    "workers/telemetry_ingest.py",
-    "workers/telemetry_ingest_loop.py",
+    "telemetry_ingest.py",
+    "telemetry_ingest_loop.py",
 )
 
 
 def _source_module(relative: str) -> Path:
-    return CORE_SRC / relative if (CORE_SRC / relative).is_file() else SRC / relative
+    roots = (SRC, CORE_SRC, WORKERS_SRC)
+    found = [root / relative for root in roots if (root / relative).is_file()]
+    assert len(found) == 1, (relative, found)
+    return found[0]
 
 
 def _python_sources() -> dict[Path, str]:
-    roots = [SRC, CORE_SRC, ROOT / "scripts/admin"]
+    roots = [SRC, CORE_SRC, WORKERS_SRC, ROOT / "scripts/admin"]
     return {
         path: path.read_text(encoding="utf-8")
         for root in roots
@@ -705,7 +709,10 @@ def _commands(text: str, script: str) -> list[list[str]]:
     found = []
     for block in fenced_blocks(text, "bash"):
         for line in block.splitlines():
-            match = re.search(rf"scripts/admin/{script}\.py\s+(.*)$", line.strip())
+            match = re.search(
+                rf"uv run --locked python -m limnopulse_workers\.admin\.{script}\s+(.*)$",
+                line.strip(),
+            )
             if match:
                 found.append(match.group(1).split())
     return found

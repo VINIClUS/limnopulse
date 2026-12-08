@@ -19,7 +19,6 @@ from pydantic import BaseModel, ValidationError
 
 from limnopulse_api.api.redacted_validation import redacted_validation_detail
 from limnopulse_api.api.v2.schemas import integrations as integration_schemas
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from limnopulse_core.adapters.dynamodb_v2 import canonical_timestamp_key
 from limnopulse_core.core.errors import (
     IngressMessageTooLarge,
@@ -109,6 +108,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

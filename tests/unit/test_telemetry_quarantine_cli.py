@@ -1,4 +1,5 @@
-"""P3-09 unit tests for the operator quarantine CLI `scripts/admin/telemetry_quarantine.py` (D10).
+"""P3-09 unit tests for the operator quarantine CLI
+`limnopulse_workers.admin.telemetry_quarantine` (D10).
 
 The CLI is driven through two seams:
 
@@ -6,7 +7,7 @@ The CLI is driven through two seams:
   P3-00 in-memory port fakes (`FakeQuarantineRepository`, `FakeIngestStateRepository`,
   `FakeIngressQueue`, `RecordingTelemetryMetrics`);
 - `main(argv, *, settings, dynamodb_client, sqs_client, metrics, out, err, clock) -> int`, the
-  composition: it reads only existing and P3-00 Settings fields, builds its own boto3 clients
+  composition: it reads only existing and P3-00 WorkerSettings fields, builds its own boto3 clients
   unless they are injected, and uses a JSON-lines stderr metrics sink unless `metrics` is given.
 
 Output is JSON lines on `out`: one object per entry and a final summary object carrying
@@ -34,9 +35,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.core.errors import ConflictError, IngressMessageTooLarge, IngressQueueError
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
@@ -55,7 +53,10 @@ from limnopulse_core.domain.telemetry_v2 import (
     SourceObservation,
 )
 from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
-from scripts.admin import telemetry_quarantine
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.admin import telemetry_quarantine
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -912,13 +913,13 @@ TABLE = "OperatorDomain"
 QUEUE_URL = "http://sqs.local/000000000000/limnopulse-telemetry-ingress"
 
 
-def _settings(**overrides: Any) -> Settings:
+def _settings(**overrides: Any) -> WorkerSettings:
     values: dict[str, Any] = {
         "dynamodb_domain_table": TABLE,
         "sqs_telemetry_ingress_queue_url": QUEUE_URL,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    return WorkerSettings(_env_file=None, **values)
 
 
 async def _seed_dynamo(client: IngestionDynamoClient) -> list[QuarantineEntry]:

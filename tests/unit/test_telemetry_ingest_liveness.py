@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from limnopulse_api.workers import telemetry_ingest_liveness as liveness
-from limnopulse_api.workers.telemetry_ingest_liveness import (
+from limnopulse_workers import telemetry_ingest_liveness as liveness
+from limnopulse_workers.telemetry_ingest_liveness import (
     LivenessStamp,
     LivenessWatchdog,
     healthcheck,

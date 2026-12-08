@@ -14,7 +14,6 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime
 
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.domain.ingestion import (
     IngestMarks,
@@ -25,6 +24,7 @@ from limnopulse_core.domain.ingestion import (
     classify_component_sequence,
 )
 from limnopulse_core.repositories.ingestion import IngestStateRepository
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 
 
 class IngestStateService:

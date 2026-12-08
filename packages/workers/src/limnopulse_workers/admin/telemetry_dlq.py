@@ -1,22 +1,3 @@
-"""Operator CLI for the telemetry ingress DLQ (P3-09, D10, §23.3).
-
-    python -m scripts.admin.telemetry_dlq sample [--limit 10]
-    python -m scripts.admin.telemetry_dlq redrive [--max 100] [--apply]
-
-`sample` prints metadata only (never a body or a receipt handle), diagnoses each body as a
-`telemetry-ingress@1` envelope, counts each message once and releases every message it saw.
-`redrive` delegates to the P3-05 `redrive_dlq` core and is a dry run unless `--apply` is given.
-Nothing here runs on its own: the DLQ is only touched when an operator runs a subcommand.
-
-Output is JSON lines on stdout. Exit codes: 0 ok (a dry run included), 1 error, 3 partial (an
-applied redrive with failures, or a redrive that stopped midway after it had seen messages: its
-summary then carries the counts so far and an `error` category). Metrics go to an injected
-`TelemetryMetrics`; the default sink writes JSON lines to stderr. A Ctrl-C releases every
-message the run still held (a receive in flight is awaited first, see `receive_held`); once the
-run has seen messages it also prints the summary so far (`error: interrupted`) and, with
-`--apply`, the metrics of what already moved.
-"""
-
 import argparse
 import asyncio
 import json
@@ -28,13 +9,6 @@ from typing import Any, NoReturn, TextIO
 import boto3
 from pydantic import ValidationError
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.services.ingress_redrive import (
-    RedriveProgress,
-    RedriveReport,
-    receive_held,
-    redrive_dlq,
-)
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.core.errors import IngressQueueError
 from limnopulse_core.domain.ingestion import (
@@ -48,6 +22,13 @@ from limnopulse_core.repositories.ingestion import (
     IngressQueueProducer,
     TelemetryMetrics,
 )
+from limnopulse_workers.services.ingress_redrive import (
+    RedriveProgress,
+    RedriveReport,
+    receive_held,
+    redrive_dlq,
+)
+from limnopulse_workers.settings import WorkerSettings
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -250,7 +231,7 @@ async def _release(dlq: IngressQueueConsumer, messages: Sequence[IngressQueueMes
 def main(
     argv: Sequence[str] | None = None,
     *,
-    settings: Settings | None = None,
+    settings: WorkerSettings | None = None,
     sqs_client: Any = None,
     metrics: TelemetryMetrics | None = None,
     out: TextIO | None = None,
@@ -259,7 +240,7 @@ def main(
     out = out or sys.stdout
     err = err or sys.stderr
     try:
-        settings = settings or Settings()
+        settings = settings or WorkerSettings()
     except ValidationError:
         _emit(out, {"error": "settings"})
         return EXIT_ERROR

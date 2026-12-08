@@ -24,9 +24,7 @@ from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings, get_settings
 from limnopulse_api.main import create_app
-from limnopulse_api.services.ingress_redrive import redrive_dlq
 from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
-from limnopulse_api.workers import telemetry_ingest
 from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
@@ -47,7 +45,10 @@ from limnopulse_core.domain.ingestion import (
     QuarantineEntryStatus,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.services.ingress_redrive import redrive_dlq
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import ACCOUNT as ACCOUNT_ID
 from tests.support.ingestion_contract_kits import (
     AUDIT,
@@ -1130,18 +1131,20 @@ def test_api_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
     assert attempts * (config.connect_timeout + config.read_timeout) <= 30
 
 
-def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
-    """#116 P3-10: `main` and the worker compose their boto3 clients through one helper."""
+def test_the_api_and_the_worker_each_wrap_the_one_core_client_kwargs_helper() -> None:
     from limnopulse_api import main
     from limnopulse_api.core import config
+    from limnopulse_workers import settings as worker_settings
 
     assert not hasattr(main, "_dynamodb_client_kwargs")
-    for helper in (config.dynamodb_client_kwargs, config.sqs_client_kwargs):
-        assert helper.__module__ == "limnopulse_api.core.config"
+    for owner in (config, worker_settings):
+        for helper in (owner.dynamodb_client_kwargs, owner.sqs_client_kwargs):
+            assert helper.__module__ == owner.__name__
+            assert "aws_client_kwargs" in helper.__code__.co_names
     assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
-    assert telemetry_ingest.dynamodb_client_kwargs is config.dynamodb_client_kwargs
-    assert telemetry_ingest.sqs_client_kwargs is config.sqs_client_kwargs
     assert main.sqs_client_kwargs is config.sqs_client_kwargs
+    assert telemetry_ingest.dynamodb_client_kwargs is worker_settings.dynamodb_client_kwargs
+    assert telemetry_ingest.sqs_client_kwargs is worker_settings.sqs_client_kwargs
 
 
 @pytest.mark.parametrize(
@@ -1156,19 +1159,25 @@ def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
     ids=["local_endpoint", "test_endpoint", "deployed_endpoint", "local_aws", "deployed_aws"],
 )
 @pytest.mark.parametrize("service", ["dynamodb", "sqs"])
+@pytest.mark.parametrize("runtime", ["api", "workers"])
 def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
-    service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
+    runtime: str, service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
 ) -> None:
     from limnopulse_api.core import config
     from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+    from limnopulse_workers import settings as worker_settings
 
-    settings = Settings.model_construct(
+    owner, model = {
+        "api": (config, Settings),
+        "workers": (worker_settings, WorkerSettings),
+    }[runtime]
+    settings = model.model_construct(
         aws_region="us-east-2",
         app_env=app_env,
         dynamodb_endpoint_url=endpoint if service == "dynamodb" else "http://other.invalid",
         sqs_endpoint_url=endpoint if service == "sqs" else "http://other.invalid",
     )
-    helper = getattr(config, f"{service}_client_kwargs")
+    helper = getattr(owner, f"{service}_client_kwargs")
     wanted: dict[str, str] = {"region_name": "us-east-2"}
     if "endpoint_url" in expected:
         wanted["endpoint_url"] = expected["endpoint_url"]
@@ -1229,7 +1238,7 @@ def test_the_worker_closes_its_influx_client_on_every_exit(
     monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _WorkerInflux)
     _WorkerInflux.instances = []
 
-    def build(settings: Settings, *, influx_client_factory: Any, **kwargs: Any) -> Any:
+    def build(settings: WorkerSettings, *, influx_client_factory: Any, **kwargs: Any) -> Any:
         influx_client_factory(url="http://influx.invalid", token="t", org="o")
         if ending == "composition_failure":
             raise RuntimeError("composition")

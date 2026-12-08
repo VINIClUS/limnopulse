@@ -96,6 +96,7 @@ LIFECYCLE_FIELDS = {
     ),
     "cli": ("binary", "unit_health_reason", "rollback"),
     "compose": (
+        "image",
         "compose_service",
         "compose_profile",
         "restart",
@@ -162,7 +163,7 @@ def validate_roles(table: dict[str, Any], opentofu_dir: Path = OPENTOFU_DIR) -> 
         problems += _validate_role(role, paths, table, shared_roles)
     problems += _validate_uniqueness(table["roles"], declared)
     problems += _validate_queues(table, declared, opentofu_dir)
-    problems += _validate_compose(table["roles"])
+    problems += _validate_compose(table["roles"], table.get("bundle", {}).get("oci_repository"))
     return problems
 
 
@@ -431,13 +432,20 @@ def _validate_queues(
     return problems
 
 
-def _validate_compose(roles: list[dict[str, Any]]) -> list[str]:
+def _validate_compose(roles: list[dict[str, Any]], bundle_repository: str | None) -> list[str]:
     problems: list[str] = []
     services = compose_services()
     for role in roles:
         if role.get("lifecycle") != "compose":
             continue
         name, service = role.get("name"), services.get(role.get("compose_service"))
+        if role.get("image") == bundle_repository:
+            problems.append(f"{name}: image must not be the workers bundle repository")
+        if service is not None and service.get("image") != f"{role.get('image')}:${{IMAGE_TAG}}":
+            problems.append(
+                f"{name}: compose.production.yaml runs it from another image than "
+                f"{role.get('image')}:${{IMAGE_TAG}}"
+            )
         if service is None:
             problems.append(
                 f"{name}: compose_service {role.get('compose_service')} is not in compose.production.yaml"

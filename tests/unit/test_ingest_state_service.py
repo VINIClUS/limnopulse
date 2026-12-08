@@ -7,8 +7,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
 from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ConnectorHealth,
@@ -24,6 +22,8 @@ from limnopulse_core.domain.telemetry_v2 import (
     QuarantineReason,
 )
 from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,

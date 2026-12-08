@@ -16,17 +16,6 @@ mapping (ADR-005). An unknown version or an over-limit batch is a caller error a
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
-from limnopulse_api.domain.telemetry_quality import (
-    QUALITY_POLICIES,
-    QualityPolicy,
-    classify_quality,
-)
-from limnopulse_api.domain.telemetry_units import (
-    UNIT_MAPPINGS,
-    UnitConversionError,
-    UnitTable,
-    convert_to_canonical,
-)
 from limnopulse_core.domain.deployments import Deployment
 from limnopulse_core.domain.devices_v2 import ComponentKind, DeviceComponent
 from limnopulse_core.domain.ingestion import bounded_detail, bounded_excerpt
@@ -53,6 +42,17 @@ from limnopulse_core.domain.telemetry_v2 import (
     observation_event_id,
 )
 from limnopulse_core.repositories.v2_contracts import ComponentReader, DeploymentRepository
+from limnopulse_workers.domain.telemetry_quality import (
+    QUALITY_POLICIES,
+    QualityPolicy,
+    classify_quality,
+)
+from limnopulse_workers.domain.telemetry_units import (
+    UNIT_MAPPINGS,
+    UnitConversionError,
+    UnitTable,
+    convert_to_canonical,
+)
 
 DEFAULT_VERSIONS = NormalizationVersions()
 

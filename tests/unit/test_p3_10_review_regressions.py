@@ -26,8 +26,9 @@ from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings, get_settings
 from limnopulse_api.main import create_app
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker, main
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker, main
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
@@ -75,10 +76,9 @@ class _Clients:
 @pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
 def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
     clients = _Clients()
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -143,7 +143,7 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
 
-    def fail(settings: Settings, **kwargs: object) -> object:
+    def fail(settings: WorkerSettings, **kwargs: object) -> object:
         raise RuntimeError("sentinel-composition-detail")
 
     monkeypatch.setattr(telemetry_ingest, "build_worker", fail)
@@ -159,8 +159,6 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
 def _prod_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
     values = {
         "APP_ENV": "prod",
-        "AUTH_MODE": "cognito",
-        "TELEGRAM_WEBHOOK_ENABLED": "false",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL": PROD_QUEUE_URL,
         "AWS_ACCESS_KEY_ID": "worker-key-id",
         "AWS_SECRET_ACCESS_KEY": "worker-secret",
@@ -181,7 +179,7 @@ def test_production_worker_refuses_empty_credentials(
     monkeypatch: pytest.MonkeyPatch, empty: str
 ) -> None:
     _prod_environment(monkeypatch, **{empty: ""})
-    built: list[Settings] = []
+    built: list[WorkerSettings] = []
     monkeypatch.setattr(
         telemetry_ingest, "build_worker", lambda settings, **kwargs: built.append(settings)
     )
@@ -200,7 +198,7 @@ def test_production_worker_with_its_credentials_starts(monkeypatch: pytest.Monke
 def test_production_worker_passes_tuning_knobs_except_drain_and_wait() -> None:
     compose = yaml.safe_load((ROOT / "compose.production.yaml").read_text(encoding="utf-8"))
     environment = compose["services"]["telemetry-ingest-worker"]["environment"]
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
 
     assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
     for field in (
@@ -228,7 +226,7 @@ def _grace_seconds(path: Path) -> int:
 
 @pytest.mark.parametrize("name", ["compose.yaml", "compose.production.yaml"])
 def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) -> None:
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
     budget = (
         defaults.telemetry_ingest_worker_wait_seconds
         + 5  # the P3-08 loop's _POLL_GRACE_SECONDS
@@ -242,10 +240,9 @@ def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) ->
 @pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
 def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> None:
     clients = _Clients()
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -300,7 +297,7 @@ def test_api_emits_info_ingest_metrics_when_ingest_is_on(monkeypatch: pytest.Mon
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:
-    """Sonar python:S7625 on #120: the seed reuses the worker's local-only client kwargs."""
+    """Sonar python:S7625 on #120: the seed reuses the API's local-only client kwargs."""
     source = (ROOT / "scripts/dev/seed_ingest_local.py").read_text(encoding="utf-8")
 
     assert "aws_access_key_id=" not in source

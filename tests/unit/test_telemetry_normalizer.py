@@ -13,9 +13,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
-from limnopulse_api.domain.telemetry_units import UNIT_MAPPINGS
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_core.core.errors import TelemetryWriteError
 from limnopulse_core.domain.assets import AssetWithPondProfile, Site
 from limnopulse_core.domain.deployments import Deployment
@@ -59,6 +56,9 @@ from limnopulse_core.domain.telemetry_v2 import (
     observation_event_id,
 )
 from limnopulse_core.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
+from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
+from limnopulse_workers.domain.telemetry_units import UNIT_MAPPINGS
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from tests.contracts.m1_fakes import InMemoryM1Repositories, M1AcceptanceScenario
 
 TENANT = "tenant-a"

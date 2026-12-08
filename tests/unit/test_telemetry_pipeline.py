@@ -10,10 +10,6 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
-from limnopulse_api.domain.telemetry_units import UNIT_MAPPINGS
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from limnopulse_core.core.errors import TelemetryWriteError
 from limnopulse_core.domain.assets import AssetWithPondProfile
 from limnopulse_core.domain.entities import Device, Pond, Tenant
@@ -45,6 +41,10 @@ from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )
+from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
+from limnopulse_workers.domain.telemetry_units import UNIT_MAPPINGS
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 
 TENANT = "tenant-a"

@@ -7,7 +7,7 @@ class Package(StrEnum):
     CORE = "core"
     API = "api"
     INGRESS_PENDING = "ingress-pending"
-    WORKERS_PENDING = "workers-pending"
+    WORKERS = "workers"
 
 
 MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
@@ -22,10 +22,10 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "adapters.dynamodb_deployments": Package.CORE,
         "adapters.dynamodb_devices_v2": Package.CORE,
         "adapters.dynamodb_ingest_credentials": Package.CORE,
-        "adapters.dynamodb_ingest_state": Package.WORKERS_PENDING,
+        "adapters.dynamodb_ingest_state": Package.WORKERS,
         "adapters.dynamodb_ingress_receipts": Package.INGRESS_PENDING,
         "adapters.dynamodb_integrations": Package.CORE,
-        "adapters.dynamodb_quarantine": Package.WORKERS_PENDING,
+        "adapters.dynamodb_quarantine": Package.WORKERS,
         "adapters.dynamodb_sites_assets": Package.API,
         "adapters.dynamodb_v1_pond_device_projection": Package.API,
         "adapters.dynamodb_v2": Package.CORE,
@@ -37,6 +37,9 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "adapters.sqs_ingestion": Package.CORE,
         "adapters.telegram_bindings": Package.API,
         "adapters.telemetry_metrics_log": Package.CORE,
+        "admin": Package.WORKERS,
+        "admin.telemetry_dlq": Package.WORKERS,
+        "admin.telemetry_quarantine": Package.WORKERS,
         "api": Package.API,
         "api.dependencies": Package.API,
         "api.ingest_v2": Package.INGRESS_PENDING,
@@ -121,8 +124,8 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "domain.notification_preferences": Package.API,
         "domain.roles": Package.CORE,
         "domain.telegram": Package.API,
-        "domain.telemetry_quality": Package.WORKERS_PENDING,
-        "domain.telemetry_units": Package.WORKERS_PENDING,
+        "domain.telemetry_quality": Package.WORKERS,
+        "domain.telemetry_units": Package.WORKERS,
         "domain.telemetry_v2": Package.CORE,
         "domain.telemetry_v2_schema": Package.CORE,
         "domain.v2_common": Package.CORE,
@@ -151,12 +154,12 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "services.devices": Package.API,
         "services.devices_v2": Package.API,
         "services.ingest_credentials": Package.API,
-        "services.ingest_processor": Package.WORKERS_PENDING,
-        "services.ingest_state": Package.WORKERS_PENDING,
+        "services.ingest_processor": Package.WORKERS,
+        "services.ingest_state": Package.WORKERS,
         "services.ingestion": Package.INGRESS_PENDING,
         "services.ingress_entitlements": Package.INGRESS_PENDING,
         "services.ingress_rate_limit": Package.INGRESS_PENDING,
-        "services.ingress_redrive": Package.WORKERS_PENDING,
+        "services.ingress_redrive": Package.WORKERS,
         "services.integration_lifecycle": Package.API,
         "services.integrations": Package.API,
         "services.memberships": Package.API,
@@ -165,16 +168,16 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "services.sites": Package.API,
         "services.telegram_bindings": Package.API,
         "services.telegram_webhook_secret": Package.API,
-        "services.telemetry_normalizer": Package.WORKERS_PENDING,
-        "services.telemetry_pipeline": Package.WORKERS_PENDING,
+        "services.telemetry_normalizer": Package.WORKERS,
+        "services.telemetry_pipeline": Package.WORKERS,
         "services.telemetry_v2": Package.API,
         "services.telemetry_v2_writes": Package.CORE,
         "services.tenants": Package.API,
         "services.trusted_mapping": Package.CORE,
         "services.v1_pond_device_projection": Package.API,
-        "workers": Package.WORKERS_PENDING,
-        "workers.telemetry_ingest": Package.WORKERS_PENDING,
-        "workers.telemetry_ingest_liveness": Package.WORKERS_PENDING,
-        "workers.telemetry_ingest_loop": Package.WORKERS_PENDING,
+        "settings": Package.WORKERS,
+        "telemetry_ingest": Package.WORKERS,
+        "telemetry_ingest_liveness": Package.WORKERS,
+        "telemetry_ingest_loop": Package.WORKERS,
     }
 )

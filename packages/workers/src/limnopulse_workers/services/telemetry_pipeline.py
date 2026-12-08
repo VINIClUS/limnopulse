@@ -2,7 +2,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     NormalizationResult,
@@ -14,6 +13,7 @@ from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 
 
 @dataclass(frozen=True)
