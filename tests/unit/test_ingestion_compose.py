@@ -630,6 +630,14 @@ def test_production_worker_gets_its_queue_and_a_dedicated_influx_write_token() -
     assert "DYNAMODB_ENDPOINT_URL" not in environment
 
 
+def test_production_worker_requires_the_environment_name() -> None:
+    environment = _environment(_services(PRODUCTION_COMPOSE)[WORKER])
+
+    match = INTERPOLATION.fullmatch(environment["ENVIRONMENT_NAME"])
+    assert match is not None and match.group("name") == "ENVIRONMENT_NAME"
+    assert match.group("op") == ":?"
+
+
 def test_production_worker_environment_validates_from_the_production_example(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -652,6 +660,7 @@ def test_production_worker_environment_validates_from_the_production_example(
     assert settings.influxdb_org == variables["INFLUXDB_ORG"]
     assert settings.influxdb_bucket_raw == variables["INFLUXDB_BUCKET_RAW"]
     assert settings.influxdb_token == variables["TELEMETRY_INGEST_INFLUXDB_TOKEN"]
+    assert settings.environment_name == variables["ENVIRONMENT_NAME"] == "cloud"
     assert settings.dynamodb_endpoint_url is None
     assert settings.sqs_endpoint_url is None
     assert environment["AWS_ACCESS_KEY_ID"] == variables["TELEMETRY_INGEST_AWS_ACCESS_KEY_ID"]

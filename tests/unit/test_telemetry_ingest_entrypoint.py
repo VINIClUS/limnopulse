@@ -229,6 +229,7 @@ def test_build_worker_never_injects_dummy_credentials_outside_local_and_test() -
     settings = WorkerSettings(
         _env_file=None,
         app_env="prod",
+        environment_name="cloud",
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -522,6 +523,21 @@ def test_the_worker_uses_the_shared_adr_020_exit_codes() -> None:
         telemetry_ingest.EXIT_CONFIG,
     ) == (0, 1, 78)
     assert not hasattr(telemetry_ingest, "EXIT_REFUSED")  # 2 now means a partial one-shot run
+
+
+def test_prod_without_an_environment_name_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _configure_environment(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.delenv("ENVIRONMENT_NAME", raising=False)
+    calls = _forbid_build(monkeypatch)
+
+    with caplog.at_level("INFO"):
+        assert main() == 78
+
+    assert calls == []
+    assert "telemetry ingest worker refused to start: 1 invalid settings" in caplog.text
 
 
 def test_invalid_settings_are_a_configuration_error(

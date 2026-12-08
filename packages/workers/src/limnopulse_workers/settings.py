@@ -44,6 +44,12 @@ class WorkerSettings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_environment_name_in_prod(self) -> "WorkerSettings":
+        if self.app_env == "prod" and self.environment_name == "local":
+            raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
+        return self
+
 
 def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     return aws_client_kwargs(

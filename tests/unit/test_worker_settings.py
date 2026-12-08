@@ -94,6 +94,8 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
         monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "7")
     if name == "telemetry_ingest_worker_visibility_seconds":
         raw, expected = "70", 70
+    if name == "app_env":
+        monkeypatch.setenv("ENVIRONMENT_NAME", "cloud")
     monkeypatch.setenv(name.upper(), raw)
 
     assert getattr(_settings(), name) == expected
@@ -101,7 +103,7 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
 
 def test_app_env_accepts_only_the_known_environments() -> None:
     for app_env in ("local", "test", "staging", "prod"):
-        assert _settings(app_env=app_env).app_env == app_env
+        assert _settings(app_env=app_env, environment_name="cloud").app_env == app_env
     with pytest.raises(ValidationError):
         _settings(app_env="production")
 
@@ -127,7 +129,7 @@ def test_the_api_validators_never_apply_to_the_worker(
     for key, value in API_ONLY_ENVIRONMENT.items():
         monkeypatch.setenv(key, value)
 
-    settings = _settings(app_env=app_env)
+    settings = _settings(app_env=app_env, environment_name="cloud")
 
     assert settings.app_env == app_env
     assert not hasattr(settings, "auth_mode")
@@ -154,6 +156,7 @@ def test_client_kwargs_wrap_the_core_helper_with_each_service_endpoint(
 ) -> None:
     settings = _settings(
         app_env=app_env,
+        environment_name="cloud",
         aws_region="us-east-2",
         dynamodb_endpoint_url=endpoint,
         sqs_endpoint_url=endpoint and f"{endpoint}1",
@@ -192,9 +195,37 @@ def test_operator_tools_ignore_api_only_settings(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("ENVIRONMENT_NAME", "cloud")
     for key, value in API_ONLY_ENVIRONMENT.items():
         monkeypatch.setenv(key, value)
     out, err = io.StringIO(), io.StringIO()
 
     assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
     assert json.loads(out.getvalue()) == {"error": "queue_not_configured"}
+
+
+@pytest.mark.parametrize("environment_name", [None, "local"], ids=["default", "explicit"])
+def test_prod_refuses_the_local_environment_name(environment_name: str | None) -> None:
+    overrides = {} if environment_name is None else {"environment_name": environment_name}
+
+    with pytest.raises(ValidationError) as raised:
+        _settings(app_env="prod", **overrides)
+
+    assert "ENVIRONMENT_NAME" in str(raised.value)
+
+
+def test_prod_accepts_a_named_environment_and_other_envs_keep_the_default() -> None:
+    assert _settings(app_env="prod", environment_name="cloud").environment_name == "cloud"
+    for app_env in ("local", "test", "staging"):
+        assert _settings(app_env=app_env).environment_name == "local"
+
+
+def test_operator_tools_refuse_prod_without_an_environment_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_ENV", "prod")
+    out, err = io.StringIO(), io.StringIO()
+
+    assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
+    assert json.loads(out.getvalue()) == {"error": "settings"}

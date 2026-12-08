@@ -199,6 +199,7 @@ services:
       start_period: 30s
     environment:
       APP_ENV: ${APP_ENV}
+      ENVIRONMENT_NAME: ${ENVIRONMENT_NAME:?ENVIRONMENT_NAME must match the OpenTofu environment}
       AWS_REGION: ${AWS_REGION}
       AWS_ACCESS_KEY_ID: ${TELEMETRY_INGEST_AWS_ACCESS_KEY_ID}
       AWS_SECRET_ACCESS_KEY: ${TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY}
