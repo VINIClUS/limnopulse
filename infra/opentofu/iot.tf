@@ -564,7 +564,6 @@ data "aws_iam_policy_document" "aws_iot_provisioning" {
     actions = [
       "iot:AttachPolicy",
       "iot:DeleteCertificate",
-      "iot:DescribeCertificate",
       "iot:DetachPolicy",
       "iot:ListPrincipalThings",
       "iot:UpdateCertificate",
@@ -594,7 +593,6 @@ data "aws_iam_policy_document" "aws_iot_provisioning" {
     actions = [
       "sqs:ChangeMessageVisibility",
       "sqs:DeleteMessage",
-      "sqs:GetQueueAttributes",
       "sqs:ReceiveMessage",
     ]
     resources = [
