@@ -110,6 +110,7 @@ services:
       AWS_EC2_METADATA_DISABLED: "true"
       AWS_REGION: us-east-1
       ENVIRONMENT_NAME: local
+      AWS_ACCOUNT_ID: "000000000000"
       DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
       DYNAMODB_AUDIT_TABLE: LimnopulseAudit
       DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
