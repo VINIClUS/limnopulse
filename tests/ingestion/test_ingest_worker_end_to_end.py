@@ -22,30 +22,30 @@ from typing import Any
 import pytest
 from influxdb_client import InfluxDBClient
 
-from limnopulse_api.adapters.dynamodb_deployments import (
+from limnopulse_core.adapters.dynamodb_deployments import (
     DynamoDeploymentRepository,
     deployment_to_item,
 )
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_v2 import device_ingest_state_from_item
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.domain.deployments import Deployment
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.dynamodb_v2 import device_ingest_state_from_item
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.ingestion import (
     IngressEnvelope,
     QuarantineEntryKind,
     build_trusted_context,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus
-from limnopulse_api.domain.telemetry_v2 import QuarantineReason
-from limnopulse_api.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from limnopulse_api.services.ingest_processor import IngestMessageProcessor, RetryPolicy
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_core.domain.telemetry_v2 import QuarantineReason
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.services.ingest_processor import IngestMessageProcessor, RetryPolicy
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
+from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -151,10 +151,6 @@ class Stack:
                 writer=InfluxObservationWriter(
                     write_api=self.write_api, bucket=self.bucket, org=influx_settings().org
                 ),
-                legacy_writer=None,
-                site_assets=None,  # type: ignore[arg-type] - unused without legacy dual-write
-                v2_write_enabled=True,
-                legacy_dual_write_enabled=False,
             ),
         )
 

@@ -6,23 +6,18 @@ from botocore.exceptions import EndpointConnectionError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Request
 from fastapi.testclient import TestClient
+from influxdb_client.client.write_api import SYNCHRONOUS
 
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import DynamoDeploymentRepository
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
-from limnopulse_api.adapters.influxdb import InfluxTelemetryRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.notification_preferences import (
     DynamoNotificationPreferenceRepository,
 )
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
-from limnopulse_api.api.ingestion_dependencies import INGESTION_STATE_NAMES
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
-from limnopulse_api.auth.models import Principal
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
@@ -31,7 +26,12 @@ from limnopulse_api.services.telegram_bindings import TelegramBindingService
 from limnopulse_api.services.telegram_webhook_secret import (
     StaticTelegramWebhookSecretVerifier,
 )
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/pool_1"
 M1_REPOSITORY_TYPES = {
@@ -41,23 +41,13 @@ M1_REPOSITORY_TYPES = {
     "deployment_repository": DynamoDeploymentRepository,
 }
 P2_STATE_NAMES = ("observation_reader", "observation_writer", "observation_write_service")
-P2_FLAG_ENVIRONMENT = (
-    "TELEMETRY_V2_WRITE_ENABLED",
-    "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED",
-    "API_V2_TELEMETRY_ENABLED",
-    "V1_TELEMETRY_READ_SOURCE",
-    # P3-10: the ingest switch and its queue settings never leak in from the environment.
-    "INGEST_V2_ENABLED",
-    "SQS_ENDPOINT_URL",
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL",
+CONTROL_PLANE_STATE_NAMES = (
+    "ingest_credential_repository",
+    "integration_lifecycle_repository",
+    "device_provisioning_repository",
+    "provider_identity_naming",
+    "provisioning_command_publisher",
 )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_p2_flag_environment(monkeypatch) -> None:
-    for name in P2_FLAG_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
 
 
 class FakeRedisClient:
@@ -131,6 +121,8 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
     fake_cognito = object()
     fake_redis = FakeRedisClient()
     fake_query_api = object()
+    fake_write_api = object()
+    requested_write_options: list[object] = []
 
     class FakeInfluxClient:
         def __init__(self, **kwargs) -> None:
@@ -139,6 +131,10 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
 
         def query_api(self):
             return fake_query_api
+
+        def write_api(self, *, write_options):
+            requested_write_options.append(write_options)
+            return fake_write_api
 
         def close(self) -> None:
             self.closed = True
@@ -247,21 +243,18 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
             }
         ]
         assert app.state.influxdb_client.query_api() is fake_query_api
-        assert app.state.telemetry_repository.query_api is fake_query_api
-        assert app.state.telemetry_repository.org == "limnopulse"
-        assert app.state.telemetry_repository.bucket == "limnopulse_raw"
-        assert type(app.state.telemetry_repository) is InfluxTelemetryRepository
-        # The fake client has no write_api(): with every switch off none may be created.
+        assert not hasattr(app.state, "telemetry_repository")
         assert isinstance(app.state.observation_reader, InfluxObservationReader)
         assert app.state.observation_reader.query_api is fake_query_api
         assert app.state.observation_reader.org == "limnopulse"
         assert app.state.observation_reader.bucket == "limnopulse_raw"
-        assert app.state.observation_writer is None
+        writer = app.state.observation_writer
+        assert isinstance(writer, InfluxObservationWriter)
+        assert writer.write_api is fake_write_api
+        assert requested_write_options == [SYNCHRONOUS]
+        assert (writer.bucket, writer.org) == ("limnopulse_raw", "limnopulse")
         assert isinstance(app.state.observation_write_service, ObservationWriteService)
-        assert app.state.observation_write_service.writer is None
-        assert app.state.observation_write_service.legacy_writer is None
-        write_service = app.state.observation_write_service
-        assert write_service.site_assets is app.state.site_asset_repository
+        assert app.state.observation_write_service.writer is writer
         assert isinstance(app.state.auth_provider, CognitoJwtAuthProvider)
         assert app.state.auth_provider.key_store.cache is app.state.cache_repository
 
@@ -279,6 +272,9 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
         def query_api(self):
             return object()
 
+        def write_api(self, *, write_options):
+            return object()
+
         def close(self) -> None:
             pass
 
@@ -291,6 +287,7 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
     settings = Settings(
         app_env="prod",
         auth_mode="cognito",
+        environment_name="cloud",
         aws_region="us-east-1",
         cognito_user_pool_id="pool_1",
         cognito_client_id="client_1",
@@ -320,6 +317,9 @@ def test_lifespan_uses_only_official_influx_client_and_closes_it(monkeypatch) ->
         def query_api(self):
             return fake_query_api
 
+        def write_api(self, *, write_options):
+            return object()
+
         def close(self) -> None:
             self.close_calls += 1
 
@@ -346,7 +346,7 @@ def test_lifespan_uses_only_official_influx_client_and_closes_it(monkeypatch) ->
             "token": "local-token",
             "org": "limnopulse",
         }
-        assert app.state.telemetry_repository.query_api is fake_query_api
+        assert app.state.observation_reader.query_api is fake_query_api
         assert not hasattr(app.state, "influx_http_client")
 
     assert influxdb_client.close_calls == 1
@@ -387,10 +387,7 @@ def test_app_lifespan_uses_dev_identity_verifier_without_cognito_client(monkeypa
         assert isinstance(app.state.cognito_identity_verifier, DevIdentityVerifier)
 
 
-@pytest.mark.parametrize("api_v2_enabled", [False, True])
-def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(
-    monkeypatch, api_v2_enabled: bool
-) -> None:
+def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(monkeypatch) -> None:
     boto_calls: list[str] = []
     fake_dynamo = object()
     fake_redis = FakeRedisClient()
@@ -407,7 +404,6 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(
             app_env="test",
             auth_mode="dev",
             dynamodb_domain_table="DomainUnderTest",
-            api_v2_enabled=api_v2_enabled,
         )
     )
 
@@ -419,7 +415,7 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(
 
 
 @pytest.mark.parametrize(
-    "prewired_name", [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *INGESTION_STATE_NAMES]
+    "prewired_name", [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES]
 )
 def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name: str) -> None:
     def fail(*args, **kwargs):
@@ -428,7 +424,7 @@ def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name:
     monkeypatch.setattr("limnopulse_api.main.boto3.client", fail)
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", fail)
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", fail)
-    app = create_app(Settings(app_env="test", auth_mode="dev", api_v2_enabled=True))
+    app = create_app(Settings(app_env="test", auth_mode="dev"))
     prewired = object()
     setattr(app.state, prewired_name, prewired)
 

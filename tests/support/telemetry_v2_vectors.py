@@ -11,16 +11,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
-    build_legacy_points,
-    encode_legacy_line,
-    encode_observation_line,
-)
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line
 
 VECTORS_PATH = Path(__file__).resolve().parents[2] / "testdata/telemetry_v2/contract_vectors.json"
 REBASE_LEAD = timedelta(seconds=1)
@@ -37,18 +33,8 @@ class TelemetryScenario:
     legacy_pond_by_asset: Mapping[str, str]
     observations: tuple[CanonicalObservation, ...]
     v2_lines: tuple[str, ...]
-    legacy_lines: tuple[str, ...]
-
-    @property
-    def legacy_count(self) -> int:
-        return len(self.legacy_lines)
 
     def rebased(self, now: datetime) -> "TelemetryScenario":
-        """Shift every timestamp uniformly so the latest `observed_at` is `now - 1 s`.
-
-        Spacing and delays are preserved; event IDs and lines are recomputed through the
-        production encoders, so a relative-window test can seed them against a captured `now`.
-        """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         latest = max(item.observation.observed_at for item in self.observations)
@@ -64,21 +50,11 @@ class TelemetryScenario:
             legacy_pond_by_asset=self.legacy_pond_by_asset,
             observations=observations,
             v2_lines=encode_v2_lines(observations),
-            legacy_lines=encode_legacy_lines(observations, self.legacy_pond_by_asset),
         )
 
 
 def encode_v2_lines(observations: tuple[CanonicalObservation, ...]) -> tuple[str, ...]:
     return tuple(encode_observation_line(item) for item in observations)
-
-
-def encode_legacy_lines(
-    observations: tuple[CanonicalObservation, ...], legacy_pond_by_asset: Mapping[str, str]
-) -> tuple[str, ...]:
-    return tuple(
-        encode_legacy_line(point)
-        for point in build_legacy_points(observations, legacy_pond_by_asset)
-    )
 
 
 def _shift(item: CanonicalObservation, delta: timedelta) -> CanonicalObservation:
@@ -115,5 +91,4 @@ def scenario(name: str) -> TelemetryScenario:
             CanonicalObservation.model_validate(item) for item in raw["observations"]
         ),
         v2_lines=tuple(raw["v2_lines"]),
-        legacy_lines=tuple(raw["legacy_lines"]),
     )

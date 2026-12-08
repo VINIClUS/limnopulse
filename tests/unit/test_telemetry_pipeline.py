@@ -1,34 +1,28 @@
-"""Unit tests for the ack-safe telemetry pipeline (P2-06): normalizer + dual-write, D9 acks."""
-
 import asyncio
 import hashlib
-import json
 from collections import Counter, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import count
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.assets import AssetWithPondProfile
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.assets import AssetWithPondProfile
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     component_for_legacy_device,
     default_site_for_tenant,
     deployment_for_legacy_device,
     device_v2_from_legacy,
 )
-from limnopulse_api.domain.metric_catalog import METRIC_CATALOGS
-from limnopulse_api.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
-from limnopulse_api.domain.telemetry_units import UNIT_MAPPINGS
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import METRIC_CATALOGS
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     CanonicalObservation,
     NormalizationResult,
@@ -41,21 +35,18 @@ from limnopulse_api.domain.telemetry_v2 import (
     TrustedSourceContext,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
-    LegacyPoint,
-    encode_observation_line,
-    observation_tags,
-)
-from limnopulse_api.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import (
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line, observation_tags
+from limnopulse_core.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
+from limnopulse_core.services.telemetry_v2_writes import (
     ObservationWriteService,
     TelemetryWriteOutcome,
 )
+from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
+from limnopulse_workers.domain.telemetry_units import UNIT_MAPPINGS
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 
-EXAMPLE_PATH = Path(__file__).resolve().parents[2] / "examples/telemetry/reading.local.json"
 TENANT = "tenant-a"
 DEVICE = "dev-legacy-1"
 POND = "pond-west"
@@ -63,6 +54,15 @@ CREATED = datetime(2026, 1, 1, tzinfo=UTC)
 FIRST_TS = datetime(2026, 7, 9, 12, 0, tzinfo=UTC)
 INGESTED = datetime(2026, 7, 9, 12, 30, tzinfo=UTC)
 COMPONENT = default_component_id_for_legacy_device(TENANT, DEVICE)
+SAMPLE = (
+    ("water.temperature", 25.1, "degC"),
+    ("water.ph", 7.2, "pH"),
+    ("water.dissolved_oxygen", 6.4, "mg/L"),
+    ("water.turbidity", 3.1, "NTU"),
+    ("water.salinity", 11.8, "ppt"),
+    ("device.battery_voltage", 3.82, "V"),
+    ("device.rssi", -67, "dBm"),
+)
 CLOSED_COUNT_KEYS = frozenset(NormalizationResult(accepted=(), quarantined=()).counts())
 
 _receipts = count()
@@ -115,18 +115,13 @@ async def _seed(repos: InMemoryM1Repositories) -> AssetWithPondProfile:
 
 @dataclass
 class PointStore:
-    """Last writer wins per series key and time; legacy fields merge per field, like InfluxDB."""
-
     v2: dict[tuple[tuple[tuple[str, str], ...], datetime], str] = field(default_factory=dict)
     v2_observations: dict[tuple[tuple[tuple[str, str], ...], datetime], CanonicalObservation] = (
         field(default_factory=dict)
     )
-    legacy: dict[tuple[str, str, str, datetime], dict[str, float | int]] = field(
-        default_factory=dict
-    )
 
-    def snapshot(self) -> tuple[dict[Any, str], dict[Any, dict[str, float | int]]]:
-        return dict(self.v2), {key: dict(value) for key, value in self.legacy.items()}
+    def snapshot(self) -> dict[Any, str]:
+        return dict(self.v2)
 
 
 class FaultyObservationWriter:
@@ -150,47 +145,16 @@ class FaultyObservationWriter:
                 self.store.v2_observations[key] = o
 
 
-class FaultyLegacyWriter:
-    def __init__(self, store: PointStore) -> None:
-        self.store = store
-        self.error: BaseException | None = None
-
-    async def write_legacy_points(self, points: Sequence[LegacyPoint]) -> None:
-        if self.error is not None:
-            raise self.error
-        for p in points:
-            key = (p.tenant_id, p.pond_id, p.device_id, p.observed_at)
-            self.store.legacy.setdefault(key, {}).update(p.fields)
-
-
-class FaultySiteAssets:
-    def __init__(self, inner: InMemoryM1Repositories) -> None:
-        self.inner = inner
-        self.error: BaseException | None = None
-
-    async def get_site(self, tenant_id: str, site_id: str) -> Any:
-        return await self.inner.get_site(tenant_id, site_id)
-
-    async def get_asset(self, tenant_id: str, asset_id: str) -> AssetWithPondProfile | None:
-        if self.error is not None:
-            raise self.error
-        return await self.inner.get_asset(tenant_id, asset_id)
-
-
 @dataclass
 class Harness:
     repos: InMemoryM1Repositories
     store: PointStore
     writer: FaultyObservationWriter
-    legacy_writer: FaultyLegacyWriter
-    site_assets: FaultySiteAssets
     pipeline: TelemetryPipeline
 
     def clear_faults(self) -> None:
         self.writer.fail_at_chunk = None
         self.writer.error = TelemetryWriteError("influx unavailable", retryable=True)
-        self.legacy_writer.error = None
-        self.site_assets.error = None
 
 
 def build_harness(
@@ -203,15 +167,7 @@ def build_harness(
         asyncio.run(_seed(repos))
     store = store or PointStore()
     writer = FaultyObservationWriter(store)
-    legacy_writer = FaultyLegacyWriter(store)
-    site_assets = FaultySiteAssets(repos)
-    service = ObservationWriteService(
-        writer=writer,
-        legacy_writer=legacy_writer,
-        site_assets=site_assets,
-        v2_write_enabled=True,
-        legacy_dual_write_enabled=True,
-    )
+    service = ObservationWriteService(writer=writer)
     normalizer = TelemetryNormalizer(
         components=repos, deployments=repos, clock=lambda: INGESTED, **normalizer_kwargs
     )
@@ -219,15 +175,12 @@ def build_harness(
         repos=repos,
         store=store,
         writer=writer,
-        legacy_writer=legacy_writer,
-        site_assets=site_assets,
         pipeline=TelemetryPipeline(normalizer=normalizer, write_service=service),
     )
 
 
 @pytest.fixture
 def harness() -> Harness:
-    """Built in synchronous setup: seeding runs its own event loop."""
     return build_harness()
 
 
@@ -237,8 +190,8 @@ def harness() -> Harness:
 @dataclass
 class Message:
     message_id: str
-    context: TrustedSourceContext  # first-receipt context, carried unchanged on redelivery (D5)
-    payload: Mapping[str, Any]
+    context: TrustedSourceContext
+    observations: Sequence[SourceObservation]
 
 
 class AtLeastOnceQueue:
@@ -267,7 +220,7 @@ async def consume_one(
     message = queue.receive()
     assert message is not None
     try:
-        outcome = await pipeline.ingest_legacy_reading(message.context, message.payload)
+        outcome = await pipeline.ingest(message.context, message.observations)
     except Exception as exc:  # noqa: BLE001 - the consumer redelivers on any failure
         queue.nack(message)
         return exc
@@ -285,17 +238,27 @@ async def drain(queue: AtLeastOnceQueue, pipeline: TelemetryPipeline) -> dict[st
     return outcomes
 
 
-def example(**changes: Any) -> dict[str, Any]:
-    return json.loads(EXAMPLE_PATH.read_text()) | changes
+def sample(observed_at: datetime, *, sequence: int = 1, **values: float) -> list[SourceObservation]:
+    return [
+        SourceObservation(
+            component_id=COMPONENT,
+            metric_key=key,
+            value=values.get(key, value),
+            source_unit=unit,
+            observed_at=observed_at,
+            sequence=sequence,
+        )
+        for key, value, unit in SAMPLE
+    ]
 
 
-def legacy_context(received_at: datetime, **changes: Any) -> TrustedSourceContext:
+def source_context(received_at: datetime, **changes: Any) -> TrustedSourceContext:
     values: dict[str, Any] = {
         "tenant_id": TENANT,
         "device_id": DEVICE,
         "integration_id": None,
-        "integration_type": "legacy_mqtt",
-        "source_type": SourceType.LEGACY_MQTT,
+        "integration_type": "local.mqtt",
+        "source_type": SourceType.MQTT,
         "connector_version": None,
         "received_at": received_at,
     }
@@ -306,11 +269,11 @@ def legacy_context(received_at: datetime, **changes: Any) -> TrustedSourceContex
 def messages() -> list[Message]:
     second_ts = FIRST_TS + timedelta(minutes=1)
     return [
-        Message("m1", legacy_context(FIRST_TS + timedelta(seconds=2)), example()),
+        Message("m1", source_context(FIRST_TS + timedelta(seconds=2)), sample(FIRST_TS)),
         Message(
             "m2",
-            legacy_context(second_ts + timedelta(seconds=2)),
-            example(ts="2026-07-09T12:01:00Z", seq=2, temp_c=25.3),
+            source_context(second_ts + timedelta(seconds=2)),
+            sample(second_ts, sequence=2, **{"water.temperature": 25.3}),
         ),
     ]
 
@@ -321,7 +284,6 @@ def baseline() -> tuple[PointStore, dict[str, PipelineOutcome]]:
     outcomes = asyncio.run(drain(queue, harness.pipeline))
     assert queue.acked == ["m1", "m2"]
     assert len(harness.store.v2) == 14
-    assert len(harness.store.legacy) == 2
     return harness.store, outcomes
 
 
@@ -329,59 +291,22 @@ def baseline() -> tuple[PointStore, dict[str, PipelineOutcome]]:
 
 
 @pytest.mark.asyncio
-async def test_example_reading_is_written_to_v2_and_legacy(harness: Harness) -> None:
-
-    outcome = await harness.pipeline.ingest_legacy_reading(
-        legacy_context(FIRST_TS + timedelta(seconds=2)), example()
+async def test_a_batch_is_written_to_v2(harness: Harness) -> None:
+    outcome = await harness.pipeline.ingest(
+        source_context(FIRST_TS + timedelta(seconds=2)), sample(FIRST_TS)
     )
 
-    assert outcome.written == TelemetryWriteOutcome(v2_points=7, legacy_points=1, legacy_excluded=0)
+    assert outcome.written == TelemetryWriteOutcome(v2_points=7)
     assert tuple(outcome.quarantined) == ()
     assert outcome.counts["accepted"] == 7
     assert outcome.counts["state.valid"] == 7
-    assert set(outcome.counts) <= CLOSED_COUNT_KEYS  # closed keys, no tenant/device labels
+    assert set(outcome.counts) <= CLOSED_COUNT_KEYS
     assert (
         sum(value for key, value in outcome.counts.items() if key.startswith("quarantined.")) == 0
     )
     stored = list(harness.store.v2_observations.values())
     assert {o.resolved.component_id for o in stored} == {COMPONENT}
     assert {o.observation.sequence for o in stored} == {1}
-    assert list(harness.store.legacy) == [(TENANT, POND, DEVICE, FIRST_TS)]
-    assert harness.store.legacy[(TENANT, POND, DEVICE, FIRST_TS)]["seq"] == 1
-
-
-@pytest.mark.asyncio
-async def test_mapper_and_normalizer_quarantines_are_both_reported(harness: Harness) -> None:
-    payload = example(ph="bad", rssi=-67.5, seq=True)
-
-    outcome = await harness.pipeline.ingest_legacy_reading(
-        legacy_context(FIRST_TS + timedelta(seconds=2)), payload
-    )
-
-    reasons = Counter(q.reason for q in outcome.quarantined)
-    assert reasons == Counter({QuarantineReason.VALUE_INVALID: 3})
-    assert outcome.counts["quarantined.value_invalid"] == 3
-    assert outcome.counts["accepted"] == 5
-    assert set(outcome.counts) <= CLOSED_COUNT_KEYS  # closed keys, no tenant/device labels
-    assert outcome.written.v2_points == 5
-    assert outcome.written.legacy_points == 1
-    assert {o.observation.sequence for o in harness.store.v2_observations.values()} == {None}
-
-
-@pytest.mark.asyncio
-async def test_reading_level_quarantine_writes_nothing(harness: Harness) -> None:
-
-    outcome = await harness.pipeline.ingest_legacy_reading(
-        legacy_context(FIRST_TS + timedelta(seconds=2)), example(ts="2026-07-09T12:00:00")
-    )
-
-    assert [q.reason for q in outcome.quarantined] == [QuarantineReason.OBSERVED_AT_INVALID]
-    assert outcome.counts["quarantined.observed_at_invalid"] == 1
-    assert outcome.counts["accepted"] == 0
-    assert outcome.written.v2_points == 0
-    assert outcome.written.legacy_points == 0
-    assert harness.store.v2 == {}
-    assert harness.store.legacy == {}
 
 
 @pytest.mark.asyncio
@@ -401,9 +326,9 @@ async def test_ingest_writes_only_accepted_observations_and_reports_quarantines(
     )
     unresolved = good.model_copy(update={"observed_at": CREATED - timedelta(days=1)})
 
-    outcome = await harness.pipeline.ingest(legacy_context(received), [good, unowned, unresolved])
+    outcome = await harness.pipeline.ingest(source_context(received), [good, unowned, unresolved])
 
-    assert outcome.written == TelemetryWriteOutcome(v2_points=1, legacy_points=1, legacy_excluded=0)
+    assert outcome.written == TelemetryWriteOutcome(v2_points=1)
     assert Counter(q.reason for q in outcome.quarantined) == Counter(
         {QuarantineReason.COMPONENT_NOT_OWNED: 1, QuarantineReason.DEPLOYMENT_UNRESOLVED: 1}
     )
@@ -417,28 +342,26 @@ async def test_ingest_writes_only_accepted_observations_and_reports_quarantines(
 
 @pytest.mark.asyncio
 async def test_unknown_pinned_version_propagates_and_writes_nothing(harness: Harness) -> None:
-    pinned = legacy_context(
+    pinned = source_context(
         FIRST_TS + timedelta(seconds=2),
         replay=True,
         mapping_versions=NormalizationVersions(catalog_version="metric-catalog@9"),
     )
 
     with pytest.raises(ValueError):
-        await harness.pipeline.ingest_legacy_reading(pinned, example())
+        await harness.pipeline.ingest(pinned, sample(FIRST_TS))
 
     assert harness.writer.calls == 0
     assert harness.store.v2 == {}
 
 
 class RecordingWriteService:
-    """Mirrors `ObservationWriteService.write`; records every call."""
-
     def __init__(self) -> None:
         self.calls: list[Sequence[CanonicalObservation]] = []
 
     async def write(self, observations: Sequence[CanonicalObservation]) -> TelemetryWriteOutcome:
         self.calls.append(observations)
-        return TelemetryWriteOutcome(v2_points=0, legacy_points=0, legacy_excluded=0)
+        return TelemetryWriteOutcome(v2_points=0)
 
 
 @pytest.mark.asyncio
@@ -461,7 +384,7 @@ async def test_over_limit_batch_raises_value_error_before_any_write(harness: Har
     # P3 consumer contract: ValueError is caller misuse; TelemetryWriteError is a write failure.
     with pytest.raises(ValueError) as raised:
         await pipeline.ingest(
-            legacy_context(FIRST_TS + timedelta(seconds=2)),
+            source_context(FIRST_TS + timedelta(seconds=2)),
             [source] * (MAX_OBSERVATIONS_PER_BATCH + 1),
         )
 
@@ -476,10 +399,6 @@ def inject_v2_failure(harness: Harness) -> None:
     harness.writer.fail_at_chunk = 0
 
 
-def inject_legacy_failure(harness: Harness) -> None:
-    harness.legacy_writer.error = TelemetryWriteError("legacy unavailable", retryable=True)
-
-
 def inject_mid_chunk_failure(harness: Harness) -> None:
     harness.writer.fail_at_chunk = 1
 
@@ -489,18 +408,10 @@ def inject_permanent_failure(harness: Harness) -> None:
     harness.writer.error = RuntimeError("unclassified writer bug")
 
 
-def inject_asset_lookup_failure(harness: Harness) -> None:
-    harness.site_assets.error = ConnectionError("dynamodb unavailable")
-
-
-# fault -> (injector, expected retryable, v2 points stored after m1, m2, m1 all failed).
-# Chunks are 3 lines, so a mid-chunk failure leaves the first chunk of each reading stored.
 FAULTS = {
     "v2-fails": (inject_v2_failure, True, 0),
-    "legacy-fails-after-v2": (inject_legacy_failure, True, 14),
     "mid-chunk": (inject_mid_chunk_failure, True, 6),
     "permanent": (inject_permanent_failure, False, 6),
-    "asset-lookup-fails": (inject_asset_lookup_failure, True, 14),
 }
 
 
@@ -523,7 +434,6 @@ def test_failed_write_is_never_acknowledged_and_redelivery_matches_the_baseline(
     assert queue.acked == []
     assert queue.deliveries["m1"] == 2 and queue.deliveries["m2"] == 1
     assert len(harness.store.v2) == partial_v2
-    assert harness.store.legacy == {}
 
     harness.clear_faults()
     outcomes = asyncio.run(drain(queue, harness.pipeline))
@@ -545,31 +455,11 @@ async def test_write_error_propagates_unchanged_from_ingest(harness: Harness) ->
     harness.writer.error = error
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await harness.pipeline.ingest_legacy_reading(
-            legacy_context(FIRST_TS + timedelta(seconds=2)), example()
+        await harness.pipeline.ingest(
+            source_context(FIRST_TS + timedelta(seconds=2)), sample(FIRST_TS)
         )
 
     assert raised.value is error
-
-
-@pytest.mark.asyncio
-async def test_legacy_failure_after_v2_propagates_from_ingest(harness: Harness) -> None:
-    error = TelemetryWriteError("legacy down", retryable=False)
-    harness.legacy_writer.error = error
-    source = SourceObservation(
-        component_id=COMPONENT,
-        metric_key="water.ph",
-        value=7.2,
-        source_unit="pH",
-        observed_at=FIRST_TS,
-    )
-
-    with pytest.raises(TelemetryWriteError) as raised:
-        await harness.pipeline.ingest(legacy_context(FIRST_TS + timedelta(seconds=2)), [source])
-
-    assert raised.value is error
-    assert len(harness.store.v2) == 1  # v2 landed first; the caller must still not acknowledge
-    assert harness.store.legacy == {}
 
 
 def test_failed_ingest_is_never_acknowledged_and_redelivery_matches_the_baseline() -> None:
@@ -594,7 +484,7 @@ def test_failed_ingest_is_never_acknowledged_and_redelivery_matches_the_baseline
     async def consume(harness: Harness, queue: deque[list[SourceObservation]]) -> bool:
         message = queue.popleft()
         try:
-            await harness.pipeline.ingest(legacy_context(received), message)
+            await harness.pipeline.ingest(source_context(received), message)
         except TelemetryWriteError:
             queue.append(message)
             return False
@@ -653,7 +543,7 @@ def test_pinned_replay_through_the_pipeline_restores_the_v1_point_in_the_same_se
     revised = build_harness(
         original.repos, original.store, **revised_registries(), default_versions=V2
     )
-    first_context = legacy_context(FIRST_TS + timedelta(seconds=60))
+    first_context = source_context(FIRST_TS + timedelta(seconds=60))
     source = SourceObservation(
         component_id=COMPONENT,
         metric_key="water.temperature",
@@ -685,13 +575,12 @@ def test_pinned_replay_through_the_pipeline_restores_the_v1_point_in_the_same_se
     assert replayed.source.received_at == first.source.received_at
     assert outcome.written.v2_points == 1
     assert outcome.counts["flag.replay"] == 1
-    assert len(original.store.legacy) == 1
 
 
 @pytest.mark.asyncio
 async def test_outcome_counts_are_read_only(harness: Harness) -> None:
-    outcome = await harness.pipeline.ingest_legacy_reading(
-        legacy_context(FIRST_TS + timedelta(seconds=2)), example()
+    outcome = await harness.pipeline.ingest(
+        source_context(FIRST_TS + timedelta(seconds=2)), sample(FIRST_TS)
     )
 
     with pytest.raises(TypeError):

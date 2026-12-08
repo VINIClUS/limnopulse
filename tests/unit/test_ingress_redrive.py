@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.ingestion import IngressQueueMessage
-from limnopulse_api.services.ingress_redrive import RedriveReport
-from limnopulse_api.services.ingress_redrive import redrive_dlq as _redrive_dlq
+from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.ingestion import IngressQueueMessage
+from limnopulse_workers.services.ingress_redrive import RedriveReport
+from limnopulse_workers.services.ingress_redrive import redrive_dlq as _redrive_dlq
 from tests.support.ingestion_fakes import FakeIngressQueue, Faults
 
 REDRIVE_TIMEOUT_SECONDS = 10

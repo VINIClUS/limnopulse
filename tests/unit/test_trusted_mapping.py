@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_v2 import account_scoped_identity_hash
-from limnopulse_api.domain.devices_v2 import ComponentStatus
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
+from limnopulse_core.domain.devices_v2 import ComponentStatus
+from limnopulse_core.domain.ingestion import (
     AuthenticatedSource,
     IngestObservationBatch,
     IngressAdmission,
@@ -23,9 +23,9 @@ from limnopulse_api.domain.ingestion import (
     IngressFenceReason,
     TrustedIngress,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation
-from limnopulse_api.repositories import ingestion as ports
-from limnopulse_api.services.trusted_mapping import TrustedMappingService
+from limnopulse_core.domain.telemetry_v2 import SourceObservation
+from limnopulse_core.repositories import ingestion as ports
+from limnopulse_core.services.trusted_mapping import TrustedMappingService
 from tests.support.ingestion_contract_kits import (
     COMPONENT,
     CREDENTIAL,

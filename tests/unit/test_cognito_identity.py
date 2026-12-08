@@ -5,15 +5,15 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from limnopulse_api.auth.models import Principal
-from limnopulse_api.core.errors import (
-    AuthError,
-    IdentityEmailError,
-    IdentityServiceUnavailableError,
-)
 from limnopulse_api.services.cognito_identity import (
     COGNITO_GET_USER_SCOPE,
     CognitoIdentityVerifier,
+)
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import (
+    AuthError,
+    IdentityEmailError,
+    IdentityServiceUnavailableError,
 )
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)

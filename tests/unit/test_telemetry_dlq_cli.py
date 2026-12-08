@@ -1,4 +1,4 @@
-"""P3-09 unit tests for the operator DLQ CLI `scripts/admin/telemetry_dlq.py` (D10, §23.3).
+"""P3-09 unit tests for the operator DLQ CLI `limnopulse_workers.admin.telemetry_dlq` (D10, §23.3).
 
 Seams:
 
@@ -27,11 +27,11 @@ from uuid import uuid4
 
 import pytest
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import IngressQueueMessage
-from limnopulse_api.services.ingress_redrive import RedriveReport
-from scripts.admin import telemetry_dlq
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import IngressQueueMessage
+from limnopulse_workers.admin import telemetry_dlq
+from limnopulse_workers.services.ingress_redrive import RedriveReport
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import INGRESS, envelope, source_observation
 from tests.support.ingestion_fakes import FakeIngressQueue, Faults, RecordingTelemetryMetrics
 
@@ -431,13 +431,13 @@ class InMemorySqsClient:
         return {}
 
 
-def _settings(**overrides: Any) -> Settings:
+def _settings(**overrides: Any) -> WorkerSettings:
     values: dict[str, Any] = {
         "sqs_telemetry_ingress_queue_url": SOURCE_URL,
         "sqs_telemetry_ingress_dlq_url": DLQ_URL,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    return WorkerSettings(_env_file=None, **values)
 
 
 async def _main(argv: list[str], **kwargs: Any) -> int:

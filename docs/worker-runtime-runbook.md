@@ -3,7 +3,8 @@
 This runbook covers operating the workers on the VPS after the host bootstrap. Each role runs
 as its own supervised process
 ([ADR-020](adr/ADR-020-each-worker-role-is-a-supervised-process.md)). The Go roles are
-systemd units from the workers bundle. The telemetry ingest worker is a Compose service.
+systemd units from the workers bundle. The telemetry ingest worker and the AWS IoT provisioning
+worker are Compose services that run their own `python-workers` image.
 The rules live elsewhere, and this page links to them instead of repeating them:
 
 | Topic | Source |
@@ -36,8 +37,9 @@ like this:
 - its principal exists or not, as its delivery flag decides, and holds no access key;
 - its alarms have `actions_enabled = false`.
 
-The ingest worker runs while its host switch, `TELEMETRY_V2_WRITE_ENABLED`, is on. The
-deploy removes it while the switch is off.
+The ingest worker runs while its host switch, `TELEMETRY_INGEST_WORKER_ENABLED`, is on. The
+deploy removes it while the switch is off. The AWS IoT provisioning worker follows
+`AWS_IOT_PROVISIONING_WORKER_ENABLED` the same way.
 
 ## Look at the workers
 
@@ -251,7 +253,7 @@ The ingest worker's keys live in `/opt/limnopulse/.env`; see the P3 runbook's
 
 A promotion is the `deploy.yml` workflow, run by hand with a `main-<40 hex>` tag. The tag's
 images and its workers bundle must already be in GHCR. One tag moves the API, the profiled
-Compose workers and the bundle together. The deploy order and its rollback are in
+Compose services (the ingest worker, the AWS IoT provisioning worker and the ingress) and the bundle together. The deploy order and its rollback are in
 `ops/workers/README.md`, "Deploy".
 
 **Automatic rollback.** Any failure after the bundle is staged rolls back to the release
@@ -259,8 +261,9 @@ that `.env.image` records: a pull, a Compose update, a health check or the activ
 
 - The API goes back to the previous tag. If the registry fails that pull, the API starts
   from the cached images and the failure is reported.
-- The ingest worker follows the host switch as it is at rollback time. With the switch on,
-  it goes back to the previous tag; with it off, it is removed.
+- The ingest worker, the AWS IoT provisioning worker and the ingress each follow their host
+  switch as it is at rollback time.
+  With the switch on, the service goes back to the previous tag; with it off, it is removed.
 - The bundle moves back only if activation started. If it never moved, the log says so.
   The helper then re-activates the previous release, which restarts the workers the failed
   activation stopped. If the previous release had no bundle, the helper deactivates
@@ -290,7 +293,7 @@ bundle back", while the `workers` package is still private. Make the package pub
 The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `ingestion`.
 
 - **Running.** Every deploy starts it and waits for it to be healthy while
-  `TELEMETRY_V2_WRITE_ENABLED` is on in `/opt/limnopulse/.env`. Docker restarts it
+  `TELEMETRY_INGEST_WORKER_ENABLED` is on in `/opt/limnopulse/.env`. Docker restarts it
   `unless-stopped`.
 - **Health.** Its healthcheck reads the liveness stamp that the loop writes every turn.
   A stalled loop exits `1`, and Docker restarts it.
@@ -306,8 +309,15 @@ The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `
 
 - **Turning it off.** Follow the P3 runbook's
   [Rollback](p3-ingestion-rollout-runbook.md#rollback) in full:
-  1. Route pilots back and stop dual write.
-  2. Set `INGEST_V2_ENABLED=false` and recreate the API.
+  1. Stop the pilots.
+  2. Set `INGRESS_ENABLED=false` and remove the ingress:
+
+     ```bash
+     sudo -u limnopulse-deploy env COMPOSE_PROFILES= docker compose --env-file .env \
+       --env-file .env.image -f compose.production.yaml --profile ingress \
+       rm --stop --force ingress
+     ```
+
   3. Let the worker drain the queue.
   4. Stop the worker:
 
@@ -317,11 +327,10 @@ The ingest worker is the `telemetry-ingest-worker` Compose service, in profile `
        stop telemetry-ingest-worker
      ```
 
-  5. Set `TELEMETRY_V2_WRITE_ENABLED=false`. Later deploys then remove the worker instead
+  5. Set `TELEMETRY_INGEST_WORKER_ENABLED=false`. Later deploys then remove the worker instead
      of starting it.
 
-  Never stop the worker or dual write while either read switch is `v2`. Changing the
-  switch alone does nothing until the next deploy.
+  Changing the switch alone does nothing until the next deploy.
 
 The ingest worker publishes no `UnitHealthy`. Its Compose healthcheck and its own queue
 alarms observe it.
@@ -334,6 +343,7 @@ alarms observe it.
 | Go consumer queues | `<project>-<env>-<role>-queue-age`, `-queue-depth`, `-queue-dlq` | `worker-alarms` | `<role>_enabled` |
 | SES routing DLQ | `<project>-<env>-ses-events-routing-dlq` | `worker-alarms` | on as soon as `email_delivery` is applied |
 | Ingest worker queues | `<project>-<env>-telemetry-ingress-age`, `-depth`, `-dlq` | its own ([P3 "Alarms and deadlines"](p3-ingestion-rollout-runbook.md#alarms-and-deadlines)) | on |
+| AWS IoT provisioning queues and rule errors | `<project>-<env>-provisioning-commands-age`, `-depth`, `-dlq`; `<project>-<env>-device-connection-events-age`, `-depth`, `-dlq`; `<project>-<env>-iot-rule-errors` | `worker-alarms` | created and on only while `aws_iot` is applied |
 
 While a Go role is disabled:
 

@@ -22,9 +22,10 @@ it("loads API_PROXY_TARGET from a local Vite env file", async () => {
         };
       }
     )({ command: "serve", mode: "development" });
-    expect(config.server?.proxy?.["/v1"]?.target).toBe(
-      "http://proxy.example.test:9000",
-    );
+    for (const prefix of ["/v1", "/v2"])
+      expect(config.server?.proxy?.[prefix]?.target).toBe(
+        "http://proxy.example.test:9000",
+      );
   } finally {
     process.chdir(originalDirectory);
     await rm(directory, { recursive: true, force: true });

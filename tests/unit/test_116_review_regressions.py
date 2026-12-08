@@ -22,32 +22,39 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import (
+from limnopulse_api.core.config import Settings
+from limnopulse_api.services.device_credentials import DeviceCredentialService
+from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
+from limnopulse_core.adapters.dynamodb_device_provisioning import (
+    DynamoDeviceProvisioningRepository,
+)
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
     StructuredLogTelemetryMetrics,
 )
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.core.errors import (
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
     IngressReceiptState,
     QuarantineEntryStatus,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.main import create_app
-from limnopulse_api.services.ingress_redrive import redrive_dlq
-from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleService
-from limnopulse_api.workers import telemetry_ingest
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.services.device_provisioning import DeviceProvisioningService
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.services.ingress_redrive import redrive_dlq
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import ACCOUNT as ACCOUNT_ID
 from tests.support.ingestion_contract_kits import (
     AUDIT,
@@ -267,7 +274,14 @@ async def test_the_service_checks_ownership_without_a_tenant_wide_query() -> Non
     """#116 P3-04: the service no longer lists the tenant's DeviceIntegrations."""
     subject = dynamo_lifecycle_subject()
     await subject.seed_device_integration(device_integration())
-    service = IntegrationLifecycleService(subject.repository, clock=lambda: LATER)
+    provisioning = DynamoDeviceProvisioningRepository(
+        subject.domain_table, subject.client, audit_table_name=subject.audit_table
+    )
+    service = IntegrationLifecycleService(
+        subject.repository,
+        credentials=DeviceCredentialService(DeviceProvisioningService(provisioning), None),
+        clock=lambda: LATER,
+    )
 
     with pytest.raises(NotFoundError):
         await service.transition_device_integration(
@@ -656,7 +670,7 @@ async def test_the_claim_lost_twice_warning_never_carries_the_raw_key_or_a_secre
         record
         for record in caplog.records
         if record.levelno == logging.WARNING
-        and record.name == "limnopulse_api.services.ingestion"
+        and record.name == "limnopulse_ingress.services.ingestion"
         and "claim lost twice" in record.getMessage()
     ]
     (warning,) = warnings
@@ -790,8 +804,6 @@ async def test_the_fake_queue_rejects_what_elasticmq_lets_through() -> None:
 _TABLE = "LimnopulseDomain"
 _KEY = {"PK": {"S": "P#1"}, "SK": {"S": "S#1"}}
 _X = {":v": {"S": "x"}}
-# Each case names an unaliased reserved word somewhere DynamoDB parses an expression. The
-# DynamoDB Local twin (`tests/ingestion/test_116_review_regressions_dynamodb.py`) replays them.
 _RESERVED_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "update_set": ("update_item", {"Key": _KEY, "UpdateExpression": "SET state = :v"}),
     "update_remove": (
@@ -828,7 +840,22 @@ _RESERVED_BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     **{
         f"word_{word}": ("update_item", {"Key": _KEY, "UpdateExpression": f"SET {word} = :v"})
-        for word in ["abort", "count", "comment", "date", "hash", "owner", "region", "role", "timestamp", "token", "url", "user", "value", "zone"]
+        for word in [
+            "abort",
+            "count",
+            "comment",
+            "date",
+            "hash",
+            "owner",
+            "region",
+            "role",
+            "timestamp",
+            "token",
+            "url",
+            "user",
+            "value",
+            "zone",
+        ]
     },
 }
 _TRANSACT_BODIES = {
@@ -1018,46 +1045,14 @@ def metrics_logger(monkeypatch: pytest.MonkeyPatch) -> logging.Logger:
     return logger
 
 
-class _Redis:
-    async def aclose(self, close_connection_pool: Any = None) -> None:
-        return None
-
-
-class _ApiInflux:
-    def __init__(self, **kwargs: Any) -> None:
-        pass
-
-    def query_api(self) -> object:
-        return object()
-
-    def write_api(self, *args: Any, **kwargs: Any) -> object:
-        return object()
-
-    def close(self) -> None:
-        pass
-
-
 def _ingest_app(monkeypatch: pytest.MonkeyPatch, clients: dict[str, dict[str, Any]]) -> Any:
     def client(service_name: str, **kwargs: Any) -> object:
         clients[service_name] = kwargs
         return object()
 
-    for name in ("API_V2_ENABLED", "INGEST_V2_ENABLED", "TELEMETRY_V2_WRITE_ENABLED"):
-        monkeypatch.delenv(name, raising=False)
-    get_settings.cache_clear()
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: _Redis())
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _ApiInflux)
-    return create_app(
-        Settings(
-            _env_file=None,
-            app_env="test",
-            auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
-            ingest_v2_enabled=True,
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-        )
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", client)
+    return create_ingress_app(
+        IngressSettings(_env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL)
     )
 
 
@@ -1071,11 +1066,9 @@ class _Counting(logging.Handler):
             self.lines.append(record.getMessage())
 
 
-def test_api_metric_lines_are_emitted_once_even_with_a_root_handler(
+def test_ingress_metric_lines_are_emitted_once_even_with_a_root_handler(
     monkeypatch: pytest.MonkeyPatch, metrics_logger: logging.Logger
 ) -> None:
-    """#116 P3-10: a root handler (custom uvicorn log config, gunicorn, one process for API and
-    worker) must not print every metric line a second time."""
     root = _Counting()
     logging.getLogger().addHandler(root)
     try:
@@ -1096,8 +1089,6 @@ def test_api_metric_lines_are_emitted_once_even_with_a_root_handler(
 def test_the_worker_metric_lines_still_reach_the_root_handler(
     metrics_logger: logging.Logger,
 ) -> None:
-    """#116 P3-10: only the API's `_enable_metrics_logging` stops propagation; the worker logs
-    through `basicConfig`'s root handler, so the adapter itself must leave it on."""
     root = _Counting()
     logging.getLogger().addHandler(root)
     metrics_logger.setLevel(logging.INFO)
@@ -1110,11 +1101,9 @@ def test_the_worker_metric_lines_still_reach_the_root_handler(
     assert len(root.lines) == 1
 
 
-def test_api_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
+def test_ingress_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
     monkeypatch: pytest.MonkeyPatch, metrics_logger: logging.Logger
 ) -> None:
-    """#116 P3-10: botocore's `max_attempts` counts retries, so the old 3 meant 4 × 15 s = 60 s;
-    the budget is read from a real client, never from that convention."""
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     clients: dict[str, dict[str, Any]] = {}
     with TestClient(_ingest_app(monkeypatch, clients)):
@@ -1132,24 +1121,39 @@ def test_api_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
     assert attempts * (config.connect_timeout + config.read_timeout) <= 30
 
 
-def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
-    """#116 P3-10: `main` and the worker compose their boto3 clients through one helper."""
+def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
     from limnopulse_api import main
-    from limnopulse_api.adapters import aws_clients
+    from limnopulse_api.core import config
+    from limnopulse_ingress import main as ingress_main
+    from limnopulse_ingress import settings as ingress_settings
+    from limnopulse_workers import settings as worker_settings
 
     assert not hasattr(main, "_dynamodb_client_kwargs")
-    for helper in (aws_clients.dynamodb_client_kwargs, aws_clients.sqs_client_kwargs):
-        assert helper.__module__ == "limnopulse_api.adapters.aws_clients"  # defined, not re-exported
-    assert main.dynamodb_client_kwargs is aws_clients.dynamodb_client_kwargs
-    assert telemetry_ingest.dynamodb_client_kwargs is aws_clients.dynamodb_client_kwargs
-    assert telemetry_ingest.sqs_client_kwargs is aws_clients.sqs_client_kwargs
-    assert main.sqs_client_kwargs is aws_clients.sqs_client_kwargs
+    for owner, services in (
+        (config, ("dynamodb", "sqs")),
+        (ingress_settings, ("dynamodb", "sqs")),
+        (worker_settings, ("dynamodb", "sqs")),
+    ):
+        for service in services:
+            helper = getattr(owner, f"{service}_client_kwargs")
+            assert helper.__module__ == owner.__name__
+            assert "aws_client_kwargs" in helper.__code__.co_names
+    assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
+    assert main.sqs_client_kwargs is config.sqs_client_kwargs
+    assert ingress_main.dynamodb_client_kwargs is ingress_settings.dynamodb_client_kwargs
+    assert ingress_main.sqs_client_kwargs is ingress_settings.sqs_client_kwargs
+    assert telemetry_ingest.dynamodb_client_kwargs is worker_settings.dynamodb_client_kwargs
+    assert telemetry_ingest.sqs_client_kwargs is worker_settings.sqs_client_kwargs
 
 
 @pytest.mark.parametrize(
     ("app_env", "endpoint", "expected"),
     [
-        ("local", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001", "local": True}),
+        (
+            "local",
+            "http://127.0.0.1:8001",
+            {"endpoint_url": "http://127.0.0.1:8001", "local": True},
+        ),
         ("test", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001", "local": True}),
         ("production", "http://127.0.0.1:8001", {"endpoint_url": "http://127.0.0.1:8001"}),
         ("local", None, {}),
@@ -1157,19 +1161,36 @@ def test_the_api_and_the_worker_share_one_client_kwargs_helper() -> None:
     ],
     ids=["local_endpoint", "test_endpoint", "deployed_endpoint", "local_aws", "deployed_aws"],
 )
-@pytest.mark.parametrize("service", ["dynamodb", "sqs"])
+@pytest.mark.parametrize(
+    ("runtime", "service"),
+    [
+        ("api", "dynamodb"),
+        ("ingress", "dynamodb"),
+        ("ingress", "sqs"),
+        ("workers", "dynamodb"),
+        ("workers", "sqs"),
+    ],
+)
 def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
-    service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
+    runtime: str, service: str, app_env: str, endpoint: str | None, expected: dict[str, Any]
 ) -> None:
-    from limnopulse_api.adapters import aws_clients
+    from limnopulse_api.core import config
+    from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+    from limnopulse_ingress import settings as ingress_settings
+    from limnopulse_workers import settings as worker_settings
 
-    settings = Settings.model_construct(
+    owner, model = {
+        "api": (config, Settings),
+        "ingress": (ingress_settings, IngressSettings),
+        "workers": (worker_settings, WorkerSettings),
+    }[runtime]
+    settings = model.model_construct(
         aws_region="us-east-2",
         app_env=app_env,
         dynamodb_endpoint_url=endpoint if service == "dynamodb" else "http://other.invalid",
         sqs_endpoint_url=endpoint if service == "sqs" else "http://other.invalid",
     )
-    helper = getattr(aws_clients, f"{service}_client_kwargs")
+    helper = getattr(owner, f"{service}_client_kwargs")
     wanted: dict[str, str] = {"region_name": "us-east-2"}
     if "endpoint_url" in expected:
         wanted["endpoint_url"] = expected["endpoint_url"]
@@ -1177,6 +1198,8 @@ def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
         wanted |= {"aws_access_key_id": "local", "aws_secret_access_key": "local"}
 
     assert helper(settings) == wanted
+    plain = aws_client_kwargs(region_name="us-east-2", app_env=app_env, endpoint_url=endpoint)
+    assert plain == wanted
 
 
 class _WorkerInflux:
@@ -1224,12 +1247,11 @@ def test_the_worker_closes_its_influx_client_on_every_exit(
     closes each client it created when the run ends, however it ends."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
     monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _WorkerInflux)
     _WorkerInflux.instances = []
 
-    def build(settings: Settings, *, influx_client_factory: Any, **kwargs: Any) -> Any:
+    def build(settings: WorkerSettings, *, influx_client_factory: Any, **kwargs: Any) -> Any:
         influx_client_factory(url="http://influx.invalid", token="t", org="o")
         if ending == "composition_failure":
             raise RuntimeError("composition")

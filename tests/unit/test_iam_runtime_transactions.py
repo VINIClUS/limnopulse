@@ -9,9 +9,11 @@ action at all.
 These tests derive every transaction item and every standalone write from the sources of the two
 runtime principals in `infra/opentofu/iam_runtime.tf`:
 
-- `api`: the Python package `src/limnopulse_api`, except `workers/` (the telemetry ingest worker
-  runs as its own IAM user, managed in `ingestion_queues.tf`). The scan also covers the operator-run
-  M1 backfill in `migrations/`, which only needs domain-table actions the API holds anyway.
+- `api`: the Python packages `packages/api/src/limnopulse_api` and
+  `packages/core/src/limnopulse_core`, whose shared adapters the API runs. The telemetry ingest
+  worker lives in `packages/workers/src/limnopulse_workers` and runs as its own IAM user, managed
+  in `ingestion_queues.tf`. The scan also covers the operator-run M1 backfill in `migrations/`,
+  which only needs domain-table actions the API holds anyway.
 - `workers`: every Go file outside the test files (the binaries under `cmd/` and `internal/`).
 
 Each derived (action, table) pair must be granted by an unconditional attachment in
@@ -21,11 +23,12 @@ authorized against the table. Grants that other files attach behind a feature fl
 without them. Every source shape the scanners do not understand fails the tests instead of being
 guessed.
 
-A third principal, `telemetry_ingest`, runs the telemetry ingest worker (`workers/`). The user and
-its grants exist only behind `var.telemetry_ingress` (`ingestion_queues.tf`). Its writes are the
-ones reachable from the worker's compose entrypoint. The same scanner derives them over the modules
-the worker imports, and they must be granted on the right table by the attachments that come with
-the user.
+A third principal, `telemetry_ingest`, runs the telemetry ingest worker (`limnopulse_workers`). The
+user and its grants exist only behind `var.telemetry_ingress` (`ingestion_queues.tf`). Its writes
+are the ones reachable from the worker's compose entrypoint. The operator tools in `admin/` and the
+redrive service they drive run under the operator's own credentials, never in the worker. The same
+scanner derives the worker's writes over the modules the worker imports, and they must be granted
+on the right table by the attachments that come with the user.
 
 ADR-020 gives every Go worker role its own principal (`iam_principal` in `ops/workers/roles.yaml`,
 declared in `workers.tf`). The shared `workers` user above is deprecated and keeps its tests until
@@ -46,19 +49,24 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import botocore.session
 import pytest
 
 from tests.support import go_sources
 from tests.support.worker_roles import load_roles, roles_by_name
 from tests.unit.test_ingestion_compose import ENTRYPOINT
-
-# The minimal HCL reader of the P3-02 infra tests; `tests/api` imports unit-test helpers the same way.
 from tests.unit.test_opentofu_infra import _list_items, _matching_brace, _parse_hcl_body, _unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 IAM_RUNTIME = ROOT / "infra" / "opentofu" / "iam_runtime.tf"
-API_PACKAGE = ROOT / "src" / "limnopulse_api"
-API_EXCLUDED = (API_PACKAGE / "workers",)
+API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
+CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
+WORKERS_PACKAGE = ROOT / "packages" / "workers" / "src" / "limnopulse_workers"
+INGRESS_PACKAGE = ROOT / "packages" / "ingress" / "src" / "limnopulse_ingress"
+PACKAGE_SOURCES = {
+    package.name: package.parent
+    for package in (API_PACKAGE, CORE_PACKAGE, INGRESS_PACKAGE, WORKERS_PACKAGE)
+}
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
 ITEM_ACTIONS = {
@@ -123,51 +131,49 @@ WORKERS_FLOOR = {
 WORKERS_STANDALONE_FLOOR = {("dynamodb:UpdateItem", "domain")}
 # Every function that builds an audit-table item today. Each one must resolve to the audit table.
 AUDIT_PUT_SITES = {
-    ("src/limnopulse_api/adapters/alert_events.py", "DynamoAlertEventRepository._conditioned_put"),
-    ("src/limnopulse_api/adapters/alert_rules.py", "DynamoAlertRuleRepository._conditioned_put"),
     (
-        "src/limnopulse_api/adapters/notification_preferences.py",
+        "packages/api/src/limnopulse_api/adapters/alert_events.py",
+        "DynamoAlertEventRepository._conditioned_put",
+    ),
+    (
+        "packages/api/src/limnopulse_api/adapters/alert_rules.py",
+        "DynamoAlertRuleRepository._conditioned_put",
+    ),
+    (
+        "packages/api/src/limnopulse_api/adapters/notification_preferences.py",
         "DynamoNotificationPreferenceRepository.save",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.create_ingest_credential",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_credentials.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
         "DynamoIngestCredentialRepository.revoke_ingest_credential",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_integration_account",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_device_integration",
     ),
 }
 STANDALONE_WRITE_SITES = {
-    ("src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
-    ("src/limnopulse_api/adapters/leads.py", "DynamoLeadRepository.create.write"),
+    ("packages/api/src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
+    ("packages/api/src/limnopulse_api/adapters/leads.py", "DynamoLeadRepository.create.write"),
     (
-        "src/limnopulse_api/adapters/dynamodb_quarantine.py",
-        "DynamoQuarantineRepository.put_quarantine_entries",
-    ),
-    (
-        "src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
+        "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
         "DynamoDefaultSiteAssetMigrationStore.record_migration_receipt",
     ),
 }
 # Modules that send transactions built elsewhere: they hold no transaction item of their own.
 TRANSACTION_FORWARDERS = {
-    "src/limnopulse_api/adapters/dynamodb_v2.py",
-    "src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
+    "packages/core/src/limnopulse_core/adapters/dynamodb_v2.py",
+    "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py",
 }
 
-# Least-privilege bounds of the unconditional grants. `REQUIRED` must all be present; anything
-# beyond `REQUIRED | LEGACY_INDEX_GRANTS` is rejected. The legacy entries are actions granted on
-# `index/*` before issue #108: only Query and Scan are authorized on an index, so they authorize nothing
-# and may be dropped, but not added to.
 _DOMAIN_READS = {("dynamodb:GetItem", "domain"), ("dynamodb:Query", "domain")}
 REQUIRED_DYNAMODB_GRANTS = {
     "api": {
@@ -178,6 +184,7 @@ REQUIRED_DYNAMODB_GRANTS = {
         ("dynamodb:ConditionCheckItem", "domain"),
         ("dynamodb:DeleteItem", "domain"),
         ("dynamodb:PutItem", "audit"),
+        ("dynamodb:Query", "audit"),
     },
     "workers": {
         *_DOMAIN_READS,
@@ -202,6 +209,7 @@ LEGACY_INDEX_GRANTS = {
 # files and are out of scope here, so no new gated attachment may slip a DynamoDB grant in.
 GATED_ATTACHMENTS = {
     ("api_telegram_webhook_secret", "api", "telegram_webhook_secret_reader"),
+    ("api_provisioning_commands", "api", "api_provisioning_commands"),
     ("workers_telegram", "workers", "telegram_worker"),
     ("workers_email", "workers", "email_worker"),
 }
@@ -264,11 +272,7 @@ class _Write:
 
 
 def _api_modules() -> list[Path]:
-    return sorted(
-        path
-        for path in API_PACKAGE.rglob("*.py")
-        if not any(path.is_relative_to(excluded) for excluded in API_EXCLUDED)
-    )
+    return sorted(path for package in (API_PACKAGE, CORE_PACKAGE) for path in package.rglob("*.py"))
 
 
 def _own_nodes(function: ast.AST) -> Iterator[ast.AST]:
@@ -1314,39 +1318,52 @@ const url = "http://example.test/types.Update{"
 # --- telemetry_ingest: the writes the ingest worker reaches ------------------------------------
 
 TOFU_DIR = ROOT / "infra" / "opentofu"
-WORKERS_PACKAGE = API_PACKAGE / "workers"
-# The module the compose services run (`python -m limnopulse_api.workers.telemetry_ingest`).
+# The module the compose services run (`python -m limnopulse_workers.telemetry_ingest`).
 TELEMETRY_INGEST_ENTRY = ENTRYPOINT[-1]
-TELEMETRY_INGEST_USER = "aws_iam_user.telemetry_ingest"
-TELEMETRY_INGEST_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
+OPERATOR_MODULES = frozenset(
+    {
+        "packages/workers/src/limnopulse_workers/admin/__init__.py",
+        "packages/workers/src/limnopulse_workers/admin/telemetry_dlq.py",
+        "packages/workers/src/limnopulse_workers/admin/telemetry_quarantine.py",
+        "packages/workers/src/limnopulse_workers/services/ingress_redrive.py",
+    }
+)
+TELEMETRY_INGEST_FLOOR = {
+    ("dynamodb:ConditionCheckItem", "domain"),
+    ("dynamodb:PutItem", "domain"),
+    ("dynamodb:UpdateItem", "domain"),
+}
 TELEMETRY_INGEST_WRITE_SITES = {
     (
-        "src/limnopulse_api/adapters/dynamodb_quarantine.py",
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py",
         "DynamoQuarantineRepository.put_quarantine_entries",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_ingest_state.py",
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py",
         "DynamoIngestStateRepository._advance",
+    ),
+    (
+        "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py",
+        "DynamoIngestStateRepository._acceptance_actions",
     ),
 }
 # The worker's entry and the reads it makes through the repositories it builds. If the walk
 # stopped early, it would derive no write and pass.
 TELEMETRY_INGEST_REACHED = {
-    ("src/limnopulse_api/workers/telemetry_ingest.py", "main"),
-    ("src/limnopulse_api/workers/telemetry_ingest.py", "build_worker"),
+    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "main"),
+    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "build_worker"),
     (
-        "src/limnopulse_api/adapters/dynamodb_devices_v2.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py",
         "DynamoDeviceComponentRepository.get_component",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_integrations.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.resolve_external_identity",
     ),
     (
-        "src/limnopulse_api/adapters/dynamodb_deployments.py",
+        "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py",
         "DynamoDeploymentRepository.get_deployment_at",
     ),
-    ("src/limnopulse_api/adapters/dynamodb_sites_assets.py", "DynamoSiteAssetRepository.get_asset"),
 }
 # Calls that name an attribute or a module at run time. A constant name counts as a mention.
 # Anything else must be reviewed here by hand, because the walk cannot follow it.
@@ -1354,12 +1371,12 @@ _DYNAMIC_ATTRIBUTE_CALLS = {"getattr", "attrgetter", "methodcaller"}
 _DYNAMIC_CODE = {"__import__", "import_module", "exec", "eval"}
 DYNAMIC_ATTRIBUTE_SITES = {
     # Reads the pydantic fields of the envelope it serializes: no function is reached.
-    "src/limnopulse_api/domain/ingestion.py::IngressEnvelope.to_json",
+    "packages/core/src/limnopulse_core/domain/ingestion.py::IngressEnvelope.to_json",
 }
 
 
 def _module_path(name: str) -> Path | None:
-    path = API_PACKAGE.parent.joinpath(*name.split("."))
+    path = PACKAGE_SOURCES[name.split(".")[0]].joinpath(*name.split("."))
     if (path / "__init__.py").is_file():
         return path / "__init__.py"
     module = path.parent / f"{path.name}.py"
@@ -1386,11 +1403,16 @@ def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
     Imports inside functions count as well. A package module outside this set never runs in the
     worker process, unless it is imported dynamically, which `_dynamic_sites` rejects.
     """
+    return _closure_modules(TELEMETRY_INGEST_ENTRY)
+
+
+@functools.cache
+def _closure_modules(entry: str) -> tuple[tuple[str, str], ...]:
     found: dict[str, Path] = {}
-    pending = [TELEMETRY_INGEST_ENTRY]
+    pending = [entry]
     while pending:
         name = pending.pop()
-        if name in found or name.split(".")[0] != API_PACKAGE.name:
+        if name in found or name.split(".")[0] not in PACKAGE_SOURCES:
             continue
         path = _module_path(name)
         if path is None:
@@ -1399,7 +1421,7 @@ def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
         parts = name.split(".")
         pending.extend(".".join(parts[:index]) for index in range(1, len(parts)))
         pending.extend(_imported_names(name, path, ast.parse(path.read_text(encoding="utf-8"))))
-    assert TELEMETRY_INGEST_ENTRY in found
+    assert entry in found
     return tuple(
         sorted(
             (path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
@@ -1445,14 +1467,6 @@ def _import_time_mentions(tree: ast.Module) -> set[str]:
 
 
 def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set[_Function]:
-    """Every function of `sources` that may run, followed by name. This over-approximates.
-
-    The roots are what runs on import, every decorated function (its decorator may register it)
-    and every dunder method (the interpreter calls those). A reached function reaches every
-    function, in any module, whose name it mentions as a name or an attribute, and every function
-    nested in it. `from m import f as g` makes `g` name `f` too, through any chain of re-exports. A name match that is not a real
-    call only adds writes, so the coverage test fails closed on it.
-    """
     aliases: dict[str, set[str]] = {}
     names: set[str] = set()
     for _, text in modules:
@@ -1470,7 +1484,6 @@ def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set
             nested.setdefault(function.parent, []).append(function)
 
     def named(mentioned: set[str]) -> Iterator[_Function]:
-        # Re-exports chain aliases (`f as g`, then `g as h`): follow them to a fixed point.
         targets = set(mentioned)
         pending = list(mentioned)
         while pending:
@@ -1586,20 +1599,15 @@ def _references(block, needle: str) -> bool:
     )
 
 
-def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
-    """DynamoDB grants of the `telemetry_ingest` user that hold whenever the user exists.
-
-    These are its policy attachments, each gated exactly like the user (today on
-    `var.telemetry_ingress`), or unconditional if the user ever is. A grant behind another flag,
-    a reference this reader does not model, or a wildcard fails instead of counting.
-    """
+def _gated_user_grants(texts: Mapping[str, str], label: str) -> set[tuple[str, str]]:
     blocks = [block for text in texts.values() for block in _parse_hcl_body(text)[1]]
+    reference = f"aws_iam_user.{label}"
     users = [
         block
         for block in blocks
-        if block.kind == "resource" and block.labels == ("aws_iam_user", "telemetry_ingest")
+        if block.kind == "resource" and block.labels == ("aws_iam_user", label)
     ]
-    assert len(users) == 1, "exactly one telemetry_ingest user"
+    assert len(users) == 1, f"exactly one {label} user"
     (user,) = users
     assert "permissions_boundary" not in user.attrs, "a permissions boundary is not modelled"
     gate = user.attrs.get("count")
@@ -1616,12 +1624,12 @@ def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
     }
     grants: set[tuple[str, str]] = set()
     for block in blocks:
-        if block is user or block.kind == "output" or not _references(block, TELEMETRY_INGEST_USER):
+        if block is user or block.kind == "output" or not _references(block, reference):
             continue
         assert block.kind == "resource" and block.labels[0] == "aws_iam_user_policy_attachment", (
-            f"unmodelled reference to the telemetry_ingest user: {block.kind} {block.labels}"
+            f"unmodelled reference to the {label} user: {block.kind} {block.labels}"
         )
-        assert block.attrs["user"] == f"{TELEMETRY_INGEST_USER}{index}.name", block.labels
+        assert block.attrs["user"] == f"{reference}{index}.name", block.labels
         policy = re.fullmatch(
             rf"aws_iam_policy\.(\w+){re.escape(index)}\.arn", block.attrs["policy_arn"]
         )
@@ -1645,12 +1653,18 @@ def _telemetry_ingest_grants(texts: Mapping[str, str]) -> set[tuple[str, str]]:
         plain = copy.copy(statements)
         plain.attrs = {name: value for name, value in statements.attrs.items() if name != "count"}
         grants |= _statement_grants(plain)
-    assert grants, "no DynamoDB grant reaches the telemetry_ingest user"
+    assert grants, f"no DynamoDB grant reaches the {label} user"
     return grants
 
 
 def _telemetry_ingest_problems(texts: Mapping[str, str], writes: tuple[_Write, ...]) -> list[str]:
-    granted = _telemetry_ingest_grants(texts)
+    return _gated_user_problems(texts, "telemetry_ingest", writes)
+
+
+def _gated_user_problems(
+    texts: Mapping[str, str], label: str, writes: tuple[_Write, ...]
+) -> list[str]:
+    granted = _gated_user_grants(texts, label)
     derived = _norm(_required(writes))
     unused = sorted(
         f"unused write grant: {action} on {table}"
@@ -1677,24 +1691,42 @@ def test_telemetry_ingest_derivation_reaches_the_known_reads_and_writes() -> Non
     assert {tuple(write.site.split("::")) for write in writes} >= TELEMETRY_INGEST_WRITE_SITES
 
 
+AWS_IOT_PROVISIONING_MODULES = frozenset(
+    {
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning.py",
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning_liveness.py",
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning_loop.py",
+        "packages/workers/src/limnopulse_workers/services/provisioning_flows.py",
+        "packages/workers/src/limnopulse_workers/services/provisioning_messages.py",
+    }
+)
+
+
 def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> None:
     modules = dict(_telemetry_ingest_modules())
     sources = _telemetry_ingest_sources()
 
-    # The api scan skips `workers/`, so every worker module must run under this principal.
+    # The api scan never sees the workers package, so every worker module must run under this
+    # principal, except the operator tools, which must never run in the worker.
     workers = {path.relative_to(ROOT).as_posix() for path in WORKERS_PACKAGE.rglob("*.py")}
-    assert workers <= set(modules)
+    assert OPERATOR_MODULES <= workers
+    assert AWS_IOT_PROVISIONING_MODULES <= workers
+    assert OPERATOR_MODULES.isdisjoint(AWS_IOT_PROVISIONING_MODULES)
+    assert workers - OPERATOR_MODULES - AWS_IOT_PROVISIONING_MODULES <= set(modules)
+    assert OPERATOR_MODULES.isdisjoint(modules)
+    assert AWS_IOT_PROVISIONING_MODULES.isdisjoint(modules)
     assert sources.stray_operations == []
     assert sources.unclassified_access == []
     assert sources.table_mutations == []
     assert _dynamic_sites(modules.items()) == DYNAMIC_ATTRIBUTE_SITES
-    # The other modules are api modules, whose table settings the api test already checks.
+    # The other modules are core modules, whose table settings the api test already checks.
     for module, text in modules.items():
-        if module.startswith("src/limnopulse_api/workers/"):
+        if module.startswith("packages/workers/src/limnopulse_workers/"):
             assert set(re.findall(r"\bdynamodb_\w+_table\b", text)) <= {"dynamodb_domain_table"}
             assert "LimnopulseAudit" not in text, module
     assert not any(
-        where.startswith("src/limnopulse_api/workers/") for *_, where in sources.table_assignments
+        where.startswith("packages/workers/src/limnopulse_workers/")
+        for *_, where in sources.table_assignments
     )
 
 
@@ -1702,11 +1734,11 @@ _WORKER_DOCUMENT = 'data "aws_iam_policy_document" "telemetry_ingest_worker" {'
 _WORKER_ATTACHMENT = 'resource "aws_iam_user_policy_attachment" "telemetry_ingest_worker" {'
 _DOMAIN_RESOURCES = "resources = [aws_dynamodb_table.domain.arn]"
 _QUARANTINE_PUT = (
-    "src/limnopulse_api/adapters/dynamodb_quarantine.py::"
+    "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py::"
     "DynamoQuarantineRepository.put_quarantine_entries put_item -> dynamodb:PutItem on domain"
 )
 _STATE_UPDATE = (
-    "src/limnopulse_api/adapters/dynamodb_ingest_state.py::"
+    "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::"
     "DynamoIngestStateRepository._advance update_item -> dynamodb:UpdateItem on domain"
 )
 
@@ -1803,51 +1835,250 @@ def test_telemetry_ingest_policy_mutants_fail(
     assert any(expected in problem for problem in problems), problems
 
 
-_WORKER_MODULE = "src/limnopulse_api/workers/telemetry_ingest.py"
+INGRESS_ENTRY = "limnopulse_ingress.main"
+INGRESS_FACTORY = ("<uvicorn --factory>", "create_app()")
+INGRESS_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
+INGRESS_RECEIPTS = "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py"
+INGRESS_WRITE_SITES = {
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.claim_ingress_receipt"),
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued"),
+}
+INGRESS_REACHED = {
+    ("packages/ingress/src/limnopulse_ingress/main.py", "create_app"),
+    ("packages/ingress/src/limnopulse_ingress/main.py", "_wire_ingestion"),
+    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.get_ingress_receipt"),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
+        "DynamoIngestCredentialRepository.get_ingest_credential",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
+        "DynamoIntegrationRepository.resolve_external_identity",
+    ),
+}
+INGRESS_DYNAMIC_ATTRIBUTE_SITES = {
+    *DYNAMIC_ATTRIBUTE_SITES,
+    "packages/ingress/src/limnopulse_ingress/api/ingestion_dependencies.py::_state",
+}
+_INGRESS_DOCUMENT = 'data "aws_iam_policy_document" "ingress" {'
+_INGRESS_ATTACHMENT = 'resource "aws_iam_user_policy_attachment" "ingress" {'
+_RECEIPT_CLAIM = (
+    f"{INGRESS_RECEIPTS}::DynamoIngressReceiptRepository.claim_ingress_receipt "
+    "put_item -> dynamodb:PutItem on domain"
+)
+_RECEIPT_ENQUEUED = (
+    f"{INGRESS_RECEIPTS}::DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued "
+    "update_item -> dynamodb:UpdateItem on domain"
+)
+
+
+def _ingress_modules() -> tuple[tuple[str, str], ...]:
+    return _closure_modules(INGRESS_ENTRY)
+
+
+@functools.cache
+def _ingress_sources() -> _PythonSources:
+    return _PythonSources(list(_ingress_modules()))
+
+
+def _ingress_reached() -> set[_Function]:
+    return _reached(_ingress_sources(), (*_ingress_modules(), INGRESS_FACTORY))
+
+
+@functools.cache
+def _ingress_writes() -> tuple[_Write, ...]:
+    return tuple(_ingress_sources().writes(_ingress_reached()))
+
+
+def test_ingress_policy_grants_every_write_the_ingress_reaches() -> None:
+    assert _gated_user_problems(_tofu_texts(), "ingress", _ingress_writes()) == []
+
+
+def test_ingress_derivation_reaches_the_known_reads_and_writes() -> None:
+    reached = {(function.module, function.qualname) for function in _ingress_reached()}
+    writes = _ingress_writes()
+
+    assert reached >= INGRESS_REACHED
+    assert _required(writes) == INGRESS_FLOOR
+    assert {tuple(write.site.split("::")) for write in writes} == INGRESS_WRITE_SITES
+
+
+def test_ingress_scan_covers_every_ingress_module_and_fails_closed() -> None:
+    modules = dict(_ingress_modules())
+    sources = _ingress_sources()
+
+    ingress = {path.relative_to(ROOT).as_posix() for path in INGRESS_PACKAGE.rglob("*.py")}
+    assert ingress <= set(modules)
+    assert not [
+        module
+        for module in modules
+        if not module.startswith(("packages/ingress/src/", "packages/core/src/"))
+    ]
+    assert sources.stray_operations == []
+    assert sources.unclassified_access == []
+    assert sources.table_mutations == []
+    assert _dynamic_sites(modules.items()) == INGRESS_DYNAMIC_ATTRIBUTE_SITES
+
+
+def test_the_api_principal_holds_no_ingress_grant() -> None:
+    blocks = [block for text in _tofu_texts().values() for block in _parse_hcl_body(text)[1]]
+
+    assert not [
+        block.labels
+        for block in blocks
+        if block.kind == "resource"
+        and block.labels[0] == "aws_iam_user_policy_attachment"
+        and _references(block, "aws_iam_user.api")
+        and _references(block, "telemetry_ingress")
+    ]
+
+
+def test_the_api_principal_holds_no_iot_grant_and_sends_only_provisioning_commands() -> None:
+    blocks = [block for text in _tofu_texts().values() for block in _parse_hcl_body(text)[1]]
+    policies = {
+        block.labels[1]: block
+        for block in blocks
+        if block.kind == "resource" and block.labels[0] == "aws_iam_policy"
+    }
+    documents = {
+        block.labels[1]: block
+        for block in blocks
+        if block.kind == "data" and block.labels[0] == "aws_iam_policy_document"
+    }
+    sends: set[str] = set()
+    for block in blocks:
+        if block.labels[:1] != ("aws_iam_user_policy_attachment",):
+            continue
+        if block.attrs["user"] != "aws_iam_user.api.name":
+            continue
+        policy = re.fullmatch(r"aws_iam_policy\.(\w+)(\[0\])?\.arn", block.attrs["policy_arn"])
+        assert policy is not None, block.labels
+        document = re.fullmatch(
+            r"data\.aws_iam_policy_document\.(\w+)(\[0\])?\.json",
+            policies[policy.group(1)].attrs["policy"],
+        )
+        assert document is not None, policy.group(1)
+        for statement in documents[document.group(1)].nested("statement"):
+            actions = [_unquote(item).lower() for item in _list_items(statement.attrs["actions"])]
+            assert not [action for action in actions if action.startswith("iot")], block.labels
+            if "sqs:sendmessage" in actions:
+                sends.update(_list_items(statement.attrs["resources"]))
+    assert sends == {"aws_sqs_queue.provisioning_commands[0].arn"}
+
+
+@pytest.mark.parametrize(
+    ("header", "old", "new", "expected"),
+    [
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:PutItem",',
+            "",
+            f"uncovered: {_RECEIPT_CLAIM}",
+            id="drop-put-item",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:UpdateItem",',
+            "",
+            f"uncovered: {_RECEIPT_ENQUEUED}",
+            id="drop-update-item",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            _DOMAIN_RESOURCES,
+            "resources = [aws_dynamodb_table.audit.arn]",
+            f"uncovered: {_RECEIPT_CLAIM}",
+            id="wrong-table",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:UpdateItem",',
+            '"dynamodb:UpdateItem", "dynamodb:DeleteItem",',
+            "unused write grant: dynamodb:deleteitem on domain",
+            id="unused-write-grant",
+        ),
+        pytest.param(
+            _INGRESS_DOCUMENT,
+            '"dynamodb:PutItem",',
+            '"dynamodb:*",',
+            "wildcard action dynamodb:* in ingress",
+            id="widen-action",
+        ),
+        pytest.param(
+            _INGRESS_ATTACHMENT,
+            "aws_iam_user.ingress[0].name",
+            "aws_iam_user.api.name",
+            "no DynamoDB grant reaches the ingress user",
+            id="detached",
+        ),
+    ],
+)
+def test_ingress_policy_mutants_fail(header: str, old: str, new: str, expected: str) -> None:
+    texts = _tofu_texts()
+    texts["ingestion_queues.tf"] = _edit_block(texts["ingestion_queues.tf"], header, old, new)
+
+    try:
+        problems = _gated_user_problems(texts, "ingress", _ingress_writes())
+    except AssertionError as error:
+        problems = [str(error)]
+
+    assert any(expected in problem for problem in problems), problems
+
+
+_WORKER_MODULE = "packages/workers/src/limnopulse_workers/telemetry_ingest.py"
 _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
 
 
 @pytest.mark.parametrize(
-    ("reference", "expected"),
+    ("reference", "expected", "imports"),
     [
         pytest.param(
-            "devices.create_component",
-            "src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
-            "DynamoDeviceComponentRepository.create_component ConditionCheck"
-            " -> dynamodb:ConditionCheckItem on domain",
-            id="devices",
+            "integrations.transition_device_integration",
+            "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
+            "DynamoIntegrationRepository.transition_device_integration Put"
+            " -> dynamodb:PutItem on audit",
+            "",
+            id="device-integrations",
         ),
         pytest.param(
             "integrations.transition_integration_account",
-            "src/limnopulse_api/adapters/dynamodb_integrations.py::"
+            "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
             "DynamoIntegrationRepository.transition_integration_account Put"
             " -> dynamodb:PutItem on audit",
+            "",
             id="integrations",
         ),
         pytest.param(
             "DynamoDeploymentRepository(table, dynamodb).end_deployment",
-            "src/limnopulse_api/adapters/dynamodb_deployments.py::"
+            "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::"
             "DynamoDeploymentRepository.end_deployment Delete -> dynamodb:DeleteItem on domain",
+            "",
             id="deployments",
         ),
         pytest.param(
-            "DynamoSiteAssetRepository(table, dynamodb).create_asset",
-            "src/limnopulse_api/adapters/dynamodb_sites_assets.py::"
-            "DynamoSiteAssetRepository.create_asset ConditionCheck"
-            " -> dynamodb:ConditionCheckItem on domain",
-            id="site-assets",
+            "DynamoIngestCredentialRepository(table, dynamodb).revoke_ingest_credential",
+            "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::"
+            "DynamoIngestCredentialRepository.revoke_ingest_credential Delete"
+            " -> dynamodb:DeleteItem on domain",
+            "from limnopulse_core.adapters.dynamodb_ingest_credentials import"
+            " DynamoIngestCredentialRepository\n",
+            id="ingest-credentials",
         ),
     ],
 )
 def test_a_transactional_write_the_worker_starts_to_reach_fails(
-    reference: str, expected: str
+    reference: str, expected: str, imports: str
 ) -> None:
     """The worker uses these repositories for reads only. Reaching one of their transactions
     needs an item action that `telemetry_ingest` lacks, and would fail with AccessDenied."""
     modules = dict(_telemetry_ingest_modules())
     assert modules[_WORKER_MODULE].count(_WORKER_ANCHOR) == 1
-    modules[_WORKER_MODULE] = modules[_WORKER_MODULE].replace(
-        _WORKER_ANCHOR, f"    write = {reference}\n{_WORKER_ANCHOR}"
+    adapter = expected.split("::")[0]
+    modules.setdefault(adapter, (ROOT / adapter).read_text(encoding="utf-8"))
+    modules[_WORKER_MODULE] = (
+        modules[_WORKER_MODULE]
+        .replace(_WORKER_IMPORT_ANCHOR, f"{_WORKER_IMPORT_ANCHOR}{imports}")
+        .replace(_WORKER_ANCHOR, f"    write = {reference}\n{_WORKER_ANCHOR}")
     )
 
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))
@@ -1864,27 +2095,27 @@ def test_a_write_reached_through_a_chained_re_export_fails() -> None:
     text = modules[_WORKER_MODULE]
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
-    modules["src/limnopulse_api/workers/_hidden.py"] = (
-        "def hidden_write(devices):\n    return devices.create_component\n"
+    modules["packages/workers/src/limnopulse_workers/_hidden.py"] = (
+        "def hidden_write(integrations):\n    return integrations.transition_device_integration\n"
     )
-    modules["src/limnopulse_api/workers/_reexport.py"] = (
-        "from limnopulse_api.workers._hidden import hidden_write as exported_write\n"
+    modules["packages/workers/src/limnopulse_workers/_reexport.py"] = (
+        "from limnopulse_workers._hidden import hidden_write as exported_write\n"
     )
     text = text.replace(
         _WORKER_IMPORT_ANCHOR,
         f"{_WORKER_IMPORT_ANCHOR}"
-        "from limnopulse_api.workers._reexport import exported_write as worker_write\n",
+        "from limnopulse_workers._reexport import exported_write as worker_write\n",
     )
     modules[_WORKER_MODULE] = text.replace(
-        _WORKER_ANCHOR, f"    write = worker_write(devices)\n{_WORKER_ANCHOR}"
+        _WORKER_ANCHOR, f"    write = worker_write(integrations)\n{_WORKER_ANCHOR}"
     )
 
     problems = _telemetry_ingest_problems(_tofu_texts(), _worker_writes(tuple(modules.items())))
 
     assert (
-        "uncovered: src/limnopulse_api/adapters/dynamodb_devices_v2.py::"
-        "DynamoDeviceComponentRepository.create_component ConditionCheck"
-        " -> dynamodb:ConditionCheckItem on domain"
+        "uncovered: packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
+        "DynamoIntegrationRepository.transition_device_integration Put"
+        " -> dynamodb:PutItem on audit"
     ) in problems
 
 
@@ -2177,6 +2408,7 @@ _WORKER_LITERAL_RESOURCES = {
 }
 _WORKER_RESOURCE_PATTERNS = (
     (r"aws_dynamodb_table\.domain\.arn", "table"),
+    (r"aws_dynamodb_table\.audit\.arn", "audit"),
     (r'"\$\{aws_dynamodb_table\.domain\.arn\}/index/([A-Za-z0-9_.-]+)"', "index/{}"),
     (r"aws_sqs_queue\.(\w+)(?:\[0\])?\.arn", "queue/{}"),
     (r"aws_secretsmanager_secret\.(\w+)(?:\[0\])?\.arn", "secret/{}"),
@@ -2667,13 +2899,14 @@ def _worker_resource(expression: str, resources: Mapping, gate: str | None) -> s
     raise AssertionError(f"unexpected resource {expression}")
 
 
-def _document_grants(document, resources: Mapping, gate: str | None) -> set[Grant]:
+def _document_statements(document, resource: Callable[[str], str]) -> set[tuple]:
     assert set(document.attrs) <= {"count"}, f"{document.labels}: only literal statements"
     assert {block.kind for block in document.blocks} == {"statement"}, document.labels
-    grants: set[Grant] = set()
+    found: set[tuple] = set()
     for statement in document.nested("statement"):
         assert set(statement.attrs) <= {"sid", "effect", "actions", "resources"}, statement.attrs
-        assert statement.attrs.get("effect", '"Allow"') == '"Allow"', document.labels
+        effect = _unquote(statement.attrs.get("effect", '"Allow"'))
+        assert effect in {"Allow", "Deny"}, document.labels
         assert {block.kind for block in statement.blocks} <= {"condition"}, document.labels
         conditions = statement.nested("condition")
         assert len(conditions) <= 1, f"{document.labels}: one condition per statement is modelled"
@@ -2689,15 +2922,28 @@ def _document_grants(document, resources: Mapping, gate: str | None) -> set[Gran
         for action in actions:
             assert "*" not in action, f"wildcard action {action} in {document.labels[1]}"
         for expression in _list_items(statement.attrs["resources"]):
-            resource = _worker_resource(expression, resources, gate)
-            assert resource != "*" or condition, (
-                f"{document.labels[1]}: a * resource needs a condition"
-            )
-            grants |= {(action, resource, condition) for action in actions}
+            target = resource(expression)
+            found |= {(effect, action, target, condition) for action in actions}
+    return found
+
+
+def _document_grants(document, resources: Mapping, gate: str | None) -> set[Grant]:
+    grants: set[Grant] = set()
+    statements = _document_statements(
+        document, functools.partial(_worker_resource, resources=resources, gate=gate)
+    )
+    for effect, action, resource, condition in statements:
+        assert effect == "Allow", document.labels
+        assert resource != "*" or condition, f"{document.labels[1]}: a * resource needs a condition"
+        grants.add((action, resource, condition))
     return grants
 
 
-def _principal_grants(texts: Mapping[str, str], principal: str) -> tuple[set[Grant], list[str]]:
+def _principal_grants(
+    texts: Mapping[str, str],
+    principal: str,
+    read: Callable[[object, Mapping, str | None], set[tuple]] = _document_grants,
+) -> tuple[set[tuple], list[str]]:
     """Every grant attached to the ADR-020 user or role `principal`, and its policy labels.
 
     Only policy attachments may name the principal (outputs aside), and each one must be gated
@@ -2728,7 +2974,7 @@ def _principal_grants(texts: Mapping[str, str], principal: str) -> tuple[set[Gra
         for block in blocks
         if block.kind == "data" and block.labels[0] == "aws_iam_policy_document"
     }
-    grants: set[Grant] = set()
+    grants: set[tuple] = set()
     policies: list[str] = []
     for block in blocks:
         if block is owner or block.kind == "output" or not _names(block, reference):
@@ -2757,7 +3003,7 @@ def _principal_grants(texts: Mapping[str, str], principal: str) -> tuple[set[Gra
             )
         indexed = attachment_gate is not None
         assert (policy.group(2) is not None) == indexed == (document.group(2) is not None)
-        grants |= _document_grants(statements, resources, attachment_gate)
+        grants |= read(statements, resources, attachment_gate)
         policies.append(policy.group(1))
     assert grants, f"no grant reaches {reference}"
     return grants, policies
@@ -3430,3 +3676,696 @@ def test_anything_else_naming_a_principal_fails(smuggled: str) -> None:
 
     with pytest.raises(AssertionError, match="unmodelled reference to aws_iam_user.worker_monitor"):
         _worker_role_problems(texts, "worker-monitor")
+
+
+AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
+AWS_IOT_PROVISIONING_PRINCIPAL = "aws_iot_provisioning"
+AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs")
+CLIENT_RECEIVERS = frozenset({"client", "_client", "self.client", "self._client"})
+CLIENT_ATTRIBUTES = frozenset({"meta"})
+DYNAMODB_TABLE_KINDS = {"domain": "table", "audit": "audit"}
+DYNAMODB_ITEM_SCANNED = frozenset({*PY_WRITE_METHODS.values(), "dynamodb:TransactWriteItems"})
+IOT_RESOURCE_KINDS = {
+    '"arn:aws:iot:${var.aws_region}:${local.iot_account_id}:thing/lp-${var.environment}-di_*"': (
+        "iot/thing"
+    ),
+    '"arn:aws:iot:${var.aws_region}:${local.iot_account_id}:cert/*"': "iot/cert",
+    '"arn:aws:iot:${var.aws_region}:${local.iot_account_id}:thinggroup/*"': "iot/thinggroup",
+}
+_ON_ENVIRONMENT_THINGS = ("ArnLike", "iot:thingArn", ("iot/thing",))
+IOT_ACTION_RESOURCES = {
+    "iot:AttachPolicy": ("iot/cert", ()),
+    "iot:AttachThingPrincipal": ("iot/cert", _ON_ENVIRONMENT_THINGS),
+    "iot:CreateCertificateFromCsr": ("*", ()),
+    "iot:CreateThing": ("iot/thing", ()),
+    "iot:DeleteCertificate": ("iot/cert", ()),
+    "iot:DeleteThing": ("iot/thing", ()),
+    "iot:DetachPolicy": ("iot/cert", ()),
+    "iot:DetachThingPrincipal": ("iot/cert", _ON_ENVIRONMENT_THINGS),
+    "iot:ListAttachedPolicies": ("*", ()),
+    "iot:ListPrincipalThings": ("iot/cert", ()),
+    "iot:ListThingPrincipals": ("iot/thing", ()),
+    "iot:ListThings": ("*", ()),
+    "iot:UpdateCertificate": ("iot/cert", ()),
+}
+AWS_IOT_PROVISIONING_DENIES = {
+    ("iot:AttachPrincipalPolicy", "*", ()),
+    ("iot:CreateKeysAndCertificate", "*", ()),
+    ("iot:CreatePolicy", "*", ()),
+    ("iot:CreatePolicyVersion", "*", ()),
+    ("iot:SetDefaultPolicyVersion", "*", ()),
+    ("iot:UpdateThing", "*", ()),
+    ("iot:AttachPolicy", "iot/thinggroup", ()),
+}
+AWS_IOT_PROVISIONING_FORBIDDEN = frozenset({"iot:updatething", "iot:createkeysandcertificate"})
+AWS_IOT_PROVISIONING_QUEUES = frozenset(
+    {"queue/provisioning_commands", "queue/device_connection_events"}
+)
+AWS_IOT_PROVISIONING_FLOOR = {
+    ("dynamodb:ConditionCheckItem", "table", ()),
+    ("dynamodb:DeleteItem", "table", ()),
+    ("dynamodb:GetItem", "table", ()),
+    ("dynamodb:PutItem", "table", ()),
+    ("dynamodb:Query", "table", ()),
+    ("dynamodb:UpdateItem", "table", ()),
+    ("dynamodb:PutItem", "audit", ()),
+    *(
+        (action, queue, ())
+        for action in SQS_ACCESS_ACTIONS["consume"]
+        for queue in AWS_IOT_PROVISIONING_QUEUES
+    ),
+    *((action, *target) for action, target in IOT_ACTION_RESOURCES.items()),
+}
+_AWS_IOT_ADAPTER = "packages/core/src/limnopulse_core/adapters/aws_iot.py"
+_AWS_IOT_WORKER = "packages/workers/src/limnopulse_workers/aws_iot_provisioning.py"
+_SQS_ADAPTER = "packages/core/src/limnopulse_core/adapters/sqs_ingestion.py"
+_DEVICE_CREDENTIALS = "packages/core/src/limnopulse_core/repositories/device_credentials.py"
+AWS_IOT_PROVISIONING_REACHED = {
+    (_AWS_IOT_WORKER, "main"),
+    (_AWS_IOT_WORKER, "build_worker"),
+    (_AWS_IOT_ADAPTER, "AwsIotDeviceIdentityProvider.create_certificate"),
+    (_AWS_IOT_ADAPTER, "AwsIotDeviceIdentityProvider.list_device_integration_ids"),
+    (_SQS_ADAPTER, "SqsIngressQueue.receive"),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.list_device_credentials",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.get_reconcile_cursor",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.advance_reconcile_cursor",
+    ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
+        "DynamoDeviceProvisioningRepository.list_pending_provisioning",
+    ),
+}
+AWS_IOT_PROVISIONING_DYNAMIC_ATTRIBUTE_SITES = {
+    *DYNAMIC_ATTRIBUTE_SITES,
+    f"{_DEVICE_CREDENTIALS}::CredentialChange.__post_init__",
+    f"{_DEVICE_CREDENTIALS}::IntegrationChange.__post_init__",
+    f"{_AWS_IOT_WORKER}::missing_settings",
+}
+
+
+@functools.cache
+def _client_operations() -> dict[str, frozenset[str]]:
+    session = botocore.session.get_session()
+    operations: dict[str, set[str]] = collections.defaultdict(set)
+    for service in AWS_CLIENT_SERVICES:
+        for name in session.get_service_model(service).operation_names:
+            operations[botocore.xform_name(name)].add(f"{service}:{name}")
+    return {method: frozenset(actions) for method, actions in operations.items()}
+
+
+@functools.cache
+def _aws_services() -> frozenset[str]:
+    return frozenset(botocore.session.get_session().get_available_services())
+
+
+@functools.cache
+def _worker_setting_fields() -> frozenset[str]:
+    tree = ast.parse((WORKERS_PACKAGE / "settings.py").read_text(encoding="utf-8"))
+    (settings,) = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "WorkerSettings"
+    ]
+    return frozenset(
+        node.target.id
+        for node in settings.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    )
+
+
+def _body_nodes(root: ast.AST) -> Iterator[ast.AST]:
+    pending = list(ast.iter_child_nodes(root))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _client_references(
+    sources: _PythonSources, reached: set[_Function], modules: Iterable[tuple[str, str]]
+) -> list[tuple[_Function, ast.Attribute, ast.Call, str]]:
+    operations = _client_operations()
+    roots: list[tuple[str, _Function | None, ast.AST]] = [
+        (module, None, ast.parse(text)) for module, text in modules
+    ]
+    roots += [(function.module, function, function.node) for function in reached]
+    references: list[tuple[_Function, ast.Attribute, ast.Call, str]] = []
+    problems: list[str] = []
+    for module, function, root in roots:
+        site = f"{module}::{function.qualname if function else '<module>'}"
+        nodes = list(_body_nodes(root))
+        calls: dict[int, ast.Call] = {}
+        for node in nodes:
+            if isinstance(node, ast.Call):
+                calls.update((id(position), node) for position in (node.func, *node.args))
+                named = node.args[0] if node.args else None
+                if (
+                    isinstance(named, ast.Constant)
+                    and named.value in _aws_services()
+                    and named.value not in AWS_CLIENT_SERVICES
+                ):
+                    problems.append(f"{site}: a {named.value} client is not modelled")
+            if (isinstance(node, ast.Constant) and node.value == "IndexName") or (
+                isinstance(node, ast.keyword) and node.arg == "IndexName"
+            ):
+                problems.append(f"{site}: an index request is not modelled")
+        for node in nodes:
+            if not isinstance(node, ast.Attribute):
+                continue
+            actions = operations.get(node.attr, frozenset())
+            if ast.unparse(node.value) not in CLIENT_RECEIVERS:
+                if actions and node.attr not in sources.functions:
+                    problems.append(
+                        f"{site}: {ast.unparse(node)} may call {sorted(actions)} on a client "
+                        "the scan cannot see"
+                    )
+                continue
+            if node.attr in CLIENT_ATTRIBUTES:
+                continue
+            if len(actions) != 1 or function is None or id(node) not in calls:
+                problems.append(f"{site}: unmodelled client use {ast.unparse(node)}")
+                continue
+            (action,) = actions
+            references.append((function, node, calls[id(node)], action))
+    assert problems == [], problems
+    return references
+
+
+def _constructed(
+    sources: _PythonSources,
+    function: _Function,
+    attribute: str,
+    depth: int,
+    resolve: Callable[[ast.expr, _Scope, int], set[str]],
+) -> set[str]:
+    owner = function.qualname.split(".")[0]
+    target = f"self.{attribute}"
+    assigned = [
+        (method, node)
+        for candidates in sources.functions.values()
+        for method in candidates
+        if method.module == function.module and method.qualname.startswith(f"{owner}.")
+        for node in _own_nodes(method.node)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+        and target
+        in {
+            ast.unparse(item)
+            for item in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        }
+    ]
+    assert assigned, f"nothing assigns {target} in {owner}"
+    constructions = sources.calls.get(owner, [])
+    assert constructions, f"nothing constructs {owner}"
+    found: set[str] = set()
+    for method, node in assigned:
+        assert (
+            method.qualname == f"{owner}.__init__"
+            and isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in method.params()
+        ), f"{target} is not a constructor parameter of {owner}"
+        for call, caller in constructions:
+            assert not any(isinstance(argument, ast.Starred) for argument in call.args)
+            bound: dict[str | None, ast.expr] = dict(
+                zip(method.positional()[1:], call.args, strict=False)
+            )
+            bound.update((keyword.arg, keyword.value) for keyword in call.keywords)
+            assert None not in bound, ast.unparse(call)
+            assert node.value.id in bound, f"{ast.unparse(call)} leaves {node.value.id} unbound"
+            found |= resolve(bound[node.value.id], _Scope(caller), depth + 1)
+    return found
+
+
+def _queue_settings(
+    sources: _PythonSources, expr: ast.expr, scope: _Scope, depth: int = 0
+) -> set[str]:
+    sources._guard(expr, depth)
+    resolve = functools.partial(_queue_settings, sources)
+    if isinstance(expr, ast.Attribute) and ast.unparse(expr.value) == "self" and scope.function:
+        return _constructed(sources, scope.function, expr.attr, depth, resolve)
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr in _worker_setting_fields()
+        and expr.attr.endswith("_queue_url")
+    ):
+        return {expr.attr.upper()}
+    if isinstance(expr, ast.Name):
+        return sources._name(expr.id, scope, depth, resolve)
+    raise AssertionError(f"cannot resolve the queue {ast.unparse(expr)}")
+
+
+def _python_principal_required(
+    modules: tuple[tuple[str, str], ...], texts: Mapping[str, str]
+) -> set[Grant]:
+    sources = _PythonSources(list(modules))
+    reached = _reached(sources, modules)
+    required: set[Grant] = {
+        (write.action, DYNAMODB_TABLE_KINDS[table], ())
+        for write in sources.writes(reached)
+        for table in write.tables
+    }
+    queues = _setting_resources(texts)
+    for function, node, call, action in _client_references(sources, reached, modules):
+        scope = _Scope(function)
+        where = f"{function.module}::{function.qualname} {action}"
+        if action.startswith("iot:"):
+            assert action in IOT_ACTION_RESOURCES, f"{where}: no resource model"
+            required.add((action, *IOT_ACTION_RESOURCES[action]))
+        elif action.startswith("sqs:"):
+            urls = [keyword.value for keyword in call.keywords if keyword.arg == "QueueUrl"]
+            assert len(urls) == 1, f"{where}: the queue is not a QueueUrl keyword"
+            for setting in _queue_settings(sources, urls[0], scope):
+                assert setting in queues, f"{where}: no output names the queue {setting}"
+                required.add((action, queues[setting], ()))
+        elif action not in DYNAMODB_ITEM_SCANNED:
+            for _, requests, table in sources._write_parts(call, {node.attr: action}):
+                tables = (
+                    sources.table(table, scope)
+                    if table is not None
+                    else set().union(*(sources.request_tables(item, scope) for item in requests))
+                )
+                assert tables, f"{where}: no table"
+                required |= {(action, DYNAMODB_TABLE_KINDS[kind], ()) for kind in tables}
+    return required
+
+
+@functools.cache
+def _aws_iot_provisioning_required() -> frozenset[Grant]:
+    return frozenset(
+        _python_principal_required(_closure_modules(AWS_IOT_PROVISIONING_ENTRY), _tofu_texts())
+    )
+
+
+def _tofu_locals(texts: Mapping[str, str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for text in texts.values():
+        for block in _parse_hcl_body(text)[1]:
+            if block.kind != "locals":
+                continue
+            for name, value in block.attrs.items():
+                assert name not in values, f"local.{name} is declared twice"
+                values[name] = value
+    return values
+
+
+def _expand_locals(expression: str, values: Mapping[str, str]) -> str:
+    strings = {
+        f"${{local.{name}}}": value[1:-1]
+        for name, value in values.items()
+        if re.fullmatch(r'"[^"]*"', value)
+    }
+    expanded = f'"${{{expression}}}"' if re.fullmatch(r"local\.\w+", expression) else expression
+    for _ in range(_MAX_DEPTH):
+        replaced = re.sub(
+            r"\$\{local\.\w+\}", lambda match: strings.get(match.group(0), match.group(0)), expanded
+        )
+        if replaced == expanded:
+            return expanded
+        expanded = replaced
+    raise AssertionError(f"locals nest too deep in {expression}")
+
+
+def _provisioning_statements(
+    document, resources: Mapping, gate: str | None, *, local_values: Mapping[str, str]
+) -> set[tuple]:
+    def resource(expression: str) -> str:
+        expanded = _expand_locals(expression, local_values)
+        if expanded in IOT_RESOURCE_KINDS:
+            return IOT_RESOURCE_KINDS[expanded]
+        return _worker_resource(expanded, resources, gate)
+
+    found: set[tuple] = set()
+    for effect, action, target, condition in _document_statements(document, resource):
+        if condition:
+            test, variable, values = condition
+            condition = (test, variable, tuple(resource(value) for value in values))
+        found.add((document.labels[1], effect, action, target, condition))
+    return found
+
+
+def _aws_iot_provisioning_statements(texts: Mapping[str, str]) -> tuple[set[tuple], list[str]]:
+    read = functools.partial(_provisioning_statements, local_values=_tofu_locals(texts))
+    return _principal_grants(texts, AWS_IOT_PROVISIONING_PRINCIPAL, read)
+
+
+def _aws_iot_provisioning_problems(
+    texts: Mapping[str, str], required: Iterable[Grant]
+) -> list[str]:
+    name = AWS_IOT_PROVISIONING_PRINCIPAL
+    statements, _ = _aws_iot_provisioning_statements(texts)
+    effects: dict[str, set[str]] = collections.defaultdict(set)
+    allows: set[Grant] = set()
+    denies: set[Grant] = set()
+    for document, effect, action, resource, condition in statements:
+        effects[document].add(effect)
+        (allows if effect == "Allow" else denies).add((action, resource, condition))
+    problems = [
+        f"{document} mixes Allow and Deny" for document, found in effects.items() if len(found) > 1
+    ]
+    problems += [f"conditional deny: {_show(name, grant)}" for grant in denies if grant[2]]
+
+    def denied(grant: Grant) -> bool:
+        return any(
+            action.lower() == grant[0].lower() and resource in {"*", grant[1]}
+            for action, resource, _ in denies
+        )
+
+    effective = {grant for grant in allows if not denied(grant)}
+    problems += [
+        f"{'denied' if grant in allows else 'missing'}: {_show(name, grant)}"
+        for grant in set(required) - effective
+    ]
+    problems += [f"extra: {_show(name, grant)}" for grant in allows - set(required)]
+    problems += [
+        f"guardrail missing: {_show(name, grant)}" for grant in AWS_IOT_PROVISIONING_DENIES - denies
+    ]
+    problems += [
+        f"unexpected deny: {_show(name, grant)}" for grant in denies - AWS_IOT_PROVISIONING_DENIES
+    ]
+    problems += [
+        f"forbidden: {_show(name, grant)}"
+        for grant in effective
+        if grant[0].lower() in AWS_IOT_PROVISIONING_FORBIDDEN
+        or grant[1].startswith("queue/telemetry_ingress")
+    ]
+    return sorted(problems)
+
+
+def test_aws_iot_provisioning_policy_grants_exactly_what_the_worker_reaches() -> None:
+    assert _aws_iot_provisioning_problems(_tofu_texts(), _aws_iot_provisioning_required()) == []
+
+
+def test_aws_iot_provisioning_derivation_reaches_the_known_actions() -> None:
+    modules = _closure_modules(AWS_IOT_PROVISIONING_ENTRY)
+    sources = _PythonSources(list(modules))
+    reached = {(function.module, function.qualname) for function in _reached(sources, modules)}
+    required = _aws_iot_provisioning_required()
+
+    assert reached >= AWS_IOT_PROVISIONING_REACHED
+    assert required >= AWS_IOT_PROVISIONING_FLOOR
+    assert {target for _, target, _ in required if target.startswith("queue/")} == (
+        AWS_IOT_PROVISIONING_QUEUES
+    )
+    assert not {action.lower() for action, _, _ in required} & AWS_IOT_PROVISIONING_FORBIDDEN
+
+
+def test_aws_iot_provisioning_scan_covers_its_modules_and_fails_closed() -> None:
+    modules = dict(_closure_modules(AWS_IOT_PROVISIONING_ENTRY))
+    sources = _PythonSources(list(modules.items()))
+    workers = {module for module in modules if module.startswith("packages/workers/")}
+
+    assert AWS_IOT_PROVISIONING_MODULES <= workers
+    assert workers - AWS_IOT_PROVISIONING_MODULES == {
+        "packages/workers/src/limnopulse_workers/__init__.py",
+        "packages/workers/src/limnopulse_workers/settings.py",
+    }
+    assert not [
+        module
+        for module in modules
+        if not module.startswith(("packages/workers/src/", "packages/core/src/"))
+    ]
+    assert sources.stray_operations == []
+    assert sources.unclassified_access == []
+    assert sources.table_mutations == []
+    assert _dynamic_sites(modules.items()) == AWS_IOT_PROVISIONING_DYNAMIC_ATTRIBUTE_SITES
+    assert sources.table_assignments
+    for attribute, value, function, where in sources.table_assignments:
+        assert value == attribute, where
+        assert function is not None and attribute in function.params(), where
+    for module in workers:
+        text = modules[module]
+        assert set(re.findall(r"\bdynamodb_\w+_table\b", text)) <= {
+            "dynamodb_domain_table",
+            "dynamodb_audit_table",
+        }, module
+        for call in (node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Call)):
+            for argument in call.args:
+                assert "dynamodb_audit_table" not in ast.unparse(argument), ast.unparse(call)
+            for keyword in call.keywords:
+                carried = ast.unparse(keyword.value)
+                if "dynamodb_audit_table" in carried:
+                    assert keyword.arg == "audit_table_name", ast.unparse(call)
+                if "dynamodb_domain_table" in carried:
+                    assert keyword.arg != "audit_table_name", ast.unparse(call)
+
+
+def test_aws_iot_provisioning_holds_no_ingress_grant_and_keeps_its_guardrails() -> None:
+    statements, policies = _aws_iot_provisioning_statements(_tofu_texts())
+    documents = {
+        effect: {document for document, found, *_ in statements if found == effect}
+        for effect in ("Allow", "Deny")
+    }
+    denied = {(action, target) for _, effect, action, target, _ in statements if effect == "Deny"}
+
+    assert sorted(policies) == ["aws_iot_provisioning", "aws_iot_provisioning_guardrails"]
+    assert documents == {
+        "Allow": {"aws_iot_provisioning"},
+        "Deny": {"aws_iot_provisioning_guardrails"},
+    }
+    assert not [statement for statement in statements if "telemetry" in statement[3]]
+    assert {("iot:UpdateThing", "*"), ("iot:CreateKeysAndCertificate", "*")} <= denied
+
+
+_IOT_DOCUMENT = 'data "aws_iam_policy_document" "aws_iot_provisioning" {'
+_IOT_GUARDRAILS = 'data "aws_iam_policy_document" "aws_iot_provisioning_guardrails" {'
+_IOT_GUARDRAILS_ATTACHMENT = (
+    'resource "aws_iam_user_policy_attachment" "aws_iot_provisioning_guardrails" {'
+)
+_IOT_CERTIFICATE_RESOURCES = (
+    '"iot:UpdateCertificate",\n    ]\n    resources = [local.iot_certificate_arn]'
+)
+_IOT_THING_CONDITION = (
+    "\n    condition {\n"
+    '      test     = "ArnLike"\n'
+    '      variable = "iot:thingArn"\n'
+    "      values   = [local.iot_thing_arn]\n"
+    "    }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("edits", "expected"),
+    [
+        pytest.param(
+            [(_IOT_DOCUMENT, '      "iot:ListThings",\n', "")],
+            "missing: aws_iot_provisioning: iot:ListThings on *",
+            id="drop-iot-action",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, '      "dynamodb:ConditionCheckItem",\n', "")],
+            "missing: aws_iot_provisioning: dynamodb:ConditionCheckItem on table",
+            id="drop-dynamodb-action",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, "      aws_sqs_queue.device_connection_events[0].arn,\n", "")],
+            "missing: aws_iot_provisioning: sqs:ReceiveMessage on queue/device_connection_events",
+            id="drop-queue",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, '"iot:ListThings",', '"iot:ListThings", "iot:DescribeThing",')],
+            "extra: aws_iot_provisioning: iot:DescribeThing on *",
+            id="unused-iot-action",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_DOCUMENT,
+                    '"iot:DeleteCertificate",',
+                    '"iot:DeleteCertificate", "iot:DescribeCertificate",',
+                )
+            ],
+            "extra: aws_iot_provisioning: iot:DescribeCertificate on iot/cert",
+            id="unused-describe-certificate",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, '"sqs:ReceiveMessage",', '"sqs:ReceiveMessage", "sqs:SendMessage",')],
+            "extra: aws_iot_provisioning: sqs:SendMessage on queue/provisioning_commands",
+            id="unused-sqs-action",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_DOCUMENT,
+                    _IOT_CERTIFICATE_RESOURCES,
+                    _IOT_CERTIFICATE_RESOURCES.replace("local.iot_certificate_arn", '"*"'),
+                )
+            ],
+            "extra: aws_iot_provisioning: iot:UpdateCertificate on *",
+            id="widen-certificate-resource",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, "resources = [local.iot_thing_arn]", 'resources = ["*"]')],
+            "extra: aws_iot_provisioning: iot:CreateThing on *",
+            id="widen-thing-resource",
+        ),
+        pytest.param(
+            [
+                (
+                    "locals {",
+                    '"${local.iot_arn_prefix}:cert/*"',
+                    '"${local.iot_arn_prefix}:*"',
+                )
+            ],
+            "unexpected resource",
+            id="widen-certificate-local",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, '"iot:ListThings",', '"iot:*",')],
+            "wildcard action iot:* in aws_iot_provisioning",
+            id="wildcard-action",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, _IOT_THING_CONDITION, "")],
+            "extra: aws_iot_provisioning: iot:AttachThingPrincipal on iot/cert",
+            id="drop-thing-condition",
+        ),
+        pytest.param(
+            [(_IOT_DOCUMENT, "values   = [local.iot_thing_arn]", 'values   = ["*"]')],
+            "extra: aws_iot_provisioning: iot:DetachThingPrincipal on iot/cert if iot:thingArn = *",
+            id="widen-thing-condition",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_DOCUMENT,
+                    "resources = [aws_dynamodb_table.audit.arn]",
+                    "resources = [aws_dynamodb_table.domain.arn]",
+                )
+            ],
+            "missing: aws_iot_provisioning: dynamodb:PutItem on audit",
+            id="audit-on-domain",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_DOCUMENT,
+                    "aws_sqs_queue.device_connection_events[0].arn,",
+                    "aws_sqs_queue.telemetry_ingress[0].arn,",
+                )
+            ],
+            "aws_sqs_queue.telemetry_ingress[0].arn is gated on var.telemetry_ingress ? 1 : 0",
+            id="telemetry-ingress-queue",
+        ),
+        pytest.param(
+            [(_IOT_GUARDRAILS, '      "iot:UpdateThing",\n', "")],
+            "guardrail missing: aws_iot_provisioning: iot:UpdateThing on *",
+            id="drop-guardrail-deny",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_GUARDRAILS,
+                    'resources = ["${local.iot_arn_prefix}:thinggroup/*"]',
+                    "resources = [local.iot_certificate_arn]",
+                )
+            ],
+            "guardrail missing: aws_iot_provisioning: iot:AttachPolicy on iot/thinggroup",
+            id="move-thing-group-deny",
+        ),
+        pytest.param(
+            [
+                (
+                    _IOT_GUARDRAILS_ATTACHMENT,
+                    "aws_iam_user.aws_iot_provisioning[0].name",
+                    "aws_iam_user.api.name",
+                )
+            ],
+            "guardrail missing: aws_iot_provisioning: iot:CreateKeysAndCertificate on *",
+            id="detach-guardrails",
+        ),
+        pytest.param(
+            [(_IOT_GUARDRAILS, '"iot:CreatePolicy",', '"iot:CreatePolicy", "iot:DeleteThing",')],
+            "denied: aws_iot_provisioning: iot:DeleteThing on iot/thing",
+            id="deny-a-needed-action",
+        ),
+        pytest.param(
+            [(_IOT_GUARDRAILS, 'effect    = "Deny"', 'effect    = "Allow"')],
+            "aws_iot_provisioning_guardrails mixes Allow and Deny",
+            id="allow-in-guardrails",
+        ),
+        pytest.param(
+            [
+                (_IOT_DOCUMENT, '"iot:CreateThing",', '"iot:CreateThing", "iot:UpdateThing",'),
+                (_IOT_GUARDRAILS, '      "iot:UpdateThing",\n', ""),
+            ],
+            "forbidden: aws_iot_provisioning: iot:UpdateThing on iot/thing",
+            id="allow-update-thing",
+        ),
+    ],
+)
+def test_aws_iot_provisioning_policy_mutants_fail(
+    edits: list[tuple[str, str, str]], expected: str
+) -> None:
+    texts = _tofu_texts()
+    for header, old, new in edits:
+        texts["iot.tf"] = _edit_block(texts["iot.tf"], header, old, new)
+
+    try:
+        problems = _aws_iot_provisioning_problems(texts, _aws_iot_provisioning_required())
+    except AssertionError as error:
+        problems = [str(error)]
+
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "expected"),
+    [
+        pytest.param(
+            _SQS_ADAPTER,
+            "    ) -> list[IngressQueueMessage]:\n",
+            "    ) -> list[IngressQueueMessage]:\n"
+            "        self._client.get_queue_attributes(QueueUrl=self._queue_url)\n",
+            "missing: aws_iot_provisioning: sqs:GetQueueAttributes on queue/provisioning_commands",
+            id="queue-attributes",
+        ),
+        pytest.param(
+            _AWS_IOT_WORKER,
+            "queue_url=settings.device_connection_events_queue_url",
+            "queue_url=settings.sqs_telemetry_ingress_queue_url",
+            "missing: aws_iot_provisioning: sqs:ReceiveMessage on queue/telemetry_ingress",
+            id="telemetry-ingress-lane",
+        ),
+        pytest.param(
+            _AWS_IOT_ADAPTER,
+            '        details = {"thing_name": thing}\n',
+            "        self._client.describe_thing(thingName=thing)\n"
+            '        details = {"thing_name": thing}\n',
+            "iot:DescribeThing: no resource model",
+            id="unmodelled-iot-action",
+        ),
+        pytest.param(
+            _AWS_IOT_WORKER,
+            "    repository = DynamoDeviceProvisioningRepository(\n",
+            "    iot.create_keys_and_certificate(setAsActive=False)\n"
+            "    repository = DynamoDeviceProvisioningRepository(\n",
+            "may call ['iot:CreateKeysAndCertificate'] on a client the scan cannot see",
+            id="unseen-client",
+        ),
+    ],
+)
+def test_a_call_the_provisioning_policy_does_not_cover_fails(
+    module: str, old: str, new: str, expected: str
+) -> None:
+    modules = dict(_closure_modules(AWS_IOT_PROVISIONING_ENTRY))
+    assert modules[module].count(old) == 1
+    modules[module] = modules[module].replace(old, new)
+    texts = _tofu_texts()
+
+    try:
+        problems = _aws_iot_provisioning_problems(
+            texts, _python_principal_required(tuple(modules.items()), texts)
+        )
+    except AssertionError as error:
+        problems = [str(error)]
+
+    assert any(expected in problem for problem in problems), problems

@@ -1,15 +1,15 @@
 """P3-10 GREEN diff-review regressions (new file; the approved tests at f2e682e are unchanged).
 
 - A failure while composing the worker exits non-zero and logs a category only.
-- Bounded botocore retries on the worker clients and fail-fast timeouts on the API's SQS
+- Bounded botocore retries on the worker clients and fail-fast timeouts on the ingress SQS
   client, so neither the drain (A47) nor an admission request can hang on SQS.
 - Outside local/test the worker refuses (exit 78 since ADR-020) when its own AWS keys or
-  InfluxDB write token are empty, instead of polling with no credentials while the API keeps
+  InfluxDB write token are empty, instead of polling with no credentials while the ingress keeps
   answering 202.
 - The production worker passes its tuning knobs through (except drain and wait, which A47 binds
   to the stop grace) and disables the instance-metadata credential lookup.
 - Codex review on #120: the shutdown budget (poll grace + drain + the longest in-flight boto3
-  call, retries included) fits the compose stop grace, and the API emits its INFO ingest
+  call, retries included) fits the compose stop grace, and the ingress emits its INFO ingest
   metrics under uvicorn.
 """
 
@@ -24,10 +24,11 @@ import yaml
 from botocore.config import Config
 from fastapi.testclient import TestClient
 
-from limnopulse_api.core.config import Settings, get_settings
-from limnopulse_api.main import create_app
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker, main
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker, main
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
@@ -36,9 +37,6 @@ ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
     "TELEGRAM_WEBHOOK_ENABLED",
-    "API_V2_ENABLED",
-    "INGEST_V2_ENABLED",
-    "TELEMETRY_V2_WRITE_ENABLED",
     "SQS_ENDPOINT_URL",
     "SQS_TELEMETRY_INGRESS_QUEUE_URL",
     "DYNAMODB_ENDPOINT_URL",
@@ -53,9 +51,13 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.chdir(tmp_path)
     for name in ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
-    get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
+
+
+def _ingress_settings() -> IngressSettings:
+    return IngressSettings(
+        _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL
+    )
 
 
 class _Clients:
@@ -77,11 +79,9 @@ class _Clients:
 @pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
 def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
     clients = _Clients()
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -92,45 +92,15 @@ def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
     assert 1 <= config.retries["total_max_attempts"] <= 3
 
 
-def test_api_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ingress_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, dict[str, Any]] = {}
-
-    class _Redis:
-        async def aclose(self, close_connection_pool=None) -> None:
-            return None
-
-    class _Influx:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        def query_api(self) -> object:
-            return object()
-
-        def write_api(self, *args: Any, **kwargs: Any) -> object:
-            return object()
-
-        def close(self) -> None:
-            pass
 
     def client(service_name: str, **kwargs: Any) -> object:
         calls[service_name] = kwargs
         return object()
 
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: _Redis())
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _Influx)
-    app = create_app(
-        Settings(
-            _env_file=None,
-            app_env="test",
-            auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
-            ingest_v2_enabled=True,
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-        )
-    )
-
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", client)
+    app = create_ingress_app(_ingress_settings())
     with TestClient(app):
         pass
 
@@ -146,10 +116,9 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
 
-    def fail(settings: Settings, **kwargs: object) -> object:
+    def fail(settings: WorkerSettings, **kwargs: object) -> object:
         raise RuntimeError("sentinel-composition-detail")
 
     monkeypatch.setattr(telemetry_ingest, "build_worker", fail)
@@ -165,9 +134,7 @@ def test_composition_failure_exits_non_zero_with_a_category_only(
 def _prod_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
     values = {
         "APP_ENV": "prod",
-        "AUTH_MODE": "cognito",
-        "TELEGRAM_WEBHOOK_ENABLED": "false",
-        "TELEMETRY_V2_WRITE_ENABLED": "true",
+        "ENVIRONMENT_NAME": "cloud",
         "SQS_TELEMETRY_INGRESS_QUEUE_URL": PROD_QUEUE_URL,
         "AWS_ACCESS_KEY_ID": "worker-key-id",
         "AWS_SECRET_ACCESS_KEY": "worker-secret",
@@ -188,7 +155,7 @@ def test_production_worker_refuses_empty_credentials(
     monkeypatch: pytest.MonkeyPatch, empty: str
 ) -> None:
     _prod_environment(monkeypatch, **{empty: ""})
-    built: list[Settings] = []
+    built: list[WorkerSettings] = []
     monkeypatch.setattr(
         telemetry_ingest, "build_worker", lambda settings, **kwargs: built.append(settings)
     )
@@ -207,7 +174,7 @@ def test_production_worker_with_its_credentials_starts(monkeypatch: pytest.Monke
 def test_production_worker_passes_tuning_knobs_except_drain_and_wait() -> None:
     compose = yaml.safe_load((ROOT / "compose.production.yaml").read_text(encoding="utf-8"))
     environment = compose["services"]["telemetry-ingest-worker"]["environment"]
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
 
     assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
     for field in (
@@ -235,7 +202,7 @@ def _grace_seconds(path: Path) -> int:
 
 @pytest.mark.parametrize("name", ["compose.yaml", "compose.production.yaml"])
 def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) -> None:
-    defaults = Settings(_env_file=None, app_env="test", auth_mode="dev")
+    defaults = WorkerSettings(_env_file=None, app_env="test")
     budget = (
         defaults.telemetry_ingest_worker_wait_seconds
         + 5  # the P3-08 loop's _POLL_GRACE_SECONDS
@@ -249,11 +216,9 @@ def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) ->
 @pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
 def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> None:
     clients = _Clients()
-    settings = Settings(
+    settings = WorkerSettings(
         _env_file=None,
         app_env="test",
-        auth_mode="dev",
-        telemetry_v2_write_enabled=True,
         sqs_telemetry_ingress_queue_url=QUEUE_URL,
     )
 
@@ -264,43 +229,13 @@ def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> No
     assert worst <= telemetry_ingest.shutdown_call_budget_seconds(settings)
 
 
-def test_api_emits_info_ingest_metrics_when_ingest_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Redis:
-        async def aclose(self, close_connection_pool=None) -> None:
-            return None
-
-    class _Influx:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        def query_api(self) -> object:
-            return object()
-
-        def write_api(self, *args: Any, **kwargs: Any) -> object:
-            return object()
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda name, **kwargs: object())
-    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: _Redis())
-    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _Influx)
+def test_ingress_emits_info_ingest_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", lambda name, **kwargs: object())
     metrics_logger = logging.getLogger("limnopulse.telemetry.metrics")
     monkeypatch.setattr(metrics_logger, "level", logging.NOTSET)
     monkeypatch.setattr(metrics_logger, "handlers", [])
-    monkeypatch.setattr(metrics_logger, "propagate", True)  # #116: the app turns it off
-    app = create_app(
-        Settings(
-            _env_file=None,
-            app_env="test",
-            auth_mode="dev",
-            api_v2_enabled=True,
-            telemetry_v2_write_enabled=True,
-            ingest_v2_enabled=True,
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-        )
-    )
-
+    monkeypatch.setattr(metrics_logger, "propagate", True)
+    app = create_ingress_app(_ingress_settings())
     with TestClient(app):
         pass
 
@@ -310,7 +245,7 @@ def test_api_emits_info_ingest_metrics_when_ingest_is_on(monkeypatch: pytest.Mon
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:
-    """Sonar python:S7625 on #120: the seed reuses the worker's local-only client kwargs."""
+    """Sonar python:S7625 on #120: the seed reuses the API's local-only client kwargs."""
     source = (ROOT / "scripts/dev/seed_ingest_local.py").read_text(encoding="utf-8")
 
     assert "aws_access_key_id=" not in source

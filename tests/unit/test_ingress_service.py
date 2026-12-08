@@ -21,11 +21,10 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
-from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash, idempotency_key_hash
+from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
@@ -41,13 +40,13 @@ from limnopulse_api.domain.ingestion import (
     new_ingress_receipt,
     preauth_bucket_capacity,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.domain.telemetry_v2 import NormalizationVersions
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.repositories.ingestion import IngressEntitlementCheck
-from limnopulse_api.services.ingress_entitlements import AllowDirectIngressEntitlements
-from limnopulse_api.services.ingestion import IngestAccepted, IngestRejected, IngressService
-from limnopulse_api.services.ingress_rate_limit import ingress_rate_limiters
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.ingestion import IngressEntitlementCheck
+from limnopulse_ingress.services.ingestion import IngestAccepted, IngestRejected, IngressService
+from limnopulse_ingress.services.ingress_entitlements import AllowDirectIngressEntitlements
+from limnopulse_ingress.settings import IngressSettings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -84,6 +83,7 @@ from tests.support.ingestion_fakes import (
     KitSubject,
     RecordingTelemetryMetrics,
 )
+from tests.support.ingress_rate_limits import settings_rate_limiters
 
 TOKEN = ingest_token(CREDENTIAL, SECRET)
 BEARER = f"Bearer {TOKEN}"
@@ -572,11 +572,11 @@ async def test_step4_account_bucket_is_429_after_authentication() -> None:
 @pytest.mark.asyncio
 async def test_random_credential_ids_cannot_amplify_store_reads() -> None:
     global_per_minute = 600
-    limiters = ingress_rate_limiters(
-        Settings(
+    limiters = settings_rate_limiters(
+        IngressSettings(
             _env_file=None,
             app_env="test",
-            auth_mode="dev",
+            sqs_telemetry_ingress_queue_url="http://q/ingress",
             ingest_preauth_global_per_minute=global_per_minute,
             ingest_preauth_rate_limit_per_minute=60,
         )
@@ -911,7 +911,7 @@ async def test_mark_failure_after_a_send_is_still_202_and_the_retry_resends_the_
     first = await ingress.admit(batch)
 
     assert any(
-        record.levelno >= logging.WARNING and record.name == "limnopulse_api.services.ingestion"
+        record.levelno >= logging.WARNING and record.name == "limnopulse_ingress.services.ingestion"
         for record in caplog.records
     )
 
@@ -1475,3 +1475,48 @@ async def test_allow_direct_ingress_entitlements_allows_everything() -> None:
     assert isinstance(Subject.check, IngressEntitlementCheck)
     await entitlement_default_allows(Subject())
     assert await Subject.check.allows(TENANT, ACCOUNT, 0) is True
+
+
+class ProviderKeyMapping:
+    def __init__(self, inner: FakeTrustedMapping, provider_key: str) -> None:
+        self.inner = inner
+        self.provider_key = provider_key
+
+    async def admit(self, source: AuthenticatedSource, batch: IngestObservationBatch) -> Any:
+        admission = await self.inner.admit(source, batch)
+        assert isinstance(admission, IngressAdmission)
+        integration = admission.device_integration.model_copy(
+            update={"provider_key": self.provider_key}
+        )
+        return admission.model_copy(update={"device_integration": integration})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider_key", "source_type"),
+    [("https_direct", "https"), ("mqtt_direct", "mqtt")],
+)
+async def test_envelope_source_type_follows_the_admitted_provider_transport(
+    provider_key: str, source_type: str
+) -> None:
+    ingress = Ingress(mapping=lambda s: ProviderKeyMapping(s.mapping, provider_key))
+    await ingress.seed()
+
+    await ingress.admit()
+
+    (body,) = ingress.bodies()
+    assert (body["provider_key"], body["source_type"]) == (provider_key, source_type)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_without_a_transport_is_403_and_sends_nothing() -> None:
+    ingress = Ingress(mapping=lambda s: ProviderKeyMapping(s.mapping, "acme_cloud"))
+    await ingress.seed()
+
+    with pytest.raises(IngestRejected) as exc_info:
+        await ingress.admit()
+
+    assert_rejected(exc_info, FORBIDDEN)
+    assert ingress.denials() == [IngressAdmissionDenied.INTEGRATION_MISMATCH.value]
+    assert ingress.store.receipts == {}
+    assert ingress.raw_bodies() == []

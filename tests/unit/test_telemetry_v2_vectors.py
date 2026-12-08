@@ -1,4 +1,3 @@
-import json
 import shutil
 import sys
 from datetime import UTC, datetime, timedelta
@@ -6,8 +5,13 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+)
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     METRIC_CATALOG_VERSION,
     QUALITY_POLICY_VERSION,
     TELEMETRY_SCHEMA_VERSION,
@@ -19,22 +23,12 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
-    LEGACY_INTEGER_FIELDS,
-    LEGACY_MEASUREMENT,
-    LEGACY_TAG_KEYS,
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
     OBSERVATION_TAG_KEYS,
-    build_legacy_points,
-    encode_legacy_line,
     encode_observation_line,
-)
-
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
 )
 from scripts.dev import export_telemetry_v2_vectors as exporter
 from tests.support.telemetry_v2_vectors import (
@@ -46,7 +40,16 @@ from tests.support.telemetry_v2_vectors import (
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMITTED = ROOT / "testdata/telemetry_v2/contract_vectors.json"
-READING = ROOT / "examples/telemetry/reading.local.json"
+SAMPLE_OBSERVED_AT = datetime(2026, 7, 9, 12, 0, tzinfo=UTC)
+SAMPLE_VALUES = {
+    "water.temperature": 25.1,
+    "water.ph": 7.2,
+    "water.dissolved_oxygen": 6.4,
+    "water.turbidity": 3.1,
+    "water.salinity": 11.8,
+    "device.battery_voltage": 3.82,
+    "device.rssi": -67.0,
+}
 LOCAL_TENANT = "tnt_local_001"
 LOCAL_POND = "pond_local_001"
 LOCAL_DEVICE = "local-device-001"
@@ -59,12 +62,6 @@ SCENARIOS = (
     "relocation",
     "unit_converted",
     "multi_point_series",
-)
-LEGACY_SAMPLE_LINE = (
-    "water_quality,device_id=local-device-001,pond_id=pond_local_001,schema_version=1,"
-    "source=mqtt,tenant_id=tnt_local_001,topic=limnopulse/v1/devices/local-device-001/readings "
-    "battery_v=3.82,do_mg_l=6.4,ph=7.2,rssi=-67i,salinity_ppt=11.8,seq=1i,temp_c=25.1,"
-    "turbidity_ntu=3.1 1783598400000000000"
 )
 
 
@@ -95,8 +92,8 @@ def test_check_fails_on_mutated_copy(monkeypatch, tmp_path) -> None:
     assert _run(monkeypatch, "--check") == 0
 
     text = copy.read_text(encoding="utf-8")
-    assert "temp_c=25.1," in text
-    copy.write_text(text.replace("temp_c=25.1,", "temp_c=25.2,", 1), encoding="utf-8")
+    assert ",value=25.1 " in text
+    copy.write_text(text.replace(",value=25.1 ", ",value=25.2 ", 1), encoding="utf-8")
     assert _run(monkeypatch, "--check") == 1
 
     copy.write_text(text.rstrip("\n"), encoding="utf-8")
@@ -138,15 +135,11 @@ def test_vector_file_pins_versions_and_names() -> None:
         "unit_mapping_version": UNIT_MAPPING_VERSION,
         "quality_policy_version": QUALITY_POLICY_VERSION,
     }
-    assert vectors["measurements"] == {
-        "observation": OBSERVATION_MEASUREMENT,
-        "legacy": LEGACY_MEASUREMENT,
-    }
+    assert vectors["measurements"] == {"observation": OBSERVATION_MEASUREMENT}
     assert vectors["observation_tag_keys"] == sorted(OBSERVATION_TAG_KEYS)
     assert vectors["observation_required_tag_keys"] == sorted(OBSERVATION_REQUIRED_TAG_KEYS)
     assert vectors["observation_field_keys"] == sorted(OBSERVATION_FIELD_KEYS)
-    assert vectors["legacy_tag_keys"] == sorted(LEGACY_TAG_KEYS)
-    assert vectors["legacy_integer_fields"] == sorted(LEGACY_INTEGER_FIELDS)
+    assert not any(key.startswith("legacy") for key in vectors)
 
 
 def test_vector_file_catalog_rows_match_the_catalog() -> None:
@@ -226,8 +219,7 @@ def test_loader_round_trips_every_scenario(name) -> None:
     assert all(isinstance(item, CanonicalObservation) for item in loaded.observations)
     assert [item.model_dump(mode="json") for item in loaded.observations] == raw["observations"]
     assert loaded.v2_lines == tuple(raw["v2_lines"])
-    assert loaded.legacy_lines == tuple(raw["legacy_lines"])
-    assert loaded.legacy_count == len(raw["legacy_lines"])
+    assert "legacy_lines" not in raw
     assert loaded.tenant_id == raw["tenant_id"]
     assert loaded.source_type == SourceType(raw["source_type"])
     assert dict(loaded.legacy_pond_by_asset) == raw["legacy_pond_by_asset"]
@@ -239,11 +231,6 @@ def test_scenario_lines_are_reproduced_by_the_production_encoders(name) -> None:
 
     assert loaded.v2_lines == tuple(encode_observation_line(item) for item in loaded.observations)
     assert len(loaded.v2_lines) == len(loaded.observations)
-    rebuilt = sorted(
-        encode_legacy_line(point)
-        for point in build_legacy_points(loaded.observations, loaded.legacy_pond_by_asset)
-    )
-    assert rebuilt == sorted(loaded.legacy_lines)
 
 
 @pytest.mark.parametrize("name", SCENARIOS)
@@ -261,53 +248,45 @@ def test_scenario_metadata_matches_its_observations(name) -> None:
 # --- scenario semantics ---------------------------------------------------------------------
 
 
-def _legacy_sample_assertions(loaded: TelemetryScenario, observed_at: datetime) -> None:
-    reading = json.loads(READING.read_text(encoding="utf-8"))
+def _sample_assertions(loaded: TelemetryScenario, observed_at: datetime) -> None:
     assert loaded.tenant_id == LOCAL_TENANT
-    assert loaded.source_type is SourceType.LEGACY_MQTT
+    assert loaded.source_type is SourceType.MQTT
     assert loaded.legacy_pond_by_asset == {
         asset_id_for_legacy_pond(LOCAL_TENANT, LOCAL_POND): LOCAL_POND
     }
     assert len(loaded.v2_lines) == 7
-    assert loaded.legacy_count == 1
     default_component = default_component_id_for_legacy_device(LOCAL_TENANT, LOCAL_DEVICE)
     values = {}
     for item in loaded.observations:
         assert item.resolved.component_id == default_component
         assert item.resolved.device_id == LOCAL_DEVICE
         assert item.observation.observed_at == observed_at
-        assert item.observation.sequence == reading["seq"]
+        assert item.observation.sequence == 1
         assert item.quality.state is QualityState.VALID
-        definition = metric_definition(item.observation.metric_key)
-        assert definition is not None
-        values[definition.legacy_field] = item.observation.value
-    assert values == {key: value for key, value in reading.items() if key not in {"ts", "seq"}}
+        assert metric_definition(item.observation.metric_key) is not None
+        values[item.observation.metric_key] = item.observation.value
+    assert values == SAMPLE_VALUES
 
 
-def test_legacy_sample_scenario_reproduces_the_example_reading() -> None:
+def test_legacy_sample_scenario_holds_one_sample_reading() -> None:
     loaded = scenario("legacy_sample")
-    reading = json.loads(READING.read_text(encoding="utf-8"))
 
-    _legacy_sample_assertions(loaded, _parse(reading["ts"]))
-    assert loaded.legacy_lines == (LEGACY_SAMPLE_LINE,)
+    _sample_assertions(loaded, SAMPLE_OBSERVED_AT)
+    assert all(line.endswith(" 1783598400000000000") for line in loaded.v2_lines)
 
 
 def test_sub_second_scenario_keeps_exact_time() -> None:
     loaded = scenario("sub_second")
     observed_at = datetime(2026, 7, 9, 12, 0, 0, 750_000, tzinfo=UTC)
 
-    _legacy_sample_assertions(loaded, observed_at)
-    (line,) = loaded.legacy_lines
-    assert line.endswith(" 1783598400750000000")
-    assert line == LEGACY_SAMPLE_LINE.replace(" 1783598400000000000", " 1783598400750000000")
+    _sample_assertions(loaded, observed_at)
     assert all(item.endswith(" 1783598400750000000") for item in loaded.v2_lines)
 
 
-def test_two_probes_scenario_never_reaches_legacy() -> None:
+def test_two_probes_scenario_holds_two_native_probes() -> None:
     loaded = scenario("two_probes_same_metric")
 
     assert len(loaded.v2_lines) == 2
-    assert loaded.legacy_count == 0
     first, second = loaded.observations
     assert (
         first.observation.metric_key == second.observation.metric_key == ("water.dissolved_oxygen")
@@ -346,15 +325,12 @@ def test_out_of_range_scenario_is_written_with_state_and_provenance() -> None:
     )
     (v2_line,) = loaded.v2_lines
     assert ',quality_state="out_of_range",' in v2_line
-    (legacy_line,) = loaded.legacy_lines
-    assert " do_mg_l=75.0" in legacy_line
 
 
 def test_delayed_replay_scenario_carries_both_flags() -> None:
     loaded = scenario("delayed_replay")
 
     assert len(loaded.v2_lines) >= 1
-    assert loaded.legacy_count == 1
     for item in loaded.observations:
         assert item.quality.flags == (QualityFlag.DELAYED, QualityFlag.REPLAY)
         assert item.quality.provenance == (
@@ -375,7 +351,6 @@ def test_relocation_scenario_splits_one_component_across_two_ponds() -> None:
     loaded = scenario("relocation")
 
     assert len(loaded.v2_lines) >= 2
-    assert loaded.legacy_count == 2
     assert {item.resolved.component_id for item in loaded.observations} == {
         default_component_id_for_legacy_device(loaded.tenant_id, device)
         for device in loaded.devices
@@ -393,10 +368,6 @@ def test_relocation_scenario_splits_one_component_across_two_ponds() -> None:
     assert max(item.observation.observed_at for item in by_pond["pond_west"]) < min(
         item.observation.observed_at for item in by_pond["pond_east"]
     )
-    assert {line.split(",")[2] for line in loaded.legacy_lines} == {
-        "pond_id=pond_west",
-        "pond_id=pond_east",
-    }
 
 
 def test_unit_converted_scenario_stores_canonical_unit() -> None:
@@ -410,8 +381,6 @@ def test_unit_converted_scenario_stores_canonical_unit() -> None:
     (v2_line,) = loaded.v2_lines
     assert ',source_unit="degF",' in v2_line
     assert v2_line.split(" ")[1].endswith(",value=25.0")
-    (legacy_line,) = loaded.legacy_lines
-    assert " temp_c=25.0 " in legacy_line or ",temp_c=25.0 " in legacy_line
 
 
 def test_multi_point_series_scenario_shape() -> None:
@@ -433,8 +402,7 @@ def test_multi_point_series_scenario_shape() -> None:
         assert len(ordered) >= 2
         assert all(b - a == timedelta(minutes=1) for a, b in pairwise(ordered))
     assert len(loaded.observations) >= 30
-    assert loaded.legacy_count >= 30
-    assert loaded.legacy_count == sum(len(times) for times in times_by_device.values())
+    assert len(loaded.observations) == 2 * sum(len(times) for times in times_by_device.values())
 
 
 # --- rebased --------------------------------------------------------------------------------
@@ -469,11 +437,6 @@ def test_rebased_keeps_spacing_and_recomputes_identity(name) -> None:
         )
     assert len(deltas) == 1
     assert rebased.v2_lines == tuple(encode_observation_line(item) for item in rebased.observations)
-    assert rebased.legacy_count == original.legacy_count
-    assert sorted(rebased.legacy_lines) == sorted(
-        encode_legacy_line(point)
-        for point in build_legacy_points(rebased.observations, rebased.legacy_pond_by_asset)
-    )
     assert scenario(name) == original
 
 

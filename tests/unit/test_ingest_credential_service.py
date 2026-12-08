@@ -8,8 +8,13 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_api.services.ingest_credentials import (
+    IngestCredentialService,
+    IssuedIngestCredential,
+)
+from limnopulse_api.services.integrations import IntegrationInputError
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import (
     INGEST_TOKEN_PATTERN,
     IngestCredential,
     IngestCredentialStatus,
@@ -17,13 +22,8 @@ from limnopulse_api.domain.ingestion import (
     ingest_secret_sha256,
     parse_ingest_token,
 )
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
-from limnopulse_api.services.ingest_credentials import (
-    IngestCredentialService,
-    IssuedIngestCredential,
-)
-from limnopulse_api.services.integrations import IntegrationInputError
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

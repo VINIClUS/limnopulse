@@ -61,7 +61,12 @@ def test_the_ses_consumers_are_separate_processes_principals_and_alarms(table):
             "name": "ses-events-routing-dlq",
             "queue": "ses_events_routing_dlq",
             "gate_variable": "email_delivery",
-        }
+        },
+        {
+            "name": "iot-rule-errors",
+            "queue": "iot_rule_errors",
+            "gate_variable": "aws_iot",
+        },
     ]
 
 
@@ -107,14 +112,37 @@ def test_the_deploy_starts_the_ingest_profile(table):
     assert ingest["compose_profile"] in table["deploy"]["compose_profiles"]
 
 
+def test_the_deploy_starts_the_ingress_profile_behind_its_own_host_switch(table):
+    assert table["deploy"]["profiled_services"] == [
+        {
+            "compose_service": "ingress",
+            "compose_profile": "ingress",
+            "host_enable_env": "INGRESS_ENABLED",
+        }
+    ]
+    assert "ingress" in table["deploy"]["compose_profiles"]
+    service = compose_services()["ingress"]
+    assert service["profiles"] == ["ingress"]
+    assert service["environment"]["INGRESS_ENABLED"] == "${INGRESS_ENABLED:-false}"
+
+
 def test_the_ingest_worker_has_a_host_switch_in_its_compose_environment(table):
     ingest = roles_by_name(table)["telemetry-ingest"]
-    assert ingest["host_enable_env"] == "TELEMETRY_V2_WRITE_ENABLED"
+    assert ingest["host_enable_env"] == "TELEMETRY_INGEST_WORKER_ENABLED"
     assert ingest["host_enable_env"] != ingest["enable_variable"]
     service = compose_services()[ingest["compose_service"]]
     assert service["environment"][ingest["host_enable_env"]] == (
-        "${TELEMETRY_V2_WRITE_ENABLED:-false}"
+        "${TELEMETRY_INGEST_WORKER_ENABLED:-false}"
     )
+
+
+def test_the_ingest_worker_runs_the_python_workers_image_and_module(table):
+    ingest = roles_by_name(table)["telemetry-ingest"]
+    assert ingest["image"] == "ghcr.io/viniclus/limnopulse/python-workers"
+    assert ingest["image"] != table["bundle"]["oci_repository"]
+    assert ingest["entrypoint"] == "python -m limnopulse_workers.telemetry_ingest"
+    service = compose_services()[ingest["compose_service"]]
+    assert service["image"] == f"{ingest['image']}:${{IMAGE_TAG}}"
 
 
 def test_the_ingest_worker_parks_on_configuration_errors(table):
@@ -122,6 +150,28 @@ def test_the_ingest_worker_parks_on_configuration_errors(table):
     assert ingest["restart"] == "unless-stopped"
     assert ingest["configuration_error"] == "park"
     assert ingest["healthcheck"] == f"{ingest['entrypoint']} healthcheck"
+
+
+def test_the_provisioning_worker_is_a_profiled_compose_role_behind_its_host_switch(table):
+    worker = roles_by_name(table)["aws-iot-provisioning"]
+    assert worker["lifecycle"] == "compose"
+    assert worker["image"] == "ghcr.io/viniclus/limnopulse/python-workers"
+    assert worker["entrypoint"] == "python -m limnopulse_workers.aws_iot_provisioning"
+    assert worker["compose_profile"] == "aws-iot"
+    assert worker["compose_profile"] in table["deploy"]["compose_profiles"]
+    assert worker["host_enable_env"] == "AWS_IOT_PROVISIONING_WORKER_ENABLED"
+    assert worker["liveness_file"] == "/tmp/limnopulse-aws-iot-provisioning.liveness"
+    assert worker["healthcheck"] == f"{worker['entrypoint']} healthcheck"
+    assert worker["restart"] == "unless-stopped"
+    assert worker["configuration_error"] == "park"
+    assert worker["unit_health"] == "none"
+    assert worker["alarms"] == ["queue-age", "queue-depth", "queue-dlq"]
+    service = compose_services()[worker["compose_service"]]
+    assert service["profiles"] == ["aws-iot"]
+    assert service["image"] == f"{worker['image']}:${{IMAGE_TAG}}"
+    assert service["environment"]["AWS_IOT_PROVISIONING_WORKER_ENABLED"] == (
+        "${AWS_IOT_PROVISIONING_WORKER_ENABLED:-false}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -134,6 +184,7 @@ def test_the_ingest_worker_parks_on_configuration_errors(table):
         ("telemetry-ingest", "unit_health_reason"),
         ("telemetry-ingest", "liveness_file"),
         ("telemetry-ingest", "host_enable_env"),
+        ("telemetry-ingest", "image"),
         ("limnopulse-admin", "rollback"),
     ),
 )
@@ -151,9 +202,8 @@ def test_an_undeclared_shared_lifecycle_is_rejected(table):
             "service"
         ]
 
-    assert any(
-        problem.startswith("undeclared shared lifecycle") for problem in problems_after(table, share)
-    )
+    problems = problems_after(table, share)
+    assert any(problem.startswith("undeclared shared lifecycle") for problem in problems)
 
 
 def share_email_and_telegram(mutated, justification: str) -> None:
@@ -303,19 +353,34 @@ def test_a_duplicate_unit_is_rejected(table):
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(
-                host_enable_env="telemetry_v2_write_enabled"
+                host_enable_env="telemetry_ingest_worker_enabled"
             ),
             "telemetry-ingest: host_enable_env must be an environment variable name",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(
-                host_enable_env="TELEMETRY_V2_WRITE_ENABLED\n"
+                host_enable_env="TELEMETRY_INGEST_WORKER_ENABLED\n"
             ),
             "telemetry-ingest: host_enable_env must be an environment variable name",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(restart="on-failure:5"),
             "telemetry-ingest: a Compose worker restarts unless-stopped",
+        ),
+        (
+            lambda t: roles_by_name(t)["telemetry-ingest"].update(
+                image="ghcr.io/viniclus/limnopulse/api"
+            ),
+            (
+                "telemetry-ingest: compose.production.yaml runs it from another image than "
+                "ghcr.io/viniclus/limnopulse/api:${IMAGE_TAG}"
+            ),
+        ),
+        (
+            lambda t: roles_by_name(t)["telemetry-ingest"].update(
+                image="ghcr.io/viniclus/limnopulse/workers"
+            ),
+            "telemetry-ingest: image must not be the workers bundle repository",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-ingest"].update(configuration_error="restart"),
@@ -356,6 +421,30 @@ def test_a_duplicate_unit_is_rejected(table):
         (
             lambda t: t.update(go_unit_environment={}),
             "go_unit_environment must be exactly",
+        ),
+        (
+            lambda t: t["deploy"]["compose_profiles"].append("spare"),
+            "deploy profile spare starts no role and no profiled service",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(compose_profile="edge"),
+            "ingress: its Compose profile must be in the deploy profile list",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(compose_service="edge-ingress"),
+            "edge-ingress: compose_service edge-ingress is not in compose.production.yaml",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(host_enable_env="INGRESS_ON"),
+            "ingress: host_enable_env INGRESS_ON is not in its compose.production.yaml environment",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(host_enable_env="ingress_on"),
+            "ingress: host_enable_env must be an environment variable name",
+        ),
+        (
+            lambda t: t["deploy"]["profiled_services"][0].update(extra=True),
+            "ingress: a profiled service declares exactly",
         ),
     ),
 )
@@ -410,7 +499,13 @@ def _opentofu_without(tmp_path, variable: str):
 )
 def test_an_enable_variable_missing_from_opentofu_is_rejected(table, tmp_path, role):
     variable = roles_by_name(table)[role]["enable_variable"]
+    gated_alarms = [
+        f"{alarm['name']}: gate_variable {variable} is not an OpenTofu variable"
+        for alarm in table["standalone_alarms"]
+        if alarm["gate_variable"] == variable
+    ]
 
     assert validate_roles(table, _opentofu_without(tmp_path, variable)) == [
-        f"{role}: enable_variable {variable} is not an OpenTofu variable"
+        f"{role}: enable_variable {variable} is not an OpenTofu variable",
+        *gated_alarms,
     ]

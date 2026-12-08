@@ -403,7 +403,9 @@ REFUSAL_REASONS = {
     "a missing unit": "missing ['systemd/limnopulse-email-worker.service']",
     "a missing binary": "missing ['bin/telegram-worker']",
     "not a gzip tarball": "not a gzip tarball",
-    "a unit outside the limnopulse- names": "email-worker: roles.json declares an invalid service unit",
+    "a unit outside the limnopulse- names": (
+        "email-worker: roles.json declares an invalid service unit"
+    ),
     "a unit declared by two roles": "roles.json declares a unit twice",
     "a floor above its epoch": f"{FEEDBACK}: rollback needs 0 <= floor <= epoch >= 1",
     "a zero epoch": f"{FEEDBACK}: rollback needs 0 <= floor <= epoch >= 1",

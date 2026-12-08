@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/VINIClUS/limnopulse/internal/metriccatalog"
 	"github.com/VINIClUS/limnopulse/internal/notifications"
 	"github.com/VINIClUS/limnopulse/internal/notifications/relay"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,9 +27,9 @@ type eventSnapshot struct {
 	RuleID              string   `dynamodbav:"rule_id"`
 	RuleName            string   `dynamodbav:"rule_name"`
 	Severity            string   `dynamodbav:"severity"`
-	PondID              string   `dynamodbav:"pond_id"`
-	DeviceID            string   `dynamodbav:"device_id"`
-	Metric              string   `dynamodbav:"metric"`
+	AssetID             string   `dynamodbav:"asset_id"`
+	ComponentID         string   `dynamodbav:"component_id"`
+	MetricKey           string   `dynamodbav:"metric_key"`
 	Operator            string   `dynamodbav:"operator"`
 	Threshold           float64  `dynamodbav:"threshold"`
 	WindowStart         string   `dynamodbav:"window_start"`
@@ -105,7 +106,7 @@ func (store Store) loadEvent(ctx context.Context, work relay.Work) (eventSnapsho
 	if _, err := severityRank(event.Severity); err != nil {
 		return eventSnapshot{}, err
 	}
-	if _, err := metricUnit(event.Metric); err != nil {
+	if _, err := catalogMetric(event.MetricKey); err != nil {
 		return eventSnapshot{}, err
 	}
 	return event, nil
@@ -228,7 +229,7 @@ func (store Store) loadTelegramDestination(
 		destination.RecipientID != recipientID || destination.ChatID <= 0 ||
 		destination.Version < 1 ||
 		(destination.Status != "active" && destination.Status != "suppressed") {
-		return nil, fmt.Errorf("Telegram destination is malformed")
+		return nil, fmt.Errorf("telegram destination is malformed")
 	}
 	return &destination, nil
 }
@@ -301,7 +302,7 @@ func (event eventSnapshot) templateDataFor(
 	kind notifications.NotificationKind,
 	snapshot relay.EvaluationSnapshot,
 ) (notifications.EmailTemplateData, error) {
-	unit, err := metricUnit(event.Metric)
+	metric, err := catalogMetric(event.MetricKey)
 	if err != nil {
 		return notifications.EmailTemplateData{}, err
 	}
@@ -348,7 +349,8 @@ func (event eventSnapshot) templateDataFor(
 	}
 	return notifications.EmailTemplateData{
 		RuleName: normalizeLegacyRuleName(event.RuleName), Severity: event.Severity, TenantID: event.TenantID,
-		PondID: event.PondID, DeviceID: event.DeviceID, Metric: event.Metric, Unit: unit,
+		AssetID: event.AssetID, ComponentID: event.ComponentID, MetricKey: metric.Key,
+		MetricLabel: metric.LabelPTBR, Unit: metric.DisplayUnit,
 		Operator: event.Operator, Threshold: event.Threshold, ObservedValue: observedValue,
 		EvaluationWindow: windowEnd.Sub(windowStart), WindowStart: windowStart,
 		WindowEnd: windowEnd, EvaluatedAt: evaluatedAt, EventID: event.EventID,
@@ -369,16 +371,12 @@ func normalizeLegacyRuleName(value string) string {
 	return value
 }
 
-func metricUnit(metric string) (string, error) {
-	units := map[string]string{
-		"temp_c": "°C", "ph": "pH", "do_mg_l": "mg/L", "turbidity_ntu": "NTU",
-		"salinity_ppt": "ppt", "battery_v": "V", "rssi": "dBm",
-	}
-	unit, ok := units[metric]
+func catalogMetric(metricKey string) (metriccatalog.Metric, error) {
+	metric, ok := metriccatalog.Lookup(metricKey)
 	if !ok {
-		return "", fmt.Errorf("alert event metric is unsupported")
+		return metriccatalog.Metric{}, fmt.Errorf("alert event metric key is unsupported")
 	}
-	return unit, nil
+	return metric, nil
 }
 
 func severityRank(severity string) (int, error) {

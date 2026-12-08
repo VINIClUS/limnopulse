@@ -17,26 +17,25 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_timestamp_key
-from limnopulse_api.api.redacted_validation import redacted_validation_detail
 from limnopulse_api.api.v2.schemas import integrations as integration_schemas
-from limnopulse_api.core.errors import (
+from limnopulse_core.adapters.dynamodb_v2 import canonical_timestamp_key
+from limnopulse_core.core.errors import (
     IngressMessageTooLarge,
     IngressQueueError,
     LimnopulseError,
 )
-from limnopulse_api.domain import ingestion, v2_common
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain import ingestion, v2_common
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ids import (
     new_ingest_credential_id,
     new_ingress_id,
     quarantine_entry_id,
     replay_ingress_id,
 )
-from limnopulse_api.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     INGRESS_FAILURE_TABLE,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
     ComponentIngestState,
     ComponentMark,
@@ -71,6 +70,7 @@ from limnopulse_api.domain.ingestion import (
     QuarantinePage,
     SequenceEvent,
     TrustedIngress,
+    bounded_excerpt,
     bucket_refill_per_second,
     build_quarantine_entries,
     build_trusted_context,
@@ -93,12 +93,11 @@ from limnopulse_api.domain.ingestion import (
     require_metric_labels,
     resolve_component_selectors,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.legacy_telemetry_mapping import bounded_excerpt
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     NormalizationVersions,
     QualityFlag,
@@ -108,7 +107,8 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -131,12 +131,12 @@ from tests.support.ingestion_contract_kits import (
     TENANT,
     canonical_observation,
     credential,
-    envelope_of_message_bytes,
-    multibyte_envelope,
     device,
     device_integration,
     envelope,
+    envelope_of_message_bytes,
     integration_account,
+    multibyte_envelope,
     source_observation,
 )
 
@@ -160,8 +160,8 @@ def _fields(model: type) -> set[str]:
 
 def test_every_constant_has_its_exact_value() -> None:
     assert ingestion.INGRESS_ENVELOPE_SCHEMA == "telemetry-ingress@1"
-    assert HTTPS_PROVIDER_KEYS == frozenset({"https_direct"})
-    assert isinstance(HTTPS_PROVIDER_KEYS, frozenset)
+    assert TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS] == frozenset({"https_direct"})
+    assert isinstance(TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS], frozenset)
     assert ingestion.MAX_INGEST_BODY_BYTES == 163_840
     assert ingestion.MAX_INGEST_OBSERVATIONS == 1_000 == MAX_OBSERVATIONS_PER_BATCH
     assert ingestion.MAX_INGEST_DISTINCT_COMPONENTS == 32
@@ -309,11 +309,19 @@ def test_queue_errors_are_application_errors() -> None:
                 "integration_decommissioned",
                 "account_revoked",
                 "device_decommissioned",
+                "payload_invalid",
+                "payload_ownership_field",
             },
         ),
         (
             IngressDeferReason,
-            {"integration_not_active", "account_not_active", "device_not_active"},
+            {
+                "integration_not_active",
+                "account_not_active",
+                "device_not_active",
+                "credential_pending",
+                "rate_limited",
+            },
         ),
         (
             IngressAdmissionDenied,
@@ -326,6 +334,8 @@ def test_queue_errors_are_application_errors() -> None:
                 "component_required",
                 "component_invalid",
                 "entitlement_denied",
+                "credential_inactive",
+                "credential_mismatch",
             },
         ),
         (QuarantineEntryKind, {"observation", "fenced_observation", "fenced_message"}),
@@ -345,10 +355,12 @@ def test_queue_errors_are_application_errors() -> None:
                 "write_permanent",
                 "contract_violation",
                 "processed",
+                "rejected",
+                "duplicate",
             },
         ),
         (IngressMessageAction, {"delete", "permanent", "backoff"}),
-        (IngressMessageOutcome, {"processed", "fenced", "retry", "permanent"}),
+        (IngressMessageOutcome, {"processed", "fenced", "retry", "permanent", "dropped"}),
         (
             IngestErrorDetail,
             {
@@ -652,8 +664,8 @@ def test_external_identity_constants_moved_to_the_domain_layer() -> None:
     source = Path(v2_common.__file__).read_text(encoding="utf-8") + Path(
         ingestion.__file__
     ).read_text(encoding="utf-8")
-    assert "limnopulse_api.api" not in source
-    assert "limnopulse_api.adapters" not in source
+    assert "limnopulse_api" not in source
+    assert "limnopulse_core.adapters" not in source
 
 
 @pytest.mark.parametrize(
@@ -1888,6 +1900,8 @@ def test_failure_table_is_frozen() -> None:
         category.WRITE_PERMANENT: (outcome.PERMANENT, action.PERMANENT),
         category.CONTRACT_VIOLATION: (outcome.PERMANENT, action.PERMANENT),
         category.PROCESSED: (outcome.PROCESSED, action.DELETE),
+        category.REJECTED: (outcome.DROPPED, action.DELETE),
+        category.DUPLICATE: (outcome.PROCESSED, action.DELETE),
     }
 
 
@@ -1938,7 +1952,7 @@ EXPECTED_METRICS = {
     "ingest_admission_denied_total": {"reason": {item.value for item in IngressAdmissionDenied}},
     "ingest_observations_admitted_total": {},
     "ingress_messages_total": {
-        "outcome": {"processed", "fenced", "retry", "permanent"},
+        "outcome": {"processed", "fenced", "retry", "permanent", "dropped"},
         "category": {item.value for item in IngressFailureCategory},
     },
     "ingress_observations_total": {"result": {"accepted", "quarantined"}},
@@ -1998,7 +2012,7 @@ async def test_pipeline_reports_the_accepted_observations() -> None:
 
     class _Normalizer:
         async def normalize(self, context: TrustedSourceContext, observations: Any) -> Any:
-            from limnopulse_api.domain.telemetry_v2 import NormalizationResult
+            from limnopulse_core.domain.telemetry_v2 import NormalizationResult
 
             return NormalizationResult(accepted=accepted, quarantined=())
 

@@ -9,16 +9,15 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
-from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
     AlertChannel,
-    AlertMetric,
     AlertOperator,
     AlertRule,
     AlertSeverity,
-    AuditContext,
 )
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.audit import AuditContext
 
 
 class TransactionFailure(Exception):
@@ -187,7 +186,7 @@ def make_rule(
     *,
     rule_id: str = "rule_1",
     version: int = 1,
-    metric: AlertMetric = AlertMetric.DO_MG_L,
+    metric_key: str = "water.dissolved_oxygen",
     threshold: float = 5.0,
     status: str = "active",
     enabled: bool = True,
@@ -197,9 +196,9 @@ def make_rule(
     return AlertRule(
         tenant_id="tnt_1",
         rule_id=rule_id,
-        pond_id="pond_1",
-        device_id="dev_1",
-        metric=metric,
+        asset_id="ast_1",
+        component_id="cmp_1",
+        metric_key=metric_key,
         name="Low oxygen",
         operator=AlertOperator.LESS_THAN,
         threshold=threshold,
@@ -253,6 +252,27 @@ async def test_list_rules_queries_alert_rule_prefix_without_scan() -> None:
         ":sk_prefix": "ALERT_RULE#",
     }
     assert client.scan_calls == 0
+
+
+def test_rule_item_addresses_asset_component_and_metric_key() -> None:
+    repository = make_repository(RecordingDynamoClient())
+
+    item = repository._rule_to_item(make_rule())
+    asset_wide = repository._rule_to_item(
+        make_rule().model_copy(update={"component_id": None})
+    )
+
+    assert (item["asset_id"], item["component_id"], item["metric_key"]) == (
+        "ast_1",
+        "cmp_1",
+        "water.dissolved_oxygen",
+    )
+    assert asset_wide["component_id"] is None
+    assert {"pond_id", "device_id", "metric"}.isdisjoint(item)
+    assert (item["PK"], item["SK"]) == ("TENANT#tnt_1", "ALERT_RULE#rule_1")
+    assert item["GSI1PK"].startswith("ALERT_EVALUATION#V1#BUCKET#")
+    assert item["GSI1SK"].endswith("#TENANT#tnt_1#RULE#rule_1")
+    assert item["next_evaluation_at"] == item["GSI1SK"].split("#", 1)[0]
 
 
 @pytest.mark.asyncio
@@ -824,7 +844,7 @@ async def test_replace_rule_is_atomic_and_replays_same_request() -> None:
     client.seed("LimnopulseDomain", repository._rule_to_item(make_rule(rule_id="rule_old")))
     replacement = make_rule(
         rule_id="rule_new",
-        metric=AlertMetric.PH,
+        metric_key="water.ph",
         threshold=6.5,
         replaces_rule_id="rule_old",
     )

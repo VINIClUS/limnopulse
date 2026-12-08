@@ -198,10 +198,10 @@ def runtime(notification_binaries: Path) -> Iterator[Runtime]:
         sqs.list_queues()
     except EndpointConnectionError as error:
         pytest.fail(
-            "local notification integration requires `docker compose up -d dynamodb-local elasticmq`: "
+            "local notification integration requires "
+            "`docker compose up -d dynamodb-local elasticmq`: "
             f"{error}"
         )
-    # Each test creates its own queues; the Compose defaults need not exist.
     queue_urls = _create_queue_set(sqs, f"limnopulse-it-{suffix}")
 
     resource = boto3.resource(
@@ -847,9 +847,9 @@ def _seed_opening_and_recovery(runtime: Runtime, now: datetime) -> dict[str, str
             "rule_id": rule_id,
             "rule_name": "Local temperature alert",
             "severity": "critical",
-            "pond_id": "pond_integration",
-            "device_id": "device_integration",
-            "metric": "temp_c",
+            "asset_id": "ast_integration",
+            "component_id": "cmp_integration",
+            "metric_key": "water.temperature",
             "operator": ">",
             "threshold": Decimal(30),
             "window_start": _fixed(now - timedelta(minutes=5)),

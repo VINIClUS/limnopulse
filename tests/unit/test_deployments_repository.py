@@ -5,7 +5,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
-from limnopulse_api.adapters.dynamodb_deployments import (
+from limnopulse_core.adapters.dynamodb_deployments import (
     DEPLOYMENT_MARKER_SK,
     MARKER_LAST_ENDED_AT_ATTRIBUTE,
     MARKER_SEQ_ATTRIBUTE,
@@ -16,11 +16,11 @@ from limnopulse_api.adapters.dynamodb_deployments import (
     deployment_marker_key,
     deployment_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
-from limnopulse_api.repositories.v2_contracts import DeploymentRepository
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.repositories.v2_contracts import DeploymentRepository
 
 TABLE = "LimnopulseDomain"
 TENANT = "tnt_a"
@@ -478,6 +478,7 @@ async def test_end_updates_rows_deletes_the_exact_pointer_and_advances_the_marke
         (f"COMPONENT#{COMPONENT_ID}", f"DEPLOYMENT#2026-08-25T10:00:00.000000Z#{DEPLOYMENT_ID}"),
         (f"COMPONENT#{COMPONENT_ID}", "DEPLOYMENT#CURRENT"),
         (f"COMPONENT#{COMPONENT_ID}", "DEPLOYMENT#MARKER"),
+        (f"COMPONENT#{COMPONENT_ID}", "INGEST_STATE#CURRENT"),
     ]
     actions = client.transaction()
     for index in (0, 1):
@@ -497,6 +498,14 @@ async def test_end_updates_rows_deletes_the_exact_pointer_and_advances_the_marke
     values = client._plain(marker["ExpressionAttributeValues"])
     assert (values[":observed_seq"], values[":next_seq"]) == (1, 2)
     assert values[":last_ended_at"] == "2026-08-25T11:00:00.000000Z"
+    horizon = actions[4]["ConditionCheck"]
+    assert horizon["ConditionExpression"] == (
+        "attribute_not_exists(#horizon) OR #horizon < :ended_at"
+    )
+    assert horizon["ExpressionAttributeNames"] == {"#horizon": "resolution_horizon"}
+    assert client._plain(horizon["ExpressionAttributeValues"]) == {
+        ":ended_at": "2026-08-25T11:00:00.000000Z"
+    }
 
 
 @pytest.mark.asyncio

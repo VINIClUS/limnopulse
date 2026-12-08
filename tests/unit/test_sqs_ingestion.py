@@ -13,16 +13,16 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.core.errors import IngressMessageTooLarge, IngressQueueError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.core.errors import IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     IngressQueueMessage,
     ingress_message_bytes,
 )
-from limnopulse_api.repositories.ingestion import IngressQueueConsumer, IngressQueueProducer
+from limnopulse_core.repositories.ingestion import IngressQueueConsumer, IngressQueueProducer
 from tests.support.ingestion_contract_kits import (
     envelope,
     envelope_of_message_bytes,

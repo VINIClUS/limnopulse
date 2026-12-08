@@ -23,6 +23,7 @@ ADR_ROLES = (
     "worker-monitor",
     "limnopulse-admin",
     "telemetry-ingest",
+    "aws-iot-provisioning",
 )
 EXIT_CODES = {
     "success": 0,
@@ -96,6 +97,7 @@ LIFECYCLE_FIELDS = {
     ),
     "cli": ("binary", "unit_health_reason", "rollback"),
     "compose": (
+        "image",
         "compose_service",
         "compose_profile",
         "restart",
@@ -111,6 +113,7 @@ UNIT_ONLY_FIELDS = ("units", "env_file", "credentials")
 QUEUE_ALARMS = ("queue-age", "queue-depth", "queue-dlq")
 SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+PROFILED_SERVICE_KEYS = ("compose_service", "compose_profile", "host_enable_env")
 KEBAB = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -162,7 +165,8 @@ def validate_roles(table: dict[str, Any], opentofu_dir: Path = OPENTOFU_DIR) -> 
         problems += _validate_role(role, paths, table, shared_roles)
     problems += _validate_uniqueness(table["roles"], declared)
     problems += _validate_queues(table, declared, opentofu_dir)
-    problems += _validate_compose(table["roles"])
+    problems += _validate_compose(table["roles"], table.get("bundle", {}).get("oci_repository"))
+    problems += _validate_profiled_services(table)
     return problems
 
 
@@ -413,7 +417,6 @@ def _validate_queues(
                 problems.append(f"{name}: no role reads the SES routing DLQ")
             if queue.get("access") == "consume":
                 consumers.setdefault(queue.get("queue"), set()).add(name)
-        # Unit roles and the Compose role alike: OpenTofu gates their alarms on it.
         if "enable_variable" in role and role["enable_variable"] not in variables:
             problems.append(
                 f"{name}: enable_variable {role.get('enable_variable')} is not an OpenTofu variable"
@@ -423,28 +426,41 @@ def _validate_queues(
             problems.append(f"queue {queue} has more than one consumer role: {sorted(members)}")
     for alarm in table.get("standalone_alarms", []):
         if alarm.get("queue") not in queues:
-            problems.append(f"{alarm.get('name')}: queue {alarm.get('queue')} is not an OpenTofu SQS queue")
+            problems.append(
+                f"{alarm.get('name')}: queue {alarm.get('queue')} "
+                "is not an OpenTofu SQS queue"
+            )
         if alarm.get("gate_variable") not in variables:
             problems.append(
-                f"{alarm.get('name')}: gate_variable {alarm.get('gate_variable')} is not an OpenTofu variable"
+                f"{alarm.get('name')}: gate_variable {alarm.get('gate_variable')} "
+                "is not an OpenTofu variable"
             )
     return problems
 
 
-def _validate_compose(roles: list[dict[str, Any]]) -> list[str]:
+def _validate_compose(roles: list[dict[str, Any]], bundle_repository: str | None) -> list[str]:
     problems: list[str] = []
     services = compose_services()
     for role in roles:
         if role.get("lifecycle") != "compose":
             continue
         name, service = role.get("name"), services.get(role.get("compose_service"))
+        if role.get("image") == bundle_repository:
+            problems.append(f"{name}: image must not be the workers bundle repository")
+        if service is not None and service.get("image") != f"{role.get('image')}:${{IMAGE_TAG}}":
+            problems.append(
+                f"{name}: compose.production.yaml runs it from another image than "
+                f"{role.get('image')}:${{IMAGE_TAG}}"
+            )
         if service is None:
             problems.append(
-                f"{name}: compose_service {role.get('compose_service')} is not in compose.production.yaml"
+                f"{name}: compose_service {role.get('compose_service')} "
+                "is not in compose.production.yaml"
             )
         elif role.get("compose_profile") not in service.get("profiles", []):
             problems.append(
-                f"{name}: compose.production.yaml does not put it in profile {role.get('compose_profile')}"
+                f"{name}: compose.production.yaml does not put it in profile "
+                f"{role.get('compose_profile')}"
             )
         if service is not None and role.get("host_enable_env") not in (
             service.get("environment") or {}
@@ -453,4 +469,38 @@ def _validate_compose(roles: list[dict[str, Any]]) -> list[str]:
                 f"{name}: host_enable_env {role.get('host_enable_env')} is not in its "
                 "compose.production.yaml environment"
             )
+    return problems
+
+
+def _validate_profiled_services(table: dict[str, Any]) -> list[str]:
+    problems: list[str] = []
+    deploy = table.get("deploy", {})
+    profiles = deploy.get("compose_profiles", [])
+    entries = deploy.get("profiled_services", [])
+    services = compose_services()
+    for entry in entries:
+        name, profile = entry.get("compose_service"), entry.get("compose_profile")
+        variable = entry.get("host_enable_env")
+        if tuple(sorted(entry)) != tuple(sorted(PROFILED_SERVICE_KEYS)):
+            problems.append(f"{name}: a profiled service declares exactly {PROFILED_SERVICE_KEYS}")
+        if profile not in profiles:
+            problems.append(f"{name}: its Compose profile must be in the deploy profile list")
+        if not ENV_NAME.fullmatch(str(variable)):
+            problems.append(f"{name}: host_enable_env must be an environment variable name")
+        service = services.get(name)
+        if service is None:
+            problems.append(f"{name}: compose_service {name} is not in compose.production.yaml")
+            continue
+        if profile not in service.get("profiles", []):
+            problems.append(f"{name}: compose.production.yaml does not put it in profile {profile}")
+        if variable not in (service.get("environment") or {}):
+            problems.append(
+                f"{name}: host_enable_env {variable} is not in its "
+                "compose.production.yaml environment"
+            )
+    started = {role.get("compose_profile") for role in table.get("roles", [])}
+    started |= {entry.get("compose_profile") for entry in entries}
+    for profile in profiles:
+        if profile not in started:
+            problems.append(f"deploy profile {profile} starts no role and no profiled service")
     return problems

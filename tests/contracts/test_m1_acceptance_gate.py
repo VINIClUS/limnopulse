@@ -21,8 +21,6 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import deployment_marker_key
-from limnopulse_api.adapters.dynamodb_integrations import integration_account_to_item
 from limnopulse_api.adapters.dynamodb_v1_pond_device_projection import (
     DynamoV1PondDeviceProjection,
 )
@@ -33,8 +31,16 @@ from limnopulse_api.api.v2.schemas.integrations import (
     IntegrationAccountCreate,
 )
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_api.main import create_app
+from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
+from limnopulse_api.services.assets import AssetService
+from limnopulse_api.services.devices_v2 import DeviceV2CreateCommand, DeviceV2Service
+from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_api.services.sites import SiteService
+from limnopulse_core.adapters.dynamodb_deployments import deployment_marker_key
+from limnopulse_core.adapters.dynamodb_integrations import integration_account_to_item
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -42,8 +48,8 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
     CapabilityOperation,
@@ -56,36 +62,30 @@ from limnopulse_api.domain.devices_v2 import (
     DeviceV2,
     ProbeProfile,
 )
-from limnopulse_api.domain.entities import Device, Membership
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.entities import Device, Membership
+from limnopulse_core.domain.ids import (
     asset_id_for_legacy_pond,
     default_component_id_for_legacy_device,
     default_site_id,
     deployment_id_for_legacy_device,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     IntegrationAccount,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.v2_common import (
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.v2_common import (
     IDEMPOTENCY_RECEIPT_TTL,
     QuotaDimension,
     new_idempotency_receipt,
 )
-from limnopulse_api.main import create_app
-from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
-from limnopulse_api.repositories.v2_contracts import (
+from limnopulse_core.repositories.v2_contracts import (
     DeploymentRepository,
     DeviceComponentRepository,
     IntegrationRepository,
     SiteAssetRepository,
 )
-from limnopulse_api.services.assets import AssetService
-from limnopulse_api.services.devices_v2 import DeviceV2CreateCommand, DeviceV2Service
-from limnopulse_api.services.integrations import IntegrationService
-from limnopulse_api.services.sites import SiteService
 from tests.contracts.m1_fakes import (
     TABLE,
     ConditionalDynamoClient,
@@ -95,7 +95,9 @@ from tests.contracts.m1_fakes import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src/limnopulse_api"
+SRC = ROOT / "packages/api/src/limnopulse_api"
+CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
+WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 NO_SCAN_GUARD = ROOT / "tests/unit/test_no_scan_guard.py"
 TENANT = "tnt_1"
@@ -138,7 +140,48 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments", "post"),
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
-V1_TENANT_ROUTE_COUNT = 28
+INGEST_CONTROL_PLANE_V2_OPERATIONS = {
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
+        "get",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
+        "post",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
+        "/{ingest_credential_id}/revoke",
+        "post",
+    ),
+    ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status", "post"),
+    (
+        "/v2/tenants/{tenant_id}/devices/{device_id}/integrations/{device_integration_id}/status",
+        "post",
+    ),
+}
+DEVICE_CREDENTIAL_V2_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials", "get"),
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials", "post"),
+    (
+        "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials"
+        "/{credential_id}/rotations",
+        "post",
+    ),
+    (
+        "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}"
+        "/provisioning-commands/{command_id}",
+        "get",
+    ),
+    ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events", "get"),
+}
+V1_TENANT_ROUTE_COUNT = 24
+TELEMETRY_V2_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
+    ("/v2/tenants/{tenant_id}/observations", "get"),
+    ("/v2/tenants/{tenant_id}/observations/latest", "get"),
+    ("/v2/tenants/{tenant_id}/observations/summary", "get"),
+}
 FORBIDDEN_CORE_WORDS = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
 M1_MODULES = (
     "repositories/v2_contracts.py",
@@ -184,12 +227,6 @@ class FakeUnreachableLegacyRepository:
 
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"legacy repository reached with the projection flag on: {name}")
-
-
-@pytest.fixture(autouse=True)
-def _isolate_flag_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
 
 
 class Clock:
@@ -309,7 +346,7 @@ def tenant_routes(app) -> list:
 
 
 def projection_app(client: ConditionalDynamoClient, *, missing: str | None = None):
-    app = create_app(settings(api_v2_enabled=True, v1_pond_device_projection_enabled=True))
+    app = create_app(settings())
     app.state.membership_service = FakeViewerMembershipService()
     app.state.domain_repository = FakeUnreachableLegacyRepository()
     for name, repository in (
@@ -318,9 +355,6 @@ def projection_app(client: ConditionalDynamoClient, *, missing: str | None = Non
         if name != missing:
             setattr(app.state, name, repository)
     return app
-
-
-# 1) A Gateway exposes two distinct Probe Components ------------------------------------------------
 
 
 @pytest.mark.parametrize("backend", ["in_memory", "dynamo"])
@@ -1407,9 +1441,6 @@ def test_parity_scenarios_exercise_both_outcomes() -> None:
     assert kinds == {"raises", "returns"}
 
 
-# 2) West -> East relocation keeps the old event-time assignment ------------------------------------
-
-
 @pytest.mark.parametrize("backend", ["in_memory", "dynamo"])
 def test_relocation_preserves_old_event_time_assignment(backend: str) -> None:
     store = scenario(backend, Clock(NOW))
@@ -1507,9 +1538,6 @@ def test_v1_pond_move_keeps_the_old_assignment_on_the_real_adapters() -> None:
     assert client.scan_calls == 0
 
 
-# 3) Device v2 has no canonical Pond; the /v1 projection keeps it -----------------------------------
-
-
 def test_device_v2_has_no_pond_but_the_v1_projection_retains_it() -> None:
     assert "pond_id" not in DeviceV2.model_fields
     assert "pond_id" in Device.model_fields
@@ -1523,9 +1551,6 @@ def test_device_v2_has_no_pond_but_the_v1_projection_retains_it() -> None:
     assert projected is not None and projected.pond_id == WEST_POND
 
 
-# 4) Future quota dimensions are representable ------------------------------------------------------
-
-
 def test_future_quota_dimensions_are_stable() -> None:
     assert {
         "sites",
@@ -1536,12 +1561,15 @@ def test_future_quota_dimensions_are_stable() -> None:
     } <= {dimension.value for dimension in QuotaDimension}
 
 
-# 5) The pure core has no AWS IoT or Redis authority ------------------------------------------------
+def source_module(relative: str) -> Path:
+    return CORE_SRC / relative if (CORE_SRC / relative).is_file() else SRC / relative
 
 
 def core_source_files() -> list[Path]:
-    files = sorted((SRC / "domain").glob("*.py"))
-    files += [SRC / module for module in M1_MODULES]
+    files = sorted((CORE_SRC / "domain").glob("*.py"))
+    files += sorted((SRC / "domain").glob("*.py"))
+    files += sorted((WORKERS_SRC / "domain").glob("*.py"))
+    files += [source_module(module) for module in M1_MODULES]
     files += sorted((SRC / "api/v2").rglob("*.py"))
     files += sorted((ROOT / "scripts/migrations").rglob("*.py"))
     return files
@@ -1550,8 +1578,13 @@ def core_source_files() -> list[Path]:
 def test_pure_core_has_no_aws_thing_certificate_shadow_or_redis_authority() -> None:
     files = core_source_files()
     assert all(path.is_file() for path in files), [str(p) for p in files if not p.is_file()]
-    assert SRC / "repositories/v2_contracts.py" in files
-    assert SRC / "domain/devices_v2.py" in files
+    assert CORE_SRC / "repositories/v2_contracts.py" in files
+    assert CORE_SRC / "domain/devices_v2.py" in files
+    assert CORE_SRC / "domain/ingestion.py" in files
+    assert WORKERS_SRC / "domain/telemetry_quality.py" in files
+    assert WORKERS_SRC / "domain/telemetry_units.py" in files
+    assert SRC / "domain/alerts.py" in files
+    assert SRC / "api/v2/router.py" in files
     offenders = [
         f"{path.relative_to(ROOT)}: {word}"
         for path in files
@@ -1559,9 +1592,6 @@ def test_pure_core_has_no_aws_thing_certificate_shadow_or_redis_authority() -> N
         if word in path.read_text(encoding="utf-8").lower()
     ]
     assert offenders == []
-
-
-# 6) Applying the migration twice duplicates nothing ------------------------------------------------
 
 
 MIGRATION_RECEIPT_KEY = (f"TENANT#{TENANT}", "MIGRATION#M1#DEFAULT_SITE_ASSET_DEVICE")
@@ -1747,16 +1777,6 @@ def runbook_fenced_delete(tenant_id: str, device_id: str, version: int) -> list[
     )
 
 
-def runbook_fenced_pond_delete(tenant_id: str, pond_id: str, version: int) -> list[dict]:
-    """The runbook's `delete-legacy-pond.json`, with its placeholders filled in."""
-    return runbook_json(
-        "### Retiring an unsafe legacy Pond",
-        tenant=tenant_id,
-        pond=pond_id,
-        **{"observed-version": str(version)},
-    )
-
-
 def test_empty_tenant_migrates_with_nothing_to_count() -> None:
     client = ConditionalDynamoClient()
     client.seed(legacy_tenant_item())
@@ -1774,59 +1794,6 @@ def test_empty_tenant_migrates_with_nothing_to_count() -> None:
             for name in counts
             if name.endswith("_created") and name != "default_sites_created"
         )
-
-
-UNSAFE_POND = "pond west"
-
-
-def test_unsafe_pond_retirement_sequence() -> None:
-    client = ConditionalDynamoClient()
-    client.seed(legacy_tenant_item())
-    client.seed(legacy_pond_item(UNSAFE_POND))
-    for item in legacy_device_items(LEGACY_DEVICE, UNSAFE_POND):
-        client.seed(item)
-    legacy = DynamoDomainRepository(TABLE, client)
-    projection = v1_projection(client, Clock(NOW))
-
-    def conflicts() -> list[tuple[str, str]]:
-        return [(c.kind, c.key) for c in migrate(client, apply=False).conflicts]
-
-    assert conflicts() == [("pond_invalid", f"TENANT#{TENANT}/POND#{UNSAFE_POND}")]
-    # Step 2: the replacement Pond (flag off here; flag on would also work).
-    asyncio.run(legacy.create_pond(TENANT, WEST_POND, "West", None))
-    # Step 3: the flag-on move reads the unsafe source Pond and is refused; flag off works.
-    with pytest.raises(ConflictError, match="pond is not compatible"):
-        asyncio.run(
-            projection.update_device(
-                TENANT, LEGACY_DEVICE, 1, name=None, pond_id=WEST_POND, firmware_version=None
-            )
-        )
-    asyncio.run(
-        legacy.update_device(
-            TENANT, LEGACY_DEVICE, 1, name=None, pond_id=WEST_POND, firmware_version=None
-        )
-    )
-    assert conflicts() == [("pond_invalid", f"TENANT#{TENANT}/POND#{UNSAFE_POND}")]
-    # Step 4: a stale observed version cancels the fenced delete; the observed one succeeds.
-    with pytest.raises(ClientError):
-        client.transact_write_items(
-            TransactItems=runbook_fenced_pond_delete(TENANT, UNSAFE_POND, 7)
-        )
-    client.transact_write_items(TransactItems=runbook_fenced_pond_delete(TENANT, UNSAFE_POND, 1))
-    assert client.item(f"TENANT#{TENANT}", f"POND#{UNSAFE_POND}") is None
-    # Step 5: the tenant converges.
-    assert conflicts() == []
-    applied = migrate(client, apply=True)
-    assert applied.result == "success"
-    assert (applied.assets_created, applied.devices_projected) == (1, 1)
-
-
-def test_runbook_fenced_pond_delete_refuses_a_linked_pond() -> None:
-    client = migrated_store()
-    before = client.snapshot()
-    with pytest.raises(ClientError):
-        client.transact_write_items(TransactItems=runbook_fenced_pond_delete(TENANT, WEST_POND, 1))
-    assert client.snapshot() == before
 
 
 def _legacy_device_rows(client: ConditionalDynamoClient, device_id: str) -> list:
@@ -1899,9 +1866,6 @@ def test_missing_pond_and_unsafe_device_id_remedies() -> None:
     assert migrate(client, apply=True).result == "success"
 
 
-# 7) Projection flag with incomplete repository state returns 503 -----------------------------------
-
-
 def test_projection_flag_with_complete_state_serves_v1_from_the_projection() -> None:
     client = migrated_store()
     http = TestClient(projection_app(client))
@@ -1928,57 +1892,35 @@ def test_projection_flag_with_incomplete_state_returns_503(missing: str) -> None
     assert client.snapshot() == before
 
 
-# 8) v2 off has no /v2 path; v2 on mounts exactly the M1 groups --------------------------------------
-
-
-def test_v2_flag_off_mounts_no_v2_path() -> None:
-    for app_settings in (settings(), settings(v1_pond_device_projection_enabled=True)):
-        paths = create_app(app_settings).openapi()["paths"]
-        assert not any(path == "/v2" or path.startswith("/v2/") for path in paths)
-
-
-def test_v2_flag_on_mounts_exactly_the_m1_groups() -> None:
-    paths = create_app(settings(api_v2_enabled=True)).openapi()["paths"]
+def test_v2_mounts_exactly_the_m1_telemetry_and_ingest_control_plane_groups() -> None:
+    paths = create_app(settings()).openapi()["paths"]
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
     operations = {(path, method) for path, methods in v2_paths.items() for method in methods}
 
-    assert len(v2_paths) == 13
-    assert len(operations) == 25
-    assert operations == M1_V2_OPERATIONS
+    assert len(v2_paths) == 25
+    assert len(operations) == 39
+    assert operations == (
+        M1_V2_OPERATIONS
+        | TELEMETRY_V2_OPERATIONS
+        | INGEST_CONTROL_PLANE_V2_OPERATIONS
+        | DEVICE_CREDENTIAL_V2_OPERATIONS
+    )
 
 
-# 9) Contract and guard coverage --------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        {},
-        {"api_v2_enabled": True},
-        {"v1_pond_device_projection_enabled": True},
-        {"api_v2_enabled": True, "v1_pond_device_projection_enabled": True},
-    ],
-)
-def test_v1_contract_matches_the_p0_golden(flags: dict[str, bool]) -> None:
+def test_v1_contract_matches_the_p0_golden() -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert build_v1_openapi_contract(create_app(settings(**flags))) == golden
+    assert build_v1_openapi_contract(create_app(settings())) == golden
 
 
-@pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        ({}, V1_TENANT_ROUTE_COUNT),
-        ({"api_v2_enabled": True}, V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS)),
-        ({"v1_pond_device_projection_enabled": True}, V1_TENANT_ROUTE_COUNT),
-        (
-            {"api_v2_enabled": True, "v1_pond_device_projection_enabled": True},
-            V1_TENANT_ROUTE_COUNT + len(M1_V2_OPERATIONS),
-        ),
-    ],
-)
-def test_every_tenant_route_requires_membership(flags: dict[str, bool], expected: int) -> None:
-    routes = tenant_routes(create_app(settings(**flags)))
-    assert len(routes) == expected
+def test_every_tenant_route_requires_membership() -> None:
+    routes = tenant_routes(create_app(settings()))
+    assert len(routes) == (
+        V1_TENANT_ROUTE_COUNT
+        + len(M1_V2_OPERATIONS)
+        + len(TELEMETRY_V2_OPERATIONS)
+        + len(INGEST_CONTROL_PLANE_V2_OPERATIONS)
+        + len(DEVICE_CREDENTIAL_V2_OPERATIONS)
+    )
     for route in routes:
         assert require_tenant_access in set(dependency_calls(route.dependant))
 
@@ -1996,7 +1938,7 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
     walked = ast.unparse(
         ast.parse(inspect.getsource(guard.test_no_dynamodb_scan_in_application_code))
     )
-    assert "python_offenders(ROOT / 'src')" in walked
+    assert "python_offenders(ROOT / 'packages')" in walked
     assert "python_offenders(ROOT / 'scripts')" in walked
     assert guard.ROOT == ROOT
 
@@ -2004,7 +1946,7 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
     for directory in migration_dirs:
         modules = sorted(directory.rglob("*.py"))
         assert modules, directory
-        root = ROOT / ("src" if directory.is_relative_to(ROOT / "src") else "scripts")
+        root = ROOT / ("packages" if directory.is_relative_to(ROOT / "packages") else "scripts")
         assert set(modules) <= set(root.rglob("*.py"))
         assert guard.python_offenders(directory) == []
 
@@ -2026,8 +1968,10 @@ def test_no_scan_guard_walks_the_m1_migration_modules(tmp_path: Path) -> None:
 
 def test_no_dynamodb_scan_in_m1_and_application_code() -> None:
     guard = _load_no_scan_guard()
+    for source in (SRC, CORE_SRC, WORKERS_SRC):
+        assert source.is_relative_to(ROOT / "packages") and any(source.rglob("*.py"))
     offenders = (
-        guard.python_offenders(ROOT / "src")
+        guard.python_offenders(ROOT / "packages")
         + guard.python_offenders(ROOT / "scripts")
         + guard.go_offenders(ROOT / "cmd")
         + guard.go_offenders(ROOT / "internal")

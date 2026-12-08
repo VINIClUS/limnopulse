@@ -10,20 +10,20 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     ComponentKind,
     DeviceComponent,
     ProbeProfile,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     QuarantineReason,
     SourceObservation,
     SourceType,
     TrustedSourceContext,
 )
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 
 TENANT = "tenant-a"
 DEVICE = "dev-1"

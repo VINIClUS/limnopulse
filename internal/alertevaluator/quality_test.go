@@ -22,15 +22,15 @@ func qualitySpec(aggregation Aggregation) WindowSpec {
 	}
 }
 
-func TestEvaluateSamplesDeduplicatesByDeviceAndQualityBucket(t *testing.T) {
+func TestEvaluateSamplesDeduplicatesByComponentAndQualityBucket(t *testing.T) {
 	spec := qualitySpec(AggregationMean)
 	samples := []Sample{
-		{Time: spec.Start.Add(time.Second), DeviceID: "dev_1", Value: 1, Seq: 1},
-		{Time: spec.Start.Add(8 * time.Second), DeviceID: "dev_1", Value: 3, Seq: 2},
-		{Time: spec.Start.Add(8 * time.Second), DeviceID: "dev_1", Value: 4, Seq: 3},
+		{Time: spec.Start.Add(time.Second), ComponentID: "dev_1", Value: 1, Seq: 1},
+		{Time: spec.Start.Add(8 * time.Second), ComponentID: "dev_1", Value: 3, Seq: 2},
+		{Time: spec.Start.Add(8 * time.Second), ComponentID: "dev_1", Value: 4, Seq: 3},
 	}
 	for offset := 10 * time.Second; offset < time.Minute; offset += 10 * time.Second {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset), DeviceID: "dev_1", Value: 4, Seq: int64(offset / time.Second)})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset), ComponentID: "dev_1", Value: 4, Seq: int64(offset / time.Second)})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -43,14 +43,14 @@ func TestEvaluateSamplesDeduplicatesByDeviceAndQualityBucket(t *testing.T) {
 	}
 }
 
-func TestPondMeanWeightsDevicesEquallyInsideBucket(t *testing.T) {
+func TestAssetMeanWeightsComponentsEquallyInsideBucket(t *testing.T) {
 	spec := qualitySpec(AggregationMean)
 	var samples []Sample
 	for bucket := time.Duration(0); bucket < time.Minute; bucket += 10 * time.Second {
 		for i := 0; i < 5; i++ {
-			samples = append(samples, Sample{Time: spec.Start.Add(bucket + time.Duration(i)*time.Second), DeviceID: "fast", Value: 10, Seq: int64(i)})
+			samples = append(samples, Sample{Time: spec.Start.Add(bucket + time.Duration(i)*time.Second), ComponentID: "fast", Value: 10, Seq: int64(i)})
 		}
-		samples = append(samples, Sample{Time: spec.Start.Add(bucket + 9*time.Second), DeviceID: "slow", Value: 20, Seq: 1})
+		samples = append(samples, Sample{Time: spec.Start.Add(bucket + 9*time.Second), ComponentID: "slow", Value: 20, Seq: 1})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -58,8 +58,8 @@ func TestPondMeanWeightsDevicesEquallyInsideBucket(t *testing.T) {
 	if result.Quality != QualitySufficient || math.Abs(result.Value-15) > 0.0001 {
 		t.Fatalf("pond mean = %#v", result)
 	}
-	if result.ContributingDeviceCount != 2 {
-		t.Fatalf("devices = %d", result.ContributingDeviceCount)
+	if result.ContributingComponentCount != 2 {
+		t.Fatalf("devices = %d", result.ContributingComponentCount)
 	}
 }
 
@@ -67,7 +67,7 @@ func TestCoverageCountsOccupiedTimeBucketsNotRawPoints(t *testing.T) {
 	spec := qualitySpec(AggregationMax)
 	var samples []Sample
 	for i := 0; i < 50; i++ {
-		samples = append(samples, Sample{Time: spec.Start.Add(time.Duration(i%2) * 10 * time.Second), DeviceID: "dev", Value: float64(i), Seq: int64(i)})
+		samples = append(samples, Sample{Time: spec.Start.Add(time.Duration(i%2) * 10 * time.Second), ComponentID: "dev", Value: float64(i), Seq: int64(i)})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -82,7 +82,7 @@ func TestLastDoesNotFallBackWhenLatestEvaluationSlotIsEmpty(t *testing.T) {
 	spec.Start = spec.End.Add(-2 * time.Minute)
 	var samples []Sample
 	for offset := time.Duration(0); offset < time.Minute; offset += 10 * time.Second {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset), DeviceID: "dev", Value: 7})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset), ComponentID: "dev", Value: 7})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -97,7 +97,7 @@ func TestFreshnessIsIndependentFromCoverage(t *testing.T) {
 	spec.MaximumSampleAge = 15 * time.Second
 	var samples []Sample
 	for offset := time.Duration(0); offset < 50*time.Second; offset += 10 * time.Second {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset), DeviceID: "dev", Value: 2})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset), ComponentID: "dev", Value: 2})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -107,20 +107,20 @@ func TestFreshnessIsIndependentFromCoverage(t *testing.T) {
 	}
 }
 
-func TestTargetDeviceFiltersOtherSeries(t *testing.T) {
+func TestTargetComponentFiltersOtherSeries(t *testing.T) {
 	spec := qualitySpec(AggregationMax)
-	spec.DeviceID = "target"
+	spec.ComponentID = "target"
 	var samples []Sample
 	for offset := time.Duration(0); offset < time.Minute; offset += 10 * time.Second {
 		samples = append(samples,
-			Sample{Time: spec.Start.Add(offset), DeviceID: "target", Value: 3},
-			Sample{Time: spec.Start.Add(offset), DeviceID: "other", Value: 100},
+			Sample{Time: spec.Start.Add(offset), ComponentID: "target", Value: 3},
+			Sample{Time: spec.Start.Add(offset), ComponentID: "other", Value: 100},
 		)
 	}
 
 	result := EvaluateSamples(spec, samples)
 
-	if result.Quality != QualitySufficient || result.Value != 3 || result.ContributingDeviceCount != 1 {
+	if result.Quality != QualitySufficient || result.Value != 3 || result.ContributingComponentCount != 1 {
 		t.Fatalf("target result = %#v", result)
 	}
 }
@@ -162,8 +162,8 @@ func orderFixtureSamples(spec WindowSpec) []Sample {
 		for bucket, values := range orderFixtureValues {
 			base := spec.Start.Add(time.Duration(bucket) * spec.ExpectedSampleInterval)
 			samples = append(samples,
-				Sample{Time: base.Add(time.Second), DeviceID: orderFixtureDevices[device], Value: 1e9, Seq: 1},
-				Sample{Time: base.Add(5 * time.Second), DeviceID: orderFixtureDevices[device], Value: values[device], Seq: 2},
+				Sample{Time: base.Add(time.Second), ComponentID: orderFixtureDevices[device], Value: 1e9, Seq: 1},
+				Sample{Time: base.Add(5 * time.Second), ComponentID: orderFixtureDevices[device], Value: values[device], Seq: 2},
 			)
 		}
 	}
@@ -205,8 +205,8 @@ func orderFixtureLastSamples(spec WindowSpec) []Sample {
 				value = orderFixtureLatest[device]
 			}
 			samples = append(samples, Sample{
-				Time:     spec.Start.Add(time.Duration(bucket)*spec.ExpectedSampleInterval + 5*time.Second),
-				DeviceID: orderFixtureDevices[device], Value: value, Seq: int64(bucket),
+				Time:        spec.Start.Add(time.Duration(bucket)*spec.ExpectedSampleInterval + 5*time.Second),
+				ComponentID: orderFixtureDevices[device], Value: value, Seq: int64(bucket),
 			})
 		}
 	}
@@ -263,7 +263,7 @@ func TestMeanSumsBucketsAndDevicesInAscendingOrder(t *testing.T) {
 	for i, shuffled := range shuffledCopies(samples, 50) {
 		result := EvaluateSamples(spec, shuffled)
 		assertBitIdentical(t, "shuffled mean", result, want)
-		if result.ValidPointCount != 30 || result.OccupiedBucketCount != 6 || result.ContributingDeviceCount != 5 {
+		if result.ValidPointCount != 30 || result.OccupiedBucketCount != 6 || result.ContributingComponentCount != 5 {
 			t.Fatalf("shuffle %d: counts = %#v", i, result)
 		}
 	}
@@ -311,7 +311,7 @@ func fullWindow(spec WindowSpec, device string, value func(index int) float64) [
 	var samples []Sample
 	index := 0
 	for offset := time.Duration(0); offset < spec.End.Sub(spec.Start); offset += spec.ExpectedSampleInterval {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), DeviceID: device, Value: value(index), Seq: int64(index)})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), ComponentID: device, Value: value(index), Seq: int64(index)})
 		index++
 	}
 	return samples
@@ -360,8 +360,8 @@ func TestNonFiniteAggregateIsInvalidAndAbsent(t *testing.T) {
 		}
 		at := nanSpec.Start.Add(time.Duration(bucket)*nanSpec.ExpectedSampleInterval + time.Second)
 		nanSamples = append(nanSamples,
-			Sample{Time: at, DeviceID: "dev_a", Value: value},
-			Sample{Time: at, DeviceID: "dev_b", Value: value})
+			Sample{Time: at, ComponentID: "dev_a", Value: value},
+			Sample{Time: at, ComponentID: "dev_b", Value: value})
 	}
 	result = EvaluateSamples(nanSpec, nanSamples)
 	if result.Quality != QualityInsufficientData || result.Measurement().IsPresent() {
@@ -374,7 +374,7 @@ func TestOutOfRangeAggregateIsInvalidBeforeStaleClassification(t *testing.T) {
 	spec.MinimumCoverageRatio = 0.4
 	var samples []Sample
 	for offset := time.Duration(0); offset < 30*time.Second; offset += spec.ExpectedSampleInterval {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), DeviceID: "dev_1", Value: 1e30})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), ComponentID: "dev_1", Value: 1e30})
 	}
 
 	result := EvaluateSamples(spec, samples)
@@ -434,7 +434,7 @@ func TestStaleWindowKeepsItsRawAggregateButNoMeasurement(t *testing.T) {
 	spec.MaximumSampleAge = 30 * time.Second
 	var samples []Sample
 	for offset := time.Duration(0); offset < 30*time.Second; offset += spec.ExpectedSampleInterval {
-		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), DeviceID: "dev_1", Value: 9.9})
+		samples = append(samples, Sample{Time: spec.Start.Add(offset + time.Second), ComponentID: "dev_1", Value: 9.9})
 	}
 	spec.MinimumCoverageRatio = 0.4
 

@@ -5,22 +5,30 @@ import pytest
 from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError, NotFoundError
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
     AlertChannel,
-    AlertMetric,
     AlertOperator,
     AlertRule,
     AlertRuleReplacement,
     AlertSeverity,
-    AuditContext,
 )
-from limnopulse_api.domain.entities import Device, Membership, Pond
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import Asset, AssetType, AssetWithPondProfile, PondProfile
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.devices_v2 import ComponentKind, DeviceComponent, ProbeProfile
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 7, 15, 12, 0, tzinfo=UTC)
+SITE_ID = "site_1"
+WEST_ASSET = "ast_west"
+EAST_ASSET = "ast_east"
+WEST_PROBE = "cmp_west_probe"
+EAST_PROBE = "cmp_east_probe"
+UNDEPLOYED_PROBE = "cmp_undeployed"
 
 
 class FakeMembershipService:
@@ -44,50 +52,58 @@ class FakeMembershipService:
         return self.membership
 
 
-class FakeDomainRepository:
+class FakeAlertTargets:
     def __init__(self) -> None:
-        self.ponds = {
-            "pond_1": Pond(
-                tenant_id="tnt_1",
-                pond_id="pond_1",
-                name="West",
-                created_at=NOW,
-                updated_at=NOW,
-                version=1,
+        stamps: dict[str, Any] = {"created_at": NOW, "updated_at": NOW, "version": 1}
+        self.assets = {
+            asset_id: AssetWithPondProfile(
+                asset=Asset(
+                    tenant_id="tnt_1",
+                    asset_id=asset_id,
+                    site_id=SITE_ID,
+                    asset_type=AssetType.POND,
+                    name=asset_id,
+                    **stamps,
+                ),
+                pond_profile=PondProfile(tenant_id="tnt_1", asset_id=asset_id, **stamps),
             )
+            for asset_id in (WEST_ASSET, EAST_ASSET)
         }
-        self.devices = {
-            "dev_1": Device(
+        self.components = {
+            component_id: DeviceComponent(
                 tenant_id="tnt_1",
-                pond_id="pond_1",
-                device_id="dev_1",
-                name="Probe",
-                created_at=NOW,
-                updated_at=NOW,
-                version=1,
-            ),
-            "dev_other_pond": Device(
+                component_id=component_id,
+                device_id="dev_" + "0" * 32,
+                kind=ComponentKind.PROBE,
+                name=component_id,
+                probe_profile=ProbeProfile(probe_profile_id=f"prb_{component_id}"),
+                **stamps,
+            )
+            for component_id in (WEST_PROBE, EAST_PROBE, UNDEPLOYED_PROBE)
+        }
+        self.deployments = {
+            component_id: Deployment(
                 tenant_id="tnt_1",
-                pond_id="pond_2",
-                device_id="dev_other_pond",
-                name="Other probe",
-                created_at=NOW,
-                updated_at=NOW,
-                version=1,
-            ),
+                deployment_id=f"dep_{component_id}",
+                component_id=component_id,
+                site_id=SITE_ID,
+                asset_id=asset_id,
+                started_at=NOW,
+                **stamps,
+            )
+            for component_id, asset_id in ((WEST_PROBE, WEST_ASSET), (EAST_PROBE, EAST_ASSET))
         }
 
-    async def get_pond(self, tenant_id: str, pond_id: str) -> Pond | None:
-        pond = self.ponds.get(pond_id)
-        if pond is None or pond.tenant_id != tenant_id:
-            return None
-        return pond
+    async def get_asset(self, tenant_id: str, asset_id: str) -> AssetWithPondProfile | None:
+        return self.assets.get(asset_id) if tenant_id == "tnt_1" else None
 
-    async def get_device(self, tenant_id: str, device_id: str) -> Device | None:
-        device = self.devices.get(device_id)
-        if device is None or device.tenant_id != tenant_id:
-            return None
-        return device
+    async def get_component(self, tenant_id: str, component_id: str) -> DeviceComponent | None:
+        return self.components.get(component_id) if tenant_id == "tnt_1" else None
+
+    async def get_current_deployment(
+        self, tenant_id: str, component_id: str
+    ) -> Deployment | None:
+        return self.deployments.get(component_id) if tenant_id == "tnt_1" else None
 
 
 class FakeAlertRuleRepository:
@@ -186,9 +202,9 @@ def make_rule() -> AlertRule:
     return AlertRule(
         tenant_id="tnt_1",
         rule_id="rule_1",
-        pond_id="pond_1",
-        device_id="dev_1",
-        metric=AlertMetric.DO_MG_L,
+        asset_id=WEST_ASSET,
+        component_id=WEST_PROBE,
+        metric_key="water.dissolved_oxygen",
         name="Low oxygen",
         operator=AlertOperator.LESS_THAN,
         threshold=5.0,
@@ -207,9 +223,9 @@ def make_rule() -> AlertRule:
 
 def create_payload(**updates: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "pond_id": "pond_1",
-        "device_id": "dev_1",
-        "metric": "do_mg_l",
+        "asset_id": WEST_ASSET,
+        "component_id": WEST_PROBE,
+        "metric_key": "water.dissolved_oxygen",
         "name": "Low oxygen",
         "operator": "<",
         "threshold": 5.0,
@@ -227,14 +243,16 @@ def create_payload(**updates: Any) -> dict[str, Any]:
 
 def app_for_role(
     role: TenantRole,
-) -> tuple[Any, FakeAlertRuleRepository, FakeDomainRepository]:
+) -> tuple[Any, FakeAlertRuleRepository, FakeAlertTargets]:
     app = create_app(Settings(app_env="test", auth_mode="dev"))
     repository = FakeAlertRuleRepository()
-    domain_repository = FakeDomainRepository()
-    app.state.domain_repository = domain_repository
+    targets = FakeAlertTargets()
+    app.state.site_asset_repository = targets
+    app.state.device_component_repository = targets
+    app.state.deployment_repository = targets
     app.state.alert_rule_repository = repository
     app.state.membership_service = FakeMembershipService(role)
-    return app, repository, domain_repository
+    return app, repository, targets
 
 
 def dev_headers(**updates: str) -> dict[str, str]:
@@ -274,7 +292,7 @@ def test_read_only_roles_cannot_mutate_alert_rules(role: TenantRole) -> None:
     assert (
         client.post(
             f"{path}/rule_1/replace",
-            json={"expected_version": 1, **create_payload(metric="ph")},
+            json={"expected_version": 1, **create_payload(metric_key="water.ph")},
             headers=dev_headers(**{"Idempotency-Key": "replace-123"}),
         ).status_code
         == 403
@@ -298,6 +316,44 @@ def test_write_roles_can_create_alert_rule_with_server_id(role: TenantRole) -> N
     assert body["status"] == "active"
     assert body["channels"] == ["email", "telegram"]
     assert body["rule_id"] in repository.rules
+    assert body["asset_id"] == WEST_ASSET
+    assert body["component_id"] == WEST_PROBE
+    assert body["metric_key"] == "water.dissolved_oxygen"
+    assert {"pond_id", "device_id", "metric"}.isdisjoint(body)
+
+
+def test_create_asset_wide_rule_without_component() -> None:
+    app, repository, _ = app_for_role(TenantRole.ADMIN)
+
+    response = TestClient(app).post(
+        "/v1/tenants/tnt_1/alert-rules",
+        json=create_payload(asset_id=EAST_ASSET, component_id=None, metric_key="water.ph"),
+        headers=dev_headers(),
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert (body["asset_id"], body["component_id"], body["metric_key"]) == (
+        EAST_ASSET,
+        None,
+        "water.ph",
+    )
+    assert repository.rules[body["rule_id"]].component_id is None
+
+
+def test_create_device_metric_rule_on_a_component_deployed_on_the_asset() -> None:
+    app, _, _ = app_for_role(TenantRole.ADMIN)
+
+    response = TestClient(app).post(
+        "/v1/tenants/tnt_1/alert-rules",
+        json=create_payload(
+            asset_id=EAST_ASSET, component_id=EAST_PROBE, metric_key="device.rssi"
+        ),
+        headers=dev_headers(),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["metric_key"] == "device.rssi"
 
 
 @pytest.mark.parametrize(
@@ -309,7 +365,15 @@ def test_write_roles_can_create_alert_rule_with_server_id(role: TenantRole) -> N
         ({"cooldown_seconds": 59}, 422),
         ({"channels": []}, 422),
         ({"channels": ["email", "email"]}, 422),
-        ({"metric": "unknown"}, 422),
+        ({"metric_key": "unknown"}, 422),
+        ({"metric_key": "do_mg_l"}, 422),
+        ({"metric_key": "device.rssi", "component_id": None}, 422),
+        ({"metric_key": "device.battery_voltage", "component_id": None}, 422),
+        ({"asset_id": "bad id"}, 422),
+        ({"component_id": "cmp/1"}, 422),
+        ({"pond_id": "pond_1"}, 422),
+        ({"device_id": "dev_1"}, 422),
+        ({"metric": "do_mg_l"}, 422),
         ({"name": "Oxigênio baixo\r\nBcc: victim@example.test"}, 422),
     ],
 )
@@ -331,9 +395,11 @@ def test_create_rejects_invalid_alert_rule_payloads(
 @pytest.mark.parametrize(
     "updates",
     [
-        {"pond_id": "pond_missing"},
-        {"device_id": "dev_missing"},
-        {"device_id": "dev_other_pond"},
+        {"asset_id": "ast_missing"},
+        {"component_id": "cmp_missing"},
+        {"component_id": EAST_PROBE},
+        {"component_id": UNDEPLOYED_PROBE},
+        {"asset_id": "ast_missing", "component_id": None},
     ],
 )
 def test_create_hides_missing_or_mismatched_targets(updates: dict[str, Any]) -> None:
@@ -367,8 +433,9 @@ def test_patch_updates_mutable_fields_and_increments_version() -> None:
     "payload",
     [
         {"expected_version": 1},
-        {"expected_version": 1, "metric": "ph"},
-        {"expected_version": 1, "pond_id": "pond_1"},
+        {"expected_version": 1, "metric_key": "water.ph"},
+        {"expected_version": 1, "asset_id": WEST_ASSET},
+        {"expected_version": 1, "component_id": WEST_PROBE},
         {"expected_version": 1, "threshold": None},
     ],
 )
@@ -408,7 +475,7 @@ def test_replace_requires_valid_idempotency_key() -> None:
     app, _, _ = app_for_role(TenantRole.ADMIN)
     client = TestClient(app)
     path = "/v1/tenants/tnt_1/alert-rules/rule_1/replace"
-    payload = {"expected_version": 1, **create_payload(metric="ph")}
+    payload = {"expected_version": 1, **create_payload(metric_key="water.ph")}
 
     assert client.post(path, json=payload, headers=dev_headers()).status_code == 422
     assert (
@@ -425,7 +492,7 @@ def test_replace_returns_old_and_new_rule_and_replays() -> None:
     app, repository, _ = app_for_role(TenantRole.ADMIN)
     client = TestClient(app)
     path = "/v1/tenants/tnt_1/alert-rules/rule_1/replace"
-    payload = {"expected_version": 1, **create_payload(metric="ph", threshold=6.5)}
+    payload = {"expected_version": 1, **create_payload(metric_key="water.ph", threshold=6.5)}
     headers = dev_headers(**{"Idempotency-Key": "replace-123"})
 
     first = client.post(path, json=payload, headers=headers)
@@ -436,20 +503,20 @@ def test_replace_returns_old_and_new_rule_and_replays() -> None:
     assert replay.json() == first.json()
     assert first.json()["replaced"]["status"] == "replaced"
     assert first.json()["replaced"]["enabled"] is False
-    assert first.json()["replacement"]["metric"] == "ph"
+    assert first.json()["replacement"]["metric_key"] == "water.ph"
     assert first.json()["replacement"]["replaces_rule_id"] == "rule_1"
     assert len(repository.idempotency) == 1
 
 
 def test_replace_replay_does_not_depend_on_current_target_state() -> None:
-    app, _, domain_repository = app_for_role(TenantRole.ADMIN)
+    app, _, targets = app_for_role(TenantRole.ADMIN)
     client = TestClient(app)
     path = "/v1/tenants/tnt_1/alert-rules/rule_1/replace"
-    payload = {"expected_version": 1, **create_payload(metric="ph")}
+    payload = {"expected_version": 1, **create_payload(metric_key="water.ph")}
     headers = dev_headers(**{"Idempotency-Key": "replace-123"})
 
     first = client.post(path, json=payload, headers=headers)
-    domain_repository.devices.pop("dev_1")
+    targets.deployments.pop(WEST_PROBE)
     replay = client.post(path, json=payload, headers=headers)
 
     assert first.status_code == 201
@@ -465,12 +532,12 @@ def test_replace_rejects_same_idempotency_key_with_other_payload() -> None:
 
     first = client.post(
         path,
-        json={"expected_version": 1, **create_payload(metric="ph")},
+        json={"expected_version": 1, **create_payload(metric_key="water.ph")},
         headers=headers,
     )
     conflict = client.post(
         path,
-        json={"expected_version": 1, **create_payload(metric="temp_c")},
+        json={"expected_version": 1, **create_payload(metric_key="water.temperature")},
         headers=headers,
     )
 

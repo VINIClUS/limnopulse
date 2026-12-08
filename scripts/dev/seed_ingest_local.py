@@ -22,25 +22,24 @@ import sys
 
 import boto3
 
-from limnopulse_api.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.dynamodb_integrations import DynamoIntegrationRepository
-from limnopulse_api.adapters.dynamodb_v2 import utc_now
 from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     IntegrationAccountCreate,
 )
-from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ingestion import IngestCredentialStatus
-from limnopulse_api.domain.integrations import (
+from limnopulse_api.core.config import Settings, dynamodb_client_kwargs
+from limnopulse_api.services.ingest_credentials import IngestCredentialService
+from limnopulse_api.services.integrations import IntegrationService
+from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.dynamodb_v2 import utc_now
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ingestion import IngestCredentialStatus
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.services.ingest_credentials import IngestCredentialService
-from limnopulse_api.services.integrations import IntegrationService
-from limnopulse_api.workers.telemetry_ingest import dynamodb_client_kwargs
 
 TENANT_ID = "tnt_local_001"
 DEVICE_ID = "local-device-001"
@@ -58,7 +57,6 @@ def _status(message: str) -> None:
 
 
 async def seed(settings: Settings) -> str:
-    # The worker's helper: dummy credentials only for a local endpoint in APP_ENV local/test.
     client = boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
     table = settings.dynamodb_domain_table
     audit_table = settings.dynamodb_audit_table
@@ -92,10 +90,11 @@ async def seed(settings: Settings) -> str:
             IntegrationAccountCreate(provider_key=PROVIDER_KEY, display_name=ACCOUNT_NAME),
             ACCOUNT_KEY,
         )
-        account = await integrations.get_integration_account(
+        created_account = await integrations.get_integration_account(
             TENANT_ID, json.loads(created.snapshot_json)["integration_account_id"]
         )
-        assert account is not None
+        assert created_account is not None
+        account = created_account
     if account.status is not IntegrationAccountStatus.ACTIVE:
         account = await integrations.transition_integration_account(
             TENANT_ID,

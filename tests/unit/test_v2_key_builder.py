@@ -9,7 +9,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 from limnopulse_api.adapters.dynamodb import DynamoKeyBuilder
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2KeyBuilder,
     DynamoV2RepositoryBase,
@@ -22,8 +22,8 @@ from limnopulse_api.adapters.dynamodb_v2 import (
     idempotency_receipt_to_item,
     parse_canonical_timestamp,
 )
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.v2_common import new_idempotency_receipt
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.v2_common import new_idempotency_receipt
 
 NOW = datetime(2026, 8, 25, 12, 0, 0, 500000, tzinfo=UTC)
 HEX_A = "a" * 64
@@ -710,7 +710,8 @@ def test_receipt_put_request_allows_only_absent_or_expired_receipts() -> None:
     assert request["ConditionExpression"] == "attribute_not_exists(PK) OR #expires_at <= :now"
     assert request["ExpressionAttributeNames"] == {"#expires_at": "expires_at"}
     assert plain(request["ExpressionAttributeValues"]) == {":now": int(NOW.timestamp())}
-    assert plain(request["Item"])["expires_at"] == math.ceil((NOW + timedelta(hours=24)).timestamp())
+    expires_at = math.ceil((NOW + timedelta(hours=24)).timestamp())
+    assert plain(request["Item"])["expires_at"] == expires_at
 
 
 def test_get_idempotency_replay_returns_snapshot_for_same_request() -> None:

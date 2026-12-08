@@ -7,15 +7,16 @@ from fastapi.requests import Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_v2 import canonical_request_hash
 from limnopulse_api.api.v2.routers import assets as assets_router
 from limnopulse_api.api.v2.routers import sites as sites_router
 from limnopulse_api.api.v2.schemas.assets import AssetCreate
 from limnopulse_api.api.v2.schemas.sites import SiteCreate
 from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.assets import (
+from limnopulse_api.main import create_app
+from limnopulse_core.adapters.dynamodb_v2 import canonical_request_hash
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -24,11 +25,10 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ids import default_site_id
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.v2_common import IdempotencyReceipt
-from limnopulse_api.main import create_app
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ids import default_site_id
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.v2_common import IdempotencyReceipt
 
 NOW = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
 TENANT = "tnt_a"

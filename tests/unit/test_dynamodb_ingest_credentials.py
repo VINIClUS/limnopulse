@@ -16,18 +16,21 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.dynamodb_integrations import (
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import (
     DynamoIntegrationRepository,
     integration_account_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder, ingest_credential_to_item
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain import ingestion as ingestion_domain
-from limnopulse_api.domain.ingestion import IngestCredential, IngestCredentialStatus
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.repositories.ingestion import ConnectorAuthenticator, IngestCredentialRepository
-from limnopulse_api.services.connector_auth import IngestCredentialAuthenticator
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, ingest_credential_to_item
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain import ingestion as ingestion_domain
+from limnopulse_core.domain.ingestion import IngestCredential, IngestCredentialStatus
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.repositories.ingestion import (
+    ConnectorAuthenticator,
+    IngestCredentialRepository,
+)
+from limnopulse_ingress.services.connector_auth import IngestCredentialAuthenticator
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,

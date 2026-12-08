@@ -19,9 +19,19 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
 - Telemetry ingress queue and DLQ (`telemetry_ingress`, default `false`): SSE,
   256 KiB messages, redrive after eight receives, SecureTransport-deny queue
   policies, age/depth/DLQ CloudWatch alarms, a dedicated `telemetry_ingest`
-  worker user, the API send grant and an unattached operator policy. The
+  worker user, a dedicated `ingress` user holding the send grant (the API holds
+  none) and an unattached operator policy. The
   alarms publish to a KMS-encrypted SNS topic; `telemetry_ingress_alarm_email`
   subscribes the on-call mailbox, which must confirm the email AWS sends.
+- AWS IoT direct adapter (`aws_iot`, default `false`; `iot.tf` plus gated blocks
+  in `iam_runtime.tf` and `worker_alarms.tf`): the telemetry and presence IoT
+  Rules with their role and error queue, account-wide AWS IoT logging at `WARN`
+  with its own role, the device policy from
+  `policies/device-policy.json`, the provisioning-commands and
+  device-connection-events queues with their DLQs and alarms, the
+  `aws_iot_provisioning` worker user, and the API's send grant on the
+  provisioning-commands queue. Certificate enrollment, rotation and
+  decommissioning run in that worker.
 - ADR-020 worker roles (`workers.tf`, `worker_alarms.tf`): one IAM principal per
   Go worker role, one `<role>_enabled` variable per unit role (default `false`),
   and unit-health and queue alarms on their own KMS-encrypted SNS topic. See
@@ -32,7 +42,6 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
 
 - Redis cloud provisioning.
 - InfluxDB managed provisioning.
-- Production MQTT TLS/mTLS, broker ACLs, or device credential rotation.
 - SES identity verification, production sending-access requests, DNS records or
   sandbox-recipient verification. `SES_FROM_EMAIL` is a runtime secret/config
   chosen per environment, not a generic stack default.

@@ -41,9 +41,9 @@ type LeaseRequest struct {
 type EvaluationRule struct {
 	Rule
 	Name        string
-	PondID      string
-	DeviceID    string
-	Metric      string
+	AssetID     string
+	ComponentID string
+	MetricKey   string
 	Operator    string
 	Threshold   float64
 	Aggregation Aggregation

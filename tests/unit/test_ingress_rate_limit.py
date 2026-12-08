@@ -8,18 +8,23 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.repositories.ingestion import IngressRateLimiter
-from limnopulse_api.services.ingress_rate_limit import (
+from limnopulse_core.repositories.ingestion import IngressRateLimiter
+from limnopulse_ingress.services.ingress_rate_limit import (
     PREAUTH_GLOBAL_KEY,
     TokenBucketRateLimiter,
-    ingress_rate_limiters,
 )
+from limnopulse_ingress.settings import IngressSettings
 from tests.support.ingestion_contract_kits import RATE_LIMITER_CONTRACT, kit_ids
+from tests.support.ingress_rate_limits import settings_rate_limiters
 
 
-def _settings(**overrides: Any) -> Settings:
-    return Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
+def _settings(**overrides: Any) -> IngressSettings:
+    return IngressSettings(
+        _env_file=None,
+        app_env="test",
+        sqs_telemetry_ingress_queue_url="http://q/ingress",
+        **overrides,
+    )
 
 
 def _admitted(limiter: Any, key: str, *, attempts: int, now: float = 0.0) -> int:
@@ -87,7 +92,7 @@ def test_invalid_bucket_parameters_are_rejected(kwargs: dict[str, Any]) -> None:
 
 
 def test_settings_limiters_follow_the_frozen_formulas() -> None:
-    limiters = ingress_rate_limiters(
+    limiters = settings_rate_limiters(
         _settings(
             ingest_preauth_global_per_minute=600,
             ingest_preauth_rate_limit_per_minute=60,
@@ -109,7 +114,7 @@ def test_settings_limiters_follow_the_frozen_formulas() -> None:
 
 
 def test_tiny_preauth_limits_keep_a_capacity_of_one() -> None:
-    limiters = ingress_rate_limiters(
+    limiters = settings_rate_limiters(
         _settings(ingest_preauth_global_per_minute=5, ingest_preauth_rate_limit_per_minute=1)
     )
 
@@ -118,7 +123,7 @@ def test_tiny_preauth_limits_keep_a_capacity_of_one() -> None:
 
 
 def test_settings_limiters_bound_their_keys() -> None:
-    limiters = ingress_rate_limiters(_settings(ingest_rate_limiter_max_keys=100))
+    limiters = settings_rate_limiters(_settings(ingest_rate_limiter_max_keys=100))
 
     for index in range(500):
         limiters.preauth.try_acquire(f"ic_{index:032x}", now=0.0)

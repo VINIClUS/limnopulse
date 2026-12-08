@@ -23,12 +23,13 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_integrations import external_identity_lookup_to_item
-from limnopulse_api.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_api.core.errors import ConflictError, IngressQueueError
-from limnopulse_api.domain.ingestion import QuarantineEntryStatus
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus
-from limnopulse_api.workers import telemetry_ingest
+from limnopulse_core.adapters.dynamodb_integrations import external_identity_lookup_to_item
+from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
+from limnopulse_core.core.errors import ConflictError, IngressQueueError
+from limnopulse_core.domain.ingestion import QuarantineEntryStatus
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_ingress.main import _MetricsLineHandler
+from limnopulse_workers import telemetry_ingest
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 from tests.support.ingestion_contract_kits import (
     AUDIT,
@@ -129,7 +130,6 @@ def _run_worker(
 ) -> int:
     monkeypatch.chdir(tmp_path)  # no developer `.env`
     monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("TELEMETRY_V2_WRITE_ENABLED", "true")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
     monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _Influx)
     monkeypatch.setattr(_Influx, "instances", [])
@@ -315,8 +315,6 @@ async def test_a_drifted_lookup_row_version_fails_the_transition(
 def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#116 audit finding 4: `_enable_metrics_logging` runs on every ingest-on app; its guard
-    keeps one handler, or every metric line would print once per app."""
     logger = logging.getLogger(METRICS_LOGGER)
     monkeypatch.setattr(logger, "handlers", [])
 
@@ -324,7 +322,7 @@ def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
         with TestClient(_ingest_app(monkeypatch, {})):
             pass
 
-    owned = [h for h in logger.handlers if getattr(h, "_limnopulse_metrics", False)]
+    owned = [h for h in logger.handlers if isinstance(h, _MetricsLineHandler)]
     assert len(owned) == 1
 
 
@@ -333,27 +331,6 @@ def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
 
 def _section(path: str, name: str) -> str:
     return " ".join(markdown_section((ROOT / path).read_text(encoding="utf-8"), name).split())
-
-
-def test_the_p2_rollback_recreates_instead_of_restarting() -> None:
-    """`docker compose restart` keeps a container's old environment, so a switch rollback that
-    only restarts leaves the switches on (the README P2 rollback already says recreate)."""
-    text = _section("docs/p2-telemetry-rollout-runbook.md", "Rollback")
-    caveat = "`docker compose restart` keeps the old environment"
-    assert caveat in text
-    # Every "restart" in the section is that caveat, so no paraphrase of the old advice remains.
-    assert len(re.findall(r"restart", text, re.IGNORECASE)) == text.count(caveat)
-    assert re.search(r"recreate", text) and re.search(r"`docker compose up -d", text)
-
-
-def test_the_p2_rollback_sends_an_ingest_on_rollback_through_the_p3_order() -> None:
-    """Now that the rollback really recreates, `TELEMETRY_V2_WRITE_ENABLED=false` with P3 ingest on
-    stops the API from starting (`INGEST_V2_ENABLED requires TELEMETRY_V2_WRITE_ENABLED=true`)."""
-    text = _section("docs/p2-telemetry-rollout-runbook.md", "Rollback")
-    assert re.search(
-        r"`INGEST_V2_ENABLED=true`.{0,200}\(p3-ingestion-rollout-runbook\.md#rollback\)", text
-    )
-    assert "refuses to start with `INGEST_V2_ENABLED=true`" in text
 
 
 def test_the_dlq_drill_says_a_dry_run_can_exit_3_with_an_error_category() -> None:

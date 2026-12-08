@@ -18,18 +18,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.dynamodb_integrations import (
+from limnopulse_api.api.v2.routers import ingest_credentials
+from limnopulse_api.auth.dev import DevAuthProvider
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_integrations import (
     DynamoIntegrationRepository,
     integration_account_to_item,
 )
-from limnopulse_api.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_api.api.v2.routers import ingest_credentials
-from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ingestion import INGEST_TOKEN_PATTERN, parse_ingest_token
-from limnopulse_api.domain.integrations import IntegrationAccount, IntegrationAccountStatus
-from limnopulse_api.domain.roles import TenantRole
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ingestion import INGEST_TOKEN_PATTERN, parse_ingest_token
+from limnopulse_core.domain.integrations import IntegrationAccount, IntegrationAccountStatus
+from limnopulse_core.domain.roles import TenantRole
 from tests.support.ingestion_contract_kits import (
     AUDIT,
     credential,

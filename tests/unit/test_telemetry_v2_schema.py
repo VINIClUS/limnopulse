@@ -1,4 +1,3 @@
-import dataclasses
 import json
 import math
 import random
@@ -7,7 +6,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from limnopulse_api.domain.telemetry_v2 import (
+
+from limnopulse_core.domain.ids import (
+    asset_id_for_legacy_pond,
+    default_component_id_for_legacy_device,
+    default_probe_profile_id_for_legacy_device,
+    default_site_id,
+    deployment_id_for_legacy_device,
+)
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     MIN_TELEMETRY_TIME,
     CanonicalObservation,
@@ -24,30 +31,15 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import (
-    LEGACY_INTEGER_FIELDS,
-    LEGACY_MEASUREMENT,
-    LEGACY_TAG_KEYS,
+from limnopulse_core.domain.telemetry_v2_schema import (
     OBSERVATION_FIELD_KEYS,
     OBSERVATION_MEASUREMENT,
     OBSERVATION_REQUIRED_TAG_KEYS,
     OBSERVATION_TAG_KEYS,
-    LegacyPoint,
-    build_legacy_points,
-    encode_legacy_line,
     encode_observation_line,
     flux_string_literal,
-    is_legacy_eligible,
     observation_tags,
     validate_observation_tags,
-)
-
-from limnopulse_api.domain.ids import (
-    asset_id_for_legacy_pond,
-    default_component_id_for_legacy_device,
-    default_probe_profile_id_for_legacy_device,
-    default_site_id,
-    deployment_id_for_legacy_device,
 )
 
 TENANT = "tnt_local_001"
@@ -63,7 +55,6 @@ INTEGRATION = "di_" + "a" * 32
 OBSERVED = datetime(2026, 7, 9, 12, 0, tzinfo=UTC)
 OBSERVED_NS = 1_783_598_400_000_000_000
 BASE_PROVENANCE = (QualityProvenance.SCHEMA_VALIDATION, QualityProvenance.UNIT_MAPPING)
-LEGACY_POND_BY_ASSET = {ASSET: POND}
 
 UNITS = {
     "water.temperature": ("degC", MetricValueType.FLOAT),
@@ -73,15 +64,6 @@ UNITS = {
     "water.salinity": ("ppt", MetricValueType.FLOAT),
     "device.battery_voltage": ("V", MetricValueType.FLOAT),
     "device.rssi": ("dBm", MetricValueType.INTEGER),
-}
-LEGACY_SAMPLE = {
-    "water.temperature": 25.1,
-    "water.ph": 7.2,
-    "water.dissolved_oxygen": 6.4,
-    "water.turbidity": 3.1,
-    "water.salinity": 11.8,
-    "device.battery_voltage": 3.82,
-    "device.rssi": -67.0,
 }
 
 
@@ -99,7 +81,7 @@ def observation(
     ingested_at: datetime | None = None,
     sequence: int | None = 1,
     source_unit: str | None = None,
-    source_type: SourceType = SourceType.LEGACY_MQTT,
+    source_type: SourceType = SourceType.MQTT,
     integration_id: str | None = None,
     source_event_id: str | None = None,
     state: QualityState = QualityState.VALID,
@@ -116,7 +98,7 @@ def observation(
         source_event_id=source_event_id,
         source=ObservationSource(
             integration_id=integration_id,
-            integration_type="local.mosquitto",
+            integration_type="local.mqtt",
             source_type=source_type,
             connector_version=None,
             received_at=received_at,
@@ -152,19 +134,8 @@ def observation(
     )
 
 
-def legacy_sample(*, sequence: int | None = 1, **kwargs: object) -> list[CanonicalObservation]:
-    return [
-        observation(metric_key, value, sequence=sequence, **kwargs)
-        for metric_key, value in LEGACY_SAMPLE.items()
-    ]
-
-
 def replace_measurement(item: CanonicalObservation, **update: object) -> CanonicalObservation:
     return item.model_copy(update={"observation": item.observation.model_copy(update=update)})
-
-
-def legacy_lines(points: tuple[LegacyPoint, ...]) -> list[str]:
-    return sorted(encode_legacy_line(point) for point in points)
 
 
 def tags_of(line: str) -> dict[str, str]:
@@ -177,7 +148,6 @@ def tags_of(line: str) -> dict[str, str]:
 
 def test_schema_names_are_frozen() -> None:
     assert OBSERVATION_MEASUREMENT == "observation_numeric"
-    assert LEGACY_MEASUREMENT == "water_quality"
     assert set(OBSERVATION_TAG_KEYS) == {
         "asset_id",
         "component_id",
@@ -208,16 +178,6 @@ def test_schema_names_are_frozen() -> None:
         "unit_mapping_version",
         "value",
     }
-    assert set(LEGACY_TAG_KEYS) == {
-        "device_id",
-        "pond_id",
-        "schema_version",
-        "source",
-        "tenant_id",
-        "topic",
-    }
-    assert LEGACY_INTEGER_FIELDS == frozenset({"rssi", "seq"})
-    assert isinstance(LEGACY_INTEGER_FIELDS, frozenset)
 
 
 def test_identity_free_fields_are_never_tags() -> None:
@@ -250,7 +210,7 @@ def test_encode_observation_line_matches_hand_written_golden() -> None:
         'quality_flags_json="[]",quality_policy_version="quality-policy@1",'
         'quality_provenance_json="[\\"schema_validation\\",\\"unit_mapping\\"]",'
         'quality_state="valid",received_at_ns=1783598402500000000i,sequence=1i,'
-        'source_event_id="",source_type="legacy_mqtt",source_unit="degC",'
+        'source_event_id="",source_type="mqtt",source_unit="degC",'
         'unit_mapping_version="unit-mapping@1",value=25.1 '
         f"{OBSERVED_NS}"
     )
@@ -555,255 +515,6 @@ def test_guard_rejects_invalid_tag_values(key, value) -> None:
         validate_observation_tags({**observation_tags(observation()), key: value})
 
 
-# --- legacy dual-write point ----------------------------------------------------------------
-
-
-def test_legacy_point_is_a_frozen_dataclass() -> None:
-    assert dataclasses.is_dataclass(LegacyPoint)
-    assert [field.name for field in dataclasses.fields(LegacyPoint)] == [
-        "tenant_id",
-        "pond_id",
-        "device_id",
-        "observed_at",
-        "fields",
-    ]
-    point = LegacyPoint(
-        tenant_id=TENANT, pond_id=POND, device_id=DEVICE, observed_at=OBSERVED, fields={"ph": 7.2}
-    )
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        point.pond_id = "other"  # type: ignore[misc]
-
-
-def test_encode_legacy_line_matches_telegraf_shape() -> None:
-    point = LegacyPoint(
-        tenant_id=TENANT,
-        pond_id=POND,
-        device_id=DEVICE,
-        observed_at=OBSERVED + timedelta(milliseconds=750),
-        fields={"temp_c": 25.0, "rssi": -67, "seq": 1, "do_mg_l": 1e-05},
-    )
-    assert encode_legacy_line(point) == (
-        "water_quality,device_id=local-device-001,pond_id=pond_local_001,schema_version=1,"
-        "source=mqtt,tenant_id=tnt_local_001,"
-        "topic=limnopulse/v1/devices/local-device-001/readings "
-        "do_mg_l=1e-05,rssi=-67i,seq=1i,temp_c=25.0 1783598400750000000"
-    )
-
-
-@pytest.mark.parametrize(
-    ("fields", "observed_at"),
-    [
-        ({"ph": math.nan}, OBSERVED),
-        ({"ph": math.inf}, OBSERVED),
-        ({"seq": 2**63}, OBSERVED),
-        ({"rssi": -(2**63) - 1}, OBSERVED),
-        ({"ph": 7.2}, MAX_TELEMETRY_TIME),
-        ({"ph": 7.2}, MIN_TELEMETRY_TIME - timedelta(microseconds=1)),
-    ],
-)
-def test_encode_legacy_line_rejects_unencodable_points(fields, observed_at) -> None:
-    point = LegacyPoint(
-        tenant_id=TENANT, pond_id=POND, device_id=DEVICE, observed_at=observed_at, fields=fields
-    )
-    with pytest.raises(ValueError):
-        encode_legacy_line(point)
-
-
-def test_encode_legacy_line_coerces_field_types_by_legacy_schema() -> None:
-    point = LegacyPoint(
-        tenant_id=TENANT,
-        pond_id=POND,
-        device_id=DEVICE,
-        observed_at=OBSERVED,
-        fields={"temp_c": 25, "rssi": -67.0, "seq": 3},
-    )
-    assert encode_legacy_line(point).endswith(" rssi=-67i,seq=3i,temp_c=25.0 1783598400000000000")
-
-
-def test_encode_legacy_line_escapes_tag_values() -> None:
-    point = LegacyPoint(
-        tenant_id=TENANT,
-        pond_id="pond a,b=c",
-        device_id=DEVICE,
-        observed_at=OBSERVED,
-        fields={"ph": 7.2},
-    )
-    assert ",pond_id=pond\\ a\\,b\\=c," in encode_legacy_line(point)
-
-
-def test_build_legacy_points_reproduces_legacy_sample_golden() -> None:
-    points = build_legacy_points(legacy_sample(), LEGACY_POND_BY_ASSET)
-
-    assert isinstance(points, tuple)
-    assert legacy_lines(points) == [
-        (
-            "water_quality,device_id=local-device-001,pond_id=pond_local_001,schema_version=1,"
-            "source=mqtt,tenant_id=tnt_local_001,"
-            "topic=limnopulse/v1/devices/local-device-001/readings "
-            "battery_v=3.82,do_mg_l=6.4,ph=7.2,rssi=-67i,salinity_ppt=11.8,seq=1i,"
-            "temp_c=25.1,turbidity_ntu=3.1 1783598400000000000"
-        )
-    ]
-    (point,) = points
-    assert type(point.fields["rssi"]) is int
-    assert type(point.fields["seq"]) is int
-    assert type(point.fields["temp_c"]) is float
-    assert point.observed_at == OBSERVED
-
-
-@pytest.mark.parametrize("source_type", list(SourceType))
-def test_legacy_identity_is_constant_for_every_source_type(source_type) -> None:
-    points = build_legacy_points(legacy_sample(source_type=source_type), LEGACY_POND_BY_ASSET)
-    (line,) = legacy_lines(points)
-    assert tags_of(line) == {
-        "device_id": DEVICE,
-        "pond_id": POND,
-        "schema_version": "1",
-        "source": "mqtt",
-        "tenant_id": TENANT,
-        "topic": "limnopulse/v1/devices/local-device-001/readings",
-    }
-
-
-def test_build_legacy_points_keeps_exact_sub_second_time() -> None:
-    observed = OBSERVED + timedelta(microseconds=750_001)
-    (line,) = legacy_lines(
-        build_legacy_points(legacy_sample(observed_at=observed), LEGACY_POND_BY_ASSET)
-    )
-    assert line.endswith(" 1783598400750001000")
-
-
-def test_d7_excludes_native_components_without_raising() -> None:
-    native = [
-        observation("water.dissolved_oxygen", 6.4, component_id=NATIVE_COMPONENT),
-        observation("water.ph", 7.2, component_id=NATIVE_COMPONENT),
-    ]
-    assert build_legacy_points(native, LEGACY_POND_BY_ASSET) == ()
-
-    mixed = native + [observation("water.temperature", 25.1)]
-    (line,) = legacy_lines(build_legacy_points(mixed, LEGACY_POND_BY_ASSET))
-    assert " seq=1i,temp_c=25.1 " in line
-    assert "do_mg_l" not in line
-
-
-def test_d7_excludes_default_component_of_another_device() -> None:
-    foreign = observation(
-        component_id=default_component_id_for_legacy_device(TENANT, "local-device-002")
-    )
-    assert build_legacy_points([foreign], LEGACY_POND_BY_ASSET) == ()
-
-
-def test_d7_excludes_metrics_without_legacy_field() -> None:
-    no_legacy_field = replace_measurement(observation(), metric_key="water.chlorophyll")
-    assert build_legacy_points([no_legacy_field], LEGACY_POND_BY_ASSET) == ()
-
-
-def test_d7_excludes_assets_without_legacy_pond() -> None:
-    other_asset = "ast_" + "e" * 32
-    items = legacy_sample(asset_id=other_asset)
-    assert build_legacy_points(items, LEGACY_POND_BY_ASSET) == ()
-    assert build_legacy_points(legacy_sample(), {}) == ()
-
-
-def test_empty_input_builds_no_points() -> None:
-    assert build_legacy_points([], LEGACY_POND_BY_ASSET) == ()
-
-
-def test_build_legacy_points_groups_by_tenant_pond_device_and_exact_time() -> None:
-    other_device = "local-device-002"
-    other_pond_asset = asset_id_for_legacy_pond(TENANT, "pond_other")
-    other_tenant = "tnt_other_001"
-    other_tenant_asset = asset_id_for_legacy_pond(other_tenant, POND)
-    items = [
-        observation("water.ph", 7.2),
-        observation("water.temperature", 25.1),
-        observation("water.ph", 7.3, device_id=other_device),
-        observation("water.ph", 7.4, observed_at=OBSERVED + timedelta(microseconds=1)),
-        observation("water.ph", 7.5, asset_id=other_pond_asset),
-        observation("water.ph", 7.6, tenant_id=other_tenant, asset_id=other_tenant_asset),
-    ]
-    mapping = {ASSET: POND, other_pond_asset: "pond_other", other_tenant_asset: POND}
-
-    points = build_legacy_points(items, mapping)
-
-    assert len(points) == 5
-    keyed = {
-        (point.tenant_id, point.pond_id, point.device_id, point.observed_at): dict(point.fields)
-        for point in points
-    }
-    assert keyed[(TENANT, POND, DEVICE, OBSERVED)] == {"ph": 7.2, "temp_c": 25.1, "seq": 1}
-    assert keyed[(TENANT, POND, other_device, OBSERVED)] == {"ph": 7.3, "seq": 1}
-    assert keyed[(TENANT, POND, DEVICE, OBSERVED + timedelta(microseconds=1))] == {
-        "ph": 7.4,
-        "seq": 1,
-    }
-    assert keyed[(TENANT, "pond_other", DEVICE, OBSERVED)] == {"ph": 7.5, "seq": 1}
-    assert keyed[(other_tenant, POND, DEVICE, OBSERVED)] == {"ph": 7.6, "seq": 1}
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-def test_conflicting_field_resolves_to_latest_ingested_at(reverse) -> None:
-    older = observation(
-        "water.temperature", 20.0, sequence=4, ingested_at=OBSERVED + timedelta(seconds=5)
-    )
-    newer = observation(
-        "water.temperature", 21.0, sequence=5, ingested_at=OBSERVED + timedelta(seconds=9)
-    )
-    items = [newer, older] if reverse else [older, newer]
-
-    (point,) = build_legacy_points(items, LEGACY_POND_BY_ASSET)
-
-    assert dict(point.fields) == {"temp_c": 21.0, "seq": 5}
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-def test_seq_comes_from_latest_observation_with_a_sequence(reverse) -> None:
-    items = [
-        observation(
-            "water.temperature", 25.1, sequence=None, ingested_at=OBSERVED + timedelta(seconds=9)
-        ),
-        observation("water.ph", 7.2, sequence=5, ingested_at=OBSERVED + timedelta(seconds=8)),
-        observation(
-            "water.dissolved_oxygen", 6.4, sequence=9, ingested_at=OBSERVED + timedelta(seconds=7)
-        ),
-    ]
-    if reverse:
-        items.reverse()
-
-    (point,) = build_legacy_points(items, LEGACY_POND_BY_ASSET)
-
-    assert dict(point.fields) == {"temp_c": 25.1, "ph": 7.2, "do_mg_l": 6.4, "seq": 5}
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-def test_seq_tie_on_ingested_at_breaks_by_greater_event_id(reverse) -> None:
-    ingested = OBSERVED + timedelta(seconds=8)
-    first = observation("water.ph", 7.2, sequence=11, ingested_at=ingested)
-    second = observation("water.salinity", 11.8, sequence=22, ingested_at=ingested)
-    winner = max((first, second), key=lambda item: item.event_id)
-    items = [second, first] if reverse else [first, second]
-
-    (point,) = build_legacy_points(items, LEGACY_POND_BY_ASSET)
-
-    assert point.fields["seq"] == winner.observation.sequence
-
-
-def test_seq_is_omitted_when_every_sequence_is_absent() -> None:
-    (point,) = build_legacy_points(legacy_sample(sequence=None), LEGACY_POND_BY_ASSET)
-    assert "seq" not in point.fields
-    assert " seq=" not in encode_legacy_line(point)
-    assert ",seq=" not in encode_legacy_line(point)
-
-
-def test_legacy_rssi_is_an_integer_field() -> None:
-    (point,) = build_legacy_points(
-        [observation("device.rssi", -67.0, sequence=None)], LEGACY_POND_BY_ASSET
-    )
-    assert dict(point.fields) == {"rssi": -67}
-    assert type(point.fields["rssi"]) is int
-    assert encode_legacy_line(point).endswith(" rssi=-67i 1783598400000000000")
-
-
 # --- flux literal (P2 plan D19, #84) --------------------------------------------------------
 
 # A literal decodes to exactly its input, or the input is rejected. Python and Go read the same
@@ -926,69 +637,3 @@ def test_flux_string_literal_accepts_the_allowed_controls_and_the_c0_boundary(va
 def test_flux_string_literal_rejects_text_that_is_not_valid_unicode(value) -> None:
     with pytest.raises(ValueError):
         flux_string_literal(value)
-
-
-# --- review regressions (added after approval of 029c55c) -----------------------------------
-
-
-def test_non_integral_rssi_is_ineligible_not_raised() -> None:
-    items = [
-        observation("device.rssi", -67.5, sequence=None),
-        observation("water.ph", 7.2, sequence=None),
-    ]
-    (point,) = build_legacy_points(items, LEGACY_POND_BY_ASSET)
-    assert dict(point.fields) == {"ph": 7.2}
-    assert build_legacy_points(items[:1], LEGACY_POND_BY_ASSET) == ()
-
-
-@pytest.mark.parametrize("value", [float(2**63), -float(2**64)])
-def test_out_of_int64_rssi_is_ineligible_not_raised(value) -> None:
-    items = [
-        observation("device.rssi", value, sequence=None),
-        observation("water.ph", 7.2, sequence=None),
-    ]
-    (point,) = build_legacy_points(items, LEGACY_POND_BY_ASSET)
-    assert dict(point.fields) == {"ph": 7.2}
-    encode_legacy_line(point)
-
-
-# --- orchestrator PR audit regressions (pre-authorized) -------------------------------------
-
-
-def test_full_tie_keeps_the_last_observation_like_influxdb() -> None:
-    ingested = OBSERVED + timedelta(seconds=5)
-    first = observation("water.ph", 7.0, sequence=1, ingested_at=ingested)
-    second = observation("water.ph", 8.0, sequence=2, ingested_at=ingested)
-    assert first.event_id == second.event_id
-
-    (point,) = build_legacy_points([first, second], LEGACY_POND_BY_ASSET)
-    assert dict(point.fields) == {"ph": 8.0, "seq": 2}
-    (point,) = build_legacy_points([second, first], LEGACY_POND_BY_ASSET)
-    assert dict(point.fields) == {"ph": 7.0, "seq": 1}
-
-
-@pytest.mark.parametrize(
-    ("item", "eligible"),
-    [
-        (observation("water.ph", 7.2), True),
-        (observation("device.rssi", -67.0), True),
-        (observation("water.ph", 7.2, component_id=NATIVE_COMPONENT), False),
-        (observation("water.ph", 7.2, asset_id="ast_" + "e" * 32), False),
-        (replace_measurement(observation(), metric_key="water.chlorophyll"), False),
-        (observation("device.rssi", -67.5), False),
-        (observation("device.rssi", float(2**63)), False),
-    ],
-)
-def test_is_legacy_eligible_mirrors_build_legacy_points(item, eligible) -> None:
-    assert is_legacy_eligible(item, LEGACY_POND_BY_ASSET) is eligible
-    assert bool(build_legacy_points([item], LEGACY_POND_BY_ASSET)) is eligible
-
-
-def test_legacy_exclusions_are_countable_from_eligibility() -> None:
-    items = legacy_sample() + [
-        observation("water.ph", 7.2, component_id=NATIVE_COMPONENT),
-        observation("device.rssi", -67.5, observed_at=OBSERVED + timedelta(minutes=1)),
-    ]
-    excluded = len(items) - sum(is_legacy_eligible(item, LEGACY_POND_BY_ASSET) for item in items)
-    assert excluded == 2
-    assert len(build_legacy_points(items, LEGACY_POND_BY_ASSET)) == 1

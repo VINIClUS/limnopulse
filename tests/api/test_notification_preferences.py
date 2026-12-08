@@ -7,17 +7,13 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 
 from limnopulse_api.auth.dev import DevAuthProvider
-from limnopulse_api.auth.models import Principal
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import AuthError, ConflictError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
-from limnopulse_api.domain.entities import Membership
+from limnopulse_api.domain.alerts import AlertSeverity
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     EmailDeliverabilityRecord,
     NotificationPreference,
 )
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.domain.telegram import (
     TelegramBinding,
     TelegramBindingStatus,
@@ -30,6 +26,11 @@ from limnopulse_api.services.cognito_identity import (
     CognitoIdentityVerifier,
     DevIdentityVerifier,
 )
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import AuthError, ConflictError
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 PATH = "/v1/tenants/tnt_1/me/notification-preferences"

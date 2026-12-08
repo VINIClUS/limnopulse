@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_EXECUTION_BASELINE = (
     "141e108a479c983ed3a5efcbe729a30a43ab0ecb"
@@ -20,10 +19,10 @@ EXPECTED = {
     "Tenant membership authorization": "implemented",
     "Pond/Device v1 and Influx reads": "implemented",
     "Alert evaluator and durable notifications": "implemented",
-    "MQTT/Telegraf/Starlark registry": "local",
     "OpenTofu cloud foundation": "scaffold",
     "Site/Asset/Component/Deployment": "planned",
-    "Billing/AWS IoT/Push/SMS/commands": "planned",
+    "AWS IoT direct adapter": "implemented",
+    "Billing/Push/SMS/commands": "planned",
     "Device permanently bound to a pond": "obsolete",
 }
 EXPECTED_INVENTORY_METADATA = {
@@ -39,18 +38,14 @@ EXPECTED_INVENTORY_METADATA = {
     ),
     "Pond/Device v1 and Influx reads": (
         "implemented",
-        "Preserve `/v1`; add the generalized model behind `/v2` and retain legacy reads during telemetry migration.",
+        "Preserve `/v1` Pond/Device; serve every telemetry read from canonical `/v2` observations.",
         "Phases 1–2",
     ),
     "Alert evaluator and durable notifications": (
         "implemented",
-        "Preserve the evaluator and ledger; generalize metric, destination, policy, and provider boundaries additively.",
+        "Preserve the evaluator and ledger; generalize metric, destination, policy, and provider "
+        "boundaries additively.",
         "Phases 6–7A",
-    ),
-    "MQTT/Telegraf/Starlark registry": (
-        "local",
-        "Keep for local lab and compatibility; production moves to a trusted queue and normalizer path.",
-        "Phase 3",
     ),
     "OpenTofu cloud foundation": (
         "scaffold",
@@ -62,10 +57,16 @@ EXPECTED_INVENTORY_METADATA = {
         "Add behind `/v2` with additive storage and `/v1` compatibility projection.",
         "Phase 1",
     ),
-    "Billing/AWS IoT/Push/SMS/commands": (
+    "AWS IoT direct adapter": (
+        "implemented",
+        "Keep AWS identifiers and credentials in integration records behind the adapter; "
+        "default-off until `aws_iot` and `AWS_IOT_PROVISIONING_WORKER_ENABLED` are on.",
+        "Phase 5",
+    ),
+    "Billing/Push/SMS/commands": (
         "planned",
         "Add through canonical internal contracts and replaceable provider or safety adapters.",
-        "Phases 4, 5, 7B, 7C, 8",
+        "Phases 4, 7B, 7C, 8",
     ),
     "Device permanently bound to a pond": (
         "obsolete",
@@ -96,25 +97,69 @@ EXPECTED_ADR_FILES = (
     "ADR-020-each-worker-role-is-a-supervised-process.md",
 )
 EXPECTED_ADR_TITLES = {
-    "ADR-001-aws-iot-is-an-integration-adapter.md": "# ADR-001 — AWS IoT is an integration adapter, not the Device domain.",
-    "ADR-002-site-and-asset-preserve-v1-pond.md": "# ADR-002 — Introduce Site and Asset while preserving Pond `/v1`.",
-    "ADR-003-device-component-and-temporal-deployment.md": "# ADR-003 — Separate Device, Component, Probe, Actuator and temporal Deployment.",
-    "ADR-004-effective-capability-is-derived.md": "# ADR-004 — Effective capability is provider/model/instance/runtime-derived.",
-    "ADR-005-canonical-telemetry-is-metric-based.md": "# ADR-005 — Canonical telemetry is metric-based and transport-independent.",
-    "ADR-006-telemetry-has-three-timestamps.md": "# ADR-006 — Event time, receive time and ingest time are distinct.",
-    "ADR-007-influx-v2-dual-write-migration.md": "# ADR-007 — InfluxDB v2 uses generic numeric observations and dual-write migration.",
-    "ADR-008-hardware-accuracy-remains-customer-vendor-owned.md": "# ADR-008 — Customer/vendor owns physical hardware accuracy and local installation.",
-    "ADR-009-edge-is-optional-and-customer-hosted.md": "# ADR-009 — Edge is optional, software-only and customer-hosted.",
-    "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md": "# ADR-010 — Stripe is the billing adapter; internal PlanVersion/EntitlementSnapshot is canonical.",
-    "ADR-011-limnopulse-owns-notification-semantics.md": "# ADR-011 — LimnoPulse owns notification semantics, destinations and durable delivery state; providers are replaceable.",
-    "ADR-012-commands-use-a-separate-safety-plane.md": "# ADR-012 — Commands use a separate safety and physical-verification plane.",
-    "ADR-013-v1-remains-compatible-v2-is-generalized.md": "# ADR-013 — `/v1` remains compatible; generalized device domain is `/v2`.",
-    "ADR-014-commercial-tier-does-not-imply-safety.md": "# ADR-014 — Commercial tier does not imply hardware compatibility or command safety.",
-    "ADR-015-automatic-cloud-control-is-deferred.md": "# ADR-015 — Automatic cloud control is deferred; critical interlocks remain local.",
-    "ADR-016-eventbridge-is-selective-sqs-is-durable.md": "# ADR-016 — EventBridge is selective integration routing/scheduling; SQS remains the durable work boundary.",
-    "ADR-017-sns-is-provider-feedback-not-notification-service.md": "# ADR-017 — SNS is a narrow provider-event primitive, not the LimnoPulse notification service.",
-    "ADR-018-eum-push-and-sms-are-provider-adapters.md": "# ADR-018 — AWS End User Messaging Push and SMS are the initial MVP delivery providers, not notification-domain authority.",
-    "ADR-019-redis-valkey-is-optional-acceleration.md": "# ADR-019 — Redis/Valkey is optional acceleration; DynamoDB/SQS and bounded workers preserve correctness.",
+    "ADR-001-aws-iot-is-an-integration-adapter.md": (
+        "# ADR-001 — AWS IoT is an integration adapter, not the Device domain."
+    ),
+    "ADR-002-site-and-asset-preserve-v1-pond.md": (
+        "# ADR-002 — Introduce Site and Asset while preserving Pond `/v1`."
+    ),
+    "ADR-003-device-component-and-temporal-deployment.md": (
+        "# ADR-003 — Separate Device, Component, Probe, Actuator and temporal Deployment."
+    ),
+    "ADR-004-effective-capability-is-derived.md": (
+        "# ADR-004 — Effective capability is provider/model/instance/runtime-derived."
+    ),
+    "ADR-005-canonical-telemetry-is-metric-based.md": (
+        "# ADR-005 — Canonical telemetry is metric-based and transport-independent."
+    ),
+    "ADR-006-telemetry-has-three-timestamps.md": (
+        "# ADR-006 — Event time, receive time and ingest time are distinct."
+    ),
+    "ADR-007-influx-v2-dual-write-migration.md": (
+        "# ADR-007 — InfluxDB v2 uses generic numeric observations and dual-write migration."
+    ),
+    "ADR-008-hardware-accuracy-remains-customer-vendor-owned.md": (
+        "# ADR-008 — Customer/vendor owns physical hardware accuracy and local installation."
+    ),
+    "ADR-009-edge-is-optional-and-customer-hosted.md": (
+        "# ADR-009 — Edge is optional, software-only and customer-hosted."
+    ),
+    "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md": (
+        "# ADR-010 — Stripe is the billing adapter; internal PlanVersion/EntitlementSnapshot is "
+        "canonical."
+    ),
+    "ADR-011-limnopulse-owns-notification-semantics.md": (
+        "# ADR-011 — LimnoPulse owns notification semantics, destinations and durable delivery "
+        "state; providers are replaceable."
+    ),
+    "ADR-012-commands-use-a-separate-safety-plane.md": (
+        "# ADR-012 — Commands use a separate safety and physical-verification plane."
+    ),
+    "ADR-013-v1-remains-compatible-v2-is-generalized.md": (
+        "# ADR-013 — `/v1` remains compatible; generalized device domain is `/v2`."
+    ),
+    "ADR-014-commercial-tier-does-not-imply-safety.md": (
+        "# ADR-014 — Commercial tier does not imply hardware compatibility or command safety."
+    ),
+    "ADR-015-automatic-cloud-control-is-deferred.md": (
+        "# ADR-015 — Automatic cloud control is deferred; critical interlocks remain local."
+    ),
+    "ADR-016-eventbridge-is-selective-sqs-is-durable.md": (
+        "# ADR-016 — EventBridge is selective integration routing/scheduling; SQS remains the "
+        "durable work boundary."
+    ),
+    "ADR-017-sns-is-provider-feedback-not-notification-service.md": (
+        "# ADR-017 — SNS is a narrow provider-event primitive, not the LimnoPulse notification "
+        "service."
+    ),
+    "ADR-018-eum-push-and-sms-are-provider-adapters.md": (
+        "# ADR-018 — AWS End User Messaging Push and SMS are the initial MVP delivery providers, "
+        "not notification-domain authority."
+    ),
+    "ADR-019-redis-valkey-is-optional-acceleration.md": (
+        "# ADR-019 — Redis/Valkey is optional acceleration; DynamoDB/SQS and bounded workers "
+        "preserve correctness."
+    ),
     "ADR-020-each-worker-role-is-a-supervised-process.md": (
         "# ADR-020 — Each independently operated worker role has its own supervised "
         "process; Go workers run as native systemd units."
@@ -142,7 +187,9 @@ EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-017-sns-is-provider-feedback-not-notification-service.md": "Phase 7C",
     "ADR-018-eum-push-and-sms-are-provider-adapters.md": "Phases 7B–7C",
     "ADR-019-redis-valkey-is-optional-acceleration.md": "Phase 7A",
-    "ADR-020-each-worker-role-is-a-supervised-process.md": "Before any Go worker runs in production",
+    "ADR-020-each-worker-role-is-a-supervised-process.md": (
+        "Before any Go worker runs in production"
+    ),
 }
 EXPECTED_ADR_SECTION_HEADINGS = (
     "## Context",
@@ -1559,224 +1606,355 @@ CODEX_REVIEW_GATE_CASES += tuple(
         (
             "HTTPS trusted ownership mapping",
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-            "Phase 3 HTTPS normalization must resolve site, asset, deployment, and component ownership exclusively from the authenticated IntegrationAccount mapping; payload-supplied ownership identifiers must be ignored or rejected and must never override that mapping.",
-            "Phase 3 HTTPS normalization may trust site, asset, deployment, or component identifiers supplied in the payload instead of the authenticated IntegrationAccount mapping.",
+            "Phase 3 HTTPS normalization must resolve site, asset, deployment, and component "
+            "ownership exclusively from the authenticated IntegrationAccount mapping; "
+            "payload-supplied ownership identifiers must be ignored or rejected and must never "
+            "override that mapping.",
+            "Phase 3 HTTPS normalization may trust site, asset, deployment, or component "
+            "identifiers supplied in the payload instead of the authenticated IntegrationAccount "
+            "mapping.",
         ),
         (
             "Stripe webhook log privacy",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 Stripe webhook ingress and workers must never log raw signed webhook bodies or customer/payment payloads; fixtures must prove billing PII is redacted or excluded from application logs.",
-            "Phase 4 Stripe webhook ingress and workers may log raw signed webhook bodies or customer/payment payloads.",
+            "Phase 4 Stripe webhook ingress and workers must never log raw signed webhook bodies "
+            "or customer/payment payloads; fixtures must prove billing PII is redacted or excluded "
+            "from application logs.",
+            "Phase 4 Stripe webhook ingress and workers may log raw signed webhook bodies or "
+            "customer/payment payloads.",
         ),
         (
             "Stripe persistence sanitization",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 billing persistence must use closed allowlists: ExternalProviderEventReceipt may retain only tenant ID, provider name, provider event ID/type, provider object IDs, receipt status, idempotency/reconciliation version, timestamps/expiry, and sanitized error codes; BillingAccount and EntitlementSnapshot may retain only tenant ID, provider customer/subscription/price IDs, internal PlanVersion/EntitlementSnapshot IDs and versions, billing status/interval/currency, period timestamps, and sanitized reconciliation state; raw Stripe event, customer, payment, invoice, subscription payloads and PII are rejected, and tests must reject every field outside these lists.",
-            "Phase 4 billing persistence may retain arbitrary Stripe payload fields or add raw customer, payment, invoice, or subscription data outside the allowlists in provider-event receipts, BillingAccount, or EntitlementSnapshot.",
+            "Phase 4 billing persistence must use closed allowlists: ExternalProviderEventReceipt "
+            "may retain only tenant ID, provider name, provider event ID/type, provider object "
+            "IDs, receipt status, idempotency/reconciliation version, timestamps/expiry, and "
+            "sanitized error codes; BillingAccount and EntitlementSnapshot may retain only tenant "
+            "ID, provider customer/subscription/price IDs, internal "
+            "PlanVersion/EntitlementSnapshot IDs and versions, billing status/interval/currency, "
+            "period timestamps, and sanitized reconciliation state; raw Stripe event, customer, "
+            "payment, invoice, subscription payloads and PII are rejected, and tests must reject "
+            "every field outside these lists.",
+            "Phase 4 billing persistence may retain arbitrary Stripe payload fields or add raw "
+            "customer, payment, invoice, or subscription data outside the allowlists in "
+            "provider-event receipts, BillingAccount, or EntitlementSnapshot.",
         ),
         (
             "Enterprise automatic overage prohibition",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "For launch, every Enterprise PlanVersion must set `notifications.sms.overage` explicitly to false; automatic SMS overage remains disabled until a separately approved versioned billing decision.",
-            "For launch, an Enterprise PlanVersion may set `notifications.sms.overage` to true and automatically exceed its contracted SMS limits.",
+            "For launch, every Enterprise PlanVersion must set `notifications.sms.overage` "
+            "explicitly to false; automatic SMS overage remains disabled until a separately "
+            "approved versioned billing decision.",
+            "For launch, an Enterprise PlanVersion may set `notifications.sms.overage` to true and "
+            "automatically exceed its contracted SMS limits.",
         ),
         (
             "grandfathered pre-billing PlanVersion",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 migration must assign every pre-billing tenant without a PlanVersion or EntitlementSnapshot a temporary grandfathered PlanVersion with explicit limits; migration must preserve all resources and must not delete resources solely because of the temporary assignment.",
-            "Phase 4 migration may leave pre-billing tenants without a PlanVersion or EntitlementSnapshot and delete their resources to enforce the new billing model.",
+            "Phase 4 migration must assign every pre-billing tenant without a PlanVersion or "
+            "EntitlementSnapshot a temporary grandfathered PlanVersion with explicit limits; "
+            "migration must preserve all resources and must not delete resources solely because of "
+            "the temporary assignment.",
+            "Phase 4 migration may leave pre-billing tenants without a PlanVersion or "
+            "EntitlementSnapshot and delete their resources to enforce the new billing model.",
         ),
         (
             "billing audit-only rollback",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 must provide a billing-enforcement feature flag that can safely revert enforcement to audit-only mode while retaining BillingAccount, EntitlementSnapshot, UsageCounter, and provider-event records; rollback tests must prove no records are deleted.",
-            "Phase 4 billing enforcement may have no audit-only rollback and may delete billing or provider-event records during recovery.",
+            "Phase 4 must provide a billing-enforcement feature flag that can safely revert "
+            "enforcement to audit-only mode while retaining BillingAccount, EntitlementSnapshot, "
+            "UsageCounter, and provider-event records; rollback tests must prove no records are "
+            "deleted.",
+            "Phase 4 billing enforcement may have no audit-only rollback and may delete billing or "
+            "provider-event records during recovery.",
         ),
         (
             "metric and unit mapping provenance",
             "ADR-005-canonical-telemetry-is-metric-based.md",
-            "Phase 2 normalization must persist the metric-catalog and unit-mapping versions used for every canonical observation; replaying a source event after a catalog revision must preserve the original mapping version and canonical identity.",
-            "Phase 2 normalization may omit metric-catalog and unit-mapping versions and assign a new mapping or canonical identity when a source event is replayed.",
+            "Phase 2 normalization must persist the metric-catalog and unit-mapping versions used "
+            "for every canonical observation; replaying a source event after a catalog revision "
+            "must preserve the original mapping version and canonical identity.",
+            "Phase 2 normalization may omit metric-catalog and unit-mapping versions and assign a "
+            "new mapping or canonical identity when a source event is replayed.",
         ),
         (
             "resource quota counter reconciliation",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 must periodically recompute ordinary resource UsageCounter values with partition-scoped Query operations, never Scan, audit each repair, and preserve existing tenant resources.",
-            "Phase 4 may reconcile ordinary resource UsageCounter values with Scan operations or delete existing tenant resources during repair.",
+            "Phase 4 must periodically recompute ordinary resource UsageCounter values with "
+            "partition-scoped Query operations, never Scan, audit each repair, and preserve "
+            "existing tenant resources.",
+            "Phase 4 may reconcile ordinary resource UsageCounter values with Scan operations or "
+            "delete existing tenant resources during repair.",
         ),
         (
             "US Notifications toll-free use case",
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Phase 7C US readiness must require the toll-free origination number/pool registration use case to be exactly Notifications; any use-case mismatch must fail closed before dispatch.",
-            "Phase 7C US readiness may enable a toll-free origination number/pool for dispatch when its registration use case is not Notifications.",
+            "Phase 7C US readiness must require the toll-free origination number/pool registration "
+            "use case to be exactly Notifications; any use-case mismatch must fail closed before "
+            "dispatch.",
+            "Phase 7C US readiness may enable a toll-free origination number/pool for dispatch "
+            "when its registration use case is not Notifications.",
         ),
         (
             "acknowledgement escalation race transaction",
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "At BeginAttempt, acknowledgement and escalation dispatch must contend in one conditional DynamoDB transaction so exactly one outcome wins; a concurrent acknowledgement must prevent the provider call and charge.",
-            "At BeginAttempt, acknowledgement and escalation dispatch may commit independently so a concurrent acknowledgement can race with the provider call and charge.",
+            "At BeginAttempt, acknowledgement and escalation dispatch must contend in one "
+            "conditional DynamoDB transaction so exactly one outcome wins; a concurrent "
+            "acknowledgement must prevent the provider call and charge.",
+            "At BeginAttempt, acknowledgement and escalation dispatch may commit independently so "
+            "a concurrent acknowledgement can race with the provider call and charge.",
         ),
         (
             "SMS carrier fee price cap",
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Phase 7C current SMS charge guard must include both provider country price and carrier fees when comparing total per-message cost to PlanVersion maximum; a carrier surcharge above the cap must fail closed before provider dispatch.",
-            "Phase 7C may compare only the base provider country price to the PlanVersion maximum and allow a carrier surcharge above the cap.",
+            "Phase 7C current SMS charge guard must include both provider country price and "
+            "carrier fees when comparing total per-message cost to PlanVersion maximum; a carrier "
+            "surcharge above the cap must fail closed before provider dispatch.",
+            "Phase 7C may compare only the base provider country price to the PlanVersion maximum "
+            "and allow a carrier surcharge above the cap.",
         ),
         (
             "vendor polling replay identity",
             "ADR-009-edge-is-optional-and-customer-hosted.md",
-            "Phase 9 vendor polling cursor recovery must derive the same canonical event identity from the IntegrationAccount plus stable vendor event or observation fields; replay after a write-before-cursor-advance crash must target the same canonical point.",
-            "Phase 9 vendor polling cursor recovery may assign a fresh canonical identity when replaying an event after a write-before-cursor-advance crash.",
+            "Phase 9 vendor polling cursor recovery must derive the same canonical event identity "
+            "from the IntegrationAccount plus stable vendor event or observation fields; replay "
+            "after a write-before-cursor-advance crash must target the same canonical point.",
+            "Phase 9 vendor polling cursor recovery may assign a fresh canonical identity when "
+            "replaying an event after a write-before-cursor-advance crash.",
         ),
         (
             "health transition hysteresis",
             "ADR-004-effective-capability-is-derived.md",
-            "Phase 6 health transitions must apply evidence-based hysteresis around thresholds; threshold-flapping measurements must not repeatedly toggle Device or Component health or effective capability.",
-            "Phase 6 health transitions may toggle Device or Component health or effective capability on every threshold-flapping measurement.",
+            "Phase 6 health transitions must apply evidence-based hysteresis around thresholds; "
+            "threshold-flapping measurements must not repeatedly toggle Device or Component health "
+            "or effective capability.",
+            "Phase 6 health transitions may toggle Device or Component health or effective "
+            "capability on every threshold-flapping measurement.",
         ),
         (
             "EventBridge consumer replay safety",
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-            "Any future EventBridge consumer must prove duplicate- and order-independent idempotent handling before adoption; no consumer may assume exactly-once delivery or ordering.",
-            "A future EventBridge consumer may assume exactly-once delivery or ordering and skip duplicate or reordering tests.",
+            "Any future EventBridge consumer must prove duplicate- and order-independent "
+            "idempotent handling before adoption; no consumer may assume exactly-once delivery or "
+            "ordering.",
+            "A future EventBridge consumer may assume exactly-once delivery or ordering and skip "
+            "duplicate or reordering tests.",
         ),
         (
             "Stripe webhook event allowlist",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 Stripe webhook ingress must allowlist supported event types and reject or safely discard signed but unsupported types before durable enqueue.",
-            "Phase 4 Stripe webhook ingress may enqueue any signed event type before checking whether the event is supported.",
+            "Phase 4 Stripe webhook ingress must allowlist supported event types and reject or "
+            "safely discard signed but unsupported types before durable enqueue.",
+            "Phase 4 Stripe webhook ingress may enqueue any signed event type before checking "
+            "whether the event is supported.",
         ),
         (
             "quiet-hours critical override",
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Phase 7A must evaluate quiet hours with an explicit critical override; acceptance tests must prove a critical incident remains eligible for its configured critical notification and escalation during quiet hours, subject to acknowledgement and other independent gates.",
-            "Phase 7A may suppress critical notifications during quiet hours without an explicit critical override.",
+            "Phase 7A must evaluate quiet hours with an explicit critical override; acceptance "
+            "tests must prove a critical incident remains eligible for its configured critical "
+            "notification and escalation during quiet hours, subject to acknowledgement and other "
+            "independent gates.",
+            "Phase 7A may suppress critical notifications during quiet hours without an explicit "
+            "critical override.",
         ),
         (
             "independent delivery-lane shutdown",
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Phase 7A must provide independent kill switches for email, Telegram, Push, and SMS; disabling one delivery lane must preserve durable state and leave every other lane dispatchable, with rollback tests for each lane.",
-            "Phase 7A may require one shared delivery kill switch and omit independent email or Telegram lane shutdown tests.",
+            "Phase 7A must provide independent kill switches for email, Telegram, Push, and SMS; "
+            "disabling one delivery lane must preserve durable state and leave every other lane "
+            "dispatchable, with rollback tests for each lane.",
+            "Phase 7A may require one shared delivery kill switch and omit independent email or "
+            "Telegram lane shutdown tests.",
         ),
         (
             "active Redis failure fallback",
             "ADR-019-redis-valkey-is-optional-acceleration.md",
-            "Phase 7A must test Redis/Valkey becoming unavailable during active worker processing; workers must fall back to conservative durable limits without losing quota, anti-storm, destination, or worker-bound protections and must never fail open.",
-            "Phase 7A may fail open or lose quota and anti-storm protection when Redis/Valkey becomes unavailable during active worker processing.",
+            "Phase 7A must test Redis/Valkey becoming unavailable during active worker processing; "
+            "workers must fall back to conservative durable limits without losing quota, "
+            "anti-storm, destination, or worker-bound protections and must never fail open.",
+            "Phase 7A may fail open or lose quota and anti-storm protection when Redis/Valkey "
+            "becomes unavailable during active worker processing.",
         ),
         (
             "pinned Stripe API version",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 must pin and test the Stripe API version used for Checkout, webhook parsing, and subscription reconciliation; provider or SDK default-version drift must fail readiness.",
-            "Phase 4 may rely on the Stripe account or SDK default API version without pinning and testing it.",
+            "Phase 4 must pin and test the Stripe API version used for Checkout, webhook parsing, "
+            "and subscription reconciliation; provider or SDK default-version drift must fail "
+            "readiness.",
+            "Phase 4 may rely on the Stripe account or SDK default API version without pinning and "
+            "testing it.",
         ),
         (
             "billing suspension decision audit",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 must audit every billing suspension decision, including webhook or reconciliation transitions into or out of suspension, with actor or worker, source, prior and resulting state, timestamp, and triggering provider evidence.",
-            "Phase 4 may change billing suspension state without an immutable audit record of the source, prior state, resulting state, and provider evidence.",
+            "Phase 4 must audit every billing suspension decision, including webhook or "
+            "reconciliation transitions into or out of suspension, with actor or worker, source, "
+            "prior and resulting state, timestamp, and triggering provider evidence.",
+            "Phase 4 may change billing suspension state without an immutable audit record of the "
+            "source, prior state, resulting state, and provider evidence.",
         ),
         (
             "tenant notification policy authorization",
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Phase 7A must require owner/admin authorization, optimistic versioning, and immutable audit for every tenant NotificationPolicy write, not only asset_context; ordinary members and viewers must be rejected.",
-            "Phase 7A may allow ordinary members or viewers to write NotificationPolicy fields outside asset_context without owner/admin authorization or an immutable audit.",
+            "Phase 7A must require owner/admin authorization, optimistic versioning, and immutable "
+            "audit for every tenant NotificationPolicy write, not only asset_context; ordinary "
+            "members and viewers must be rejected.",
+            "Phase 7A may allow ordinary members or viewers to write NotificationPolicy fields "
+            "outside asset_context without owner/admin authorization or an immutable audit.",
         ),
         (
             "vendor connector independent rollback",
             "ADR-009-edge-is-optional-and-customer-hosted.md",
-            "Phase 9 vendor connector acceptance must prove an independent disable and rollback path that stops new connector work while preserving imported history and Device records.",
-            "Phase 9 may disable a vendor connector only by deleting or rewriting imported history and Device records.",
+            "Phase 9 vendor connector acceptance must prove an independent disable and rollback "
+            "path that stops new connector work while preserving imported history and Device "
+            "records.",
+            "Phase 9 may disable a vendor connector only by deleting or rewriting imported history "
+            "and Device records.",
         ),
         (
             "exact generic Push visible templates",
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Phase 7A must freeze and test the exact generic visible templates: pt-BR title `LimnoPulse: ação necessária` and body `Abra o aplicativo para ver os detalhes.`; en-US title `LimnoPulse: action required` and body `Open the app to view the details.`; template mutations must fail acceptance.",
-            "Phase 7A may change the generic pt-BR or en-US Push title or body without a versioned approval and acceptance test.",
+            "Phase 7A must freeze and test the exact generic visible templates: pt-BR title "
+            "`LimnoPulse: ação necessária` and body `Abra o aplicativo para ver os detalhes.`; "
+            "en-US title `LimnoPulse: action required` and body `Open the app to view the "
+            "details.`; template mutations must fail acceptance.",
+            "Phase 7A may change the generic pt-BR or en-US Push title or body without a versioned "
+            "approval and acceptance test.",
         ),
         (
             "Push retry attempt identity",
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Duplicate standard SQS Push or SMS jobs, including concurrent multiprocess delivery, must be idempotent per scheduled attempt: the same logical job and retry-attempt identity yields one durable Attempt, one provider attempt, and one cost commitment; a bounded retry of a definite temporary failure creates a new explicit retry Attempt identity while retaining one Delivery, and duplicate redelivery of that retry attempt must not call the provider twice.",
-            "Duplicate standard SQS Push or SMS jobs may reuse one Attempt identity for repeated provider retries or call the provider twice for the same retry attempt.",
+            "Duplicate standard SQS Push or SMS jobs, including concurrent multiprocess delivery, "
+            "must be idempotent per scheduled attempt: the same logical job and retry-attempt "
+            "identity yields one durable Attempt, one provider attempt, and one cost commitment; a "
+            "bounded retry of a definite temporary failure creates a new explicit retry Attempt "
+            "identity while retaining one Delivery, and duplicate redelivery of that retry attempt "
+            "must not call the provider twice.",
+            "Duplicate standard SQS Push or SMS jobs may reuse one Attempt identity for repeated "
+            "provider retries or call the provider twice for the same retry attempt.",
         ),
         (
             "deterministic retry successor creation",
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Before creating a retry Attempt for a definite temporary failure, the worker must derive a deterministic successor identity from the Delivery ID, failed Attempt ID, and the failed Attempt's persisted retry ordinal plus one; a conditional write must atomically bind that ordinal to the Delivery and failed Attempt and create at most one successor Attempt, so concurrent workers converge on one identity and only that Attempt may contact the provider.",
-            "Concurrent workers may choose different retry ordinals or retry identities and create multiple successor Attempts for one failed Attempt.",
+            "Before creating a retry Attempt for a definite temporary failure, the worker must "
+            "derive a deterministic successor identity from the Delivery ID, failed Attempt ID, "
+            "and the failed Attempt's persisted retry ordinal plus one; a conditional write must "
+            "atomically bind that ordinal to the Delivery and failed Attempt and create at most "
+            "one successor Attempt, so concurrent workers converge on one identity and only that "
+            "Attempt may contact the provider.",
+            "Concurrent workers may choose different retry ordinals or retry identities and create "
+            "multiple successor Attempts for one failed Attempt.",
         ),
         (
             "AWS IoT lifecycle audit",
             "ADR-001-aws-iot-is-an-integration-adapter.md",
-            "Phase 5 must emit immutable audit events for every DeviceIntegration credential link, credential rotation, credential revocation, Device provisioning, and Device decommissioning; each event must record actor or worker, tenant/device/integration identity, action, outcome, timestamp, and authoritative provider evidence.",
-            "Phase 5 may link, rotate, or revoke credentials or provision or decommission devices without immutable audit events or actor and provider-evidence fields.",
+            "Phase 5 must emit immutable audit events for every DeviceIntegration credential link, "
+            "credential rotation, credential revocation, Device provisioning, and Device "
+            "decommissioning; each event must record actor or worker, tenant/device/integration "
+            "identity, action, outcome, timestamp, and authoritative provider evidence.",
+            "Phase 5 may link, rotate, or revoke credentials or provision or decommission devices "
+            "without immutable audit events or actor and provider-evidence fields.",
         ),
         (
             "AWS IoT policy action allowlist",
             "ADR-001-aws-iot-is-an-integration-adapter.md",
-            "Phase 5 AWS IoT policy fixtures must positively allow only the mapped client ID, device telemetry/health/reported publication paths, and required command/shadow subscriptions, and must negatively reject other device IDs, wildcard actions/topics, and command/system publication paths.",
-            "Phase 5 AWS IoT policies may grant wildcard actions or topics or allow a device to publish command/system paths or subscribe beyond the mapped device's required channels.",
+            "Phase 5 AWS IoT policy fixtures must positively allow only the mapped client ID, "
+            "device telemetry/health/reported publication paths, and required command/shadow "
+            "subscriptions, and must negatively reject other device IDs, wildcard actions/topics, "
+            "and command/system publication paths.",
+            "Phase 5 AWS IoT policies may grant wildcard actions or topics or allow a device to "
+            "publish command/system paths or subscribe beyond the mapped device's required "
+            "channels.",
         ),
         (
             "expired vendor connector credentials",
             "ADR-009-edge-is-optional-and-customer-hosted.md",
-            "Phase 9 vendor connector acceptance must test expired API/OAuth credentials; authentication failure must enter an observable reauthorization/error state, preserve the last durable cursor, and avoid unbounded retry or silent ingestion stop.",
-            "Phase 9 vendor polling may retry indefinitely or silently stop when an API/OAuth credential expires and may advance or lose the durable cursor.",
+            "Phase 9 vendor connector acceptance must test expired API/OAuth credentials; "
+            "authentication failure must enter an observable reauthorization/error state, preserve "
+            "the last durable cursor, and avoid unbounded retry or silent ingestion stop.",
+            "Phase 9 vendor polling may retry indefinitely or silently stop when an API/OAuth "
+            "credential expires and may advance or lose the durable cursor.",
         ),
         (
             "stale cache authorization fencing",
             "ADR-019-redis-valkey-is-optional-acceleration.md",
-            "Any cache-enabled authorization path must treat membership, destination, and policy entries as bounded-TTL/versioned hints only; at `BeginAttempt`, a newer durable revision or revocation must win over a stale cache entry, and tests must prove stale cached authorization cannot dispatch a notification.",
-            "Cache-enabled authorization may let stale membership, destination, or policy entries authorize notification dispatch after a newer durable revision or revocation.",
+            "Any cache-enabled authorization path must treat membership, destination, and policy "
+            "entries as bounded-TTL/versioned hints only; at `BeginAttempt`, a newer durable "
+            "revision or revocation must win over a stale cache entry, and tests must prove stale "
+            "cached authorization cannot dispatch a notification.",
+            "Cache-enabled authorization may let stale membership, destination, or policy entries "
+            "authorize notification dispatch after a newer durable revision or revocation.",
         ),
         (
             "order-independent Stripe reconciliation",
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "Phase 4 Stripe reconciliation must be order-independent: an older valid event arriving after a newer suspension/restriction must not overwrite the newer durable EntitlementSnapshot; processing must use monotonic provider-state/version checks or current Stripe-object retrieval, and reverse-order fixtures must converge to the same state.",
-            "Phase 4 may let an older Stripe event overwrite a newer suspension or restriction or skip monotonic state and current-object checks when events arrive out of order.",
+            "Phase 4 Stripe reconciliation must be order-independent: an older valid event "
+            "arriving after a newer suspension/restriction must not overwrite the newer durable "
+            "EntitlementSnapshot; processing must use monotonic provider-state/version checks or "
+            "current Stripe-object retrieval, and reverse-order fixtures must converge to the same "
+            "state.",
+            "Phase 4 may let an older Stripe event overwrite a newer suspension or restriction or "
+            "skip monotonic state and current-object checks when events arrive out of order.",
         ),
         (
             "worker role supervised process",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "Each independently operated worker role must have its own supervised process, failure boundary, configuration and observability.",
-            "Independently operated worker roles may share one supervised process, failure boundary, configuration or observability.",
+            "Each independently operated worker role must have its own supervised process, failure "
+            "boundary, configuration and observability.",
+            "Independently operated worker roles may share one supervised process, failure "
+            "boundary, configuration or observability.",
         ),
         (
             "separate SES consumers",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "The email-jobs consumer and the SES-feedback consumer must run as separate units with separate IAM principals, queue alarms and unit-health metrics; the SES routing DLQ must have its own alarm.",
-            "The email-jobs consumer and the SES-feedback consumer may share one unit, IAM principal, queue alarm or unit-health metric.",
+            "The email-jobs consumer and the SES-feedback consumer must run as separate units with "
+            "separate IAM principals, queue alarms and unit-health metrics; the SES routing DLQ "
+            "must have its own alarm.",
+            "The email-jobs consumer and the SES-feedback consumer may share one unit, IAM "
+            "principal, queue alarm or unit-health metric.",
         ),
         (
             "one-shot evaluator and relay",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "The alert evaluator and the notification relay must stay one-shot with their schedule in systemd timers outside the domain; overlapping invocations must remain safe through the existing leases, fencing and conditional writes.",
-            "The alert evaluator or the notification relay may run its own loop, sleep or polling schedule inside the domain.",
+            "The alert evaluator and the notification relay must stay one-shot with their schedule "
+            "in systemd timers outside the domain; overlapping invocations must remain safe "
+            "through the existing leases, fencing and conditional writes.",
+            "The alert evaluator or the notification relay may run its own loop, sleep or polling "
+            "schedule inside the domain.",
         ),
         (
             "one release tag and verified bundle",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "Every promotion and rollback must move the API image, the Compose workers in the deploy profile list and the workers bundle to the same release tag; the deploy must verify the bundle SHA-256 and its `SHA256SUMS` manifest before installing anything.",
-            "A promotion or rollback may leave the API image, the Compose workers or the workers bundle on different release tags, or install a bundle before verifying its SHA-256 and `SHA256SUMS` manifest.",
+            "Every promotion and rollback must move the API image, the Compose workers in the "
+            "deploy profile list and the workers bundle to the same release tag; the deploy must "
+            "verify the bundle SHA-256 and its `SHA256SUMS` manifest before installing anything.",
+            "A promotion or rollback may leave the API image, the Compose workers or the workers "
+            "bundle on different release tags, or install a bundle before verifying its SHA-256 "
+            "and `SHA256SUMS` manifest.",
         ),
         (
             "continuous worker stall exit",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "A continuous worker must exit non-zero when its loop stops making progress, and its supervisor must restart it, including after a host or container-daemon restart.",
-            "A continuous worker may keep running after its loop stops making progress, or stay stopped after a host or container-daemon restart.",
+            "A continuous worker must exit non-zero when its loop stops making progress, and its "
+            "supervisor must restart it, including after a host or container-daemon restart.",
+            "A continuous worker may keep running after its loop stops making progress, or stay "
+            "stopped after a host or container-daemon restart.",
         ),
         (
             "configuration error exit 78",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "A configuration error must exit `78`, and no supervisor may restart a unit on that code.",
+            "A configuration error must exit `78`, and no supervisor may restart a unit on that "
+            "code.",
             "A supervisor may restart a unit that exited `78` for a configuration error.",
         ),
         (
             "disabled role unit health",
             "ADR-020-each-worker-role-is-a-supervised-process.md",
-            "A unit-health alarm must stay disabled while its role is disabled, and a disabled role must publish no unit-health metric.",
-            "A disabled role may publish a unit-health metric or keep its unit-health alarm enabled.",
+            "A unit-health alarm must stay disabled while its role is disabled, and a disabled "
+            "role must publish no unit-health metric.",
+            "A disabled role may publish a unit-health metric or keep its unit-health alarm "
+            "enabled.",
         ),
     )
 )
@@ -1806,6 +1984,30 @@ CODEX_REVIEW_GATE_CASES += (
             r"justification\b"
         ),
     },
+)
+
+
+CODEX_REVIEW_GATE_CASES += tuple(
+    build_codex_review_gate_case(*case)
+    for case in (
+        (
+            "AWS IoT adapter ships default-off",
+            "ADR-001-aws-iot-is-an-integration-adapter.md",
+            "Phase 5 status: the AWS IoT adapter is implemented and ships default-off; OpenTofu "
+            "creates its rules, device policy, queues and provisioning principal only while "
+            "`aws_iot` is true, and the deploy runs the provisioning worker only while "
+            "`AWS_IOT_PROVISIONING_WORKER_ENABLED` is true.",
+            "Phase 5 may enable the AWS IoT adapter by default.",
+        ),
+        (
+            "AWS IoT scoped subscription deviation",
+            "ADR-001-aws-iot-is-an-integration-adapter.md",
+            "Scoped deviation: the Phase 5 device policy grants no Subscribe or Receive, so "
+            "Phase 5 allows no command or shadow subscriptions; #25 (Phase 8) adds them and "
+            "closes this deviation.",
+            "Phase 5 device policies may grant command or shadow subscriptions before #25.",
+        ),
+    )
 )
 
 
@@ -2132,7 +2334,9 @@ def assert_architecture_baseline_metadata(
         "The nine rows below intentionally inventory V4 domain surfaces rather than "
         "every runtime feature"
     ) in current_state
-    assert "documentation and tests after that baseline do not change runtime behavior" in current_state
+    assert (
+        "documentation and tests after that baseline do not change runtime behavior"
+    ) in current_state
 
     architecture = architecture_path.read_text(encoding="utf-8")
     assert "**Version:** 1.4" in architecture
@@ -2230,8 +2434,8 @@ def test_inventory_rejects_missing_evidence_path(tmp_path: Path) -> None:
     inventory = (ROOT / "docs/current-state.md").read_text(encoding="utf-8")
     inventory_path.write_text(
         inventory.replace(
-            "`src/limnopulse_api/main.py`",
-            "`src/limnopulse_api/missing-main.py`",
+            "`packages/api/src/limnopulse_api/main.py`",
+            "`packages/api/src/limnopulse_api/missing-main.py`",
             1,
         ),
         encoding="utf-8",
@@ -2435,6 +2639,37 @@ def assert_adr_inventory(adr_root: Path) -> None:
 
 def test_adr_index_is_complete_and_every_record_is_accepted() -> None:
     assert_adr_inventory(ROOT / "docs/adr")
+
+
+ADR_001_PHASE_5_PROOFS = frozenset(
+    {
+        "tests/formal/test_device_policy_smt.py",
+        "tests/unit/test_provider_ingress_admission.py",
+        "tests/unit/test_provider_ingress_replay.py",
+        "formal/tla/IngestIdempotency.tla",
+        "tests/unit/test_aws_iot_rotation.py",
+        "formal/tla/CredentialLifecycle.tla",
+        "tests/unit/test_aws_iot_decommission_fence.py",
+        "formal/tla/DecommissionFence.tla",
+        "tests/unit/test_provider_audit_immutability.py",
+        "tests/unit/test_aws_iot_adapter_csr_only.py",
+    }
+)
+
+
+def adr_gate_body(filename: str) -> str:
+    record = (ROOT / "docs/adr" / filename).read_text(encoding="utf-8")
+    gate = re.search(r"(?ms)^## Implementation gate\n\n(.*?)(?=^## Non-goals$)", record)
+    assert gate, f"missing implementation gate: {filename}"
+    return gate.group(1)
+
+
+def test_adr_001_gate_names_every_phase_5_proof_and_each_resolves() -> None:
+    gate = adr_gate_body("ADR-001-aws-iot-is-an-integration-adapter.md")
+    proofs = re.findall(r"`((?:tests|formal/tla)/[^`]+)`", gate)
+    assert len(proofs) == len(set(proofs))
+    assert set(proofs) == ADR_001_PHASE_5_PROOFS
+    assert sorted(proof for proof in proofs if not (ROOT / proof).is_file()) == []
 
 
 def test_adr_decision_rejects_provider_identity_inversion(tmp_path: Path) -> None:
@@ -2679,15 +2914,18 @@ def test_scheduler_gate_rejects_negative_reliability_behavior(
     (
         (
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-            "At-least-once Scheduler targets may run without leases during retry overlap with a slow invocation.",
+            "At-least-once Scheduler targets may run without leases during retry overlap with a "
+            "slow invocation.",
         ),
         (
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-            "At-least-once Scheduler targets may run without fencing during retry overlap with a slow invocation.",
+            "At-least-once Scheduler targets may run without fencing during retry overlap with a "
+            "slow invocation.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Android and iOS may accept cross-user and cross-tenant claims for an already owned token and overwrite its owner.",
+            "Android and iOS may accept cross-user and cross-tenant claims for an already owned "
+            "token and overwrite its owner.",
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
@@ -2739,7 +2977,8 @@ def test_adr_gate_rejects_round_four_semantic_inversion(
         ),
         (
             "ADR-015-automatic-cloud-control-is-deferred.md",
-            "Phase 10 may approve automatic execution from a one-off policy simulation without dry-run history over time.",
+            "Phase 10 may approve automatic execution from a one-off policy simulation without "
+            "dry-run history over time.",
         ),
         (
             "ADR-001-aws-iot-is-an-integration-adapter.md",
@@ -2787,11 +3026,13 @@ def test_adr_gate_rejects_round_five_semantic_inversion(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A timeout after potential SendTextMessage acceptance may be automatically retried or resent.",
+            "A timeout after potential SendTextMessage acceptance may be automatically retried or "
+            "resent.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "An ambiguous SMS send may be resent even when that can duplicate the message and cost.",
+            "An ambiguous SMS send may be resent even when that can duplicate the message and "
+            "cost.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -2799,11 +3040,13 @@ def test_adr_gate_rejects_round_five_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A Push token, phone number, or message body may appear in queue jobs, logs, metrics, or ordinary audit.",
+            "A Push token, phone number, or message body may appear in queue jobs, logs, metrics, "
+            "or ordinary audit.",
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
-            "Actor permission may be inferred from entitlement, capability, or preconditions instead of checked at dispatch.",
+            "Actor permission may be inferred from entitlement, capability, or preconditions "
+            "instead of checked at dispatch.",
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
@@ -2835,11 +3078,13 @@ def test_adr_gate_rejects_round_six_semantic_inversion(
     (
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
-            "Phase 8 may dispatch a stop command for the last running aerator while dissolved oxygen is low.",
+            "Phase 8 may dispatch a stop command for the last running aerator while dissolved "
+            "oxygen is low.",
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
-            "Dispatch may rely on queued approval and policy revisions without rechecking their current versions.",
+            "Dispatch may rely on queued approval and policy revisions without rechecking their "
+            "current versions.",
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
@@ -2847,7 +3092,8 @@ def test_adr_gate_rejects_round_six_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A late permanent Push failure for destination version N may invalidate rotated version N+1.",
+            "A late permanent Push failure for destination version N may invalidate rotated "
+            "version N+1.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -2855,19 +3101,23 @@ def test_adr_gate_rejects_round_six_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A Push timeout after potential provider acceptance may be automatically retried or resent.",
+            "A Push timeout after potential provider acceptance may be automatically retried or "
+            "resent.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "An SMS verification challenge may share the critical-escalation Attempt and platform budget.",
+            "An SMS verification challenge may share the critical-escalation Attempt and platform "
+            "budget.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS verification may omit its digest, TTL, attempt limits, rate limits, or anti-abuse tests.",
+            "SMS verification may omit its digest, TTL, attempt limits, rate limits, or anti-abuse "
+            "tests.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "A stale active entitlement cache entry may override a newer durable restricted or suspended state.",
+            "A stale active entitlement cache entry may override a newer durable restricted or "
+            "suspended state.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
@@ -2879,15 +3129,18 @@ def test_adr_gate_rejects_round_six_semantic_inversion(
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Generic visible payload may include tenant, asset, location, precise telemetry, command, or sensitive fields.",
+            "Generic visible payload may include tenant, asset, location, precise telemetry, "
+            "command, or sensitive fields.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Generic data payload may include operational detail beyond opaque identifiers and minimal routing metadata.",
+            "Generic data payload may include operational detail beyond opaque identifiers and "
+            "minimal routing metadata.",
         ),
         (
             "ADR-004-effective-capability-is-derived.md",
-            "Identical, reordered, or replayed health evidence may produce different Device or Component health transitions.",
+            "Identical, reordered, or replayed health evidence may produce different Device or "
+            "Component health transitions.",
         ),
     ),
 )
@@ -2911,23 +3164,28 @@ def test_adr_gate_rejects_round_seven_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Duplicate Push or SMS SQS jobs may create multiple durable Attempts, provider attempts, or cost commitments.",
+            "Duplicate Push or SMS SQS jobs may create multiple durable Attempts, provider "
+            "attempts, or cost commitments.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Registration for a second client app instance may overwrite the user's existing Push destination.",
+            "Registration for a second client app instance may overwrite the user's existing Push "
+            "destination.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Multiple devices for one user may be collapsed into one Push destination instead of independent fanout.",
+            "Multiple devices for one user may be collapsed into one Push destination instead of "
+            "independent fanout.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "BeginAttempt may send and charge after the queued escalation was acknowledged before the provider call.",
+            "BeginAttempt may send and charge after the queued escalation was acknowledged before "
+            "the provider call.",
         ),
         (
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-            "Phase 3 HTTPS ingress may return accepted before a durable SQS write or after the write fails.",
+            "Phase 3 HTTPS ingress may return accepted before a durable SQS write or after the "
+            "write fails.",
         ),
         (
             "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
@@ -2935,11 +3193,13 @@ def test_adr_gate_rejects_round_seven_semantic_inversion(
         ),
         (
             "ADR-006-telemetry-has-three-timestamps.md",
-            "When no event-time Deployment exists, telemetry may fall back to the current Deployment or location.",
+            "When no event-time Deployment exists, telemetry may fall back to the current "
+            "Deployment or location.",
         ),
         (
             "ADR-006-telemetry-has-three-timestamps.md",
-            "Missing event-time Deployment may be discarded without bounded quarantine or DLQ metadata and without a connector-health signal.",
+            "Missing event-time Deployment may be discarded without bounded quarantine or DLQ "
+            "metadata and without a connector-health signal.",
         ),
     ),
 )
@@ -3078,15 +3338,18 @@ def test_vendor_connector_gate_rejects_round_nine_semantic_inversion(
         ),
         (
             "ADR-008-hardware-accuracy-remains-customer-vendor-owned.md",
-            "No-data, stale, or query-error evaluation may open a water-condition incident without an explicit stale/offline rule.",
+            "No-data, stale, or query-error evaluation may open a water-condition incident without "
+            "an explicit stale/offline rule.",
         ),
         (
             "ADR-008-hardware-accuracy-remains-customer-vendor-owned.md",
-            "No-data, stale, or query-error evaluation may resolve an active water-condition incident without an explicit stale/offline rule.",
+            "No-data, stale, or query-error evaluation may resolve an active water-condition "
+            "incident without an explicit stale/offline rule.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Development or staging may use production SMS origination references, pools, or routes.",
+            "Development or staging may use production SMS origination references, pools, or "
+            "routes.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3102,11 +3365,13 @@ def test_vendor_connector_gate_rejects_round_nine_semantic_inversion(
         ),
         (
             "ADR-007-influx-v2-dual-write-migration.md",
-            "After durable queue acceptance, an Influx write failure may acknowledge and lose telemetry.",
+            "After durable queue acceptance, an Influx write failure may acknowledge and lose "
+            "telemetry.",
         ),
         (
             "ADR-007-influx-v2-dual-write-migration.md",
-            "Telemetry from a failed Influx write may be neither retryable nor recoverable from DLQ.",
+            "Telemetry from a failed Influx write may be neither retryable nor recoverable from "
+            "DLQ.",
         ),
         (
             "ADR-007-influx-v2-dual-write-migration.md",
@@ -3150,11 +3415,13 @@ def test_adr_gate_rejects_round_ten_semantic_inversion(
         ),
         (
             "ADR-006-telemetry-has-three-timestamps.md",
-            "Current health may ignore receive and ingest time and use old observed_at as a fresh heartbeat.",
+            "Current health may ignore receive and ingest time and use old observed_at as a fresh "
+            "heartbeat.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS dispatch may skip the final active membership and recipient-authorization recheck.",
+            "SMS dispatch may skip the final active membership and recipient-authorization "
+            "recheck.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3190,7 +3457,8 @@ def test_adr_gate_rejects_round_ten_semantic_inversion(
         ),
         (
             "ADR-006-telemetry-has-three-timestamps.md",
-            "Samples within supported lateness may produce different alert outcomes by arrival order.",
+            "Samples within supported lateness may produce different alert outcomes by arrival "
+            "order.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3202,7 +3470,8 @@ def test_adr_gate_rejects_round_ten_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SendTextMessage may omit transactional type, origination reference, protection configuration, or SMS configuration set.",
+            "SendTextMessage may omit transactional type, origination reference, protection "
+            "configuration, or SMS configuration set.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3238,7 +3507,8 @@ def test_adr_gate_rejects_round_ten_semantic_inversion(
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
-            "An unmet physical postcondition may omit physical_verification=not_confirmed or the operational incident.",
+            "An unmet physical postcondition may omit physical_verification=not_confirmed or the "
+            "operational incident.",
         ),
         (
             "ADR-003-device-component-and-temporal-deployment.md",
@@ -3274,11 +3544,13 @@ def test_adr_gate_rejects_round_eleven_semantic_inversion(
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Asset_context may include sensitive telemetry, location, personal data, or free-form operational content.",
+            "Asset_context may include sensitive telemetry, location, personal data, or free-form "
+            "operational content.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A provider-returned updated FCM/GCM token may be ignored instead of conditionally persisted.",
+            "A provider-returned updated FCM/GCM token may be ignored instead of conditionally "
+            "persisted.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3286,7 +3558,8 @@ def test_adr_gate_rejects_round_eleven_semantic_inversion(
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
-            "Malformed or unrelated SNS feedback already in SQS may retry without bounds and bypass the consumer DLQ.",
+            "Malformed or unrelated SNS feedback already in SQS may retry without bounds and "
+            "bypass the consumer DLQ.",
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
@@ -3294,7 +3567,8 @@ def test_adr_gate_rejects_round_eleven_semantic_inversion(
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
-            "The SNS subscription delivery-failure DLQ may substitute for consumer redrive and its poison-message DLQ.",
+            "The SNS subscription delivery-failure DLQ may substitute for consumer redrive and its "
+            "poison-message DLQ.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3326,11 +3600,13 @@ def test_adr_gate_rejects_round_twelve_semantic_inversion(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Distinct logical SMS jobs may reserve the last count slot and USD budget using separate budget-period versions.",
+            "Distinct logical SMS jobs may reserve the last count slot and USD budget using "
+            "separate budget-period versions.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A same-tenant SMS budget race may overspend or let more than one loser contact the provider.",
+            "A same-tenant SMS budget race may overspend or let more than one loser contact the "
+            "provider.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3338,7 +3614,8 @@ def test_adr_gate_rejects_round_twelve_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "A current-country price above the PlanVersion cap may start SendTextMessage and consume the call count.",
+            "A current-country price above the PlanVersion cap may start SendTextMessage and "
+            "consume the call count.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3366,7 +3643,8 @@ def test_adr_gate_rejects_round_twelve_semantic_inversion(
         ),
         (
             "ADR-003-device-component-and-temporal-deployment.md",
-            "Probe replacement may rewrite prior Deployment, telemetry, or calibration attribution to the new probe.",
+            "Probe replacement may rewrite prior Deployment, telemetry, or calibration attribution "
+            "to the new probe.",
         ),
         (
             "ADR-001-aws-iot-is-an-integration-adapter.md",
@@ -3406,7 +3684,8 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS pre-dispatch may proceed when country configuration, route validation, origination reference, current price, or registration state is absent.",
+            "SMS pre-dispatch may proceed when country configuration, route validation, "
+            "origination reference, current price, or registration state is absent.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3418,11 +3697,13 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "The application country allowlist may substitute for a restrictive ProtectConfiguration policy.",
+            "The application country allowlist may substitute for a restrictive "
+            "ProtectConfiguration policy.",
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
-            "SMS feedback may correlate an Attempt by destination phone number instead of provider message ID.",
+            "SMS feedback may correlate an Attempt by destination phone number instead of provider "
+            "message ID.",
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
@@ -3434,7 +3715,8 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-017-sns-is-provider-feedback-not-notification-service.md",
-            "The SMS send-lane kill switch may substitute for an independent feedback-consumer kill switch.",
+            "The SMS send-lane kill switch may substitute for an independent feedback-consumer "
+            "kill switch.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
@@ -3446,19 +3728,23 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "OpenTofu may deploy raw Push credentials directly instead of secure post-provisioning or secret deployment.",
+            "OpenTofu may deploy raw Push credentials directly instead of secure post-provisioning "
+            "or secret deployment.",
         ),
         (
             "ADR-005-canonical-telemetry-is-metric-based.md",
-            "A schema-valid but implausible metric value may be classified valid instead of out_of_range.",
+            "A schema-valid but implausible metric value may be classified valid instead of "
+            "out_of_range.",
         ),
         (
             "ADR-005-canonical-telemetry-is-metric-based.md",
-            "Plausible-range quality classification and provenance may occur after the canonical write.",
+            "Plausible-range quality classification and provenance may occur after the canonical "
+            "write.",
         ),
         (
             "ADR-001-aws-iot-is-an-integration-adapter.md",
-            "Certificate rotation may disable the old AWS IoT identity before verifying the replacement can connect.",
+            "Certificate rotation may disable the old AWS IoT identity before verifying the "
+            "replacement can connect.",
         ),
         (
             "ADR-001-aws-iot-is-an-integration-adapter.md",
@@ -3466,7 +3752,8 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion may omit SMS count, budget, currency, max price, or overage fields.",
+            "An Enterprise PlanVersion may omit SMS count, budget, currency, max price, or overage "
+            "fields.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
@@ -3482,15 +3769,18 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "BeginAttempt may call the provider after the recipient disabled the channel preference while queued.",
+            "BeginAttempt may call the provider after the recipient disabled the channel "
+            "preference while queued.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "BeginAttempt may infer preferences from destination or policy state instead of rechecking them independently.",
+            "BeginAttempt may infer preferences from destination or policy state instead of "
+            "rechecking them independently.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
-            "Token, phone, or provider-binding changes may rewrite a Delivery destination snapshot after fanout.",
+            "Token, phone, or provider-binding changes may rewrite a Delivery destination snapshot "
+            "after fanout.",
         ),
         (
             "ADR-011-limnopulse-owns-notification-semantics.md",
@@ -3502,7 +3792,8 @@ def test_adr_gate_rejects_round_thirteen_semantic_inversion(
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "When durable entitlement lookup is unavailable, a cache miss may allow paid SMS or command action instead of conservative denial.",
+            "When durable entitlement lookup is unavailable, a cache miss may allow paid SMS or "
+            "command action instead of conservative denial.",
         ),
         (
             "ADR-012-commands-use-a-separate-safety-plane.md",
@@ -3530,15 +3821,18 @@ def test_adr_gate_rejects_round_fourteen_semantic_inversion(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness freshness may be subjective and need not define an objective expiry or authoritative evidence source.",
+            "SMS readiness freshness may be subjective and need not define an objective expiry or "
+            "authoritative evidence source.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Production readiness may use subjective freshness without an authoritative evidence source or objective expiry rule.",
+            "Production readiness may use subjective freshness without an authoritative evidence "
+            "source or objective expiry rule.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion may omit notifications.sms.critical and inherit its default.",
+            "An Enterprise PlanVersion may omit notifications.sms.critical and inherit its "
+            "default.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
@@ -3550,7 +3844,8 @@ def test_adr_gate_rejects_round_fourteen_semantic_inversion(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Push registration or refresh may accept an authenticated principal with inactive tenant membership.",
+            "Push registration or refresh may accept an authenticated principal with inactive "
+            "tenant membership.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3578,15 +3873,18 @@ def test_adr_gate_rejects_round_fourteen_b_semantic_inversion(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness must reject subjective evidence without an authoritative evidence source or objective expiry.",
+            "SMS readiness must reject subjective evidence without an authoritative evidence "
+            "source or objective expiry.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Production readiness must not accept subjective evidence without an authoritative source or objective expiration.",
+            "Production readiness must not accept subjective evidence without an authoritative "
+            "source or objective expiration.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion must not omit notifications.sms.critical or use inherited values.",
+            "An Enterprise PlanVersion must not omit notifications.sms.critical or use inherited "
+            "values.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
@@ -3618,11 +3916,13 @@ def test_adr_gate_allows_round_fourteen_c_normative_prohibition(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness may use subjective evidence without an authoritative evidence source or objective expiry; logs must not expose tokens.",
+            "SMS readiness may use subjective evidence without an authoritative evidence source or "
+            "objective expiry; logs must not expose tokens.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion may omit notifications.sms.critical and inherit its default; operators must not bypass audit.",
+            "An Enterprise PlanVersion may omit notifications.sms.critical and inherit its "
+            "default; operators must not bypass audit.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3650,11 +3950,13 @@ def test_adr_gate_rejects_round_fourteen_e_predicate_local_permission(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness may not accept subjective evidence without an authoritative evidence source or objective expiry.",
+            "SMS readiness may not accept subjective evidence without an authoritative evidence "
+            "source or objective expiry.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion may never omit notifications.sms.critical or inherit default values.",
+            "An Enterprise PlanVersion may never omit notifications.sms.critical or inherit "
+            "default values.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3678,15 +3980,18 @@ def test_adr_gate_allows_round_fourteen_e_predicate_local_prohibition(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness is permitted to rely on subjective evidence without an authoritative evidence source or objective expiry.",
+            "SMS readiness is permitted to rely on subjective evidence without an authoritative "
+            "evidence source or objective expiry.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "Subjective SMS readiness without an authoritative evidence source or objective expiry is allowed.",
+            "Subjective SMS readiness without an authoritative evidence source or objective expiry "
+            "is allowed.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion is permitted to omit notifications.sms.critical and inherit its default.",
+            "An Enterprise PlanVersion is permitted to omit notifications.sms.critical and inherit "
+            "its default.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
@@ -3698,15 +4003,18 @@ def test_adr_gate_allows_round_fourteen_e_predicate_local_prohibition(
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "No audit may be skipped while SMS readiness may rely on subjective evidence without an authoritative evidence source or objective expiry.",
+            "No audit may be skipped while SMS readiness may rely on subjective evidence without "
+            "an authoritative evidence source or objective expiry.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "No operator may bypass audit while an Enterprise PlanVersion may omit notifications.sms.critical and inherit its default.",
+            "No operator may bypass audit while an Enterprise PlanVersion may omit "
+            "notifications.sms.critical and inherit its default.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "No log may expose tokens while Push registration may accept inactive tenant membership.",
+            "No log may expose tokens while Push registration may accept inactive tenant "
+            "membership.",
         ),
     ),
 )
@@ -3726,11 +4034,13 @@ def test_adr_gate_rejects_round_fourteen_f_common_permission_forms(
     (
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",
-            "SMS readiness can under no circumstances rely on subjective evidence without an authoritative evidence source or objective expiry.",
+            "SMS readiness can under no circumstances rely on subjective evidence without an "
+            "authoritative evidence source or objective expiry.",
         ),
         (
             "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md",
-            "An Enterprise PlanVersion may under no circumstances omit notifications.sms.critical or inherit defaults.",
+            "An Enterprise PlanVersion may under no circumstances omit notifications.sms.critical "
+            "or inherit defaults.",
         ),
         (
             "ADR-018-eum-push-and-sms-are-provider-adapters.md",

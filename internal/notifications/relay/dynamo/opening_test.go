@@ -375,13 +375,68 @@ func TestExpandIntentRejectsMalformedDeliverabilityRecordInsteadOfFailingOpen(t 
 	}
 }
 
+func TestTemplateDataTakesLabelAndUnitFromTheMetricCatalog(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	for _, test := range []struct {
+		metricKey, label, unit string
+	}{
+		{"water.temperature", "Temperatura da água", "°C"},
+		{"water.dissolved_oxygen", "Oxigênio dissolvido", "mg/L"},
+		{"device.rssi", "Intensidade do sinal (RSSI)", "dBm"},
+	} {
+		event := openingEvent(relayTime)
+		event["metric_key"] = test.metricKey
+		var snapshot eventSnapshot
+		if err := attributevalue.UnmarshalMap(marshalMap(t, event), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		data, err := snapshot.templateData()
+		if err != nil {
+			t.Fatalf("%s: %v", test.metricKey, err)
+		}
+		if data.AssetID != "ast_1" || data.ComponentID != "cmp_1" || data.MetricKey != test.metricKey ||
+			data.MetricLabel != test.label || data.Unit != test.unit {
+			t.Fatalf("%s: data = %#v", test.metricKey, data)
+		}
+	}
+}
+
+func TestTemplateDataReadsANullComponentAsAssetWide(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	event := openingEvent(relayTime)
+	event["component_id"] = nil
+	var snapshot eventSnapshot
+	if err := attributevalue.UnmarshalMap(marshalMap(t, event), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	data, err := snapshot.templateData()
+	if err != nil || data.ComponentID != "" || data.AssetID != "ast_1" {
+		t.Fatalf("data = %#v, %v", data, err)
+	}
+}
+
+func TestExpandIntentRejectsEventsOutsideTheMetricCatalog(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	for _, metricKey := range []string{"ph", "water.chlorophyll", ""} {
+		event := openingEvent(relayTime)
+		event["metric_key"] = metricKey
+		client := &fakeClient{getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, event)}}}
+		_, err := (Store{Table: "domain", Client: client}).ExpandIntent(
+			context.Background(), openingWork(t, relayTime), relay.ExpandRequest{RelayTime: relayTime, PageSize: 20},
+		)
+		if err == nil || len(client.transactInputs) != 0 {
+			t.Fatalf("metric_key %q: err = %v, transactions = %d", metricKey, err, len(client.transactInputs))
+		}
+	}
+}
+
 func TestLegacyOpeningSnapshotDoesNotMixLaterEvaluationWithOriginalWindow(t *testing.T) {
 	windowEnd := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
 	later := windowEnd.Add(3 * time.Minute)
 	value := 8.1
 	data, err := (eventSnapshot{
 		TenantID: "tnt_1", EventID: "event_1", RuleID: "rule_1", RuleName: "Oxigênio baixo",
-		Severity: "critical", PondID: "pond_1", DeviceID: "device_1", Metric: "do_mg_l",
+		Severity: "critical", AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen",
 		Operator: "<", Threshold: 4.5,
 		WindowStart: windowEnd.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		WindowEnd:   windowEnd.Format(time.RFC3339Nano), LastEvaluatedAt: later.Format(time.RFC3339Nano),
@@ -401,7 +456,7 @@ func TestLegacyRuleNameControlsAreNormalizedBeforeRendering(t *testing.T) {
 	data, err := (eventSnapshot{
 		TenantID: "tnt_1", EventID: "event_1", RuleID: "rule_1",
 		RuleName: "Oxigênio\r\nBcc: victim@example.test", Severity: "critical",
-		PondID: "pond_1", DeviceID: "device_1", Metric: "do_mg_l", Operator: "<", Threshold: 4.5,
+		AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen", Operator: "<", Threshold: 4.5,
 		WindowStart: now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		WindowEnd:   now.Format(time.RFC3339Nano), LastEvaluatedAt: now.Format(time.RFC3339Nano),
 	}).templateData()
@@ -428,7 +483,7 @@ func TestOutboxEvaluationSnapshotWinsOverLaterMutableEventMetadata(t *testing.T)
 	openingValue := 4.2
 	event := eventSnapshot{
 		TenantID: "tnt_1", EventID: "event_1", RuleID: "rule_1", RuleName: "Oxigênio baixo",
-		Severity: "critical", PondID: "pond_1", DeviceID: "device_1", Metric: "do_mg_l",
+		Severity: "critical", AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen",
 		Operator: "<", Threshold: 4.5,
 		WindowStart:         openingEnd.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		WindowEnd:           openingEnd.Format(time.RFC3339Nano),
@@ -456,7 +511,7 @@ func TestRecoveryEvaluationSnapshotAndLegacyFallbackUseMatchingWindow(t *testing
 	recoveryValue := 8.1
 	event := eventSnapshot{
 		TenantID: "tnt_1", EventID: "event_1", RuleID: "rule_1", RuleName: "Oxigênio baixo",
-		Severity: "critical", PondID: "pond_1", DeviceID: "device_1", Metric: "do_mg_l",
+		Severity: "critical", AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen",
 		Operator: "<", Threshold: 4.5,
 		WindowStart: openingEnd.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		WindowEnd:   openingEnd.Format(time.RFC3339Nano), LastEvaluatedAt: recoveryEnd.Format(time.RFC3339Nano),
@@ -557,8 +612,8 @@ func openingEvent(relayTime time.Time) map[string]any {
 	return map[string]any{
 		"PK": "TENANT#tnt_1", "SK": "ALERT_EVENT#event_1", "entity_type": "alert_event",
 		"tenant_id": "tnt_1", "event_id": "event_1", "rule_id": "rule_1",
-		"rule_name": "Oxigênio baixo", "severity": "critical", "pond_id": "pond_1",
-		"device_id": "device_1", "metric": "do_mg_l", "operator": "<", "threshold": 4.5,
+		"rule_name": "Oxigênio baixo", "severity": "critical", "asset_id": "ast_1",
+		"component_id": "cmp_1", "metric_key": "water.dissolved_oxygen", "operator": "<", "threshold": 4.5,
 		"window_start":      relayTime.Add(-5 * time.Minute).Format(time.RFC3339Nano),
 		"window_end":        relayTime.Format(time.RFC3339Nano),
 		"last_evaluated_at": relayTime.Format(time.RFC3339Nano), "last_evaluation_value": 4.2,

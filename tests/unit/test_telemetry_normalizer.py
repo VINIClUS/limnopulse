@@ -13,17 +13,17 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.assets import AssetWithPondProfile, Site
-from limnopulse_api.domain.deployments import Deployment
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.assets import AssetWithPondProfile, Site
+from limnopulse_core.domain.deployments import Deployment
+from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     ComponentKind,
     DeviceComponent,
     ProbeProfile,
 )
-from limnopulse_api.domain.entities import Device, Pond, Tenant
-from limnopulse_api.domain.ids import (
+from limnopulse_core.domain.entities import Device, Pond, Tenant
+from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
     default_probe_profile_id_for_legacy_device,
     new_actuator_profile_id,
@@ -31,17 +31,15 @@ from limnopulse_api.domain.ids import (
     new_deployment_id,
     new_probe_profile_id,
 )
-from limnopulse_api.domain.legacy_projection import (
+from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     component_for_legacy_device,
     default_site_for_tenant,
     deployment_for_legacy_device,
     device_v2_from_legacy,
 )
-from limnopulse_api.domain.metric_catalog import METRIC_CATALOGS
-from limnopulse_api.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
-from limnopulse_api.domain.telemetry_units import UNIT_MAPPINGS
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import METRIC_CATALOGS
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_OBSERVATIONS_PER_BATCH,
     MAX_QUARANTINE_EXCERPT_BYTES,
     CanonicalObservation,
@@ -57,8 +55,10 @@ from limnopulse_api.domain.telemetry_v2 import (
     TrustedSourceContext,
     observation_event_id,
 )
-from limnopulse_api.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_core.domain.v2_common import IdempotencyReceipt, new_idempotency_receipt
+from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, QualityPolicy
+from limnopulse_workers.domain.telemetry_units import UNIT_MAPPINGS
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from tests.contracts.m1_fakes import InMemoryM1Repositories, M1AcceptanceScenario
 
 TENANT = "tenant-a"

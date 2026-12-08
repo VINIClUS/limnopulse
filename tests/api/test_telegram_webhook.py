@@ -247,7 +247,7 @@ async def test_bounded_reader_rejects_chunk_before_buffering_it(
     monkeypatch.setattr(telegram_webhook_module, "bytearray", RecordingBuffer, raising=False)
 
     with pytest.raises(HTTPException) as captured:
-        await _read_update_body(ChunkedRequest())  # type: ignore[arg-type]
+        await _read_update_body(ChunkedRequest())
 
     assert captured.value.status_code == 413
     assert RecordingBuffer.extend_calls == 0

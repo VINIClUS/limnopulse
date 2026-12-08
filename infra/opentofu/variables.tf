@@ -8,6 +8,11 @@ variable "environment" {
   description = "Deployment environment name for cloud resources."
   type        = string
   default     = "cloud"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{0,15}$", var.environment))
+    error_message = "environment must match ^[a-z][a-z0-9]{0,15}$: it prefixes AWS IoT thing and rule names."
+  }
 }
 
 variable "aws_region" {
@@ -323,4 +328,10 @@ locals {
     ManagedBy   = "opentofu"
     Owner       = "vinisantana"
   }
+}
+
+variable "aws_iot" {
+  description = "Provision the AWS IoT device policy, telemetry and presence rules, the provisioning and connection-event queues, the rule errors queue and the aws-iot-provisioning worker user (iot.tf). Needs telemetry_ingress."
+  type        = bool
+  default     = false
 }

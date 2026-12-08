@@ -8,14 +8,16 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_device_provisioning import certificate_binding_to_item
+from limnopulse_core.adapters.dynamodb_integrations import device_integration_to_item
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
+    DynamoV2RepositoryBase,
     component_ingest_state_from_item,
     connector_health_from_item,
     device_ingest_state_from_item,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ComponentMark,
     ConnectorHealth,
@@ -24,7 +26,10 @@ from limnopulse_api.domain.ingestion import (
     DeviceMark,
     IngestMarks,
 )
-from limnopulse_api.repositories.ingestion import IngestStateRepository
+from limnopulse_core.domain.integrations import DeviceIntegration
+from limnopulse_core.repositories.device_credentials import CertificateBinding
+from limnopulse_core.repositories.ingestion import IngestStateRepository
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -49,6 +54,10 @@ _BOTO_OPERATION = {
     "apply_ingest_marks": "update_item",
     "get_component_states": "get_item",
     "get_connector_health": "get_item",
+    "accept_ingress": "transact_write_items",
+    "is_ingress_completed": "get_item",
+    "get_bound_credential": "get_item",
+    "advance_resolution_horizons": "update_item",
 }
 
 
@@ -68,6 +77,16 @@ class DynamoIngestStateSubject:
     async def device_state(self, device_id: str) -> DeviceIngestState | None:
         raw = self.raw(KEYS.device_ingest_state(device_id))
         return None if raw is None else device_ingest_state_from_item(raw)
+
+    def _put(self, item: dict[str, Any]) -> None:
+        writes = DynamoV2RepositoryBase(TABLE, self.client)
+        writes.put_item_sync(writes.put_request(item))
+
+    async def seed_device_integration(self, integration: DeviceIntegration) -> None:
+        self._put(device_integration_to_item(integration, KEYS))
+
+    async def seed_certificate_binding(self, binding: CertificateBinding) -> None:
+        self._put(certificate_binding_to_item(binding, KEYS))
 
 
 @pytest.fixture

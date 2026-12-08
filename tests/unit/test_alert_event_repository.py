@@ -1,15 +1,14 @@
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
-import json
 from typing import Any
 
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
-from limnopulse_api.domain.alerts import AuditContext
-
+from limnopulse_core.domain.audit import AuditContext
 
 NOW = datetime(2026, 7, 15, 12, 5, tzinfo=UTC)
 
@@ -82,9 +81,9 @@ def event_item(status: str = "open") -> dict[str, Any]:
         "rule_version": 2,
         "evaluation_revision": 3,
         "rule_name": "Low oxygen",
-        "pond_id": "pond_1",
-        "device_id": "dev_1",
-        "metric": "do_mg_l",
+        "asset_id": "ast_1",
+        "component_id": None,
+        "metric_key": "water.dissolved_oxygen",
         "operator": "<",
         "threshold": 5.0,
         "aggregation": "min",

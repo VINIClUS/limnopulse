@@ -38,6 +38,13 @@ generated InfluxDB admin token/password, the `limnopulse-api` IAM user's
 access key). **Never generate this file from CI; create it by hand and
 never commit it.**
 
+Set `ENVIRONMENT_NAME` to the OpenTofu `environment` (`cloud` by default).
+`compose.production.yaml` refuses to render without it, so every deploy stops,
+and the API and the Python workers refuse `local` under `APP_ENV=prod`. Leave
+`PROVISIONING_COMMANDS_QUEUE_URL` empty while the OpenTofu `aws_iot` variable
+is off: the API then answers device credential requests with `503` before
+writing anything, instead of recording a command it cannot send.
+
 ## 2. GitHub Environment protection
 
 Do this **before** step 3 registers any secret — secrets should be scoped to
@@ -112,6 +119,10 @@ being public. In
 switch visibility to public for both — otherwise `docker compose pull`
 on the VPS fails `unauthorized`. Earlier releases also pushed `alert-evaluator`
 and `notifications` images; ADR-020 retired both, and no release pulls them.
+
+The `python-workers` and `ingress` image packages need the same switch after the
+first push that creates them. The deploy pulls each only while its host switch
+is on, so a private one fails the first deploy that enables it.
 
 ADR-020 adds the `workers` package, the workers bundle that `build.yml` pushes
 as an OCI artifact. Make it public too: the activation helper (step 7) pulls it
@@ -366,10 +377,14 @@ deploy logs "host state inconsistent", changes nothing, and exits 1. Then the
 host needs a fix by hand: activate the recorded release as root, or correct
 `.env.image`, before retrying.
 
-Next it reads each profiled worker's host switch through
+Next it reads each profiled service's host switch through
 `docker compose config`. For the telemetry ingest worker that switch is
-`TELEMETRY_V2_WRITE_ENABLED` in `.env`. A value the worker could not parse as a
-boolean stops the deploy before anything changes. It then stages the workers
+`TELEMETRY_INGEST_WORKER_ENABLED` in `.env`, for the AWS IoT provisioning
+worker (profile `aws-iot`) it is `AWS_IOT_PROVISIONING_WORKER_ENABLED`, and for
+the ingress (profile `ingress`) it is `INGRESS_ENABLED`. A value the worker could not parse as a
+boolean stops the deploy before anything changes. An installed script older than
+a switch ignores it and never starts that service, so reinstall the script
+(step 7.2) before turning on a switch that a later release added. It then stages the workers
 bundle. A missing or tampered bundle, a bad `SHA256SUMS` or a rollback floor
 stops it before anything changes, with the helper's exit code.
 
@@ -408,10 +423,10 @@ services, preserving all volumes, and deactivates the bundle if its activation
 ran. Inspect
 `/var/log/limnopulse-deploy.log` before retrying a failed promotion.
 
-With `TELEMETRY_V2_WRITE_ENABLED=false`, the ingest worker's state after the P3
+With `TELEMETRY_INGEST_WORKER_ENABLED=false`, the ingest worker's state after the P3
 rollback, the deploy removes the worker and neither starts nor waits for it.
 With the switch on, the worker must turn healthy. One parked on a configuration
-error (exit `78`), such as writes on with no queue URL, never does, so the
+error (exit `78`), such as no queue URL, never does, so the
 promotion fails its health wait and rolls back.
 
 For isolated testing, the script accepts `LIMNOPULSE_STACK_DIR`,

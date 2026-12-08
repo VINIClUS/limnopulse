@@ -130,8 +130,16 @@ for (const status of [403, 503])
 test("empty telemetry is rendered explicitly", async ({ page }) => {
   await visualApi(page);
   await visualSession(page);
-  await page.route("**/metrics/summary?*", (route) =>
-    route.fulfill({ json: { series: [], statistics: {} } }),
+  await page.route("**/observations/summary?*", (route) =>
+    route.fulfill({
+      json: {
+        asset_id: "ast_1",
+        period: "24h",
+        interval: "5m",
+        series: [],
+        statistics: {},
+      },
+    }),
   );
   await page.goto("/app");
   await expect(page.getByText("Sem telemetria neste período.")).toBeVisible();

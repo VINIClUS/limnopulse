@@ -316,7 +316,7 @@ func testSendRequest(t *testing.T) worker.SendRequest {
 	now := time.Date(2026, 7, 16, 15, 0, 0, 0, time.UTC)
 	content, err := renderer.Render(notifications.TemplateAlertOpeningV1, notifications.LocalePTBR,
 		notifications.EmailTemplateData{RuleName: "Rule", Severity: "critical", TenantID: "tnt_1",
-			PondID: "pond_1", DeviceID: "dev_1", Metric: "temperature", Unit: "°C", Operator: ">",
+			AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.temperature", MetricLabel: "Temperatura da água", Unit: "°C", Operator: ">",
 			Threshold: 30, EvaluationWindow: time.Minute, WindowStart: now.Add(-time.Minute), WindowEnd: now,
 			EvaluatedAt: now, EventID: "alert_1"})
 	if err != nil {

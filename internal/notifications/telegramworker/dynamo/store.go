@@ -27,7 +27,7 @@ func (store Store) CheckGates(
 	snapshot := record.Delivery
 	if snapshot.Channel != notifications.ChannelTelegram || snapshot.DestinationID == "" ||
 		snapshot.TelegramChatID <= 0 {
-		return worker.GateResult{}, fmt.Errorf("Telegram delivery snapshot is invalid")
+		return worker.GateResult{}, fmt.Errorf("telegram delivery snapshot is invalid")
 	}
 	membershipItem, err := store.get(ctx, "TENANT#"+snapshot.TenantID, "MEMBER#"+snapshot.RecipientID)
 	if err != nil {

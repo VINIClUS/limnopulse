@@ -4,8 +4,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.assets import (
+from limnopulse_api.services.deployments import (
+    DEPLOYMENT_CREATE_SCOPE,
+    DeploymentEndCommand,
+    DeploymentInputError,
+    DeploymentService,
+    DeploymentStartCommand,
+)
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
     AssetType,
@@ -14,21 +21,14 @@ from limnopulse_api.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import (
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import (
     ComponentKind,
     ComponentStatus,
     DeviceComponent,
     ProbeProfile,
 )
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.services.deployments import (
-    DEPLOYMENT_CREATE_SCOPE,
-    DeploymentEndCommand,
-    DeploymentInputError,
-    DeploymentService,
-    DeploymentStartCommand,
-)
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 
 TENANT = "tnt_a"
 OTHER_TENANT = "tnt_b"

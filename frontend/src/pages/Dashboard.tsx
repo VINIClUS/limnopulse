@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   House,
   Fish,
@@ -20,17 +20,41 @@ import {
 } from "lucide-react";
 import {
   api,
+  v2,
   type Tenant,
   type Pond,
   type Device,
-  type Latest,
+  type Observation,
   type Summary,
   type Metric,
   type AlertEvent,
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Brand, Button, ErrorNotice, Empty } from "../components/ui";
-import { WaterChart, metrics, formatNumber } from "../components/WaterChart";
+import {
+  WaterChart,
+  dashboardMetrics,
+  metricName,
+  metrics,
+  formatNumber,
+} from "../components/WaterChart";
+const metricQuery = dashboardMetrics
+  .map((metricKey) => `metric_key=${metricKey}`)
+  .join("&");
+function newestByMetric(items: Observation[] | undefined) {
+  const newest: Partial<Record<Metric, Observation>> = {};
+  for (const item of items ?? []) {
+    const metricKey = item.metric_key as Metric;
+    if (!dashboardMetrics.includes(metricKey)) continue;
+    const current = newest[metricKey];
+    if (
+      !current ||
+      Date.parse(item.observed_at) > Date.parse(current.observed_at)
+    )
+      newest[metricKey] = item;
+  }
+  return newest;
+}
 export function Dashboard({ onContact }: { onContact: () => void }) {
   const { user, exit } = useSession();
   const [tenantId, setTenantId] = useState(
@@ -171,7 +195,7 @@ function TenantOverview({
   onContact: () => void;
 }) {
   const [pondId, setPondId] = useState(""),
-    [metric, setMetric] = useState<Metric>("do_mg_l"),
+    [metric, setMetric] = useState<Metric>("water.dissolved_oxygen"),
     [period, setPeriod] = useState("24h");
   const base = `/tenants/${tenant.tenant_id}`;
   const ponds = useQuery({
@@ -196,40 +220,65 @@ function TenantOverview({
   const pond =
     ponds.data?.items.find((p) => p.pond_id === pondId) || ponds.data?.items[0];
   const rows = ponds.data?.items || [];
-  const latest = useQuery({
-    queryKey: ["latest", tenant.tenant_id],
-    queryFn: ({ signal }) =>
-      api<{ items: Latest[] }>(`${base}/metrics/latest`, { signal }),
-    refetchInterval: 60000,
+  const latestQueries = useQueries({
+    queries: rows.map((p) => ({
+      queryKey: ["latest", tenant.tenant_id, p.asset_id],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        v2<{ items: Observation[] }>(
+          `${base}/observations/latest?asset_id=${p.asset_id}&${metricQuery}`,
+          { signal },
+        ),
+      refetchInterval: 60000,
+    })),
   });
+  const latestFor = (assetId: string | undefined) => {
+    const index = rows.findIndex((p) => p.asset_id === assetId);
+    return index < 0 ? undefined : latestQueries[index];
+  };
+  const latestValues = (assetId: string) =>
+    newestByMetric(latestFor(assetId)?.data?.items);
   const summaryRefetchInterval = period === "30d" ? 5 * 60000 : 60000;
   const summary = useQuery({
-    queryKey: ["summary", tenant.tenant_id, pond?.pond_id, period],
+    queryKey: ["summary", tenant.tenant_id, pond?.asset_id, period],
     queryFn: ({ signal }) =>
-      api<Summary>(
-        `${base}/ponds/${pond!.pond_id}/metrics/summary?period=${period}`,
+      v2<Summary>(
+        `${base}/observations/summary?asset_id=${pond!.asset_id}&${metricQuery}&period=${period}`,
         { signal },
       ),
     enabled: Boolean(pond),
     refetchInterval: summaryRefetchInterval,
   });
-  const currentData = latest.data?.items.find(
-    (item) => item.pond_id === pond?.pond_id,
+  const latest = latestFor(pond?.asset_id);
+  const current = newestByMetric(latest?.data?.items);
+  const observedTimes = Object.values(current).map((item) =>
+    Date.parse(item.observed_at),
   );
-  const latestForPond = (pondId: string) =>
-    latest.data?.items.find((item) => item.pond_id === pondId);
+  const lastObservedAt = observedTimes.length
+    ? Math.max(...observedTimes)
+    : null;
   const stats = summary.data?.statistics[metric];
+  const chartData =
+    summary.data?.series
+      .filter((point) => point.metric_key === metric)
+      .map((point) => ({
+        observed_at: point.observed_at,
+        value: point.mean,
+      })) ?? [];
   const activeAlerts =
     alerts.data?.items.filter((a) =>
       ["open", "acknowledged"].includes(a.status),
     ) || [];
   const alertsTruncated = alerts.data?.has_more === true;
-  const pondAlerts = activeAlerts.filter((a) => a.pond_id === pond?.pond_id);
-  const value = currentData?.[metric];
+  const pondAlerts = activeAlerts.filter((a) => a.asset_id === pond?.asset_id);
+  const value = current[metric]?.value;
   const dataError = ponds.error || devices.error || alerts.error;
-  const stale = currentData?.measured_at
-    ? Date.now() - new Date(currentData.measured_at).getTime() > 15 * 60000
-    : true;
+  const metricObservedAt = current[metric]
+    ? Date.parse(current[metric].observed_at)
+    : null;
+  const stale =
+    metricObservedAt === null
+      ? true
+      : Date.now() - metricObservedAt > 15 * 60000;
   return (
     <>
       <section className="dashboard-hero">
@@ -322,7 +371,7 @@ function TenantOverview({
                   aria-label="Atualizar métricas"
                   onClick={() => {
                     void summary.refetch();
-                    void latest.refetch();
+                    latestQueries.forEach((query) => void query.refetch());
                   }}
                 >
                   <RefreshCw size={17} />
@@ -344,8 +393,8 @@ function TenantOverview({
                   </select>
                 </label>
                 <small>
-                  {currentData?.measured_at
-                    ? `Última leitura: ${new Date(currentData.measured_at).toLocaleString("pt-BR")}`
+                  {lastObservedAt !== null
+                    ? `Última leitura: ${new Date(lastObservedAt).toLocaleString("pt-BR")}`
                     : "Sem leitura disponível"}
                 </small>
               </div>
@@ -354,11 +403,11 @@ function TenantOverview({
                 role="tablist"
                 aria-label="Parâmetro"
               >
-                {(["do_mg_l", "ph", "temp_c"] as Metric[]).map((m) => {
+                {dashboardMetrics.map((m) => {
                   const Icon =
-                    m === "ph"
+                    m === "water.ph"
                       ? FlaskConical
-                      : m === "temp_c"
+                      : m === "water.temperature"
                         ? Thermometer
                         : Activity;
                   return (
@@ -380,7 +429,7 @@ function TenantOverview({
                   );
                 })}
               </div>
-              {latest.isError && (
+              {latest?.isError && (
                 <ErrorNotice
                   error={latest.error}
                   retry={() => void latest.refetch()}
@@ -390,7 +439,7 @@ function TenantOverview({
                 <div>
                   <small>Último valor</small>
                   <strong>
-                    {latest.isPending ? "…" : formatNumber(value)}{" "}
+                    {latest?.isPending ? "…" : formatNumber(value)}{" "}
                     <em>{metrics[metric].unit}</em>
                   </strong>
                   <span className={`badge ${stale ? "warning" : ""}`}>
@@ -451,14 +500,10 @@ function TenantOverview({
                   error={summary.error}
                   retry={() => void summary.refetch()}
                 />
-              ) : !summary.data?.series.some((p) => p[metric] != null) ? (
+              ) : !chartData.length ? (
                 <Empty>Sem telemetria neste período.</Empty>
               ) : (
-                <WaterChart
-                  data={summary.data.series}
-                  metric={metric}
-                  period={period}
-                />
+                <WaterChart data={chartData} metric={metric} period={period} />
               )}
               <div className="quality-tip">
                 <Lightbulb />
@@ -501,41 +546,49 @@ function TenantOverview({
                       </tr>
                     </thead>
                     <tbody>
-                      {rows.map((p) => (
-                        <tr
-                          key={p.pond_id}
-                          className={
-                            pond?.pond_id === p.pond_id ? "selected-row" : ""
-                          }
-                        >
-                          <th>
-                            <button onClick={() => setPondId(p.pond_id)}>
-                              {p.name}
-                            </button>
-                          </th>
-                          <td>
-                            {formatNumber(latestForPond(p.pond_id)?.do_mg_l)}
-                          </td>
-                          <td>{formatNumber(latestForPond(p.pond_id)?.ph)}</td>
-                          <td>
-                            {formatNumber(latestForPond(p.pond_id)?.temp_c)}
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${activeAlerts.some((a) => a.pond_id === p.pond_id) ? "warning" : ""}`}
-                            >
-                              {!alerts.isSuccess
-                                ? "—"
-                                : activeAlerts.filter(
-                                    (a) => a.pond_id === p.pond_id,
-                                  ).length || "Nenhum"}
-                            </span>
-                            {latest.isError && (
-                              <span title="Falha ao carregar leitura"> ⚠</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {rows.map((p) => {
+                        const values = latestValues(p.asset_id);
+                        return (
+                          <tr
+                            key={p.pond_id}
+                            className={
+                              pond?.pond_id === p.pond_id ? "selected-row" : ""
+                            }
+                          >
+                            <th>
+                              <button onClick={() => setPondId(p.pond_id)}>
+                                {p.name}
+                              </button>
+                            </th>
+                            <td>
+                              {formatNumber(
+                                values["water.dissolved_oxygen"]?.value,
+                              )}
+                            </td>
+                            <td>{formatNumber(values["water.ph"]?.value)}</td>
+                            <td>
+                              {formatNumber(values["water.temperature"]?.value)}
+                            </td>
+                            <td>
+                              <span
+                                className={`badge ${activeAlerts.some((a) => a.asset_id === p.asset_id) ? "warning" : ""}`}
+                              >
+                                {!alerts.isSuccess
+                                  ? "—"
+                                  : activeAlerts.filter(
+                                      (a) => a.asset_id === p.asset_id,
+                                    ).length || "Nenhum"}
+                              </span>
+                              {latestFor(p.asset_id)?.isError && (
+                                <span title="Falha ao carregar leitura">
+                                  {" "}
+                                  ⚠
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -598,8 +651,9 @@ function TenantOverview({
             ) : activeAlerts.length ? (
               activeAlerts.map((a) => (
                 <p key={a.event_id}>
-                  {rows.find((p) => p.pond_id === a.pond_id)?.name || a.pond_id}{" "}
-                  · {a.metric} ·{" "}
+                  {rows.find((p) => p.asset_id === a.asset_id)?.name ||
+                    a.asset_id}{" "}
+                  · {metricName(a.metric_key)} ·{" "}
                   {a.status === "open" ? "Em aberto" : "Reconhecido"}
                 </p>
               ))

@@ -65,7 +65,11 @@ activation:
 
 deploy:
   forced_command: "^main-[0-9a-f]{40} [0-9a-f]{64}$"
-  compose_profiles: [ingestion]
+  compose_profiles: [ingestion, ingress, aws-iot]
+  profiled_services:
+    - compose_service: ingress
+      compose_profile: ingress
+      host_enable_env: INGRESS_ENABLED
 
 # Set on every Go unit. GOTRACEBACK=crash: an unrecovered panic dies by SIGABRT instead
 # of exiting 2, so it cannot pass for a partial run. LIMNOPULSE_SUPERVISOR=systemd: the
@@ -231,7 +235,8 @@ roles:
       floor: 0
 
   - name: telemetry-ingest
-    entrypoint: python -m limnopulse_api.workers.telemetry_ingest
+    entrypoint: python -m limnopulse_workers.telemetry_ingest
+    image: ghcr.io/viniclus/limnopulse/python-workers
     lifecycle: compose
     work: SQS telemetry ingress → observations
     compose_service: telemetry-ingest-worker
@@ -241,13 +246,13 @@ roles:
     # and recorded in the stamp itself. A stall exits 1, a configuration error exits 78 and
     # the Compose entrypoint guard then parks the container.
     liveness_file: /tmp/limnopulse-telemetry-ingest.liveness
-    healthcheck: python -m limnopulse_api.workers.telemetry_ingest healthcheck
+    healthcheck: python -m limnopulse_workers.telemetry_ingest healthcheck
     configuration_error: park
     iam_principal: telemetry_ingest
     enable_variable: telemetry_ingress
     # The VPS-side switch, distinct from enable_variable (the OpenTofu/AWS gate). The deploy
     # starts and waits for this worker only when Compose resolves it to true, else removes it.
-    host_enable_env: TELEMETRY_V2_WRITE_ENABLED
+    host_enable_env: TELEMETRY_INGEST_WORKER_ENABLED
     unit_health: none
     unit_health_reason: >-
       worker-monitor gets no Docker socket; the Compose healthcheck and the
@@ -256,8 +261,35 @@ roles:
       - {queue: telemetry_ingress, access: consume}
     alarms: [queue-age, queue-depth, queue-dlq]
 
+  - name: aws-iot-provisioning
+    entrypoint: python -m limnopulse_workers.aws_iot_provisioning
+    image: ghcr.io/viniclus/limnopulse/python-workers
+    lifecycle: compose
+    work: SQS provisioning commands and device connection events → AWS IoT things and certificates
+    compose_service: aws-iot-provisioning-worker
+    compose_profile: aws-iot
+    restart: unless-stopped
+    liveness_file: /tmp/limnopulse-aws-iot-provisioning.liveness
+    healthcheck: python -m limnopulse_workers.aws_iot_provisioning healthcheck
+    configuration_error: park
+    iam_principal: aws_iot_provisioning
+    enable_variable: aws_iot
+    host_enable_env: AWS_IOT_PROVISIONING_WORKER_ENABLED
+    unit_health: none
+    unit_health_reason: >-
+      worker-monitor gets no Docker socket; the Compose healthcheck and the
+      provisioning-commands and device-connection-events queue age, depth and
+      DLQ alarms observe this role
+    queues:
+      - {queue: provisioning_commands, access: consume}
+      - {queue: device_connection_events, access: consume}
+    alarms: [queue-age, queue-depth, queue-dlq]
+
 standalone_alarms:
   # The EventBridge SES routing DLQ has its own alarm, gated with the SES event routing.
   - name: ses-events-routing-dlq
     queue: ses_events_routing_dlq
     gate_variable: email_delivery
+  - name: iot-rule-errors
+    queue: iot_rule_errors
+    gate_variable: aws_iot

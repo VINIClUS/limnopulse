@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.repositories import ingestion as ports
+from limnopulse_core.repositories import ingestion as ports
 from tests.contracts import m1_fakes
 from tests.contracts.m1_fakes import ConditionalDynamoClient
 from tests.support import ingestion_fakes as fakes
@@ -82,7 +82,10 @@ KITS: dict[
     "ingest_state": (
         INGEST_STATE_CONTRACT,
         fakes.ingest_state_subject,
-        (("repository", ports.IngestStateRepository),),
+        (
+            ("repository", ports.IngestStateRepository),
+            ("repository", ports.ProviderCredentialReader),
+        ),
     ),
     "entitlement": (
         ENTITLEMENT_CHECK_CONTRACT,

@@ -9,9 +9,9 @@ from influxdb_client.client.flux_table import FluxRecord, FluxTable, TableList
 
 from limnopulse_api.adapters import influxdb_v2_reader
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
     CanonicalObservation,
@@ -21,8 +21,14 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import flux_string_literal
-from limnopulse_api.repositories.telemetry_v2 import ObservationReader, ObservationSelector
+from limnopulse_core.domain.telemetry_v2_schema import flux_string_literal
+from limnopulse_core.repositories.telemetry_v2 import (
+    MetricSummaryStatistics,
+    ObservationReader,
+    ObservationSelector,
+    ObservationSummary,
+    ObservationSummaryPoint,
+)
 from tests.support.telemetry_v2_vectors import scenario
 
 ORG = "org-under-test"
@@ -504,7 +510,7 @@ async def test_rows_parse_every_field_into_stored_observations_in_returned_order
     assert all(isinstance(item, StoredObservation) for item in result)
     rssi = next(item for item in result if item.metric_key == "device.rssi")
     assert rssi.value == -67.0 and rssi.canonical_unit == "dBm"
-    assert rssi.sequence == 1 and rssi.source_type is SourceType.LEGACY_MQTT
+    assert rssi.sequence == 1 and rssi.source_type is SourceType.MQTT
 
 
 @pytest.mark.asyncio
@@ -645,3 +651,285 @@ async def test_empty_or_reversed_window_is_rejected_before_any_query(stop: datet
             limit=10,
         )
     assert api.calls == []
+
+
+SUMMARY_PERIODS = {
+    "24h": (timedelta(hours=24), "5m"),
+    "7d": (timedelta(days=7), "1h"),
+    "30d": (timedelta(days=30), "1h"),
+}
+EMPTY_STATISTICS = MetricSummaryStatistics(count=0, min=None, max=None, mean=None)
+
+
+async def run_summary(
+    api: FakeQueryApi,
+    *,
+    metric_keys: frozenset[str] | None = frozenset({"water.dissolved_oxygen"}),
+    period: str = "24h",
+    tenant_id: str = TENANT,
+    asset_id: str = ASSET_ID,
+    bucket: str = BUCKET,
+) -> ObservationSummary:
+    return await reader_for(api, bucket).query_observation_summary(
+        tenant_id=tenant_id,
+        asset_id=asset_id,
+        metric_keys=metric_keys,
+        period=period,  # type: ignore[arg-type]
+        now=NOW,
+    )
+
+
+def summary_row(
+    result: str, metric_key: str, value: object, at: datetime | None = None
+) -> dict[str, object]:
+    row: dict[str, object] = {
+        "result": result,
+        "table": 0,
+        "metric_key": metric_key,
+        "value": value,
+    }
+    if at is not None:
+        row["_time"] = at
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("period", "window"), list(SUMMARY_PERIODS.items()))
+async def test_summary_window_is_the_period_up_to_now_with_its_interval(
+    period: str, window: tuple[timedelta, str]
+) -> None:
+    duration, interval = window
+    api = FakeQueryApi()
+    summary = await run_summary(api, period=period)
+    query = only_query(api)
+
+    assert summary.interval == interval
+    assert range_bounds(query) == (NOW - duration, NOW)
+    assert re.search(
+        rf"aggregateWindow\(\s*column\s*:\s*\"value\"\s*,\s*every\s*:\s*{interval}\s*,"
+        r"\s*fn\s*:\s*mean\s*,\s*createEmpty\s*:\s*false\s*\)",
+        query,
+    ), query
+
+
+@pytest.mark.asyncio
+async def test_summary_filters_tenant_asset_metrics_and_both_fields_before_the_pivot() -> None:
+    api = FakeQueryApi()
+    await run_summary(api, metric_keys=frozenset({"water.ph", "water.dissolved_oxygen"}))
+    query = only_query(api)
+    pivot = position(query, r"\|>\s*pivot\(")
+
+    assert f"from(bucket: {flux_string_literal(BUCKET)})" in query
+    for tag, value in (
+        ("_measurement", "observation_numeric"),
+        ("tenant_id", TENANT),
+        ("asset_id", ASSET_ID),
+        ("metric_key", "water.ph"),
+        ("metric_key", "water.dissolved_oxygen"),
+        ("_field", "value"),
+        ("_field", "quality_state"),
+    ):
+        match = tag_equals(tag, value).search(query)
+        assert match is not None and match.start() < pivot, (tag, value)
+    assert "contains(" not in query
+    assert "component_id" not in query and "device_id" not in query
+    assert flux_string_literal("water.temperature") not in query
+
+
+@pytest.mark.asyncio
+async def test_summary_without_metric_keys_has_no_metric_filter() -> None:
+    api = FakeQueryApi()
+    await run_summary(api, metric_keys=None)
+    query = only_query(api)
+    for definition in metric_catalog():
+        assert flux_string_literal(definition.metric_key) not in query
+
+
+@pytest.mark.asyncio
+async def test_summary_keeps_only_valid_points_then_groups_by_metric_in_one_query() -> None:
+    api = FakeQueryApi()
+    await run_summary(api)
+    query = only_query(api)
+
+    pivot = position(query, r"\|>\s*pivot\(")
+    valid = position(query, r'r\["quality_state"\]\s*==\s*"valid"')
+    keep = position(query, r"\|>\s*keep\(")
+    group = position(query, r'\|>\s*group\(\s*columns\s*:\s*\[\s*"metric_key"\s*\]\s*\)')
+    yields = [
+        position(
+            query,
+            rf'\|>\s*{name}\(\s*column\s*:\s*"value"\s*\)\s*\|>\s*yield\(\s*name\s*:\s*"{name}"\s*\)',
+        )
+        for name in ("mean", "min", "max", "count")
+    ]
+    series = position(query, r'\|>\s*yield\(\s*name\s*:\s*"series"\s*\)')
+    assert pivot < valid < keep < group < min([series, *yields])
+    for state in QualityState:
+        if state is not QualityState.VALID:
+            assert flux_string_literal(str(state)) not in query
+    assert_no_unescaped_interpolation(query)
+
+
+@pytest.mark.asyncio
+async def test_summary_parses_statistics_and_sorts_the_series() -> None:
+    first = NOW - timedelta(minutes=10)
+    second = NOW - timedelta(minutes=5)
+    api = FakeQueryApi(
+        [
+            table_of(
+                summary_row("series", "water.ph", 7.25, second),
+                summary_row("series", "water.dissolved_oxygen", 6.5, second),
+                summary_row("series", "water.dissolved_oxygen", 6, first),
+            ),
+            table_of(
+                summary_row("mean", "water.dissolved_oxygen", 6.25),
+                summary_row("min", "water.dissolved_oxygen", 5.5, first),
+                summary_row("max", "water.dissolved_oxygen", 7, second),
+                summary_row("count", "water.dissolved_oxygen", 4),
+            ),
+            table_of(
+                summary_row("mean", "water.ph", 7.25),
+                summary_row("min", "water.ph", 7.0, second),
+                summary_row("max", "water.ph", 7.5, second),
+                summary_row("count", "water.ph", 2),
+            ),
+        ]
+    )
+
+    summary = await run_summary(
+        api, metric_keys=frozenset({"water.temperature", "water.ph", "water.dissolved_oxygen"})
+    )
+
+    assert summary == ObservationSummary(
+        interval="5m",
+        statistics={
+            "water.temperature": EMPTY_STATISTICS,
+            "water.ph": MetricSummaryStatistics(count=2, min=7.0, max=7.5, mean=7.25),
+            "water.dissolved_oxygen": MetricSummaryStatistics(count=4, min=5.5, max=7.0, mean=6.25),
+        },
+        series=(
+            ObservationSummaryPoint(
+                observed_at=first, metric_key="water.dissolved_oxygen", mean=6.0
+            ),
+            ObservationSummaryPoint(observed_at=second, metric_key="water.ph", mean=7.25),
+            ObservationSummaryPoint(
+                observed_at=second, metric_key="water.dissolved_oxygen", mean=6.5
+            ),
+        ),
+    )
+    assert list(summary.statistics) == ["water.temperature", "water.ph", "water.dissolved_oxygen"]
+    assert all(isinstance(point.mean, float) for point in summary.series)
+    stats = summary.statistics["water.dissolved_oxygen"]
+    assert isinstance(stats.max, float) and isinstance(stats.count, int)
+
+
+@pytest.mark.asyncio
+async def test_summary_without_metric_keys_zero_fills_the_whole_catalog_in_order() -> None:
+    api = FakeQueryApi([table_of(summary_row("count", "water.ph", 3))])
+    summary = await run_summary(api, metric_keys=None)
+
+    assert list(summary.statistics) == [d.metric_key for d in metric_catalog()]
+    assert summary.statistics["water.ph"].count == 3
+    assert summary.statistics["device.rssi"] == EMPTY_STATISTICS
+    assert summary.series == ()
+
+
+@pytest.mark.asyncio
+async def test_summary_ignores_rows_of_unrequested_metrics_and_unknown_results() -> None:
+    api = FakeQueryApi(
+        [
+            table_of(
+                summary_row("count", "water.turbidity", 9),
+                summary_row("_result", "water.ph", 1.0),
+                summary_row("count", "water.ph", 1),
+            )
+        ]
+    )
+    summary = await run_summary(api, metric_keys=frozenset({"water.ph"}))
+    assert summary.statistics == {
+        "water.ph": MetricSummaryStatistics(count=1, min=None, max=None, mean=None)
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row",
+    [
+        summary_row("count", "water.ph", "many"),
+        summary_row("mean", "water.ph", "high"),
+        summary_row("series", "water.ph", 7.0),
+        {"result": "count", "table": 0, "metric_key": "water.ph"},
+    ],
+)
+async def test_undecodable_summary_rows_are_a_telemetry_query_error(row: dict[str, object]) -> None:
+    api = FakeQueryApi([table_of(row)])
+    with pytest.raises(TelemetryQueryError):
+        await run_summary(api, metric_keys=frozenset({"water.ph"}))
+
+
+@pytest.mark.asyncio
+async def test_summary_query_failure_is_wrapped_in_telemetry_query_error() -> None:
+    api = FakeQueryApi(error=RuntimeError("influx down"))
+    with pytest.raises(TelemetryQueryError) as raised:
+        await run_summary(api)
+    assert "influx down" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"period": "1h"},
+        {"period": "24H"},
+        {"period": ""},
+        {"tenant_id": 'tnt") |> drop()'},
+        {"tenant_id": ""},
+        {"asset_id": "pond_1"},
+        {"asset_id": "cmp_" + "2" * 32},
+        {"metric_keys": frozenset({'water.ph" or true or "'})},
+        {"metric_keys": frozenset({"temp_c"})},
+        {"metric_keys": frozenset()},
+    ],
+)
+async def test_invalid_summary_arguments_are_rejected_before_any_query(
+    overrides: dict[str, object],
+) -> None:
+    api = FakeQueryApi()
+    with pytest.raises(ValueError):
+        await run_summary(api, **overrides)  # type: ignore[arg-type]
+    assert api.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bucket", ['raw"${evil}', "raw$archive"])
+async def test_summary_bucket_is_a_helper_escaped_literal(bucket: str) -> None:
+    api = FakeQueryApi()
+    await run_summary(api, bucket=bucket)
+    query = only_query(api)
+    assert f"from(bucket: {flux_string_literal(bucket)})" in query
+    assert_no_unescaped_interpolation(query)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-1h",
+        "-30m",
+        "-15s",
+        "-7d",
+        "-2w",
+        "-500ms",
+        "2026-07-09T12:00:00Z",
+        "2026-07-09T12:00:00+02:00",
+    ],
+)
+def test_flux_time_bound_accepts_relative_durations_and_iso_timestamps(value: str) -> None:
+    assert influxdb_v2_reader.validate_flux_time_bound(value) == value
+
+
+@pytest.mark.parametrize(
+    "value", ["1h", "-1y", "-h", "now()", 'x") |> drop()', "", "2026-13-01T00:00:00Z"]
+)
+def test_flux_time_bound_rejects_anything_else(value: str) -> None:
+    with pytest.raises(ValueError):
+        influxdb_v2_reader.validate_flux_time_bound(value)

@@ -18,13 +18,13 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.ids import (
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
     quarantine_entry_id,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     PERMANENT_VISIBILITY_SECONDS,
     IngressDeferReason,
@@ -39,26 +39,26 @@ from limnopulse_api.domain.ingestion import (
     build_trusted_context,
     ingress_backoff_seconds,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
     IntegrationAccountStatus,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     NormalizationVersions,
     QualityFlag,
     QuarantineReason,
     TrustedSourceContext,
 )
-from limnopulse_api.services.ingest_processor import (
+from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_workers.services.ingest_processor import (
     IngestMessageProcessor,
     ProcessDecision,
     RetryPolicy,
 )
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_normalizer import TelemetryNormalizer
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
-from limnopulse_api.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 from tests.contracts.test_p2_acceptance_gate import seed_legacy_device
 from tests.support.ingestion_contract_kits import (
@@ -278,13 +278,7 @@ async def make_world(
     pipeline = PipelineSpy(
         TelemetryPipeline(
             normalizer=TelemetryNormalizer(components=repos, deployments=repos, clock=lambda: NOW),
-            write_service=ObservationWriteService(
-                writer=writer,
-                legacy_writer=None,
-                site_assets=repos,
-                v2_write_enabled=True,
-                legacy_dual_write_enabled=False,
-            ),
+            write_service=ObservationWriteService(writer=writer),
         ),
         events,
     )
@@ -472,9 +466,10 @@ async def test_fence_rows_are_persisted_before_the_fence_mark() -> None:
     await world.processor.process(message_for(envelope(observations=[reading()])))
 
     assert world.events == [
+        "state.is_ingress_completed",
         "mapping.fence",
         "quarantine.put_quarantine_entries",
-        "state.apply_ingest_marks",
+        "state.accept_ingress",
     ]
 
 
@@ -533,7 +528,7 @@ async def test_an_unverified_fence_writes_nothing_and_is_permanent(
     )
     assert_nothing_written(world)
     assert "quarantine.put_quarantine_entries" not in world.events
-    assert "state.apply_ingest_marks" not in world.events
+    assert "state.accept_ingress" not in world.events
     (record,) = world.metric("ingress_fenced_total")
     assert record["labels"]["reason"] in {item.value for item in IngressFenceReason}
 
@@ -543,7 +538,7 @@ async def test_an_unverified_fence_writes_nothing_and_is_permanent(
 
 @pytest.mark.parametrize("error", store_errors(), ids=["client-error", "endpoint-error"])
 @pytest.mark.parametrize(
-    "operation", ["fence", "put_quarantine_entries", "apply_ingest_marks", "get_component_states"]
+    "operation", ["fence", "put_quarantine_entries", "accept_ingress", "get_component_states"]
 )
 async def test_a_store_failure_retries_with_backoff_and_never_deletes(
     operation: str, error: BaseException
@@ -566,7 +561,7 @@ async def test_a_store_failure_retries_with_backoff_and_never_deletes(
 _OWNER = {
     "fence": "mapping",
     "put_quarantine_entries": "quarantine",
-    "apply_ingest_marks": "state",
+    "accept_ingress": "state",
     "get_component_states": "state",
 }
 
@@ -604,7 +599,7 @@ async def test_a_failed_fence_persist_never_deletes(error: BaseException) -> Non
         category=IngressFailureCategory.STORE_UNAVAILABLE,
         seconds=backoff(1),
     )
-    assert "state.apply_ingest_marks" not in world.events  # no fence mark without its rows
+    assert "state.accept_ingress" not in world.events
 
 
 @pytest.mark.parametrize(
@@ -683,7 +678,7 @@ async def test_any_other_exception_is_unexpected_and_retryable(error: Exception)
 
 async def test_an_unexpected_failure_after_the_write_never_deletes() -> None:
     world = await make_world()
-    world.fail_next("apply_ingest_marks", RuntimeError("bug"))
+    world.fail_next("accept_ingress", RuntimeError("bug"))
 
     decision = await world.processor.process(
         message_for(envelope(observations=[reading()]), receive_count=2)
@@ -708,11 +703,13 @@ async def test_the_d8_order_is_fence_ingest_quarantine_then_state() -> None:
 
     assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
     assert world.events == [
+        "state.is_ingress_completed",
         "mapping.fence",
+        "state.advance_resolution_horizons",
         "pipeline.ingest",
         "quarantine.put_quarantine_entries",
         "state.get_component_states",
-        "state.apply_ingest_marks",
+        "state.accept_ingress",
     ]
 
 
@@ -724,7 +721,7 @@ async def test_a_quarantine_failure_skips_the_state_marks() -> None:
     decision = await world.processor.process(message_for(item))
 
     assert decision.action == "visibility"
-    assert "state.apply_ingest_marks" not in world.events
+    assert "state.accept_ingress" not in world.events
     assert not world.wrote_state
     assert_no_processed_metrics(world)
 
@@ -740,7 +737,7 @@ def assert_no_processed_metrics(world: World) -> None:
         assert world.metric(name) == []
 
 
-@pytest.mark.parametrize("operation", ["apply_ingest_marks", "get_component_states"])
+@pytest.mark.parametrize("operation", ["accept_ingress", "get_component_states"])
 async def test_a_state_failure_emits_no_processed_metrics(operation: str) -> None:
     world = await make_world()
     world.fail_next(operation, store_errors()[0])
@@ -767,7 +764,7 @@ async def test_a_failed_fence_persist_emits_no_fence_metric() -> None:
 @pytest.mark.parametrize("error", store_errors(), ids=["client-error", "endpoint-error"])
 async def test_a_failed_fence_mark_never_deletes(error: BaseException) -> None:
     world = await make_world(integration={"status": DeviceIntegrationStatus.DECOMMISSIONED})
-    world.fail_next("apply_ingest_marks", error)
+    world.fail_next("accept_ingress", error)
 
     decision = await world.processor.process(
         message_for(envelope(observations=[reading()]), receive_count=3)
@@ -796,7 +793,7 @@ async def test_a_redelivery_after_a_state_failure_rebuilds_the_same_rows() -> No
     """The first attempt persists its row, then fails; the redelivery must hit the same id."""
     world = await make_world()
     item = envelope(observations=[reading(sequence=1), reading(component_id=FOREIGN_COMPONENT)])
-    world.fail_next("apply_ingest_marks", store_errors()[0])
+    world.fail_next("accept_ingress", store_errors()[0])
     first = await world.processor.process(message_for(item, receive_count=1))
     (persisted,) = world.quarantine_rows
 
@@ -809,7 +806,7 @@ async def test_a_redelivery_after_a_state_failure_rebuilds_the_same_rows() -> No
     assert row.reason == QuarantineReason.COMPONENT_NOT_OWNED.value
 
 
-@pytest.mark.parametrize("operation", ["put_quarantine_entries", "apply_ingest_marks"])
+@pytest.mark.parametrize("operation", ["put_quarantine_entries", "accept_ingress"])
 async def test_a_value_error_outside_the_pipeline_is_unexpected(operation: str) -> None:
     """Only a `ValueError` from the pipeline is a contract violation (failure table)."""
     world = await make_world()

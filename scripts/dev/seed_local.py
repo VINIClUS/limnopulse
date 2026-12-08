@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.core.config import get_settings
-from limnopulse_api.core.errors import ConflictError
+from limnopulse_core.core.errors import ConflictError
 
 
 async def seed() -> None:
@@ -37,7 +37,8 @@ async def seed() -> None:
         error_code = exc.response.get("Error", {}).get("Code")
         if error_code == "ResourceNotFoundException":
             print(
-                "Domain table not found. Run scripts/dev/init_dynamodb.py before seeding local data."
+                "Domain table not found. "
+                "Run scripts/dev/init_dynamodb.py before seeding local data."
             )
             return
         raise

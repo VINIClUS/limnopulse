@@ -12,13 +12,14 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from limnopulse_api.adapters.notification_preferences import (
     DynamoNotificationPreferenceRepository,
 )
-from limnopulse_api.core.errors import ConflictError
-from limnopulse_api.domain.alerts import AlertSeverity, AuditContext
+from limnopulse_api.domain.alerts import AlertSeverity
 from limnopulse_api.domain.notification_preferences import (
     EmailDeliverability,
     NotificationPreference,
 )
 from limnopulse_api.domain.telegram import TelegramEligibilityFence
+from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.domain.audit import AuditContext
 
 NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 

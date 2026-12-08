@@ -36,6 +36,7 @@ from limnopulse_api.migrations.default_site_asset import (
     exit_code_for,
     normalize_tenant_ids,
 )
+from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 
 TENANT_SCOPE_REQUIRED = "--tenant or --tenant-file is required"
 TENANT_FILE_OUTSIDE_CWD = "--tenant-file must be inside the current working directory"
@@ -63,8 +64,10 @@ def _bounded_int(minimum: int, maximum: int) -> Callable[[str], int]:
     def parse(value: str) -> int:
         try:
             parsed = int(value)
-        except ValueError:
-            raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(
+                f"must be an integer in {minimum}..{maximum}"
+            ) from error
         if not minimum <= parsed <= maximum:
             raise argparse.ArgumentTypeError(f"must be an integer in {minimum}..{maximum}")
         return parsed
@@ -133,9 +136,9 @@ def resolve_tenants(tenants: Sequence[str], tenant_file: Path | None) -> list[st
         raise _UsageError(str(exc)) from exc
 
 
-def dynamodb_client_kwargs(settings: Settings) -> dict[str, str]:
+def dynamodb_client_kwargs(settings: Settings) -> AwsClientKwargs:
     """Mirror of the application's DynamoDB client construction (without importing the app)."""
-    kwargs: dict[str, str] = {"region_name": settings.aws_region}
+    kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.dynamodb_endpoint_url is not None:
         kwargs["endpoint_url"] = settings.dynamodb_endpoint_url
     if settings.app_env in {"local", "test"} and settings.dynamodb_endpoint_url is not None:
@@ -171,7 +174,7 @@ def main(
     factory = migrator_factory or build_migrator
     try:
         migrator = factory()
-    except Exception as exc:  # noqa: BLE001 - configuration failures map to exit 1.
+    except Exception as exc:
         sys.stderr.write(f"configuration error: {type(exc).__name__}\n")
         return _emit(
             empty_summary(

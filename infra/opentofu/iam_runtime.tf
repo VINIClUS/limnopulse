@@ -56,17 +56,17 @@ resource "aws_iam_user" "workers" {
 # ingestion_queues.tf grants the API the same item actions again behind its
 # feature flag; these base grants no longer depend on that flag.
 #
-# The audit table is API-only — grep confirms every Go binary
-# (cmd/<role>, internal/alertevaluator/**, internal/notifications/**) reads
-# DYNAMODB_DOMAIN_TABLE and never DYNAMODB_AUDIT_TABLE, so the workers
-# policy (below) omits it entirely. The API never reads, updates or deletes
-# an audit item: every audit write is a conditioned Put item inside the
-# transaction of the change it records (adapters/alert_rules.py,
-# alert_events.py, notification_preferences.py,
-# dynamodb_ingest_credentials.py, dynamodb_integrations.py), so its
-# audit-table grant is PutItem alone. The policy description below still
-# says "transactional-write-only" because changing an aws_iam_policy
-# description forces the policy to be replaced.
+# No Go binary (cmd/<role>, internal/alertevaluator/**,
+# internal/notifications/**) reads DYNAMODB_AUDIT_TABLE, so the workers
+# policy (below) omits the audit table entirely; the aws-iot-provisioning
+# worker's own PutItem grant lives in iot.tf. The API never updates or
+# deletes an audit item: every audit write is a conditioned Put item inside
+# the transaction of the change it records, and its one audit read is the
+# Query behind the provider audit events of a device integration. The
+# audit table's resource policy (dynamodb.tf) denies every principal
+# UpdateItem, DeleteItem, BatchWriteItem and the PartiQL writes. The policy
+# description below still says "transactional-write-only" because changing
+# an aws_iam_policy description forces the policy to be replaced.
 data "aws_iam_policy_document" "dynamodb_domain_access" {
   statement {
     sid    = "DomainTableAccess"
@@ -97,9 +97,12 @@ data "aws_iam_policy_document" "dynamodb_domain_access" {
   }
 
   statement {
-    sid       = "AuditTablePutOnly"
-    effect    = "Allow"
-    actions   = ["dynamodb:PutItem"]
+    sid    = "AuditTableAppendAndQuery"
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:Query",
+    ]
     resources = [aws_dynamodb_table.audit.arn]
   }
 }
@@ -224,4 +227,11 @@ resource "aws_iam_user_policy_attachment" "workers_email" {
 
   user       = aws_iam_user.workers.name
   policy_arn = aws_iam_policy.email_worker[0].arn
+}
+
+resource "aws_iam_user_policy_attachment" "api_provisioning_commands" {
+  count = var.aws_iot ? 1 : 0
+
+  user       = aws_iam_user.api.name
+  policy_arn = aws_iam_policy.api_provisioning_commands[0].arn
 }

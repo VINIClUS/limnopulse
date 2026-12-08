@@ -7,8 +7,8 @@ state document so that Go decodes the same value, and must read DynamoDB value
 attributes with the same presence semantics.
 """
 
-from datetime import UTC, datetime
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -136,9 +136,9 @@ def _raw_event_item(attribute: dict[str, str] | None) -> dict[str, Any]:
         "rule_version": 2,
         "evaluation_revision": 3,
         "rule_name": "Low oxygen",
-        "pond_id": "pond_1",
-        "device_id": "dev_1",
-        "metric": "do_mg_l",
+        "asset_id": "ast_1",
+        "component_id": "cmp_1",
+        "metric_key": "water.dissolved_oxygen",
         "operator": "<",
         "threshold": 5,
         "aggregation": "min",

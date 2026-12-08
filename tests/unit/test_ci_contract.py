@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,8 @@ WIREMOCK_IMAGE = (
 INFLUX_BACKED_JOBS = ("influx", "ingestion")
 NOTIFICATIONS_RECIPE = [
     "uv sync --locked --extra dev",
-    "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q tests/integration/test_notifications_local.py",
+    "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q "
+    "tests/integration/test_notifications_local.py",
 ]
 # ADR-020 workers bundle targets; CI's workers-bundle job and trivy's workers scan run them.
 WORKERS_RECIPES = {
@@ -49,9 +51,19 @@ WORKERS_RECIPES = {
     ],
     "workers-clean": ["rm -rf dist/workers"],
 }
+QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal")
+AGGREGATED_QUALITY_RECIPES = {
+    "lint": ["uv sync --locked --extra dev", "uv run --locked --no-sync ruff check"],
+    "formal": [
+        "scripts/dev/tlc.sh formal/tla",
+        "uv sync --locked --extra dev",
+        "uv run --locked --no-sync python -m pytest -q tests/formal",
+    ],
+}
 INGESTION_RECIPE = [
     "uv sync --locked --extra dev",
-    "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q tests/ingestion",
+    "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m "
+    "pytest -q tests/ingestion",
 ]
 
 
@@ -91,7 +103,9 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     assert action_refs
     assert all(re.fullmatch(r"[^@\s]+@[0-9a-f]{40}", ref) for ref in action_refs)
     assert {ref.partition("@")[0] for ref in action_refs} == {
+        "actions/cache",
         "actions/checkout",
+        "actions/setup-java",
         "actions/setup-node",
         "actions/setup-go",
         "actions/setup-python",
@@ -115,6 +129,10 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "influx",
         "ingestion",
         "notifications",
+        "lint",
+        "typecheck",
+        "go-lint",
+        "formal",
     }
     expected_jobs = {
         "python": (
@@ -136,6 +154,22 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "ingestion": (
             ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
             "verify-ingestion",
+        ),
+        "lint": (["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"], "lint"),
+        "typecheck": (
+            ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
+            "typecheck",
+        ),
+        "go-lint": (["actions/checkout", "actions/setup-go"], "go-lint"),
+        "formal": (
+            [
+                "actions/checkout",
+                "actions/setup-java",
+                "actions/cache",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+            ],
+            "formal",
         ),
     }
     for job_name, (expected_actions, target) in expected_jobs.items():
@@ -244,6 +278,27 @@ def test_ingestion_job_runs_the_gate_against_pinned_emulators_and_influxdb() -> 
         assert name not in text.lower()
 
 
+def test_workspace_root_is_virtual_and_installs_every_member_package() -> None:
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "build-system" not in root
+    assert root["project"]["name"] == "limnopulse"
+    assert root["tool"]["uv"]["package"] is False
+    assert root["tool"]["uv"]["workspace"] == {"members": ["packages/*"]}
+    assert not (ROOT / "src").exists()
+
+    members = {
+        tomllib.loads(path.read_text(encoding="utf-8"))["project"]["name"]: path.parent
+        for path in sorted((ROOT / "packages").glob("*/pyproject.toml"))
+    }
+    assert members["limnopulse-api"] == ROOT / "packages/api"
+    assert (ROOT / "packages/api/src/limnopulse_api/main.py").is_file()
+    assert members["limnopulse-workers"] == ROOT / "packages/workers"
+    assert (ROOT / "packages/workers/src/limnopulse_workers/telemetry_ingest.py").is_file()
+    assert not (ROOT / "packages/api/src/limnopulse_api/workers").exists()
+    assert sorted(root["project"]["dependencies"]) == sorted(members)
+    assert root["tool"]["uv"]["sources"] == {name: {"workspace": True} for name in members}
+
+
 def test_makefile_exposes_safe_reproducible_targets() -> None:
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     expected = {
@@ -260,7 +315,8 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         ],
         "verify-compose": ["docker compose config --quiet"],
         "verify-compose-production": [
-            "IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file .env.production.example -f compose.production.yaml config --quiet"
+            "IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file "
+            ".env.production.example -f compose.production.yaml config --quiet"
         ],
     }
     influx_recipe = [
@@ -277,11 +333,12 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         "verify-ingestion",
         *expected,
         *WORKERS_RECIPES,
+        *QUALITY_TARGETS,
     }
 
     verify_rule = re.search(r"^verify:(.*)$", makefile, flags=re.MULTILINE)
     assert verify_rule is not None
-    assert verify_rule.group(1).split() == list(expected)
+    assert verify_rule.group(1).split() == [*expected, *AGGREGATED_QUALITY_RECIPES]
 
     for target, commands in {
         **expected,
@@ -308,7 +365,9 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
     )
     assert aggregate.returncode == 0, aggregate.stderr
     assert aggregate.stdout.splitlines() == [
-        command for commands in expected.values() for command in commands
+        command
+        for commands in (*expected.values(), *AGGREGATED_QUALITY_RECIPES.values())
+        for command in commands
     ]
 
     lowered = makefile.lower()

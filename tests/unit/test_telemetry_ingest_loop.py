@@ -19,14 +19,14 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.core.errors import IngressQueueError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
     IngressFailureCategory,
     IngressQueueMessage,
 )
-from limnopulse_api.services.ingest_processor import ProcessDecision, RetryPolicy
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
+from limnopulse_workers.services.ingest_processor import ProcessDecision, RetryPolicy
+from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from tests.support.ingestion_contract_kits import RECEIVED, TENANT
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
 
@@ -413,18 +413,17 @@ HEARTBEAT_SCENARIOS = ["delete", "visibility", "processor-raises", "deadline"]
 
 @pytest.mark.parametrize("scenario", HEARTBEAT_SCENARIOS)
 async def test_an_in_flight_heartbeat_is_awaited_before_the_final_action(scenario: str) -> None:
-    """Deterministic ordering: the heartbeat is held in flight on a gate while processing ends
-    (or the deadline fires); the final action must wait for it, and nothing may follow."""
     consumer = ScriptedConsumer([make_message(1, receive_count=2)])
     consumer.heartbeat_gate = asyncio.Event()
-    decide = None
-    if scenario == "visibility":
-        decide = lambda m: ProcessDecision(
+
+    def defer(message: IngressQueueMessage) -> ProcessDecision:
+        return ProcessDecision(
             action="visibility", seconds=77, category=IngressFailureCategory.DEFERRED
         )
+
     processor = StubProcessor(
         consumer.events,
-        decide=decide,
+        decide=defer if scenario == "visibility" else None,
         hang=scenario == "deadline",
         raises=RuntimeError("bug") if scenario == "processor-raises" else None,
     )
@@ -437,17 +436,17 @@ async def test_an_in_flight_heartbeat_is_awaited_before_the_final_action(scenari
 
     async with running(loop):
         await wait_for(lambda: bool(consumer.named("heartbeat_start")))
-        assert processor.active == 1  # the heartbeat runs while the message is processed
+        assert processor.active == 1
         if scenario == "deadline":
             await wait_for(lambda: processor.cancelled == ["m1"])
         else:
             processor.release("m1")
             await wait_for(lambda: processor.active == 0)
         await asyncio.sleep(0.05)
-        assert consumer.named(final_kind) == []  # held until the heartbeat call returns
+        assert consumer.named(final_kind) == []
         consumer.heartbeat_gate.set()
         await wait_for(lambda: bool(consumer.named(final_kind)))
-        await asyncio.sleep(0.8)  # a heartbeat that kept running would show up now
+        await asyncio.sleep(0.8)
 
     kinds = [event[0] for event in consumer.events if event[0] != "receive"]
     final = kinds.index(final_kind)
@@ -735,10 +734,12 @@ async def test_rows_and_marks_are_written_before_the_delete() -> None:
 
     sequence = [e for e in world.events if e != "state.get_component_states"]
     assert sequence == [
+        "state.is_ingress_completed",
         "mapping.fence",
+        "state.advance_resolution_horizons",
         "pipeline.ingest",
         "quarantine.put_quarantine_entries",
-        "state.apply_ingest_marks",
+        "state.accept_ingress",
         "queue.delete",
     ]
     assert len(world.quarantine_rows) == 1

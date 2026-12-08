@@ -145,6 +145,11 @@ output "telemetry_ingest_iam_user_name" {
   value       = try(aws_iam_user.telemetry_ingest[0].name, null)
 }
 
+output "ingress_iam_user_name" {
+  description = "IAM user of the ingress service; create its access key out of band."
+  value       = try(aws_iam_user.ingress[0].name, null)
+}
+
 output "telemetry_ingress_alarm_topic_arn" {
   description = "SNS topic the telemetry ingress alarms publish to."
   value       = try(aws_sns_topic.telemetry_ingress_alarms[0].arn, null)
@@ -191,4 +196,44 @@ output "limnopulse_admin_role_arn" {
 output "worker_alarm_topic_arn" {
   description = "SNS topic the ADR-020 worker alarms publish to."
   value       = aws_sns_topic.worker_alarms.arn
+}
+
+output "provisioning_commands_queue_url" {
+  description = "PROVISIONING_COMMANDS_QUEUE_URL"
+  value       = try(aws_sqs_queue.provisioning_commands[0].url, null)
+}
+
+output "provisioning_commands_dlq_url" {
+  description = "Dead-letter queue of the provisioning commands; null unless aws_iot."
+  value       = try(aws_sqs_queue.provisioning_commands_dlq[0].url, null)
+}
+
+output "device_connection_events_queue_url" {
+  description = "DEVICE_CONNECTION_EVENTS_QUEUE_URL"
+  value       = try(aws_sqs_queue.device_connection_events[0].url, null)
+}
+
+output "device_connection_events_dlq_url" {
+  description = "Dead-letter queue of the device connection events; null unless aws_iot."
+  value       = try(aws_sqs_queue.device_connection_events_dlq[0].url, null)
+}
+
+output "iot_rule_errors_queue_url" {
+  description = "Queue the AWS IoT rules send failed actions to; null unless aws_iot."
+  value       = try(aws_sqs_queue.iot_rule_errors[0].url, null)
+}
+
+output "aws_iot_provisioning_iam_user_name" {
+  description = "IAM user of the aws-iot-provisioning worker; create its access key out of band."
+  value       = try(aws_iam_user.aws_iot_provisioning[0].name, null)
+}
+
+output "aws_iot_device_policy_name" {
+  description = "AWS IoT policy the provisioning worker attaches to every device certificate."
+  value       = try(aws_iot_policy.device[0].name, null)
+}
+
+output "aws_account_id" {
+  description = "AWS_ACCOUNT_ID"
+  value       = try(data.aws_caller_identity.iot[0].account_id, null)
 }

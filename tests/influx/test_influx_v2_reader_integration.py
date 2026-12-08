@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.metric_catalog import metric_definition
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.metric_catalog import metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityFlag,
     QualityProvenance,
@@ -16,8 +16,13 @@ from limnopulse_api.domain.telemetry_v2 import (
     StoredObservation,
     observation_event_id,
 )
-from limnopulse_api.domain.telemetry_v2_schema import encode_observation_line
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_core.domain.telemetry_v2_schema import encode_observation_line
+from limnopulse_core.repositories.telemetry_v2 import (
+    MetricSummaryStatistics,
+    ObservationSelector,
+    ObservationSummary,
+    ObservationSummaryPoint,
+)
 from tests.support.influx_harness import influx_clients, influx_settings, write_lines
 from tests.support.telemetry_v2_vectors import scenario
 
@@ -489,3 +494,157 @@ async def test_latest_lookback_lower_bound_is_inclusive(influx_bucket: str) -> N
     result = await latest(influx_bucket, ObservationSelector("device", NATIVE_DEVICE), now)
 
     assert result == [stored_for(inside)]
+
+
+OTHER_ASSET = "ast_" + "b" * 32
+OTHER_TENANT = "tnt_local_002"
+SUMMARY_NOW = NOON + timedelta(hours=2)
+SUMMARY_KEYS = frozenset({"water.ph", "water.dissolved_oxygen"})
+
+
+def placed(
+    o: CanonicalObservation,
+    *,
+    observed_at: datetime,
+    value: float,
+    tenant_id: str = TENANT,
+    asset_id: str = POND_ASSET,
+) -> CanonicalObservation:
+    data = o.model_dump()
+    data["observation"]["observed_at"] = observed_at
+    data["observation"]["value"] = value
+    data["resolved"]["tenant_id"] = tenant_id
+    data["resolved"]["asset_id"] = asset_id
+    data["event_id"] = observation_event_id(
+        tenant_id,
+        data["resolved"]["component_id"],
+        data["observation"]["metric_key"],
+        observed_at,
+    )
+    return CanonicalObservation.model_validate(data)
+
+
+async def summarize(
+    bucket: str,
+    *,
+    metric_keys: frozenset[str] | None = SUMMARY_KEYS,
+    period: str = "24h",
+    asset_id: str = POND_ASSET,
+    now: datetime = SUMMARY_NOW,
+) -> ObservationSummary:
+    with influx_clients(bucket) as (query_api, _write_api):
+        reader = InfluxObservationReader(
+            query_api=query_api, org=influx_settings().org, bucket=bucket
+        )
+        return await reader.query_observation_summary(
+            tenant_id=TENANT,
+            asset_id=asset_id,
+            metric_keys=metric_keys,
+            period=period,  # type: ignore[arg-type]
+            now=now,
+        )
+
+
+def oxygen_base() -> CanonicalObservation:
+    return next(
+        o
+        for o in scenario("legacy_sample").observations
+        if o.observation.metric_key == "water.dissolved_oxygen"
+    )
+
+
+def stats(values: list[float]) -> MetricSummaryStatistics:
+    return MetricSummaryStatistics(
+        count=len(values), min=min(values), max=max(values), mean=sum(values) / len(values)
+    )
+
+
+@pytest.mark.asyncio
+async def test_summary_counts_valid_points_of_every_component_of_the_asset(
+    influx_bucket: str,
+) -> None:
+    oxygen = oxygen_base()
+    early = placed(oxygen, observed_at=NOON + timedelta(minutes=2), value=5.0)
+    late = placed(oxygen, observed_at=NOON + timedelta(minutes=7), value=4.0)
+    foreign_asset = placed(oxygen, observed_at=NOON, value=1.0, asset_id=OTHER_ASSET)
+    foreign_tenant = placed(oxygen, observed_at=NOON, value=2.0, tenant_id=OTHER_TENANT)
+    out_of_range = list(scenario("out_of_range").observations)
+    assert out_of_range[0].quality.state is QualityState.OUT_OF_RANGE
+    seed(
+        influx_bucket,
+        [*noon_observations(), early, late, foreign_asset, foreign_tenant, *out_of_range],
+    )
+
+    summary = await summarize(influx_bucket)
+
+    noon_oxygen = [6.4, 6.4, 6.6, 6.4]
+    first_window = [*noon_oxygen, 5.0]
+    assert summary.interval == "5m"
+    assert list(summary.statistics) == ["water.ph", "water.dissolved_oxygen"]
+    assert summary.statistics["water.ph"] == stats([7.2])
+    oxygen_stats = summary.statistics["water.dissolved_oxygen"]
+    expected = stats([*first_window, 4.0])
+    assert (oxygen_stats.count, oxygen_stats.min, oxygen_stats.max) == (
+        expected.count,
+        expected.min,
+        expected.max,
+    )
+    assert oxygen_stats.mean == pytest.approx(expected.mean, rel=1e-12)
+    assert [(p.observed_at, p.metric_key) for p in summary.series] == [
+        (NOON + timedelta(minutes=5), "water.ph"),
+        (NOON + timedelta(minutes=5), "water.dissolved_oxygen"),
+        (NOON + timedelta(minutes=10), "water.dissolved_oxygen"),
+    ]
+    assert summary.series[0].mean == pytest.approx(7.2, rel=1e-12)
+    assert summary.series[1].mean == pytest.approx(sum(first_window) / 5, rel=1e-12)
+    assert summary.series[2] == ObservationSummaryPoint(
+        observed_at=NOON + timedelta(minutes=10), metric_key="water.dissolved_oxygen", mean=4.0
+    )
+
+
+@pytest.mark.asyncio
+async def test_summary_of_another_asset_sees_only_its_own_points(influx_bucket: str) -> None:
+    oxygen = oxygen_base()
+    seed(
+        influx_bucket,
+        [*noon_observations(), placed(oxygen, observed_at=NOON, value=1.0, asset_id=OTHER_ASSET)],
+    )
+
+    summary = await summarize(influx_bucket, asset_id=OTHER_ASSET)
+
+    assert summary.statistics["water.dissolved_oxygen"] == stats([1.0])
+    assert summary.statistics["water.ph"] == MetricSummaryStatistics(
+        count=0, min=None, max=None, mean=None
+    )
+
+
+@pytest.mark.asyncio
+async def test_summary_window_is_the_period_before_now(influx_bucket: str) -> None:
+    oxygen = oxygen_base()
+    old = placed(oxygen, observed_at=SUMMARY_NOW - timedelta(hours=30), value=3.0)
+    at_now = placed(oxygen, observed_at=SUMMARY_NOW, value=9.0)
+    recent = placed(oxygen, observed_at=SUMMARY_NOW - timedelta(minutes=90), value=6.0)
+    seed(influx_bucket, [old, at_now, recent])
+    keys = frozenset({"water.dissolved_oxygen"})
+
+    day = await summarize(influx_bucket, metric_keys=keys, period="24h")
+    week = await summarize(influx_bucket, metric_keys=keys, period="7d")
+
+    assert day.statistics["water.dissolved_oxygen"] == stats([6.0])
+    assert week.interval == "1h"
+    assert week.statistics["water.dissolved_oxygen"] == stats([3.0, 6.0])
+    assert [(p.observed_at, p.mean) for p in week.series] == [
+        (SUMMARY_NOW - timedelta(hours=29), 3.0),
+        (SUMMARY_NOW - timedelta(hours=1), 6.0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summary_of_an_empty_window_is_zero_filled(influx_bucket: str) -> None:
+    summary = await summarize(influx_bucket, metric_keys=None, period="30d")
+
+    empty = MetricSummaryStatistics(count=0, min=None, max=None, mean=None)
+    assert summary.interval == "1h"
+    assert summary.series == ()
+    assert set(summary.statistics.values()) == {empty}
+    assert len(summary.statistics) == 7

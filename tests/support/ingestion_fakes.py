@@ -12,27 +12,29 @@ import asyncio
 import hmac
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from limnopulse_api.adapters.dynamodb_v2 import account_scoped_identity_hash
-from limnopulse_api.core.errors import (
+from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
+from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
     IngressQueueError,
     NotFoundError,
 )
-from limnopulse_api.domain.alerts import AuditContext
-from limnopulse_api.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
-from limnopulse_api.domain.ids import default_component_id_for_legacy_device
-from limnopulse_api.domain.ingestion import (
-    HTTPS_PROVIDER_KEYS,
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.device_credentials import CredentialStatus
+from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
+    TRANSPORT_PROVIDER_KEYS,
     AuthenticatedSource,
+    BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
     DeviceIngestState,
@@ -40,6 +42,8 @@ from limnopulse_api.domain.ingestion import (
     IngestCredentialStatus,
     IngestMarks,
     IngestObservationBatch,
+    IngressAcceptance,
+    IngressAcceptanceResult,
     IngressAdmission,
     IngressDefer,
     IngressDenial,
@@ -63,7 +67,7 @@ from limnopulse_api.domain.ingestion import (
     require_metric_labels,
     resolve_component_selectors,
 )
-from limnopulse_api.domain.integrations import (
+from limnopulse_core.domain.integrations import (
     DeviceIntegration,
     DeviceIntegrationStatus,
     IntegrationAccount,
@@ -71,8 +75,9 @@ from limnopulse_api.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_api.domain.telemetry_v2 import SourceObservation
-from limnopulse_api.repositories import ingestion as ingestion_ports
+from limnopulse_core.domain.telemetry_v2 import SourceObservation, SourceType
+from limnopulse_core.repositories import ingestion as ingestion_ports
+from limnopulse_core.repositories.device_credentials import CertificateBinding
 from tests.support.ingestion_contract_kits import STORE_READS
 
 _ISSUABLE = frozenset({IntegrationAccountStatus.PENDING, IntegrationAccountStatus.ACTIVE})
@@ -136,6 +141,9 @@ class IngestionStore:
         self.component_states: dict[str, dict[str, Any]] = {}
         self.device_states: dict[str, dict[str, Any]] = {}
         self.connector_health: dict[str, dict[str, Any]] = {}
+        self.resolution_horizons: dict[str, dict[str, Any]] = {}
+        self.certificate_bindings: dict[tuple[str, str], CertificateBinding] = {}
+        self.completions: dict[str, dict[str, str]] = {}
 
     def get_ingest_credential(self, ingest_credential_id: str) -> IngestCredential | None:
         self.faults.check("get_ingest_credential")
@@ -205,7 +213,10 @@ class FakeIngestCredentialRepository:
         account = self.store.accounts.get((credential.tenant_id, credential.integration_account_id))
         if account is None:
             raise NotFoundError("integration account not found")
-        if account.status not in _ISSUABLE or account.provider_key not in HTTPS_PROVIDER_KEYS:
+        if (
+            account.status not in _ISSUABLE
+            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
+        ):
             raise ConflictError("integration account cannot issue ingest credentials")
         if credential.status != IngestCredentialStatus.ACTIVE or credential.revoked_at is not None:
             raise ValueError("a new ingest credential must be active")
@@ -303,7 +314,7 @@ class FakeConnectorAuthenticator:
         if (
             account is None
             or account.status != IntegrationAccountStatus.ACTIVE
-            or account.provider_key not in HTTPS_PROVIDER_KEYS
+            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
         ):
             return None
         return AuthenticatedSource(
@@ -725,7 +736,14 @@ def _advance_pair(
     if value is None:
         return
     current = row.get(name)
-    if current is None or current < value or (current == value and row[breaker] < tie):
+    stored_tie = row.get(breaker)
+    tie_raises = (
+        stored_tie is not None
+        and tie is not None
+        and type(stored_tie) is type(tie)
+        and stored_tie < tie
+    )
+    if current is None or current < value or (current == value and tie_raises):
         row[name] = value
         row[breaker] = tie
 
@@ -747,6 +765,65 @@ class FakeIngestStateRepository:
 
     async def apply_ingest_marks(self, marks: IngestMarks) -> None:
         self.store.faults.check("apply_ingest_marks")
+        self._apply_marks(marks)
+
+    async def advance_resolution_horizons(
+        self, tenant_id: str, device_id: str, horizons: Mapping[str, datetime]
+    ) -> None:
+        self.store.faults.check("advance_resolution_horizons")
+        for component_id, horizon in horizons.items():
+            row = self.store.resolution_horizons.setdefault(
+                component_id, {"tenant_id": tenant_id, "device_id": device_id}
+            )
+            _advance(row, "resolution_horizon", horizon)
+
+    async def is_ingress_completed(self, ingress_id: str) -> bool:
+        self.store.faults.check("is_ingress_completed")
+        return ingress_id in self.store.completions
+
+    async def get_bound_credential(
+        self, provider_key: str, certificate_fingerprint: str
+    ) -> BoundCredential | None:
+        self.store.faults.check("get_bound_credential")
+        binding = self.store.certificate_bindings.get((provider_key, certificate_fingerprint))
+        if binding is None:
+            return None
+        return BoundCredential(
+            tenant_id=binding.tenant_id,
+            device_integration_id=binding.device_integration_id,
+            status=binding.status,
+        )
+
+    async def accept_ingress(self, acceptance: IngressAcceptance) -> IngressAcceptanceResult:
+        self.store.faults.check("accept_ingress")
+        if acceptance.ingress_id in self.store.completions:
+            return IngressAcceptanceResult.ALREADY_COMPLETED
+        if acceptance.integration_guard is not None:
+            integration = self.store.device_integrations.get(
+                (acceptance.tenant_id, acceptance.integration_guard)
+            )
+            if integration is None or integration.status is not DeviceIntegrationStatus.ACTIVE:
+                return IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE
+        guard = acceptance.certificate_guard
+        if guard is not None:
+            binding = self.store.certificate_bindings.get(
+                (guard.provider_key, guard.certificate_fingerprint)
+            )
+            if (
+                binding is None
+                or binding.status is not CredentialStatus.ENABLED
+                or binding.tenant_id != acceptance.tenant_id
+                or binding.device_integration_id != guard.device_integration_id
+            ):
+                return IngressAcceptanceResult.CREDENTIAL_NOT_ENABLED
+        self._apply_marks(acceptance.marks)
+        self.store.completions[acceptance.ingress_id] = {
+            "outcome": acceptance.outcome.value,
+            "tenant_id": acceptance.tenant_id,
+        }
+        return IngressAcceptanceResult.ACCEPTED
+
+    def _apply_marks(self, marks: IngestMarks) -> None:
         identity = {"tenant_id": marks.tenant_id}
         for mark in marks.component_marks:
             row = self.store.component_states.setdefault(
@@ -882,6 +959,10 @@ class KitSubject:
 
     async def seed_device(self, device: DeviceV2) -> None:
         self.store.devices[(device.tenant_id, device.device_id)] = device
+
+    async def seed_certificate_binding(self, binding: CertificateBinding) -> None:
+        key = (binding.provider_key, binding.certificate_fingerprint)
+        self.store.certificate_bindings[key] = binding
 
     async def seed_component(self, component: DeviceComponent) -> None:
         self.store.components[(component.tenant_id, component.component_id)] = component

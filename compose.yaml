@@ -48,28 +48,6 @@ services:
     ports:
       - "8086:8086"
 
-  mqtt-broker:
-    image: eclipse-mosquitto:2
-    volumes:
-      - ./infra/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-    ports:
-      - "127.0.0.1:1883:1883"
-
-  telegraf:
-    image: telegraf:1.32-alpine
-    restart: unless-stopped
-    depends_on:
-      - mqtt-broker
-      - influxdb
-    environment:
-      INFLUXDB_URL: http://influxdb:8086
-      INFLUXDB_TOKEN: local-dev-token
-      INFLUXDB_ORG: limnopulse
-      INFLUXDB_BUCKET_RAW: limnopulse_raw
-    volumes:
-      - ./infra/telegraf/telegraf.conf:/etc/telegraf/telegraf.conf:ro
-      - ./infra/telegraf/device_registry.star:/etc/telegraf/device_registry.star:ro
-
   # The Telegram Bot API fake for the local Telegram worker and the notification
   # integration test. ADR-020: the Go workers themselves run as executables, not in
   # Compose (scripts/dev/run_worker.sh).
@@ -82,14 +60,13 @@ services:
       - ./infra/telegram/wiremock:/home/wiremock/mappings:ro
 
   # V4 P3 telemetry ingest worker (D7, D21): `docker compose --profile ingestion up`.
-  # The API image with an entrypoint override; it refuses to start (exit 78, a configuration
-  # error) unless TELEMETRY_V2_WRITE_ENABLED=true and the ingress queue URL is set.
+  # It refuses to start (exit 78, a configuration error) unless the ingress queue URL is set.
   telemetry-ingest-worker:
     profiles: ["ingestion"]
     build:
       context: .
-      dockerfile: Dockerfile.api
-    entrypoint: ["python", "-m", "limnopulse_api.workers.telemetry_ingest"]
+      dockerfile: Dockerfile.python-workers
+    entrypoint: ["python", "-m", "limnopulse_workers.telemetry_ingest"]
     depends_on:
       elasticmq:
         condition: service_healthy
@@ -99,7 +76,6 @@ services:
         condition: service_started
     environment:
       APP_ENV: local
-      AUTH_MODE: dev
       AWS_ACCESS_KEY_ID: local
       AWS_SECRET_ACCESS_KEY: local
       AWS_EC2_METADATA_DISABLED: "true"
@@ -112,10 +88,69 @@ services:
       INFLUXDB_TOKEN: local-dev-token
       INFLUXDB_ORG: limnopulse
       INFLUXDB_BUCKET_RAW: limnopulse_raw
-      TELEMETRY_V2_WRITE_ENABLED: "true"
-      TELEMETRY_LEGACY_DUAL_WRITE_ENABLED: "false"
     init: true
     stop_grace_period: 90s
+    restart: "no"
+
+  aws-iot-provisioning-worker:
+    profiles: ["aws-iot"]
+    build:
+      context: .
+      dockerfile: Dockerfile.python-workers
+    entrypoint: ["python", "-m", "limnopulse_workers.aws_iot_provisioning"]
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      dynamodb-local:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REGION: us-east-1
+      ENVIRONMENT_NAME: local
+      AWS_ACCOUNT_ID: "000000000000"
+      DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
+      DYNAMODB_AUDIT_TABLE: LimnopulseAudit
+      DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
+      SQS_ENDPOINT_URL: http://elasticmq:9324
+      PROVISIONING_COMMANDS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-provisioning-commands
+      DEVICE_CONNECTION_EVENTS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-device-connection-events
+      AWS_IOT_DEVICE_POLICY_NAME: limnopulse-local-device
+    init: true
+    stop_grace_period: 90s
+    restart: "no"
+
+  ingress:
+    profiles: ["ingestion"]
+    build:
+      context: .
+      dockerfile: Dockerfile.ingress
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      dynamodb-local:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REGION: us-east-1
+      DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
+      DYNAMODB_AUDIT_TABLE: LimnopulseAudit
+      DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
+      SQS_ENDPOINT_URL: http://elasticmq:9324
+      SQS_TELEMETRY_INGRESS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-telemetry-ingress
+    ports:
+      - "127.0.0.1:8002:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
     restart: "no"
 
 volumes:

@@ -3,7 +3,6 @@
 import inspect
 import logging
 import threading
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from influxdb_client import WritePrecision
@@ -18,16 +17,14 @@ from urllib3.exceptions import (
     ReadTimeoutError,
 )
 
-from limnopulse_api.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_api.core.errors import TelemetryWriteError
-from limnopulse_api.domain.telemetry_v2_schema import LegacyPoint, build_legacy_points
-from limnopulse_api.repositories.telemetry_v2 import LegacyObservationWriter, ObservationWriter
+from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
+from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.repositories.telemetry_v2 import ObservationWriter
 from tests.support.telemetry_v2_vectors import load_vectors, scenario
 
 BUCKET = "raw$bucket"
 ORG = "limnopulse-org"
 SCENARIOS = tuple(load_vectors()["scenarios"])
-LEGACY_SCENARIOS = tuple(name for name in SCENARIOS if scenario(name).legacy_lines)
 PAYLOAD_MARKER = "PAYLOAD-MARKER-7f3a9c"
 _WRITE_SIGNATURE = inspect.signature(WriteApi.write)
 
@@ -76,25 +73,6 @@ def make_writer(write_api: FakeWriteApi, **kwargs: object) -> InfluxObservationW
     return InfluxObservationWriter(write_api=write_api, bucket=BUCKET, org=ORG, **kwargs)
 
 
-def legacy_points(name: str) -> tuple[LegacyPoint, ...]:
-    item = scenario(name)
-    return build_legacy_points(item.observations, item.legacy_pond_by_asset)
-
-
-def many_legacy_points(count: int) -> list[LegacyPoint]:
-    start = datetime(2026, 7, 9, tzinfo=UTC)
-    return [
-        LegacyPoint(
-            tenant_id="tnt_local_001",
-            pond_id="pond_local_001",
-            device_id="local-device-001",
-            observed_at=start + timedelta(seconds=index),
-            fields={"temp_c": 25.0, "seq": index},
-        )
-        for index in range(count)
-    ]
-
-
 # --- construction -----------------------------------------------------------------------------
 
 
@@ -108,10 +86,9 @@ def test_constructor_is_keyword_only_with_default_chunk_size() -> None:
         InfluxObservationWriter(FakeWriteApi(), BUCKET, ORG)  # type: ignore[misc]
 
 
-def test_writer_implements_both_writer_protocols() -> None:
+def test_writer_implements_the_observation_writer_protocol() -> None:
     writer = make_writer(FakeWriteApi())
     assert isinstance(writer, ObservationWriter)
-    assert isinstance(writer, LegacyObservationWriter)
 
 
 # --- golden lines -----------------------------------------------------------------------------
@@ -133,26 +110,12 @@ async def test_observation_lines_are_byte_exact_golden_vectors(name: str) -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", LEGACY_SCENARIOS)
-async def test_legacy_lines_are_byte_exact_golden_vectors(name: str) -> None:
-    write_api = FakeWriteApi()
-
-    await make_writer(write_api).write_legacy_points(legacy_points(name))
-
-    assert write_api.lines == list(scenario(name).legacy_lines)
-    for call in write_api.calls:
-        assert call["bucket"] == BUCKET
-        assert call["org"] == ORG
-        assert call["write_precision"] == WritePrecision.NS
-
-
-@pytest.mark.asyncio
 async def test_blocking_write_runs_off_the_event_loop_thread() -> None:
     write_api = FakeWriteApi()
     writer = make_writer(write_api)
 
     await writer.write_observations(scenario("legacy_sample").observations)
-    await writer.write_legacy_points(legacy_points("legacy_sample"))
+    await writer.write_observations(scenario("sub_second").observations)
 
     loop_thread = threading.get_ident()
     assert len(write_api.threads) == 2
@@ -181,24 +144,11 @@ async def test_observation_requests_are_chunked_in_order(max_lines: int, sizes: 
 
 
 @pytest.mark.asyncio
-async def test_legacy_requests_are_chunked_in_order() -> None:
-    item = scenario("multi_point_series")
-    assert len(item.legacy_lines) == 60
-    write_api = FakeWriteApi()
-
-    await make_writer(write_api, max_lines_per_request=25).write_legacy_points(
-        legacy_points("multi_point_series")
-    )
-
-    assert [len(call["lines"]) for call in write_api.calls] == [25, 25, 10]
-    assert write_api.lines == list(item.legacy_lines)
-
-
-@pytest.mark.asyncio
 async def test_default_chunk_size_is_5000_lines() -> None:
     write_api = FakeWriteApi()
 
-    await make_writer(write_api).write_legacy_points(many_legacy_points(5001))
+    observations = scenario("multi_point_series").observations
+    await make_writer(write_api).write_observations((observations * 42)[:5001])
 
     assert [len(call["lines"]) for call in write_api.calls] == [5000, 1]
 
@@ -212,53 +162,42 @@ def _api_exception(status: int) -> ApiException:
     return error
 
 
-async def _write(writer: InfluxObservationWriter, method: str) -> None:
-    if method == "observations":
-        await writer.write_observations(scenario("legacy_sample").observations)
-    else:
-        await writer.write_legacy_points(legacy_points("legacy_sample"))
-
-
-WRITE_METHODS = ("observations", "legacy")
+async def _write(writer: InfluxObservationWriter) -> None:
+    await writer.write_observations(scenario("legacy_sample").observations)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITE_METHODS)
 @pytest.mark.parametrize("status", [429, 500, 502, 503, 504, 599])
-async def test_throttling_and_server_errors_are_retryable(method: str, status: int) -> None:
+async def test_throttling_and_server_errors_are_retryable(status: int) -> None:
     writer = make_writer(FakeWriteApi({1: _api_exception(status)}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, method)
+        await _write(writer)
 
     assert raised.value.retryable is True
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITE_METHODS)
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 413, 422])
-async def test_client_errors_including_partial_write_are_permanent(
-    method: str, status: int
-) -> None:
+async def test_client_errors_including_partial_write_are_permanent(status: int) -> None:
     writer = make_writer(FakeWriteApi({1: _api_exception(status)}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, method)
+        await _write(writer)
 
     assert raised.value.retryable is False
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITE_METHODS)
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 413, 422])
 async def test_permanent_errors_log_a_schema_conflict_without_payload_values(
-    caplog: pytest.LogCaptureFixture, method: str, status: int
+    caplog: pytest.LogCaptureFixture, status: int
 ) -> None:
     caplog.set_level(logging.DEBUG)
     writer = make_writer(FakeWriteApi({1: _api_exception(status)}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, method)
+        await _write(writer)
 
     entries = [
         record
@@ -280,7 +219,7 @@ async def test_retryable_errors_leak_no_payload_values(
     writer = make_writer(FakeWriteApi({1: _api_exception(status)}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, "observations")
+        await _write(writer)
 
     assert PAYLOAD_MARKER not in caplog.text
     assert PAYLOAD_MARKER not in str(raised.value)
@@ -293,7 +232,7 @@ async def test_unmapped_exceptions_are_never_classified_retryable(error: BaseExc
     writer = make_writer(FakeWriteApi({1: error}))
 
     with pytest.raises(Exception) as raised:
-        await _write(writer, "observations")
+        await _write(writer)
 
     assert not (isinstance(raised.value, TelemetryWriteError) and raised.value.retryable)
 
@@ -313,13 +252,12 @@ def _transport_errors() -> list[BaseException]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITE_METHODS)
 @pytest.mark.parametrize("error", _transport_errors(), ids=lambda error: type(error).__name__)
-async def test_transport_errors_are_retryable(method: str, error: BaseException) -> None:
+async def test_transport_errors_are_retryable(error: BaseException) -> None:
     writer = make_writer(FakeWriteApi({1: error}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, method)
+        await _write(writer)
 
     assert raised.value.retryable is True
 
@@ -357,9 +295,9 @@ def test_non_synchronous_write_api_is_rejected(write_type: WriteType) -> None:
 async def test_synchronous_write_api_is_accepted() -> None:
     write_api = _OptionsWriteApi(WriteType.synchronous)
 
-    await make_writer(write_api).write_legacy_points(legacy_points("legacy_sample"))
+    await make_writer(write_api).write_observations(scenario("legacy_sample").observations)
 
-    assert write_api.lines == list(scenario("legacy_sample").legacy_lines)
+    assert write_api.lines == list(scenario("legacy_sample").v2_lines)
 
 
 @pytest.mark.asyncio
@@ -368,7 +306,7 @@ async def test_raised_error_carries_no_response_context(error: BaseException) ->
     writer = make_writer(FakeWriteApi({1: error}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, "observations")
+        await _write(writer)
 
     assert raised.value.__cause__ is None
     assert raised.value.__context__ is None
@@ -378,9 +316,8 @@ async def test_raised_error_carries_no_response_context(error: BaseException) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITE_METHODS)
 async def test_status_zero_api_exception_is_a_retryable_transport_failure(
-    caplog: pytest.LogCaptureFixture, method: str
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """influxdb-client 1.50 rethrows a urllib3 SSLError as ApiException(status=0)."""
     caplog.set_level(logging.DEBUG)
@@ -388,7 +325,7 @@ async def test_status_zero_api_exception_is_a_retryable_transport_failure(
     writer = make_writer(FakeWriteApi({1: error}))
 
     with pytest.raises(TelemetryWriteError) as raised:
-        await _write(writer, method)
+        await _write(writer)
 
     assert raised.value.retryable is True
     assert not any("schema" in record.getMessage().lower() for record in caplog.records)
@@ -414,7 +351,11 @@ async def test_status_zero_log_is_not_a_schema_conflict(caplog: pytest.LogCaptur
     writer = make_writer(FakeWriteApi({1: ApiException(status=0, reason="SSLError\nEOF")}))
 
     with pytest.raises(TelemetryWriteError):
-        await _write(writer, "observations")
+        await _write(writer)
 
     assert caplog.records
     assert all("schema" not in record.getMessage().lower() for record in caplog.records)
+
+
+def test_the_writer_has_no_legacy_point_path() -> None:
+    assert not hasattr(InfluxObservationWriter, "write_legacy_points")

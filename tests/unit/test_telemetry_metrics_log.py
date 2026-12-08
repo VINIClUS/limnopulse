@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
-from limnopulse_api.domain.ingestion import INGEST_METRICS
-from limnopulse_api.repositories.ingestion import TelemetryMetrics
+from limnopulse_core.adapters.telemetry_metrics_log import StructuredLogTelemetryMetrics
+from limnopulse_core.domain.ingestion import INGEST_METRICS
+from limnopulse_core.repositories.ingestion import TelemetryMetrics
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     DEVICE,

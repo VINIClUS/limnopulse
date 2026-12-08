@@ -8,8 +8,8 @@ from test_tenants import FakeMembershipService, make_membership
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.roles import TenantRole
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "unit"))
 from test_domain_repository import RecordingDynamoClient
@@ -144,3 +144,41 @@ def test_lead_redis_failure_returns_unavailable_without_persisting():
     with TestClient(app) as client:
         assert client.post("/v1/leads", json=LEAD).status_code == 503
     assert not db.items
+
+
+FRONTEND_SOURCES = Path(__file__).parents[2] / "frontend"
+REMOVED_V1_TELEMETRY = (
+    "/v1/tenants/{tenant_id}/metrics/latest",
+    "/v1/tenants/{tenant_id}/ponds/{pond_id}/metrics/latest",
+    "/v1/tenants/{tenant_id}/ponds/{pond_id}/metrics/summary",
+    "/v1/tenants/{tenant_id}/ponds/{pond_id}/readings",
+)
+
+
+def test_telemetry_is_served_only_from_v2():
+    openapi = create_app(Settings(app_env="test")).openapi()
+    paths = openapi["paths"]
+    for removed in REMOVED_V1_TELEMETRY:
+        assert removed not in paths
+    assert set(paths["/v2/tenants/{tenant_id}/observations/latest"]) == {"get"}
+    assert set(paths["/v2/tenants/{tenant_id}/observations/summary"]) == {"get"}
+    schemas = openapi["components"]["schemas"]
+    assert "asset_id" in schemas["PondResponse"]["required"]
+    assert "default_component_id" in schemas["DeviceResponse"]["required"]
+
+
+def test_the_frontend_reads_telemetry_only_through_v2_metric_keys():
+    sources = [
+        path for folder in ("src", "e2e") for path in (FRONTEND_SOURCES / folder).rglob("*.ts*")
+    ]
+    text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
+    for legacy in ("/metrics/latest", "/metrics/summary", "/readings", "do_mg_l", "temp_c"):
+        assert legacy not in text, legacy
+    for current in (
+        "/observations/latest",
+        "/observations/summary",
+        "water.dissolved_oxygen",
+        "water.ph",
+        "water.temperature",
+    ):
+        assert current in text, current

@@ -100,18 +100,16 @@ resource "aws_sqs_queue_policy" "telemetry_ingress_dlq" {
   policy    = data.aws_iam_policy_document.telemetry_ingress_dlq_transport[0].json
 }
 
-# API principal (iam_runtime.tf's aws_iam_user.api): send-only on ingress.
-# TransactWriteItems sub-operations are authorized per item action, so the
-# credential and lifecycle transactions need explicit DeleteItem and
-# ConditionCheckItem on the domain table, and PutItem on the audit table for
-# the D23 audit items. Since issue #108 the base api policy in iam_runtime.tf
-# grants the same three actions unconditionally, so the two DynamoDB
-# statements below duplicate it. They stay on purpose: dropping them changes
-# this policy without changing what the API may do.
-# Neither policy sets the dynamodb:EnclosingOperation condition key, which
-# would restrict an item action to use inside a transaction, so the DeleteItem
-# and audit PutItem grants are also usable standalone.
-data "aws_iam_policy_document" "telemetry_ingress_api" {
+resource "aws_iam_user" "ingress" {
+  count = var.telemetry_ingress ? 1 : 0
+
+  name          = "${var.project_name}-${var.environment}-ingress"
+  force_destroy = true
+
+  tags = local.common_tags
+}
+
+data "aws_iam_policy_document" "ingress" {
   count = var.telemetry_ingress ? 1 : 0
 
   statement {
@@ -122,38 +120,32 @@ data "aws_iam_policy_document" "telemetry_ingress_api" {
   }
 
   statement {
-    sid    = "DomainTransactionItemActions"
+    sid    = "DomainTableAccess"
     effect = "Allow"
     actions = [
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:DeleteItem",
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
     ]
     resources = [aws_dynamodb_table.domain.arn]
   }
-
-  statement {
-    sid       = "AuditTransactionPut"
-    effect    = "Allow"
-    actions   = ["dynamodb:PutItem"]
-    resources = [aws_dynamodb_table.audit.arn]
-  }
 }
 
-resource "aws_iam_policy" "telemetry_ingress_api" {
+resource "aws_iam_policy" "ingress" {
   count = var.telemetry_ingress ? 1 : 0
 
-  name        = "${var.project_name}-${var.environment}-telemetry-ingress-api"
-  description = "API: send to the telemetry ingress queue; per-item transaction actions."
-  policy      = data.aws_iam_policy_document.telemetry_ingress_api[0].json
+  name        = "${var.project_name}-${var.environment}-ingress"
+  description = "Ingress: send to the telemetry ingress queue; credential, mapping and receipt access on the domain table."
+  policy      = data.aws_iam_policy_document.ingress[0].json
 
   tags = local.common_tags
 }
 
-resource "aws_iam_user_policy_attachment" "api_telemetry_ingress" {
+resource "aws_iam_user_policy_attachment" "ingress" {
   count = var.telemetry_ingress ? 1 : 0
 
-  user       = aws_iam_user.api.name
-  policy_arn = aws_iam_policy.telemetry_ingress_api[0].arn
+  user       = aws_iam_user.ingress[0].name
+  policy_arn = aws_iam_policy.ingress[0].arn
 }
 
 # Dedicated normalizer-worker principal. The shared workers user (Go
@@ -187,6 +179,7 @@ data "aws_iam_policy_document" "telemetry_ingest_worker" {
     sid    = "DomainTableAccess"
     effect = "Allow"
     actions = [
+      "dynamodb:ConditionCheckItem",
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:Query",
@@ -213,8 +206,8 @@ resource "aws_iam_user_policy_attachment" "telemetry_ingest_worker" {
   policy_arn = aws_iam_policy.telemetry_ingest_worker[0].arn
 }
 
-# Operator reconciliation (scripts/admin/telemetry_dlq.py and
-# telemetry_quarantine.py). Deliberately NOT attached: an operator attaches it
+# Operator reconciliation (limnopulse_workers.admin.telemetry_dlq and
+# telemetry_quarantine). Deliberately NOT attached: an operator attaches it
 # to their own identity for the duration of a runbook step.
 data "aws_iam_policy_document" "telemetry_ingress_operator" {
   count = var.telemetry_ingress ? 1 : 0

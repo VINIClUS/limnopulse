@@ -8,20 +8,20 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from limnopulse_api.domain.telemetry_v2 import (
+
+from limnopulse_core.core.errors import LimnopulseError, TelemetryWriteError
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityState,
     StoredObservation,
 )
-from limnopulse_api.domain.telemetry_v2_schema import LegacyPoint
-from limnopulse_api.repositories.telemetry_v2 import (
-    LegacyObservationWriter,
+from limnopulse_core.repositories.telemetry_v2 import (
     ObservationReader,
     ObservationSelector,
+    ObservationSummary,
     ObservationWriter,
+    SummaryPeriod,
 )
-
-from limnopulse_api.core.errors import LimnopulseError, TelemetryWriteError
 
 ROOT = Path(__file__).resolve().parents[2]
 P = Parameter.POSITIONAL_OR_KEYWORD
@@ -32,9 +32,6 @@ OBSERVATION_WRITER = {
         [("observations", P, Sequence[CanonicalObservation])],
         type(None),
     ),
-}
-LEGACY_OBSERVATION_WRITER = {
-    "write_legacy_points": ([("points", P, Sequence[LegacyPoint])], type(None)),
 }
 OBSERVATION_READER = {
     "query_observations": (
@@ -59,11 +56,20 @@ OBSERVATION_READER = {
         ],
         list[StoredObservation],
     ),
+    "query_observation_summary": (
+        [
+            ("tenant_id", K, str),
+            ("asset_id", K, str),
+            ("metric_keys", K, frozenset[str] | None),
+            ("period", K, SummaryPeriod),
+            ("now", K, datetime),
+        ],
+        ObservationSummary,
+    ),
 }
 
 PROTOCOLS = [
     (ObservationWriter, OBSERVATION_WRITER),
-    (LegacyObservationWriter, LEGACY_OBSERVATION_WRITER),
     (ObservationReader, OBSERVATION_READER),
 ]
 
@@ -128,10 +134,10 @@ def test_isinstance_accepts_complete_fakes_and_rejects_incomplete_ones(protocol,
 def test_v2_protocol_module_does_not_reference_provider_identity_or_cache_terms() -> None:
     forbidden = ("redis", "aws_iot", "thing_name", "certificate_arn", "shadow_name")
     paths = [
-        ROOT / "src/limnopulse_api/repositories/telemetry_v2.py",
-        ROOT / "src/limnopulse_api/domain/telemetry_v2.py",
-        ROOT / "src/limnopulse_api/domain/metric_catalog.py",
-        ROOT / "src/limnopulse_api/domain/telemetry_v2_schema.py",
+        ROOT / "packages/core/src/limnopulse_core/repositories/telemetry_v2.py",
+        ROOT / "packages/core/src/limnopulse_core/domain/telemetry_v2.py",
+        ROOT / "packages/core/src/limnopulse_core/domain/metric_catalog.py",
+        ROOT / "packages/core/src/limnopulse_core/domain/telemetry_v2_schema.py",
     ]
     for path in paths:
         text = path.read_text(encoding="utf-8").lower()

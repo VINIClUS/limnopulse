@@ -20,11 +20,12 @@ from limnopulse_api.api.v2.schemas import metric_definitions as metric_definitio
 from limnopulse_api.api.v2.schemas import observations as observations_schemas
 from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.core.errors import TelemetryQueryError
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.metric_catalog import metric_catalog
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_api.main import create_app
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.metric_catalog import metric_catalog
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_TELEMETRY_TIME,
     METRIC_CATALOG_VERSION,
     MIN_TELEMETRY_TIME,
@@ -35,9 +36,8 @@ from limnopulse_api.domain.telemetry_v2 import (
     SourceType,
     StoredObservation,
 )
-from limnopulse_api.domain.v2_common import format_utc_timestamp
-from limnopulse_api.main import create_app
-from limnopulse_api.repositories.telemetry_v2 import ObservationSelector
+from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
@@ -229,21 +229,18 @@ def query_kwargs(harness: Harness) -> dict[str, object]:
     return kwargs
 
 
-# --- routers stay unmounted ----------------------------------------------------------------
-
-
 def _settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, app_env="test", auth_mode="dev", **overrides)
 
 
-@pytest.mark.parametrize("overrides", [{}, {"api_v2_enabled": True}])
-def test_routers_are_not_mounted_by_the_application(
-    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, object]
-) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
-    paths = create_app(_settings(**overrides)).openapi()["paths"]
-    assert not [p for p in paths if "observations" in p or "metric-definitions" in p]
+def test_the_application_always_mounts_the_telemetry_routers() -> None:
+    paths = create_app(_settings()).openapi()["paths"]
+    assert sorted(p for p in paths if "observations" in p or "metric-definitions" in p) == [
+        "/v2/tenants/{tenant_id}/metric-definitions",
+        "/v2/tenants/{tenant_id}/observations",
+        "/v2/tenants/{tenant_id}/observations/latest",
+        "/v2/tenants/{tenant_id}/observations/summary",
+    ]
 
 
 def test_routers_follow_m1_route_conventions() -> None:
@@ -253,6 +250,7 @@ def test_routers_follow_m1_route_conventions() -> None:
     assert paths == {
         "/tenants/{tenant_id}/observations",
         "/tenants/{tenant_id}/observations/latest",
+        "/tenants/{tenant_id}/observations/summary",
     }
     assert {route.path for route in metric_definitions_router.router.routes} == {
         "/tenants/{tenant_id}/metric-definitions"
@@ -284,7 +282,6 @@ def test_metric_definitions_equal_the_catalog_in_order() -> None:
         "value_type",
         "plausible_min",
         "plausible_max",
-        "legacy_field",
         "catalog_version",
     }
     assert first["metric_key"] == "water.temperature" and first["plausible_min"] == -5.0
@@ -803,14 +800,8 @@ def test_openapi_schema_names_are_v2_prefixed_and_disjoint_from_v1() -> None:
         assert name not in v1_names, name
 
 
-def test_mounting_the_routers_next_to_v1_keeps_the_v1_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("API_V2_ENABLED", raising=False)
-    monkeypatch.delenv("V1_POND_DEVICE_PROJECTION_ENABLED", raising=False)
+def test_mounting_the_routers_next_to_v1_keeps_the_v1_contract() -> None:
     app = create_app(_settings())
-    app.include_router(metric_definitions_router.router, prefix="/v2")
-    app.include_router(observations_router.router, prefix="/v2")
 
     assert build_v1_openapi_contract(app) == json.loads(GOLDEN.read_text(encoding="utf-8"))
     paths = app.openapi()["paths"]

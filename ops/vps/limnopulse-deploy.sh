@@ -11,8 +11,8 @@
 # (SSH_ORIGINAL_COMMAND): exactly `main-<40 hex> <64 hex>`, the release tag and
 # the workers bundle SHA-256 (ADR-020), never a free-form shell.
 #
-# One release tag moves the API image, the profiled Compose workers and the
-# workers bundle together (ops/workers/README.md, "Deploy"):
+# One release tag moves the API image, the ingress and python-workers images of the profiled
+# Compose services and the workers bundle together (ops/workers/README.md, "Deploy"):
 #   1. stage the bundle through the root-owned activation helper;
 #   2. pull and start Compose with each profile in deploy.compose_profiles whose worker
 #      is enabled on the host, after stopping and removing each disabled worker;
@@ -32,11 +32,16 @@ LOG="${LIMNOPULSE_DEPLOY_LOG:-/var/log/limnopulse-deploy.log}"
 HEALTH_TIMEOUT_SECONDS="${LIMNOPULSE_HEALTH_TIMEOUT_SECONDS:-120}"
 # activation.helper, deploy.forced_command and deploy.compose_profiles in
 # ops/workers/roles.yaml. PROFILED_WORKERS has one "compose_service compose_profile
-# host_enable_env" entry per Compose role in those profiles.
+# host_enable_env" entry per Compose role in those profiles, then one per
+# deploy.profiled_services entry.
 ACTIVATE=/usr/local/sbin/limnopulse-workers-activate
 FORCED_COMMAND='^main-[0-9a-f]{40} [0-9a-f]{64}$'
-PROFILES=(ingestion)
-PROFILED_WORKERS=("telemetry-ingest-worker ingestion TELEMETRY_V2_WRITE_ENABLED")
+PROFILES=(ingestion ingress aws-iot)
+PROFILED_WORKERS=(
+  "telemetry-ingest-worker ingestion TELEMETRY_INGEST_WORKER_ENABLED"
+  "aws-iot-provisioning-worker aws-iot AWS_IOT_PROVISIONING_WORKER_ENABLED"
+  "ingress ingress INGRESS_ENABLED"
+)
 
 # Reads `docker compose config --format json` and prints "<service> enabled|disabled" for
 # each PROFILED_WORKERS entry. A host switch is on or off exactly as the worker's settings

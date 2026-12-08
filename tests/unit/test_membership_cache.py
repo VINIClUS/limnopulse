@@ -2,9 +2,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.services.memberships import MembershipService
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.roles import TenantRole
 
 
 class FakeCache:
@@ -107,7 +107,7 @@ async def test_invalid_cached_membership_falls_back_to_dynamodb() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cached_membership_with_mismatched_subject_is_not_authorized_without_dynamodb_confirmation() -> None:
+async def test_cached_membership_with_mismatched_subject_needs_dynamodb_confirmation() -> None:
     repo = FakeDomainRepository(None)
     cache = FakeCache()
     cache.values["user:sub_1:memberships"] = [

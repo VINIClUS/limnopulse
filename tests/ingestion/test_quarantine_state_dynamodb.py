@@ -12,29 +12,35 @@ from typing import Any
 
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.services.ingest_state import IngestStateService
 
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_device_provisioning import certificate_binding_to_item
+from limnopulse_core.adapters.dynamodb_integrations import device_integration_to_item
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     device_ingest_state_from_item,
 )
-from limnopulse_api.core.errors import ConflictError, NotFoundError
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.ingestion import (
     QUARANTINE_TTL,
     ComponentMark,
     ConnectorMark,
     DeviceIngestState,
     DeviceMark,
     IngestMarks,
+    IngressAcceptance,
+    IngressAcceptanceResult,
     IngressFence,
     IngressFenceReason,
     QuarantineEntryStatus,
     SequenceEvent,
 )
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_core.domain.integrations import DeviceIntegration, DeviceIntegrationStatus
+from limnopulse_core.repositories.device_credentials import CertificateBinding
+from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
@@ -46,8 +52,10 @@ from tests.support.ingestion_contract_kits import (
     RECEIVED,
     TENANT,
     canonical_observation,
+    device_integration,
     envelope,
     fenced_entries,
+    kit_acceptance,
     kit_ids,
 )
 from tests.support.ingestion_harness import IngestionTables, dynamodb_client
@@ -78,6 +86,10 @@ _BOTO_OPERATION = {
     "apply_ingest_marks": "update_item",
     "get_component_states": "get_item",
     "get_connector_health": "get_item",
+    "accept_ingress": "transact_write_items",
+    "is_ingress_completed": "get_item",
+    "get_bound_credential": "get_item",
+    "advance_resolution_horizons": "update_item",
 }
 
 
@@ -132,6 +144,15 @@ class LocalSubject:
     async def device_state(self, device_id: str) -> DeviceIngestState | None:
         item = self.raw(KEYS.device_ingest_state(device_id))
         return None if item is None else device_ingest_state_from_item(item)
+
+    def _put(self, item: dict[str, Any]) -> None:
+        self.client.put_item(TableName=self.table, Item=_encode(item))
+
+    async def seed_device_integration(self, integration: DeviceIntegration) -> None:
+        self._put(device_integration_to_item(integration, KEYS))
+
+    async def seed_certificate_binding(self, binding: CertificateBinding) -> None:
+        self._put(certificate_binding_to_item(binding, KEYS))
 
 
 @pytest.fixture
@@ -430,6 +451,55 @@ async def test_concurrent_ties_resolve_by_the_tie_breaker_on_dynamodb_local(
     assert health is not None and health.last_quarantine_reason == "z_reason"
 
 
+async def _accept_until_settled(
+    local: LocalSubject, acceptance: IngressAcceptance
+) -> IngressAcceptanceResult:
+    for _ in range(50):
+        result = await local.state.accept_ingress(acceptance)
+        if result is not IngressAcceptanceResult.CONTENDED:
+            return result
+    raise AssertionError("the acceptance stayed contended for 50 rounds")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(3))
+async def test_concurrent_acceptances_converge_on_dynamodb_local(
+    local: LocalSubject, seed: int
+) -> None:
+    await local.seed_device_integration(device_integration())
+    rng = random.Random(seed)
+    messages = [_message(rng) for _ in range(8)]
+    acceptances = [
+        kit_acceptance(applied=item).model_copy(update={"ingress_id": f"ing_{index + 1:032x}"})
+        for index, item in enumerate(messages)
+    ]
+    deliveries = acceptances * 2
+    rng.shuffle(deliveries)
+
+    results = await asyncio.gather(*(_accept_until_settled(local, item) for item in deliveries))
+
+    assert results.count(IngressAcceptanceResult.ACCEPTED) == len(acceptances)
+    assert results.count(IngressAcceptanceResult.ALREADY_COMPLETED) == len(acceptances)
+    for acceptance in acceptances:
+        assert await local.state.is_ingress_completed(acceptance.ingress_id)
+    assert await _observed(local) == _reference(messages)
+
+
+@pytest.mark.asyncio
+async def test_a_decommissioned_integration_cancels_the_acceptance_on_dynamodb_local(
+    local: LocalSubject,
+) -> None:
+    await local.seed_device_integration(
+        device_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
+    )
+
+    result = await local.state.accept_ingress(kit_acceptance())
+
+    assert result is IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE
+    assert not await local.state.is_ingress_completed(kit_acceptance().ingress_id)
+    assert await local.state.get_component_states(TENANT, [COMPONENT]) == {}
+
+
 # Service on DynamoDB Local -------------------------------------------------------------------
 
 
@@ -438,10 +508,11 @@ async def test_service_marks_classifies_and_ignores_replays_on_dynamodb_local(
     local: LocalSubject,
 ) -> None:
     service = IngestStateService(local.state, clock=lambda: RECEIVED + timedelta(seconds=5))
+    await local.seed_device_integration(device_integration())
 
     def accepted(sequence: int, observed_at: datetime) -> PipelineOutcome:
         return PipelineOutcome(
-            written=TelemetryWriteOutcome(v2_points=1, legacy_points=0, legacy_excluded=0),
+            written=TelemetryWriteOutcome(v2_points=1),
             quarantined=(),
             counts={},
             accepted=(canonical_observation(observed_at=observed_at, sequence=sequence),),
@@ -464,11 +535,16 @@ async def test_service_marks_classifies_and_ignores_replays_on_dynamodb_local(
         receive_count=1,
     )
     await service.record_fence(
-        envelope(received_at=RECEIVED + timedelta(seconds=2)),
+        envelope(ingress_id="ing_" + "6" * 32, received_at=RECEIVED + timedelta(seconds=2)),
         IngressFence(reason=IngressFenceReason.DEVICE_DECOMMISSIONED, account_verified=True),
     )
 
-    assert (first, gap, replay) == ((SequenceEvent.FIRST,), (SequenceEvent.GAP,), ())
+    assert (first.events, gap.events, replay.events) == (
+        (SequenceEvent.FIRST,),
+        (SequenceEvent.GAP,),
+        (),
+    )
+    assert {first.result, gap.result, replay.result} == {IngressAcceptanceResult.ACCEPTED}
     state = (await local.state.get_component_states(TENANT, [COMPONENT]))[COMPONENT]
     assert (state.last_received_at, state.last_observed_at, state.last_observed_sequence) == (
         RECEIVED + timedelta(seconds=1),

@@ -1,0 +1,40 @@
+{
+  "catalog_version": "metric-catalog@1",
+  "metrics": [
+    {
+      "metric_key": "water.temperature",
+      "label_pt_br": "Temperatura da água",
+      "display_unit": "°C"
+    },
+    {
+      "metric_key": "water.ph",
+      "label_pt_br": "pH",
+      "display_unit": "pH"
+    },
+    {
+      "metric_key": "water.dissolved_oxygen",
+      "label_pt_br": "Oxigênio dissolvido",
+      "display_unit": "mg/L"
+    },
+    {
+      "metric_key": "water.turbidity",
+      "label_pt_br": "Turbidez",
+      "display_unit": "NTU"
+    },
+    {
+      "metric_key": "water.salinity",
+      "label_pt_br": "Salinidade",
+      "display_unit": "ppt"
+    },
+    {
+      "metric_key": "device.battery_voltage",
+      "label_pt_br": "Tensão da bateria",
+      "display_unit": "V"
+    },
+    {
+      "metric_key": "device.rssi",
+      "label_pt_br": "Intensidade do sinal (RSSI)",
+      "display_unit": "dBm"
+    }
+  ]
+}

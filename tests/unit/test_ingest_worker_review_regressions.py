@@ -21,9 +21,9 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.ingestion import IngressFailureCategory
-from limnopulse_api.services.ingest_processor import ProcessDecision
-from limnopulse_api.workers.telemetry_ingest_loop import IngestWorkerConfig
+from limnopulse_core.domain.ingestion import IngressFailureCategory
+from limnopulse_workers.services.ingest_processor import ProcessDecision
+from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig
 from tests.support.ingestion_contract_kits import envelope
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
 from tests.unit.test_ingest_processor import make_world, message_for, reading
@@ -254,7 +254,7 @@ async def test_a_failing_metric_never_changes_the_processed_decision(failing: st
 
 
 async def test_a_failing_write_failure_metric_keeps_the_permanent_decision() -> None:
-    from limnopulse_api.core.errors import TelemetryWriteError
+    from limnopulse_core.core.errors import TelemetryWriteError
 
     world = await make_world()
     world.processor.metrics = RaisingMetrics("ingress_write_failures_total")

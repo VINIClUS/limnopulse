@@ -80,10 +80,10 @@ func RestoreTelegramRenderedContent(
 		return TelegramRenderedContent{}, err
 	}
 	if snapshot.BodyText == "" || !utf8.ValidString(snapshot.BodyText) {
-		return TelegramRenderedContent{}, fmt.Errorf("Telegram body must be non-empty valid UTF-8")
+		return TelegramRenderedContent{}, fmt.Errorf("telegram body must be non-empty valid UTF-8")
 	}
 	if utf8.RuneCountInString(snapshot.BodyText) > MaxTelegramBodyRunes {
-		return TelegramRenderedContent{}, fmt.Errorf("Telegram body exceeds %d runes", MaxTelegramBodyRunes)
+		return TelegramRenderedContent{}, fmt.Errorf("telegram body exceeds %d runes", MaxTelegramBodyRunes)
 	}
 	if snapshot.ContentHash != telegramRenderedContentHash(snapshot) {
 		return TelegramRenderedContent{}, fmt.Errorf("rendered Telegram content hash mismatch")

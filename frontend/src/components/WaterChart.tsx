@@ -16,22 +16,36 @@ export const formatNumber = (value: number | null | undefined) =>
         minimumFractionDigits: 1,
         maximumFractionDigits: 1,
       });
+export const dashboardMetrics: Metric[] = [
+  "water.dissolved_oxygen",
+  "water.ph",
+  "water.temperature",
+];
 export const metrics: Record<
   Metric,
   { name: string; unit: string; short: string }
 > = {
-  do_mg_l: { name: "Oxigênio dissolvido", unit: "mg/L", short: "O₂" },
-  ph: { name: "pH", unit: "", short: "pH" },
-  temp_c: { name: "Temperatura", unit: "°C", short: "Temp." },
+  "water.dissolved_oxygen": {
+    name: "Oxigênio dissolvido",
+    unit: "mg/L",
+    short: "O₂",
+  },
+  "water.ph": { name: "pH", unit: "", short: "pH" },
+  "water.temperature": { name: "Temperatura", unit: "°C", short: "Temp." },
 };
+export const metricName = (metricKey: string | undefined) =>
+  metricKey && metricKey in metrics
+    ? metrics[metricKey as Metric].name
+    : metricKey;
+export type ChartPoint = { observed_at: string; value: number | null };
 export function WaterChart({
   data,
-  metric = "do_mg_l",
+  metric = "water.dissolved_oxygen",
   dark = false,
   compact = false,
   period = "24h",
 }: {
-  data: ({ measured_at: string } & Partial<Record<Metric, number | null>>)[];
+  data: ChartPoint[];
   metric?: Metric;
   dark?: boolean;
   compact?: boolean;
@@ -64,7 +78,7 @@ export function WaterChart({
             stroke={dark ? "#ffffff14" : "#e9eff4"}
           />
           <XAxis
-            dataKey="measured_at"
+            dataKey="observed_at"
             minTickGap={32}
             tickFormatter={(v) =>
               new Date(v).toLocaleString(
@@ -83,7 +97,7 @@ export function WaterChart({
             tick={{ fill: dark ? "#bdd8e8" : "#60738b", fontSize: 11 }}
             axisLine={false}
             tickLine={false}
-            domain={metric === "ph" ? [0, 14] : ["auto", "auto"]}
+            domain={metric === "water.ph" ? [0, 14] : ["auto", "auto"]}
           />
           <Tooltip
             formatter={(v) => [
@@ -100,7 +114,7 @@ export function WaterChart({
           />
           <Area
             type="monotone"
-            dataKey={metric}
+            dataKey="value"
             stroke={dark ? "#22d0ef" : "#087ff5"}
             strokeWidth={2.5}
             fill={`url(#${id})`}
@@ -112,12 +126,15 @@ export function WaterChart({
     </div>
   );
 }
-export const demoSeries = Array.from({ length: 49 }, (_, i) => ({
-  measured_at: new Date(Date.UTC(2026, 8, 19, 0, i * 30)).toISOString(),
-  do_mg_l: 5.8 + Math.sin(i * 0.38) * 0.8 + Math.sin(i * 1.4) * 0.22,
-  ph: 7.3,
-  temp_c: 28.1,
+export const demoSeries: ChartPoint[] = Array.from({ length: 49 }, (_, i) => ({
+  observed_at: new Date(Date.UTC(2026, 8, 19, 0, i * 30)).toISOString(),
+  value: 5.8 + Math.sin(i * 0.38) * 0.8 + Math.sin(i * 1.4) * 0.22,
 }));
+const demoValues: Record<Metric, number> = {
+  "water.dissolved_oxygen": 6.4,
+  "water.ph": 7.3,
+  "water.temperature": 28.1,
+};
 export function DemoMonitor({ small = false }: { small?: boolean }) {
   return (
     <div className={`demo-monitor ${small ? "small-monitor" : ""}`}>
@@ -129,11 +146,11 @@ export function DemoMonitor({ small = false }: { small?: boolean }) {
         <span className="badge">● Demonstração</span>
       </div>
       <div className="demo-metrics">
-        {(["do_mg_l", "ph", "temp_c"] as Metric[]).map((m) => (
+        {dashboardMetrics.map((m) => (
           <div key={m}>
             <small>{metrics[m].short}</small>
             <strong>
-              {formatNumber({ do_mg_l: 6.4, ph: 7.3, temp_c: 28.1 }[m])}
+              {formatNumber(demoValues[m])}
               <em>{metrics[m].unit}</em>
             </strong>
             {!small && <span>Valor ilustrativo</span>}

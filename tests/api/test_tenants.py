@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 
-from fastapi.testclient import TestClient
 from botocore.exceptions import ClientError, EndpointConnectionError
+from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.entities import Membership, Tenant
-from limnopulse_api.domain.roles import TenantRole
 from limnopulse_api.main import create_app
+from limnopulse_core.domain.entities import Membership, Tenant
+from limnopulse_core.domain.roles import TenantRole
 
 
 class FakeMembershipService:
@@ -34,7 +34,11 @@ class FakeDomainRepository:
         return []
 
     async def list_tenants_for_memberships(self, memberships: list[Membership]) -> list[Tenant]:
-        return [self.tenants[membership.tenant_id] for membership in memberships if membership.tenant_id in self.tenants]
+        return [
+            self.tenants[membership.tenant_id]
+            for membership in memberships
+            if membership.tenant_id in self.tenants
+        ]
 
     async def create_tenant_with_owner(self, tenant_id: str, name: str, owner_sub: str) -> Tenant:
         self.created_owner_sub = owner_sub
@@ -129,7 +133,9 @@ def test_owner_can_create_tenant_and_gets_owner_membership() -> None:
     app.state.membership_service = FakeMembershipService(membership=None)
     client = TestClient(app)
 
-    response = client.post("/v1/tenants", json={"name": "Demo"}, headers={"X-Dev-User-Sub": "sub_1"})
+    response = client.post(
+        "/v1/tenants", json={"name": "Demo"}, headers={"X-Dev-User-Sub": "sub_1"}
+    )
 
     assert response.status_code == 201
     assert repo.created_owner_sub == "sub_1"
@@ -165,7 +171,9 @@ def test_admin_can_patch_tenant() -> None:
 def test_tenant_read_infra_failure_returns_503() -> None:
     app = create_app(Settings(app_env="test", auth_mode="dev"))
     app.state.domain_repository = FailingTenantReadRepository()
-    app.state.membership_service = FakeMembershipService(membership=make_membership(TenantRole.ADMIN))
+    app.state.membership_service = FakeMembershipService(
+        membership=make_membership(TenantRole.ADMIN)
+    )
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get("/v1/tenants/tnt_1", headers={"X-Dev-User-Sub": "sub_1"})
@@ -177,7 +185,9 @@ def test_tenant_read_infra_failure_returns_503() -> None:
 def test_tenant_read_client_error_returns_503() -> None:
     app = create_app(Settings(app_env="test", auth_mode="dev"))
     app.state.domain_repository = ClientErrorTenantReadRepository()
-    app.state.membership_service = FakeMembershipService(membership=make_membership(TenantRole.ADMIN))
+    app.state.membership_service = FakeMembershipService(
+        membership=make_membership(TenantRole.ADMIN)
+    )
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get("/v1/tenants/tnt_1", headers={"X-Dev-User-Sub": "sub_1"})

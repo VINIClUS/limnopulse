@@ -50,7 +50,8 @@ enabled, so a disabled role publishes nothing.
 - **One-shot role:** healthy when its timer is active and the last run succeeded within
   `oneshot_stale_after_intervals` schedule intervals.
 - **worker-monitor:** reports itself too.
-- **Not covered:** the Compose ingest worker and the operator CLI publish no unit health.
+- **Not covered:** the Compose ingest and AWS IoT provisioning workers and the operator CLI
+  publish no unit health.
 
 **Mid-run caveat.** systemd clears `Result` and every `ExecMain*` property when a run
 starts, so a one-shot sampled while it runs reads unhealthy (`0`): its previous outcome is
@@ -71,9 +72,9 @@ Enable a role with a persistent `systemctl enable` of its service (continuous) o
 (one-shot). The gate reads `UnitFileState=enabled`: a unit that is only linked reads
 `linked`, one enabled with `--runtime` reads `enabled-runtime`, and neither publishes.
 
-The Compose ingest worker restarts `unless-stopped`. It stamps `liveness_file` on every
-loop turn, and its Compose healthcheck runs the `healthcheck` subcommand against that
-stamp. A stall exits `1` and Compose restarts it. A configuration error exits `78`, and
+The Compose ingest and AWS IoT provisioning workers restart `unless-stopped`. Each stamps
+its `liveness_file` on every loop turn, and its Compose healthcheck runs the `healthcheck`
+subcommand against that stamp. A stall exits `1` and Compose restarts it. A configuration error exits `78`, and
 the entrypoint guard then parks the container idle instead of restarting it.
 
 Unit-health alarms treat missing data as breaching. They have
@@ -230,16 +231,17 @@ fix by hand.
 
 1. Stage the bundle. A missing or tampered bundle stops the deploy before anything
    changes.
-2. Pull and start Compose with each profile in `deploy.compose_profiles` whose role is
-   enabled on the host. Stop and remove each disabled role's service explicitly: a plain
-   `up -d` without its profile would leave an old-tag container running. Only these
+2. Pull and start Compose with each profile in `deploy.compose_profiles` whose role, or
+   `deploy.profiled_services` entry (the ingress), is enabled on the host. Stop and remove
+   each disabled one's service explicitly: a plain `up -d` without its profile would leave
+   an old-tag container running. Only these
    `--profile` flags choose profiles. The deploy clears `COMPOSE_PROFILES`, which `.env`
-   could otherwise set, and after `up` it checks that each disabled role has no container.
-3. Wait for `api` and each enabled profiled worker to be healthy.
+   could otherwise set, and after `up` it checks that each disabled one has no container.
+3. Wait for `api` and each enabled profiled service to be healthy.
 4. Activate the bundle.
 5. Record `IMAGE_TAG` and `WORKERS_BUNDLE_SHA256` in `.env.image`.
 
-**Host switch.** A Compose role is enabled on the host when its `host_enable_env`, as
+**Host switch.** A Compose role or profiled service is enabled on the host when its `host_enable_env`, as
 `docker compose config` resolves it, parses as true. The deploy parses it the way the
 worker's settings parse a boolean: `true`, `1`, `yes`, `on`, `t` and `y` in any case are
 on; `false`, `0`, `no`, `off`, `f` and `n` are off. Any other value, or a missing one,
@@ -250,8 +252,8 @@ a configuration error for example, never turns healthy, so it fails the deploy.
 **Refinement of ADR-020.** ADR-020 says the deploy passes the ingest worker's profile
 explicitly on promotion and rollback. That holds only while the worker's host switch is
 on. With the switch off, the worker would park on exit 78, never turn healthy, and so fail
-every promotion. The deploy therefore removes it instead. ADR-020 itself is unchanged, and
-this section is the rule.
+every promotion. The deploy therefore removes it instead. ADR-020 does not record this
+refinement, so this section is the rule.
 
 Rollback moves the API and the profiled Compose workers back to the previous tag, applying
 the same host-switch rule with the switch as it is at rollback time. If the registry fails

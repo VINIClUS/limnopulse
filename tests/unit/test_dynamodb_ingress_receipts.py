@@ -15,17 +15,17 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoV2KeyBuilder,
     ingress_receipt_from_item,
     ingress_receipt_to_item,
 )
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     IngressReceiptState,
     ingress_receipt_cutoff_us,
 )
-from limnopulse_api.repositories.ingestion import IngressReceiptRepository
+from limnopulse_core.repositories.ingestion import IngressReceiptRepository
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     INGRESS,

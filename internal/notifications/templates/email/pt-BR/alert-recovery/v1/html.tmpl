@@ -6,9 +6,9 @@
 <dt>Regra</dt><dd>{{.RuleName}}</dd>
 <dt>Severidade</dt><dd>{{.Severity}}</dd>
 <dt>Tenant</dt><dd>{{.TenantID}}</dd>
-<dt>Viveiro</dt><dd>{{.PondID}}</dd>
-{{if .DeviceID}}<dt>Dispositivo</dt><dd>{{.DeviceID}}</dd>{{else}}<dt>Escopo</dt><dd>viveiro inteiro</dd>{{end}}
-<dt>Métrica</dt><dd>{{.Metric}} ({{.Unit}})</dd>
+<dt>Viveiro</dt><dd>{{.AssetID}}</dd>
+{{if .ComponentID}}<dt>Componente</dt><dd>{{.ComponentID}}</dd>{{else}}<dt>Escopo</dt><dd>viveiro inteiro</dd>{{end}}
+<dt>Métrica</dt><dd>{{.MetricLabel}} ({{.Unit}})</dd>
 <dt>Condição</dt><dd>{{.Operator}} {{number .Threshold}} {{.Unit}}</dd>
 {{if .ObservedValue}}<dt>Valor observado</dt><dd>{{numberPtr .ObservedValue}} {{.Unit}}</dd>
 {{end}}<dt>Janela de avaliação</dt><dd>{{duration .EvaluationWindow}}</dd>

@@ -98,7 +98,7 @@ func NewRedisLimiter(client RedisEvaler, config RedisLimiterConfig) (*RedisLimit
 }
 
 func (limiter *RedisLimiter) Wait(context.Context) error {
-	return errors.New("Telegram rate limiting requires a delivery destination")
+	return errors.New("telegram rate limiting requires a delivery destination")
 }
 
 func (limiter *RedisLimiter) WaitFor(
@@ -107,7 +107,7 @@ func (limiter *RedisLimiter) WaitFor(
 ) error {
 	if delivery.Channel != notifications.ChannelTelegram || delivery.DestinationID == "" ||
 		delivery.TelegramChatID <= 0 {
-		return fmt.Errorf("Telegram rate limiter received an invalid delivery")
+		return fmt.Errorf("telegram rate limiter received an invalid delivery")
 	}
 	result, err := limiter.client.Eval(
 		ctx,

@@ -48,8 +48,7 @@ Use the source runbook for execution and this page only as an evidence index:
 
 | Concern | Canonical source |
 | --- | --- |
-| M1 compatibility and flag rollback | [`m1-acceptance-runbook.md`](../m1-acceptance-runbook.md) |
-| P2 telemetry cutover and rollback | [`p2-telemetry-rollout-runbook.md`](../p2-telemetry-rollout-runbook.md) |
+| M1 compatibility and migration | [`m1-acceptance-runbook.md`](../m1-acceptance-runbook.md) |
 | P3 ingress, worker, queue and rollback | [`p3-ingestion-rollout-runbook.md`](../p3-ingestion-rollout-runbook.md) |
 | Worker units, leases and release state | [`worker-runtime-runbook.md`](../worker-runtime-runbook.md) |
 | Credential-free local/CI verification | [`verification.md`](../verification.md) |
@@ -116,7 +115,6 @@ An HTTP success, a deploy conclusion, or a unit test cannot substitute for a pai
 ## Recovery and rollback evidence
 
 Use the existing [P3 rollback](../p3-ingestion-rollout-runbook.md#rollback),
-[P2 rollback](../p2-telemetry-rollout-runbook.md#rollback),
 [worker deployment recovery](../worker-runtime-runbook.md#look-at-the-workers), and
 [VPS deployment recovery](../../ops/vps/README.md#deployment-verification-and-recovery).
 Do not invent a second rollback procedure in this index.

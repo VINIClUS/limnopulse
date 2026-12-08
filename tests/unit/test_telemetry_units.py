@@ -12,19 +12,19 @@ from fractions import Fraction
 
 import pytest
 
-from limnopulse_api.domain import telemetry_units
-from limnopulse_api.domain.metric_catalog import metric_catalog, metric_definition
-from limnopulse_api.domain.telemetry_units import (
-    UNIT_MAPPINGS,
-    UnitConversionError,
-    convert_to_canonical,
-)
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definition
+from limnopulse_core.domain.telemetry_v2 import (
     MAX_EXACT_INTEGER,
     UNIT_MAPPING_VERSION,
     MetricDefinition,
     MetricValueType,
     QuarantineReason,
+)
+from limnopulse_workers.domain import telemetry_units
+from limnopulse_workers.domain.telemetry_units import (
+    UNIT_MAPPINGS,
+    UnitConversionError,
+    convert_to_canonical,
 )
 
 TEMPERATURE = "water.temperature"
@@ -550,7 +550,7 @@ FORBIDDEN_NAMES = frozenset({"open", "print", "input", "now", "utcnow", "today",
 
 def _import_allowed(module: str) -> bool:
     return module.split(".")[0] in ALLOWED_STDLIB_IMPORTS or module.startswith(
-        "limnopulse_api.domain."
+        ("limnopulse_workers.domain.", "limnopulse_core.domain.")
     )
 
 
@@ -563,7 +563,7 @@ def test_unit_module_is_pure() -> None:
                 assert _import_allowed(alias.name), alias.name
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                assert node.level == 1, "relative import escapes limnopulse_api.domain"
+                assert node.level == 1, "relative import escapes limnopulse_workers.domain"
             else:
                 assert _import_allowed(node.module or ""), node.module
         elif isinstance(node, ast.Name):

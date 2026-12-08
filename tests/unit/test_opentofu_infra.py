@@ -248,7 +248,8 @@ def test_email_worker_policy_scopes_send_email_to_configured_sender() -> None:
     ses = _read("ses.tf")
 
     policy_match = re.search(
-        r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource |\Z)',
+        r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource '
+        r'|\Z)',
         ses,
         re.DOTALL,
     )
@@ -445,14 +446,15 @@ ALARM_TOPIC = "aws_sns_topic.telemetry_ingress_alarms[0]"
 UNCHANGED_FILE_SHA256 = {
     # ADR-020 S6 and S7 changed only comments: the shared workers user is marked
     # deprecated, and the header names the per-role principals instead of cmd/notifications.
-    "iam_runtime.tf": "ff12468a6f02cacb5019b0862cb86c46e619befe6ae121188e9b9b9e7b9ba4b7",
+    "iam_runtime.tf": "e8d838e394ffef3d0e04e4ccd21f2e6e98b441a694c9a3ac803b6661ac32e0ab",
     "queues.tf": "d85972d656c951d6a728fecfe4f762f0e96dc1e4687ee39d068edbea74ad9425",
 }
 # Digest of every pre-P3 block in variables.tf and outputs.tf (see _pre_p3_digest): P3-02
 # may only append telemetry_ingress* / telemetry_ingest* blocks to those files, and ADR-020
 # S6 only the ADR020_VARIABLES and ADR020_OUTPUTS blocks.
+INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
 PRE_P3_BLOCKS_SHA256 = {
-    "variables.tf": "05b652d1d9e61efd4622e0ba4593d517708ec5260ca2164e2c5938ac6bee9288",
+    "variables.tf": "065e3ab3c03a0c7ca7383974d56d2893ef8a2f7c85a6d3d46cbded158b9b6fd6",
     "outputs.tf": "67f70e1569ba6bb1fc765025f92b8358101f8b90fc453272e8d46fd960aadda4",
 }
 MODULE_TF_FILES = {
@@ -460,6 +462,7 @@ MODULE_TF_FILES = {
     "dynamodb.tf",
     "iam_runtime.tf",
     "ingestion_queues.tf",
+    "iot.tf",
     "outputs.tf",
     "providers.tf",
     "queues.tf",
@@ -629,7 +632,8 @@ def _pre_p3_digest(relative_path: str) -> str:
             block.labels
             and (
                 block.labels[0].startswith(("telemetry_ingress", "telemetry_ingest"))
-                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS
+                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS
+                or block.labels[0] in IOT_VARIABLES | set(IOT_OUTPUTS)
             )
         )
     ]
@@ -912,24 +916,26 @@ def test_ingestion_queues_tf_iam_actions_per_principal_are_exact() -> None:
     by_user, unattached = _principal_grants()
     users = _resources(_ingestion_blocks(), "aws_iam_user")
 
-    assert set(users) == {"telemetry_ingest"}
-    worker_user = users["telemetry_ingest"]
-    assert worker_user.attrs["name"] == '"${var.project_name}-${var.environment}-telemetry-ingest"'
-    assert worker_user.attrs["force_destroy"] == "true"
-    assert worker_user.attrs["tags"] == "local.common_tags"
+    assert set(users) == {"ingress", "telemetry_ingest"}
+    for label, name in (("telemetry_ingest", "telemetry-ingest"), ("ingress", "ingress")):
+        user = users[label]
+        assert user.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{name}"'
+        assert user.attrs["force_destroy"] == "true"
+        assert user.attrs["tags"] == "local.common_tags"
 
-    assert set(by_user) == {"api", "telemetry_ingest"}
-    assert by_user["api"] == {
+    assert set(by_user) == {"ingress", "telemetry_ingest"}
+    assert by_user["ingress"] == {
         ("sqs:SendMessage", "ingress", "Allow"),
-        ("dynamodb:DeleteItem", "domain", "Allow"),
-        ("dynamodb:ConditionCheckItem", "domain", "Allow"),
-        ("dynamodb:PutItem", "audit", "Allow"),
+        ("dynamodb:GetItem", "domain", "Allow"),
+        ("dynamodb:PutItem", "domain", "Allow"),
+        ("dynamodb:UpdateItem", "domain", "Allow"),
     }
     assert by_user["telemetry_ingest"] == {
         ("sqs:ReceiveMessage", "ingress", "Allow"),
         ("sqs:DeleteMessage", "ingress", "Allow"),
         ("sqs:ChangeMessageVisibility", "ingress", "Allow"),
         ("sqs:GetQueueAttributes", "ingress", "Allow"),
+        ("dynamodb:ConditionCheckItem", "domain", "Allow"),
         ("dynamodb:GetItem", "domain", "Allow"),
         ("dynamodb:Query", "domain", "Allow"),
         ("dynamodb:PutItem", "domain", "Allow"),
@@ -967,13 +973,12 @@ def test_ingestion_queues_tf_operator_policy_is_unattached_and_workers_not_widen
             assert "aws_iam_user.workers" not in references, (path, block.labels)
             if "aws_iam_user.api" in references:
                 api_references.append(f"{path.name}:{block.labels[0]}")
-    assert api_references
-    assert set(api_references) == {"ingestion_queues.tf:aws_iam_user_policy_attachment"}
+    assert api_references == []
 
     # Nothing telemetry-related may live outside the P3-02 files: no grant to the new user,
     # no inline policy and no ungated alarm smuggled into another module file.
     for path in sorted(TOFU_ROOT.glob("*.tf")):
-        if path.name in {"ingestion_queues.tf", "variables.tf", "outputs.tf"}:
+        if path.name in {"ingestion_queues.tf", "iot.tf", "variables.tf", "outputs.tf"}:
             continue
         text = _strip_comments(path.read_text(encoding="utf-8"))
         assert re.search(r"telemetry[_-]ingest|telemetry[_-]ingress", text) is None, path
@@ -1068,6 +1073,9 @@ def test_ingestion_queues_tf_outputs_and_descriptions() -> None:
     # Like api_iam_user_name / workers_iam_user_name: access keys are created out of band.
     assert outputs["telemetry_ingest_iam_user_name"].attrs["value"] in null_safe(
         "aws_iam_user.telemetry_ingest[0]", "name"
+    )
+    assert outputs["ingress_iam_user_name"].attrs["value"] in null_safe(
+        "aws_iam_user.ingress[0]", "name"
     )
     assert outputs["telemetry_ingress_alarm_topic_arn"].attrs["value"] in null_safe(
         ALARM_TOPIC, "arn"
@@ -1555,3 +1563,682 @@ def test_worker_outputs_name_principals_and_never_a_secret() -> None:
             assert value == f"aws_iam_user.{principal}.name", principal
     assert outputs["worker_alarm_topic_arn"].attrs["value"] == f"{WORKER_ALARM_TOPIC}.arn"
     assert {name for name in outputs if name in ADR020_OUTPUTS} == ADR020_OUTPUTS
+
+
+IOT_GATE = "var.aws_iot ? 1 : 0"
+IOT_VARIABLES = frozenset({"aws_iot"})
+IOT_ACCOUNT = "local.iot_account_id"
+IOT_RULE_ROLE = "aws_iam_role.iot_rules[0].arn"
+IOT_WORK_QUEUES = ("provisioning_commands", "device_connection_events")
+IOT_QUEUE_SENDERS = {
+    "provisioning_commands": "aws_iam_user.api.arn",
+    "device_connection_events": IOT_RULE_ROLE,
+    "iot_rule_errors": IOT_RULE_ROLE,
+}
+IOT_OUTPUTS = {
+    "provisioning_commands_queue_url": (
+        '"PROVISIONING_COMMANDS_QUEUE_URL"',
+        "try(aws_sqs_queue.provisioning_commands[0].url, null)",
+    ),
+    "provisioning_commands_dlq_url": (
+        None,
+        "try(aws_sqs_queue.provisioning_commands_dlq[0].url, null)",
+    ),
+    "device_connection_events_queue_url": (
+        '"DEVICE_CONNECTION_EVENTS_QUEUE_URL"',
+        "try(aws_sqs_queue.device_connection_events[0].url, null)",
+    ),
+    "device_connection_events_dlq_url": (
+        None,
+        "try(aws_sqs_queue.device_connection_events_dlq[0].url, null)",
+    ),
+    "iot_rule_errors_queue_url": (None, "try(aws_sqs_queue.iot_rule_errors[0].url, null)"),
+    "aws_iot_provisioning_iam_user_name": (
+        None,
+        "try(aws_iam_user.aws_iot_provisioning[0].name, null)",
+    ),
+    "aws_iot_device_policy_name": (None, "try(aws_iot_policy.device[0].name, null)"),
+    "aws_account_id": ('"AWS_ACCOUNT_ID"', "try(data.aws_caller_identity.iot[0].account_id, null)"),
+}
+IOT_LOCALS = {
+    "iot_account_id": 'try(data.aws_caller_identity.iot[0].account_id, "")',
+    "iot_arn_prefix": '"arn:aws:iot:${var.aws_region}:${local.iot_account_id}"',
+    "iot_telemetry_rule_name": '"lp_${var.environment}_telemetry"',
+    "iot_presence_rule_name": '"lp_${var.environment}_presence"',
+    "iot_thing_arn": '"${local.iot_arn_prefix}:thing/lp-${var.environment}-di_*"',
+    "iot_certificate_arn": '"${local.iot_arn_prefix}:cert/*"',
+}
+IOT_WORKER_ALLOW = {
+    "ManageTheEnvironmentThings": (
+        ["iot:CreateThing", "iot:DeleteThing", "iot:ListThingPrincipals"],
+        ["local.iot_thing_arn"],
+        None,
+    ),
+    "CallsWithoutAResourceType": (
+        ["iot:CreateCertificateFromCsr", "iot:ListAttachedPolicies", "iot:ListThings"],
+        ['"*"'],
+        None,
+    ),
+    "ManageTheDeviceCertificates": (
+        [
+            "iot:AttachPolicy",
+            "iot:DeleteCertificate",
+            "iot:DetachPolicy",
+            "iot:ListPrincipalThings",
+            "iot:UpdateCertificate",
+        ],
+        ["local.iot_certificate_arn"],
+        None,
+    ),
+    "BindCertificatesToEnvironmentThings": (
+        ["iot:AttachThingPrincipal", "iot:DetachThingPrincipal"],
+        ["local.iot_certificate_arn"],
+        ('"ArnLike"', '"iot:thingArn"', ["local.iot_thing_arn"]),
+    ),
+    "ConsumeTheProvisioningQueues": (
+        [
+            "sqs:ChangeMessageVisibility",
+            "sqs:DeleteMessage",
+            "sqs:ReceiveMessage",
+        ],
+        [
+            "aws_sqs_queue.provisioning_commands[0].arn",
+            "aws_sqs_queue.device_connection_events[0].arn",
+        ],
+        None,
+    ),
+    "DomainTableItems": (
+        [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+            "dynamodb:UpdateItem",
+        ],
+        ["aws_dynamodb_table.domain.arn"],
+        None,
+    ),
+    "AuditTablePutOnly": (["dynamodb:PutItem"], ["aws_dynamodb_table.audit.arn"], None),
+}
+IOT_WORKER_DENY = {
+    "NeverMintKeysPoliciesOrThingUpdates": (
+        [
+            "iot:AttachPrincipalPolicy",
+            "iot:CreateKeysAndCertificate",
+            "iot:CreatePolicy",
+            "iot:CreatePolicyVersion",
+            "iot:SetDefaultPolicyVersion",
+            "iot:UpdateThing",
+        ],
+        ['"*"'],
+        None,
+    ),
+    "NeverAttachPoliciesToThingGroups": (
+        ["iot:AttachPolicy"],
+        ['"${local.iot_arn_prefix}:thinggroup/*"'],
+        None,
+    ),
+}
+AUDIT_ITEM_MUTATIONS = [
+    "dynamodb:BatchWriteItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:PartiQLDelete",
+    "dynamodb:PartiQLUpdate",
+    "dynamodb:UpdateItem",
+]
+IOT_QUEUE_ALARMS = {
+    "age": "queue-age",
+    "depth": "queue-depth",
+    "dlq": "queue-dlq",
+}
+
+
+def _iot_blocks() -> list[_HclBlock]:
+    return _tofu_blocks("iot.tf")
+
+
+def _statement_shape(
+    statement: _HclBlock,
+) -> tuple[list[str], list[str], tuple[str, str, list[str]] | None]:
+    assert set(statement.attrs) <= {"sid", "effect", "actions", "resources"}, statement.attrs
+    actions = [_unquote(item) for item in _list_items(statement.attrs["actions"])]
+    resources = _list_items(statement.attrs["resources"])
+    conditions = statement.nested("condition")
+    assert [block.kind for block in statement.blocks] == ["condition"] * len(conditions)
+    if not conditions:
+        return actions, resources, None
+    (condition,) = conditions
+    return (
+        actions,
+        resources,
+        (
+            condition.attrs["test"],
+            condition.attrs["variable"],
+            _list_items(condition.attrs["values"]),
+        ),
+    )
+
+
+def _document_statements(
+    document: _HclBlock, effect: str
+) -> dict[str, tuple[list[str], list[str], tuple[str, str, list[str]] | None]]:
+    assert document.attrs == {"count": IOT_GATE}, document.labels
+    statements = {}
+    for statement in document.nested("statement"):
+        assert statement.attrs["effect"] == f'"{effect}"', document.labels
+        statements[_unquote(statement.attrs["sid"])] = _statement_shape(statement)
+    return statements
+
+
+def _attached_document(
+    blocks: list[_HclBlock], attachment: _HclBlock, key: str, principal: str
+) -> _HclBlock:
+    assert attachment.attrs["count"] == IOT_GATE
+    assert attachment.attrs[key] == principal, attachment.labels
+    policy = re.fullmatch(r"aws_iam_policy\.(\w+)\[0\]\.arn", attachment.attrs["policy_arn"])
+    assert policy is not None, attachment.labels
+    policy_block = _resources(blocks, "aws_iam_policy")[policy.group(1)]
+    assert policy_block.attrs["count"] == IOT_GATE
+    assert policy_block.attrs["tags"] == "local.common_tags"
+    document = re.fullmatch(
+        r"data\.aws_iam_policy_document\.(\w+)\[0\]\.json", policy_block.attrs["policy"]
+    )
+    assert document is not None, policy.group(1)
+    return _policy_documents(blocks)[document.group(1)]
+
+
+def _role_documents(role: str) -> tuple[_HclBlock, list[_HclBlock]]:
+    blocks = _iot_blocks()
+    role_block = _resources(blocks, "aws_iam_role")[role]
+    trust = re.fullmatch(
+        r"data\.aws_iam_policy_document\.(\w+)\[0\]\.json", role_block.attrs["assume_role_policy"]
+    )
+    assert trust is not None
+    attachments = [
+        attachment
+        for attachment in _resources(blocks, "aws_iam_role_policy_attachment").values()
+        if attachment.attrs["role"] == f"aws_iam_role.{role}[0].name"
+    ]
+    assert attachments, role
+    documents = [
+        _attached_document(blocks, attachment, "role", f"aws_iam_role.{role}[0].name")
+        for attachment in attachments
+    ]
+    return _policy_documents(blocks)[trust.group(1)], documents
+
+
+def _iot_trust(document: _HclBlock, source_arns: list[str]) -> None:
+    assert document.attrs == {"count": IOT_GATE}
+    (statement,) = document.nested("statement")
+    assert statement.attrs["effect"] == '"Allow"'
+    assert _list_items(statement.attrs["actions"]) == ['"sts:AssumeRole"']
+    assert _statement_principal(statement) == ('"Service"', ['"iot.amazonaws.com"'])
+    conditions = {
+        _unquote(block.attrs["variable"]): (block.attrs["test"], _list_items(block.attrs["values"]))
+        for block in statement.nested("condition")
+    }
+    assert conditions == {
+        "aws:SourceAccount": ('"StringEquals"', [IOT_ACCOUNT]),
+        "aws:SourceArn": ('"ArnLike"', source_arns),
+    }
+
+
+def test_iot_tf_gates_every_block_on_aws_iot() -> None:
+    blocks = _iot_blocks()
+    kinds = {block.kind for block in blocks}
+    assert kinds == {"data", "locals", "resource"}
+    for block in blocks:
+        if block.kind == "locals":
+            continue
+        assert block.attrs.get("count") == IOT_GATE, block.labels
+        assert "for_each" not in block.attrs, block.labels
+    variables = {
+        block.labels[0]: block for block in _tofu_blocks("variables.tf") if block.kind == "variable"
+    }
+    assert variables["aws_iot"].attrs["type"] == "bool"
+    assert variables["aws_iot"].attrs["default"] == "false"
+    assert "description" in variables["aws_iot"].attrs
+    assert re.search(r"^aws_iot\s+=\s+false$", _read("env/cloud.tfvars.example"), re.MULTILINE)
+
+
+def test_every_aws_iot_dependent_block_outside_iot_tf_is_gated_too() -> None:
+    gated = {
+        ("iam_runtime.tf", "aws_iam_user_policy_attachment", "api_provisioning_commands"),
+        ("worker_alarms.tf", "aws_cloudwatch_metric_alarm", "iot_rule_errors"),
+    }
+    seen = set()
+    for path in sorted(TOFU_ROOT.glob("*.tf")):
+        if path.name in {"iot.tf", "outputs.tf", "variables.tf"}:
+            continue
+        for block in _parse_hcl_body(path.read_text(encoding="utf-8"))[1]:
+            if "var.aws_iot" in " ".join(block.attrs.values()):
+                assert block.attrs.get("count") == IOT_GATE, (path.name, block.labels)
+                seen.add((path.name, *block.labels))
+    assert seen == gated
+
+
+def test_iot_locals_name_the_rules_things_and_certificates_of_this_environment() -> None:
+    (local,) = [block for block in _iot_blocks() if block.kind == "locals"]
+    assert local.attrs == IOT_LOCALS
+
+
+def test_the_environment_name_is_validated_with_the_provider_identity_pattern() -> None:
+    from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
+
+    (environment,) = [
+        block
+        for block in _tofu_blocks("variables.tf")
+        if block.kind == "variable" and block.labels == ("environment",)
+    ]
+    (validation,) = environment.nested("validation")
+    assert validation.attrs["condition"] == (
+        f'can(regex("{ENVIRONMENT_NAME_PATTERN}", var.environment))'
+    )
+    assert "error_message" in validation.attrs
+
+
+def test_the_telemetry_rule_sends_the_provider_ingress_envelope_to_the_ingress_queue() -> None:
+    from limnopulse_core.adapters.aws_iot_naming import TELEMETRY_RULE_SQL
+
+    rule = _resources(_iot_blocks(), "aws_iot_topic_rule")["telemetry"]
+    assert rule.attrs["name"] == "local.iot_telemetry_rule_name"
+    assert _unquote(rule.attrs["sql"]) == TELEMETRY_RULE_SQL
+    assert rule.attrs["sql_version"] == '"2016-03-23"'
+    assert rule.attrs["enabled"] == "true"
+    assert rule.attrs["tags"] == "local.common_tags"
+    assert [block.kind for block in rule.blocks] == ["sqs", "error_action", "lifecycle"]
+    (action,) = rule.nested("sqs")
+    assert action.attrs == {
+        "queue_url": "aws_sqs_queue.telemetry_ingress[0].url",
+        "role_arn": IOT_RULE_ROLE,
+        "use_base64": "false",
+    }
+    (lifecycle,) = rule.nested("lifecycle")
+    (precondition,) = lifecycle.nested("precondition")
+    assert precondition.attrs["condition"] == "var.telemetry_ingress"
+
+
+def test_the_presence_rule_sends_connection_events_of_this_environment_only() -> None:
+    from limnopulse_core.adapters.aws_iot_naming import presence_rule_sql
+
+    rule = _resources(_iot_blocks(), "aws_iot_topic_rule")["presence"]
+    assert rule.attrs["name"] == "local.iot_presence_rule_name"
+    sql = _unquote(rule.attrs["sql"])
+    assert sql.count("${var.environment}") == 1
+    assert sql.replace("${var.environment}", "cloud") == presence_rule_sql("cloud")
+    assert rule.attrs["sql_version"] == '"2016-03-23"'
+    assert rule.attrs["enabled"] == "true"
+    assert [block.kind for block in rule.blocks] == ["sqs", "error_action"]
+    (action,) = rule.nested("sqs")
+    assert action.attrs == {
+        "queue_url": "aws_sqs_queue.device_connection_events[0].url",
+        "role_arn": IOT_RULE_ROLE,
+        "use_base64": "false",
+    }
+
+
+def test_both_rules_send_failures_to_the_dedicated_rule_errors_queue() -> None:
+    rules = _resources(_iot_blocks(), "aws_iot_topic_rule")
+    assert set(rules) == {"telemetry", "presence"}
+    for rule in rules.values():
+        assert rule.attrs["count"] == IOT_GATE
+        (error,) = rule.nested("error_action")
+        assert [block.kind for block in error.blocks] == ["sqs"]
+        assert error.attrs == {}
+        (action,) = error.nested("sqs")
+        assert action.attrs == {
+            "queue_url": "aws_sqs_queue.iot_rule_errors[0].url",
+            "role_arn": IOT_RULE_ROLE,
+            "use_base64": "false",
+        }
+
+
+def test_the_rule_role_trusts_only_these_rules_and_only_sends_to_their_queues() -> None:
+    trust, documents = _role_documents("iot_rules")
+    _iot_trust(
+        trust,
+        [
+            '"${local.iot_arn_prefix}:rule/${local.iot_telemetry_rule_name}"',
+            '"${local.iot_arn_prefix}:rule/${local.iot_presence_rule_name}"',
+        ],
+    )
+    (document,) = documents
+    assert _document_statements(document, "Allow") == {
+        "SendToTheRuleQueues": (
+            ["sqs:SendMessage"],
+            [
+                "aws_sqs_queue.telemetry_ingress[0].arn",
+                "aws_sqs_queue.device_connection_events[0].arn",
+                "aws_sqs_queue.iot_rule_errors[0].arn",
+            ],
+            None,
+        )
+    }
+    role = _resources(_iot_blocks(), "aws_iam_role")["iot_rules"]
+    assert role.attrs["name"] == '"${var.project_name}-${var.environment}-iot-rules"'
+    assert "kms:" not in _strip_comments(_read("iot.tf"))
+
+
+def test_iot_logging_writes_warnings_through_its_own_role() -> None:
+    blocks = _iot_blocks()
+    (options,) = _resources(blocks, "aws_iot_logging_options").values()
+    assert options.attrs["default_log_level"] == '"WARN"'
+    assert options.attrs["role_arn"] == "aws_iam_role.iot_logging[0].arn"
+    assert options.attrs["disable_all_logs"] == "false"
+    assert _list_items(options.attrs["depends_on"]) == [
+        "aws_iam_role_policy_attachment.iot_logging"
+    ]
+    trust, documents = _role_documents("iot_logging")
+    _iot_trust(trust, ['"${local.iot_arn_prefix}:*"'])
+    (document,) = documents
+    group = '"arn:aws:logs:${var.aws_region}:${local.iot_account_id}:log-group:AWSIotLogsV2'
+    assert _document_statements(document, "Allow") == {
+        "ManageTheIotLogGroup": (
+            ["logs:CreateLogGroup", "logs:PutMetricFilter", "logs:PutRetentionPolicy"],
+            [f'{group}"'],
+            None,
+        ),
+        "WriteTheIotLogStreams": (
+            ["logs:CreateLogStream", "logs:PutLogEvents"],
+            [f'{group}:log-stream:*"'],
+            None,
+        ),
+    }
+    roles = _resources(blocks, "aws_iam_role")
+    assert set(roles) == {"iot_rules", "iot_logging"}
+    for role in roles.values():
+        assert role.attrs["tags"] == "local.common_tags"
+        assert "permissions_boundary" not in role.attrs
+
+
+def test_iot_work_queues_use_sse_bounded_retention_and_a_dead_letter_queue() -> None:
+    blocks = _iot_blocks()
+    queues = _resources(blocks, "aws_sqs_queue")
+    allow = _resources(blocks, "aws_sqs_queue_redrive_allow_policy")
+    assert set(queues) == {
+        "provisioning_commands",
+        "provisioning_commands_dlq",
+        "device_connection_events",
+        "device_connection_events_dlq",
+        "iot_rule_errors",
+    }
+    assert set(allow) == {f"{queue}_dlq" for queue in IOT_WORK_QUEUES}
+    for queue in IOT_WORK_QUEUES:
+        dashed = queue.replace("_", "-")
+        main, dlq = queues[queue], queues[f"{queue}_dlq"]
+        assert main.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{dashed}"'
+        assert dlq.attrs["name"] == f'"${{var.project_name}}-${{var.environment}}-{dashed}-dlq"'
+        assert main.attrs["visibility_timeout_seconds"] == "120"
+        assert main.attrs["message_retention_seconds"] == "345600"
+        assert main.attrs["receive_wait_time_seconds"] == "20"
+        assert main.attrs["max_message_size"] == "262144"
+        assert dlq.attrs["message_retention_seconds"] == "1209600"
+        for block in (main, dlq):
+            assert block.attrs["sqs_managed_sse_enabled"] == "true"
+            assert "kms_master_key_id" not in block.attrs
+            assert block.attrs["tags"] == "local.common_tags"
+        assert _jsonencode_fields(main.attrs["redrive_policy"]) == {
+            "deadLetterTargetArn": f"aws_sqs_queue.{queue}_dlq[0].arn",
+            "maxReceiveCount": "8",
+        }
+        assert allow[f"{queue}_dlq"].attrs["queue_url"] == f"aws_sqs_queue.{queue}_dlq[0].id"
+        assert _jsonencode_fields(allow[f"{queue}_dlq"].attrs["redrive_allow_policy"]) == {
+            "redrivePermission": '"byQueue"',
+            "sourceQueueArns": f"[aws_sqs_queue.{queue}[0].arn]",
+        }
+
+
+def test_the_rule_errors_queue_is_never_a_dead_letter_queue_or_redriven() -> None:
+    errors = _resources(_iot_blocks(), "aws_sqs_queue")["iot_rule_errors"]
+    assert errors.attrs["name"] == '"${var.project_name}-${var.environment}-iot-rule-errors"'
+    assert errors.attrs["message_retention_seconds"] == "1209600"
+    assert errors.attrs["sqs_managed_sse_enabled"] == "true"
+    assert "redrive_policy" not in errors.attrs
+    assert _jsonencode_fields(errors.attrs["redrive_allow_policy"]) == {
+        "redrivePermission": '"denyAll"'
+    }
+    for block in _all_blocks():
+        if "redrive_policy" in block.attrs:
+            assert "iot_rule_errors" not in block.attrs["redrive_policy"], block.labels
+        assert "sqs:StartMessageMoveTask" not in " ".join(block.attrs.values()), block.labels
+
+
+def test_iot_queue_policies_deny_insecure_transport_and_every_other_sender() -> None:
+    blocks = _iot_blocks()
+    documents = _policy_documents(blocks)
+    queue_policies = _resources(blocks, "aws_sqs_queue_policy")
+    expected_queues = {*IOT_QUEUE_SENDERS, *(f"{queue}_dlq" for queue in IOT_WORK_QUEUES)}
+    assert set(queue_policies) == expected_queues
+    for queue, queue_policy in queue_policies.items():
+        assert queue_policy.attrs["count"] == IOT_GATE
+        assert queue_policy.attrs["queue_url"] == f"aws_sqs_queue.{queue}[0].id"
+        document = re.fullmatch(
+            r"data\.aws_iam_policy_document\.(\w+)\[0\]\.json", queue_policy.attrs["policy"]
+        )
+        assert document is not None
+        policy_document = documents[document.group(1)]
+        assert policy_document.attrs == {"count": IOT_GATE}
+        statements = {
+            _unquote(statement.attrs["sid"]): statement
+            for statement in policy_document.nested("statement")
+        }
+        expected_sids = {"DenyInsecureTransport"}
+        if queue in IOT_QUEUE_SENDERS:
+            expected_sids.add("DenyEveryOtherSender")
+        assert set(statements) == expected_sids, queue
+        arn = [f"aws_sqs_queue.{queue}[0].arn"]
+        transport = statements["DenyInsecureTransport"]
+        assert transport.attrs["effect"] == '"Deny"'
+        assert _list_items(transport.attrs["actions"]) == ['"sqs:*"']
+        assert _list_items(transport.attrs["resources"]) == arn
+        assert _statement_principal(transport) == ('"*"', ['"*"'])
+        (condition,) = transport.nested("condition")
+        assert (condition.attrs["test"], condition.attrs["variable"]) == (
+            '"Bool"',
+            '"aws:SecureTransport"',
+        )
+        assert _list_items(condition.attrs["values"]) == ['"false"']
+        if queue not in IOT_QUEUE_SENDERS:
+            continue
+        sender = statements["DenyEveryOtherSender"]
+        assert sender.attrs["effect"] == '"Deny"'
+        assert _list_items(sender.attrs["actions"]) == ['"sqs:SendMessage"']
+        assert _list_items(sender.attrs["resources"]) == arn
+        assert _statement_principal(sender) == ('"*"', ['"*"'])
+        (condition,) = sender.nested("condition")
+        assert (condition.attrs["test"], condition.attrs["variable"]) == (
+            '"ArnNotEquals"',
+            '"aws:PrincipalArn"',
+        )
+        assert _list_items(condition.attrs["values"]) == [IOT_QUEUE_SENDERS[queue]]
+
+
+def test_the_device_policy_comes_from_the_proven_file_with_its_placeholders_replaced() -> None:
+    (policy,) = _resources(_iot_blocks(), "aws_iot_policy").values()
+    assert policy.attrs["name"] == '"${var.project_name}-${var.environment}-device"'
+    assert policy.attrs["policy"] == (
+        'replace(replace(file("${path.module}/policies/device-policy.json"), '
+        '"REGION", var.aws_region), "ACCOUNT", local.iot_account_id)'
+    )
+    assert policy.attrs["tags"] == "local.common_tags"
+    (identity,) = [
+        block
+        for block in _iot_blocks()
+        if block.kind == "data" and block.labels[0] == "aws_caller_identity"
+    ]
+    assert identity.labels[1] == "iot"
+
+
+def test_the_provisioning_worker_holds_only_its_iot_actions_and_denies_minting() -> None:
+    blocks = _iot_blocks()
+    (user,) = _resources(blocks, "aws_iam_user").values()
+    assert user.labels[1] == "aws_iot_provisioning"
+    assert user.attrs == {
+        "count": IOT_GATE,
+        "name": '"${var.project_name}-${var.environment}-aws-iot-provisioning"',
+        "force_destroy": "true",
+        "tags": "local.common_tags",
+    }
+    principal = "aws_iam_user.aws_iot_provisioning[0].name"
+    attachments = [
+        attachment
+        for attachment in _resources(blocks, "aws_iam_user_policy_attachment").values()
+        if attachment.attrs["user"] == principal
+    ]
+    documents = {
+        document.labels[1]: document
+        for document in (
+            _attached_document(blocks, attachment, "user", principal) for attachment in attachments
+        )
+    }
+    assert set(documents) == {"aws_iot_provisioning", "aws_iot_provisioning_guardrails"}
+    assert _document_statements(documents["aws_iot_provisioning"], "Allow") == IOT_WORKER_ALLOW
+    assert (
+        _document_statements(documents["aws_iot_provisioning_guardrails"], "Deny")
+        == IOT_WORKER_DENY
+    )
+
+
+def _module_documents() -> list[tuple[str, _HclBlock]]:
+    return [
+        (path.name, document)
+        for path in sorted(TOFU_ROOT.glob("*.tf"))
+        for document in _policy_documents(_tofu_blocks(path.name)).values()
+    ]
+
+
+def test_only_the_provisioning_worker_holds_an_iot_grant() -> None:
+    holders = set()
+    for name, document in _module_documents():
+        for statement in document.nested("statement"):
+            actions = statement.attrs.get("actions", "[]")
+            if '"iot:' in actions and statement.attrs.get("effect") == '"Allow"':
+                holders.add((name, document.labels[1]))
+            assert '"iot:*"' not in actions and '"*"' not in _list_items(actions), (
+                name,
+                document.labels,
+            )
+    assert holders == {("iot.tf", "aws_iot_provisioning")}
+
+
+def test_the_api_may_only_send_provisioning_commands() -> None:
+    blocks = _iot_blocks()
+    policies = _resources(blocks, "aws_iam_policy")
+    policy = policies["api_provisioning_commands"]
+    assert policy.attrs["count"] == IOT_GATE
+    document = _policy_documents(blocks)["api_provisioning_commands"]
+    assert _document_statements(document, "Allow") == {
+        "SendProvisioningCommands": (
+            ["sqs:SendMessage"],
+            ["aws_sqs_queue.provisioning_commands[0].arn"],
+            None,
+        )
+    }
+    (attachment,) = [
+        block
+        for block in _tofu_blocks("iam_runtime.tf")
+        if block.labels[:2] == ("aws_iam_user_policy_attachment", "api_provisioning_commands")
+    ]
+    assert attachment.attrs == {
+        "count": IOT_GATE,
+        "user": "aws_iam_user.api.name",
+        "policy_arn": "aws_iam_policy.api_provisioning_commands[0].arn",
+    }
+    naming_the_api = sorted(
+        block.labels[1]
+        for block in blocks
+        if any("aws_iam_user.api" in " ".join(b.attrs.values()) for b in _nested_all(block))
+    )
+    assert naming_the_api == ["provisioning_commands_queue"]
+
+
+def _nested_all(block: _HclBlock) -> list[_HclBlock]:
+    return [block, *(inner for child in block.blocks for inner in _nested_all(child))]
+
+
+def test_the_iot_telemetry_coupling_is_only_the_ingress_queue_and_its_flag() -> None:
+    text = _strip_comments(_read("iot.tf"))
+    mentions = set(re.findall(r"[\w.\[\]]*telemetry[_-]ingress[\w.\[\]]*", text))
+    assert mentions == {
+        "aws_sqs_queue.telemetry_ingress[0].url",
+        "aws_sqs_queue.telemetry_ingress[0].arn",
+        "var.telemetry_ingress",
+    }
+    assert re.search(r"telemetry[_-]ingest\b", text) is None
+
+
+def test_no_principal_can_update_or_delete_an_audit_item() -> None:
+    blocks = _tofu_blocks("dynamodb.tf")
+    audit = _resources(blocks, "aws_dynamodb_table")["audit"]
+    assert audit.attrs["deletion_protection_enabled"] == "true"
+    (resource_policy,) = _resources(blocks, "aws_dynamodb_resource_policy").values()
+    assert resource_policy.labels[1] == "audit"
+    assert resource_policy.attrs == {
+        "resource_arn": "aws_dynamodb_table.audit.arn",
+        "policy": "data.aws_iam_policy_document.audit_table_immutability.json",
+    }
+    document = _policy_documents(blocks)["audit_table_immutability"]
+    assert document.attrs == {}
+    (statement,) = document.nested("statement")
+    assert statement.attrs["sid"] == '"NoPrincipalUpdatesOrDeletesAuditItems"'
+    assert statement.attrs["effect"] == '"Deny"'
+    assert [_unquote(item) for item in _list_items(statement.attrs["actions"])] == (
+        AUDIT_ITEM_MUTATIONS
+    )
+    assert _list_items(statement.attrs["resources"]) == ["aws_dynamodb_table.audit.arn"]
+    assert [block.kind for block in statement.blocks] == ["principals"]
+    assert _statement_principal(statement) == ('"*"', ['"*"'])
+    mutations = {action.lower() for action in AUDIT_ITEM_MUTATIONS} | {"dynamodb:*", "*"}
+    for name, granted in _module_documents():
+        for grant in granted.nested("statement"):
+            if grant.attrs.get("effect", '"Allow"') != '"Allow"':
+                continue
+            if "aws_dynamodb_table.audit" not in grant.attrs.get("resources", ""):
+                continue
+            actions = {_unquote(item).lower() for item in _list_items(grant.attrs["actions"])}
+            assert actions.isdisjoint(mutations), (name, granted.labels)
+
+
+def test_iot_outputs_are_null_safe_and_name_their_settings() -> None:
+    outputs = {
+        block.labels[0]: block for block in _tofu_blocks("outputs.tf") if block.kind == "output"
+    }
+    for name, (description, value) in IOT_OUTPUTS.items():
+        output = outputs[name]
+        assert set(output.attrs) == {"description", "value"}, name
+        assert output.attrs["value"] == value, name
+        if description is not None:
+            assert output.attrs["description"] == description, name
+        else:
+            assert not re.fullmatch(r'"[A-Z][A-Z0-9_]+"', output.attrs["description"]), name
+
+
+def test_iot_queue_alarms_watch_age_depth_and_dead_letters_on_the_worker_topic() -> None:
+    from tests.support.worker_roles import load_roles
+
+    blocks = _iot_blocks()
+    alarms = _resources(blocks, "aws_cloudwatch_metric_alarm")
+    queues = _resources(_all_blocks(), "aws_sqs_queue")
+    (role,) = [role for role in load_roles()["roles"] if role["name"] == "aws-iot-provisioning"]
+    assert role["alarms"] == list(IOT_QUEUE_ALARMS.values())
+    consumed = [queue["queue"] for queue in role["queues"] if queue["access"] == "consume"]
+    assert consumed == list(IOT_WORK_QUEUES)
+    expected = set()
+    for queue in consumed:
+        for suffix, kind in IOT_QUEUE_ALARMS.items():
+            label = f"{queue}_{suffix}"
+            expected.add(label)
+            alarm = alarms[label]
+            assert alarm.attrs["count"] == IOT_GATE, label
+            assert alarm.attrs["alarm_name"] == (
+                f'"${{var.project_name}}-${{var.environment}}-{queue.replace("_", "-")}-{suffix}"'
+            )
+            assert "alarm_description" in alarm.attrs, label
+            assert alarm.attrs["alarm_actions"] == WORKER_ALARM_ACTIONS, label
+            assert alarm.attrs["ok_actions"] == WORKER_ALARM_ACTIONS, label
+            assert "actions_enabled" not in alarm.attrs, label
+            assert alarm.attrs["tags"] == "local.common_tags", label
+            assert alarm.blocks == [], label
+            _queue_alarm_attrs(alarm, kind, queue, queues)
+    assert set(alarms) == expected

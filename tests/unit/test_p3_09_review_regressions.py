@@ -17,8 +17,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     IngressFence,
     IngressFenceReason,
     QuarantineEntry,
@@ -26,7 +25,8 @@ from limnopulse_api.domain.ingestion import (
     QuarantineEntryStatus,
     build_quarantine_entries,
 )
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import (
     OBSERVED,
     RECEIVED,
@@ -124,7 +124,9 @@ def test_quarantine_main_reports_a_broken_endpoint_without_echoing_it(capsys) ->
 
     code = telemetry_quarantine.main(
         ["list", "--tenant", TENANT],
-        settings=Settings(_env_file=None, dynamodb_endpoint_url=f"http://user:{SENTINEL}@bad host"),
+        settings=WorkerSettings(
+            _env_file=None, dynamodb_endpoint_url=f"http://user:{SENTINEL}@bad host"
+        ),
         metrics=RecordingTelemetryMetrics(),
         out=out,
         err=err,
@@ -141,7 +143,7 @@ def test_dlq_main_reports_a_broken_endpoint_without_echoing_it(capsys) -> None:
 
     code = telemetry_dlq.main(
         ["sample"],
-        settings=Settings(
+        settings=WorkerSettings(
             _env_file=None,
             sqs_telemetry_ingress_dlq_url=DLQ_URL,
             sqs_endpoint_url=f"http://user:{SENTINEL}@bad host",
@@ -238,7 +240,7 @@ class _Sqs:
 
 
 def test_sample_needs_only_the_dlq_url_and_redrive_needs_the_source() -> None:
-    settings = Settings(_env_file=None, sqs_telemetry_ingress_dlq_url=DLQ_URL)
+    settings = WorkerSettings(_env_file=None, sqs_telemetry_ingress_dlq_url=DLQ_URL)
     sqs = _Sqs()
     out = io.StringIO()
 

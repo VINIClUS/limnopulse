@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from limnopulse_api.adapters.telemetry_metrics_log import METRICS_LOGGER
+from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
 
 
 @pytest.fixture(autouse=True)

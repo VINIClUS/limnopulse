@@ -74,8 +74,9 @@ def test_runbook_production_env_is_one_shared_file() -> None:
     text = _section("Production environment")
     assert "in its own `.env`" not in text
     assert re.search(r"One shared `\.env`", text)
-    for name in ("API_V2_ENABLED=true", "TELEMETRY_V2_WRITE_ENABLED=true"):
+    for name in ("INGRESS_ENABLED=true", "SQS_TELEMETRY_INGRESS_QUEUE_URL"):
         assert f"`{name}`" in text, name
+    assert "INGEST_V2_ENABLED" not in text
     assert "on the worker and restart it" not in _section("Rollback")
 
 
@@ -100,7 +101,8 @@ def test_runbook_deadline_says_one_place_and_the_four_day_source_limit() -> None
     assert "kept in two places" not in text
     assert re.search(r"one of two places", text)
     assert re.search(r"4 days in the source queue", text)
-    assert "telemetry_dlq.py" in _runbook()
+    assert "python -m limnopulse_workers.admin.telemetry_dlq" in _runbook()
+    assert "scripts/admin/telemetry_" not in _runbook()
 
 
 # --- Codex review on PR #122 ---------------------------------------------------------------------
@@ -119,7 +121,9 @@ def test_runbook_recreates_containers_instead_of_restarting_them() -> None:
 
 def test_runbook_does_not_promise_replay_for_terminal_fences() -> None:
     """Decommissioned and revoked states are terminal, and a replay keeps the original ids."""
-    integrations = (ROOT / "src/limnopulse_api/domain/integrations.py").read_text(encoding="utf-8")
+    integrations = (ROOT / "packages/core/src/limnopulse_core/domain/integrations.py").read_text(
+        encoding="utf-8"
+    )
     for terminal in (
         "DeviceIntegrationStatus.DECOMMISSIONED: frozenset",
         "IntegrationAccountStatus.REVOKED: frozenset",
@@ -142,23 +146,18 @@ def _readme_paragraphs(start: str) -> list[str]:
     return [" ".join(p.split()) for p in text.split("\n\n") if p.strip().startswith(start)]
 
 
-def test_readme_rollbacks_recreate_instead_of_restarting() -> None:
-    """`docker compose restart` keeps a container's old environment, so a rollback that only
-    restarts the API leaves the switch on."""
+def test_readme_rollbacks_remove_the_ingress_instead_of_restarting() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
-    assert "unset `INGEST_V2_ENABLED`" not in text
+    assert "INGEST_V2_ENABLED" not in text
     assert "restart the API" not in text
-    p2, p3 = _readme_paragraphs("**Rollback:**")
-    assert not re.search(r"\band restart\b", p2)
-    assert re.search(r"recreate", p2) and re.search(r"up -d", p2)
-    assert re.search(r"set `INGEST_V2_ENABLED=false` and recreate the API", p3)
-    assert re.search(r"`docker compose [^`]*up -d api`", p3)
+    (p3,) = _readme_paragraphs("**Rollback:**")
+    assert re.search(r"set `INGRESS_ENABLED=false`", p3)
+    assert re.search(r"`docker compose [^`]*--profile ingress rm --stop --force ingress`", p3)
     assert "](docs/p3-ingestion-rollout-runbook.md#rollback)" in p3
-    # The architecture overview repeats both rollbacks; it must not keep the old instruction.
     architecture = " ".join((ROOT / "docs/architecture.md").read_text(encoding="utf-8").split())
-    assert "unset `INGEST_V2_ENABLED`" not in architecture
+    assert "INGEST_V2_ENABLED" not in architecture
     assert "restart the API" not in architecture
-    assert "set `INGEST_V2_ENABLED=false` and recreate the API" in architecture
+    assert "set `INGRESS_ENABLED=false`" in architecture
     assert "defaults and restart." not in architecture
     # GitHub's `#rollback` anchor needs a heading whose text is exactly "Rollback".
     assert re.search(r"^#+ Rollback\s*$", RUNBOOK.read_text(encoding="utf-8"), re.MULTILINE)
@@ -189,8 +188,6 @@ def test_runbook_says_a_rerun_after_a_partial_mark_gets_a_new_replay_id() -> Non
     assert re.search(r"After a partial mark.{0,300}new replay id", text)
 
 
-# --- ADR-020 (S5): the ingest worker's restart policy, liveness and park-on-78 ---------------------
-
 PLAN = ROOT / "docs/superpowers/plans/2026-10-30-limnopulse-v4-p3-ingress-integration.md"
 
 
@@ -199,7 +196,7 @@ def test_runbook_documents_the_adr_020_restart_liveness_and_park_rules() -> None
     for pattern in (
         r"restarts `unless-stopped`",
         r"Every deploy passes `--profile ingestion`",
-        r"`python -m limnopulse_api\.workers\.telemetry_ingest healthcheck`",
+        r"`python -m limnopulse_workers\.telemetry_ingest healthcheck`",
         r"45 \+ 10 \+ 28 \+ 28 = 111 s",
         r"oldest in-flight message has held its permit past the threshold",
         r"within up to 2 × the threshold \(about 222 s at the defaults\)",
@@ -232,10 +229,7 @@ def test_plan_marks_d7_and_d21_superseded_by_adr_020_and_keeps_their_text() -> N
     assert "The default deploy does not start it." in d21
     # Each superseded row points at its amendment where a reader meets it (like D16's `(A48)`).
     assert "**Superseded by ADR-020 (A49).**" in d7
-    assert (
-        "**Superseded by ADR-020 (A49):** while `TELEMETRY_V2_WRITE_ENABLED` is on, every deploy "
-        "passes `--profile ingestion`; while it is off, the deploy removes the worker."
-    ) in d21
+    assert "**Superseded by ADR-020 (A49):**" in d21
     raw = markdown_section(text, "Audit amendments (r2)")
     (a49,) = [line for line in raw.splitlines() if line.startswith("| A49 |")]
     for pattern in (
@@ -243,8 +237,6 @@ def test_plan_marks_d7_and_d21_superseded_by_adr_020_and_keeps_their_text() -> N
         r"D7's bounded `on-failure` restart",
         r"D21's rule that the default deploy does not start the worker",
         r"`unless-stopped`",
-        # ADR-020 S4: the profile follows the host switch, so a parked worker never blocks a deploy.
-        r"While `TELEMETRY_V2_WRITE_ENABLED` is on, every deploy passes `--profile ingestion`",
         r"While it is off, the deploy removes the worker",
         r"exits 78",
         r"`127\.0\.0\.1:8086`",

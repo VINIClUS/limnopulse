@@ -7,32 +7,38 @@ from typing import Any
 
 import pytest
 
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.domain.ingestion import (
     ComponentIngestState,
     ConnectorHealth,
     IngestMarks,
+    IngressAcceptance,
+    IngressAcceptanceResult,
+    IngressEnvelope,
     IngressFence,
     IngressFenceReason,
     SequenceEvent,
 )
-from limnopulse_api.domain.telemetry_v2 import (
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_core.domain.telemetry_v2 import (
     CanonicalObservation,
     QualityFlag,
     QuarantinedObservation,
     QuarantineReason,
 )
-from limnopulse_api.services.ingest_state import IngestStateService
-from limnopulse_api.services.telemetry_pipeline import PipelineOutcome
-from limnopulse_api.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_core.services.telemetry_v2_writes import TelemetryWriteOutcome
+from limnopulse_workers.services.ingest_state import IngestStateService, RecordedOutcome
+from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
     DEVICE,
+    INTEGRATION,
     OBSERVED,
     OTHER_COMPONENT,
     RECEIVED,
     TENANT,
     canonical_observation,
+    device_integration,
     envelope,
     store_errors,
 )
@@ -48,7 +54,7 @@ def outcome(
     *accepted: CanonicalObservation, quarantined: Sequence[QuarantinedObservation] = ()
 ) -> PipelineOutcome:
     return PipelineOutcome(
-        written=TelemetryWriteOutcome(v2_points=len(accepted), legacy_points=0, legacy_excluded=0),
+        written=TelemetryWriteOutcome(v2_points=len(accepted)),
         quarantined=tuple(quarantined),
         counts={},
         accepted=accepted,
@@ -98,7 +104,9 @@ class Clock:
 
 @pytest.fixture
 def subject() -> KitSubject:
-    return ingest_state_subject()
+    subject = ingest_state_subject()
+    subject.store.device_integrations[(TENANT, INTEGRATION)] = device_integration()
+    return subject
 
 
 @pytest.fixture
@@ -119,14 +127,26 @@ async def component_state(
 
 def record_applied(subject: KitSubject) -> list[IngestMarks]:
     applied: list[IngestMarks] = []
-    original = subject.repository.apply_ingest_marks
+    original = subject.repository.accept_ingress
 
-    async def recording(marks: IngestMarks) -> None:
-        applied.append(marks)
-        await original(marks)
+    async def recording(acceptance: IngressAcceptance) -> IngressAcceptanceResult:
+        applied.append(acceptance.marks)
+        return await original(acceptance)
 
-    subject.repository.apply_ingest_marks = recording
+    subject.repository.accept_ingress = recording
     return applied
+
+
+async def record(
+    service: IngestStateService,
+    message: IngressEnvelope,
+    accepted: PipelineOutcome,
+    *,
+    receive_count: int,
+) -> tuple[SequenceEvent, ...]:
+    recorded = await service.record_outcome(message, accepted, receive_count=receive_count)
+    assert recorded.result is IngressAcceptanceResult.ACCEPTED
+    return recorded.events
 
 
 def is_empty(marks: IngestMarks) -> bool:
@@ -172,7 +192,7 @@ async def test_events_follow_the_truth_table_against_stored_state(
             receive_count=1,
         )
 
-    events = await service.record_outcome(envelope(), outcome(reading(*pair)), receive_count=1)
+    events = await record(service, envelope(), outcome(reading(*pair)), receive_count=1)
 
     assert events == (expected,)
 
@@ -197,7 +217,7 @@ async def test_a_message_is_classified_pair_by_pair_and_per_component(
         reading(T0 + 2 * S, 101, component_id=OTHER_COMPONENT),  # REGRESSION
     )
 
-    events = await service.record_outcome(envelope(), message, receive_count=1)
+    events = await record(service, envelope(), message, receive_count=1)
 
     assert Counter(events) == Counter(
         {
@@ -218,8 +238,8 @@ async def test_a_message_is_classified_pair_by_pair_and_per_component(
 async def test_observations_without_a_sequence_produce_no_event(
     service: IngestStateService,
 ) -> None:
-    events = await service.record_outcome(
-        envelope(), outcome(reading(T0, None), reading(T0 + S, None)), receive_count=1
+    events = await record(
+        service, envelope(), outcome(reading(T0, None), reading(T0 + S, None)), receive_count=1
     )
 
     assert events == ()
@@ -238,7 +258,8 @@ async def test_state_is_read_once_per_message_before_the_marks(
 
     subject.repository.get_component_states = counting
 
-    events = await service.record_outcome(
+    events = await record(
+        service,
         envelope(),
         outcome(
             reading(T0, 10),
@@ -263,10 +284,11 @@ async def test_state_is_read_once_per_message_before_the_marks(
 async def test_a_redelivery_is_not_classified_but_still_marks(
     subject: KitSubject, service: IngestStateService, clock: Clock
 ) -> None:
-    first = await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+    first = await record(service, envelope(), outcome(reading(T0, 10)), receive_count=1)
     clock.now = NOW + timedelta(minutes=1)
 
-    redelivery = await service.record_outcome(
+    redelivery = await record(
+        service,
         envelope(ingress_id="ing_" + "2" * 32, received_at=RECEIVED + S),
         outcome(reading(T0 + S, 11)),
         receive_count=2,
@@ -280,27 +302,22 @@ async def test_a_redelivery_is_not_classified_but_still_marks(
 
 
 @pytest.mark.asyncio
-async def test_a_redriven_message_is_classified_again(
+async def test_a_redriven_message_that_never_completed_is_classified_once(
     subject: KitSubject, service: IngestStateService
 ) -> None:
     message = envelope()
     accepted = outcome(reading(T0, 10))
-    assert await service.record_outcome(message, accepted, receive_count=1) == (
-        SequenceEvent.FIRST,
-    )
-    assert await service.record_outcome(message, accepted, receive_count=3) == ()
+    for receive_count in (1, 3):
+        error = store_errors()[0]
+        subject.fail_next("accept_ingress", error)
+        with pytest.raises(type(error)):
+            await service.record_outcome(message, accepted, receive_count=receive_count)
+    assert subject.store.component_states == {}
 
-    # A DLQ redrive comes back with ApproximateReceiveCount == 1 and is classified again
-    # (best-effort, may double-count). D11: never pin exact events under redelivery, only that
-    # the redrive is classified and is never FIRST/CONTIGUOUS/GAP/REGRESSION.
-    redriven = {SequenceEvent.DUPLICATE, SequenceEvent.LATE}
-    again = await service.record_outcome(message, accepted, receive_count=1)
-    assert again and set(again) <= redriven
-    await service.record_outcome(
-        envelope(ingress_id="ing_" + "2" * 32), outcome(reading(T0 + S, 11)), receive_count=1
+    assert await record(service, message, accepted, receive_count=1) == (SequenceEvent.FIRST,)
+    assert await service.record_outcome(message, accepted, receive_count=1) == RecordedOutcome(
+        IngressAcceptanceResult.ALREADY_COMPLETED, ()
     )
-    later = await service.record_outcome(message, accepted, receive_count=1)
-    assert later and set(later) <= redriven
 
 
 @pytest.mark.asyncio
@@ -310,7 +327,7 @@ async def test_a_replay_never_writes_or_classifies(
     replay = envelope(replay=True, replay_of=REPLAY_OF, received_at=RECEIVED + timedelta(days=1))
     applied = record_applied(subject)
 
-    events = await service.record_outcome(
+    recorded = await service.record_outcome(
         replay,
         outcome(
             reading(T0 + timedelta(days=1), 99),
@@ -322,8 +339,8 @@ async def test_a_replay_never_writes_or_classifies(
         replay, IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
     )
 
-    assert events == ()
-    assert all(is_empty(marks) for marks in applied)  # passing empty marks through is allowed
+    assert recorded.events == ()
+    assert all(is_empty(marks) for marks in applied)
     assert subject.store.component_states == {}
     assert subject.store.device_states == {}
     assert subject.store.connector_health == {}
@@ -384,29 +401,44 @@ async def test_marks_use_received_at_for_last_seen_and_the_clock_for_ingested(
 
 
 @pytest.mark.asyncio
-async def test_a_redelivery_converges_except_last_ingested_at(
+async def test_a_redelivery_of_a_completed_message_changes_nothing(
     subject: KitSubject, service: IngestStateService, clock: Clock
 ) -> None:
     message = envelope()
     accepted = outcome(reading(T0, 10), quarantined=[quarantined(QuarantineReason.VALUE_INVALID)])
-    await service.record_outcome(message, accepted, receive_count=1)
+    await record(service, message, accepted, receive_count=1)
     first = (
         await component_state(subject),
         await subject.repository.get_connector_health(TENANT, ACCOUNT),
+        await subject.device_state(DEVICE),
     )
     clock.now = NOW + timedelta(minutes=10)
 
-    await service.record_outcome(message, accepted, receive_count=2)
+    again = await service.record_outcome(message, accepted, receive_count=2)
 
-    second = (
+    assert again == RecordedOutcome(IngressAcceptanceResult.ALREADY_COMPLETED, ())
+    assert (
         await component_state(subject),
         await subject.repository.get_connector_health(TENANT, ACCOUNT),
+        await subject.device_state(DEVICE),
+    ) == first
+
+
+@pytest.mark.asyncio
+async def test_an_inactive_integration_records_no_marks_and_no_events(
+    subject: KitSubject, service: IngestStateService
+) -> None:
+    subject.store.device_integrations[(TENANT, INTEGRATION)] = device_integration(
+        status=DeviceIntegrationStatus.DECOMMISSIONED
     )
-    assert second[1] == first[1]
-    assert second[0].model_copy(update={"last_ingested_at": None}) == first[0].model_copy(
-        update={"last_ingested_at": None}
-    )
-    assert second[0].last_ingested_at == clock.now
+
+    recorded = await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+
+    assert recorded == RecordedOutcome(IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE, ())
+    assert subject.store.component_states == {}
+    assert subject.store.device_states == {}
+    assert subject.store.connector_health == {}
+    assert subject.store.completions == {}
 
 
 @pytest.mark.asyncio
@@ -554,7 +586,7 @@ async def test_an_unverified_fence_writes_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["get_component_states", "apply_ingest_marks"])
+@pytest.mark.parametrize("operation", ["get_component_states", "accept_ingress"])
 async def test_store_failures_propagate_unwrapped(
     subject: KitSubject, service: IngestStateService, operation: str
 ) -> None:
@@ -583,7 +615,7 @@ async def test_fence_store_failures_propagate_unwrapped(
     subject: KitSubject, service: IngestStateService
 ) -> None:
     error = store_errors()[1]
-    subject.fail_next("apply_ingest_marks", error)
+    subject.fail_next("accept_ingress", error)
 
     with pytest.raises(type(error)) as raised:
         await service.record_fence(

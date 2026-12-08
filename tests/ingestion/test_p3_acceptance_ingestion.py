@@ -2,13 +2,14 @@
 
 Every test drives the merged production composition, never a hand-built stack:
 
-- the API is `create_app(settings)` with `INGEST_V2_ENABLED=true`, its lifespan run in-process and
-  requests sent over ASGI, so the route, authenticator, trusted mapping, receipts and SQS producer
-  are the `_wire_ingestion` objects over DynamoDB Local and ElasticMQ;
+- the API and the ingress are their `create_app(settings)`, their lifespans run in-process and
+  requests sent over ASGI through an edge that sends `/ingest/*` to the ingress, as Caddy does, so
+  the route, authenticator, trusted mapping, receipts and SQS producer are the ingress
+  `_wire_ingestion` objects over DynamoDB Local and ElasticMQ;
 - the worker is `build_worker(settings)` (the P3-10 entrypoint composition) over the same tables,
   queue and an InfluxDB bucket. The one test seam is the processor's permanent visibility (60 s in
   production), shortened to 1 s so a permanent failure reaches the DLQ within the test budget;
-- the operator CLIs are `scripts/admin/telemetry_dlq.py` and `telemetry_quarantine.py` `main`.
+- the operator CLIs are `limnopulse_workers.admin.telemetry_dlq` and `telemetry_quarantine` `main`.
 
 Gates that need no service (G11, G13, G14, the closed metric sets of G12 and the documents) live
 in `tests/contracts/test_p3_acceptance_gate.py`.
@@ -31,7 +32,6 @@ from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -40,27 +40,27 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from influxdb_client import InfluxDBClient
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
-from limnopulse_api.adapters.dynamodb_deployments import deployment_to_item
-from limnopulse_api.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
-from limnopulse_api.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
-from limnopulse_api.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from limnopulse_api.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_api.adapters.dynamodb_v2 import (
+from limnopulse_api.core.config import Settings
+from limnopulse_api.main import create_app
+from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
+from limnopulse_core.adapters.dynamodb_deployments import deployment_to_item
+from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
+from limnopulse_core.adapters.dynamodb_v2 import (
     account_scoped_identity_hash,
     component_ingest_state_to_item,
     device_ingest_state_from_item,
     idempotency_key_hash,
 )
-from limnopulse_api.adapters.sqs_ingestion import SqsIngressQueue
-from limnopulse_api.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_api.core.config import Settings
-from limnopulse_api.domain.deployments import Deployment, DeploymentStatus
-from limnopulse_api.domain.devices_v2 import DeviceStatus
-from limnopulse_api.domain.entities import Membership
-from limnopulse_api.domain.ids import asset_id_for_legacy_pond
-from limnopulse_api.domain.ingestion import (
+from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
+from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
+from limnopulse_core.domain.devices_v2 import DeviceStatus
+from limnopulse_core.domain.entities import Membership
+from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     IngressEnvelope,
     IngressReceiptState,
@@ -69,35 +69,22 @@ from limnopulse_api.domain.ingestion import (
     ingest_secret_sha256,
     ingest_token,
 )
-from limnopulse_api.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
-from limnopulse_api.domain.roles import TenantRole
-from limnopulse_api.domain.telemetry_v2 import SourceObservation, observation_event_id
-from limnopulse_api.domain.telemetry_v2_schema import LEGACY_MEASUREMENT, OBSERVATION_MEASUREMENT
-from limnopulse_api.main import create_app
-from limnopulse_api.migrations.default_site_asset import DefaultSiteAssetMigrator
-from limnopulse_api.services.ingest_processor import RetryPolicy
-from limnopulse_api.workers import telemetry_ingest
-from limnopulse_api.workers.telemetry_ingest import build_worker
-from scripts.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import SourceObservation, observation_event_id
+from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
+from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
+from limnopulse_ingress.main import create_app as create_ingress_app
+from limnopulse_ingress.settings import IngressSettings
+from limnopulse_workers import telemetry_ingest
+from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
+from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
+from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.services.ingest_processor import RetryPolicy
+from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.telemetry_ingest import build_worker
 from scripts.dev import seed_ingest_local
-from tests.contracts.test_p2_acceptance_gate import divergence_checks, fill_divergence_check
-from tests.influx.test_p2_acceptance_influx import (
-    COMPONENT as LEGACY_COMPONENT,
-)
-from tests.influx.test_p2_acceptance_influx import (
-    DEVICE as LEGACY_DEVICE,
-)
-from tests.influx.test_p2_acceptance_influx import (
-    POND as LEGACY_POND,
-)
-from tests.influx.test_p2_acceptance_influx import (
-    TENANT as LEGACY_TENANT,
-)
-from tests.influx.test_p2_acceptance_influx import (
-    query_records,
-    run_divergence_check,
-)
-from tests.support.influx_harness import influx_clients, influx_settings, write_lines
+from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -155,6 +142,11 @@ DEPLOYMENT = Deployment(
     version=1,
 )
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+LEGACY_TENANT = "tnt_local_001"
+LEGACY_POND = "pond_local_001"
+LEGACY_DEVICE = "local-device-001"
+LEGACY_COMPONENT = default_component_id_for_legacy_device(LEGACY_TENANT, LEGACY_DEVICE)
 
 
 def ns(value: datetime) -> int:
@@ -234,15 +226,32 @@ def metric_lines() -> Iterator[MetricLines]:
 # --- Settings, API and worker --------------------------------------------------------------------
 
 
+class GateSettings(Settings, IngressSettings, WorkerSettings):
+    pass
+
+
+@dataclass(frozen=True)
+class Runtimes:
+    api: FastAPI
+    ingress: FastAPI
+
+
+def edge(runtimes: Runtimes) -> ASGIApp:
+    async def route(scope: Scope, receive: Receive, send: Send) -> None:
+        ingest = scope["type"] == "http" and scope["path"].startswith("/ingest/")
+        await (runtimes.ingress if ingest else runtimes.api)(scope, receive, send)
+
+    return route
+
+
 def gate_settings(
     tables: IngestionTables,
     queues: IngestionQueuePair,
     bucket: str,
     *,
     influx_url: str | None = None,
-    legacy_dual_write: bool = False,
     **overrides: Any,
-) -> Settings:
+) -> GateSettings:
     influx = influx_settings()
     values: dict[str, Any] = {
         "app_env": "test",
@@ -258,10 +267,6 @@ def gate_settings(
         "influxdb_token": influx.token,
         "influxdb_org": influx.org,
         "influxdb_bucket_raw": bucket,
-        "api_v2_enabled": True,
-        "telemetry_v2_write_enabled": True,
-        "telemetry_legacy_dual_write_enabled": legacy_dual_write,
-        "ingest_v2_enabled": True,
         "ingest_rate_limit_per_minute": 6_000,
         "ingest_rate_limit_burst": 1_000,
         "ingest_preauth_rate_limit_per_minute": 6_000,
@@ -275,16 +280,21 @@ def gate_settings(
         "telemetry_ingest_processing_deadline_seconds": 20,
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    return GateSettings(_env_file=None, **values)
 
 
 @asynccontextmanager
-async def composed_api(settings: Settings) -> AsyncIterator[tuple[FastAPI, httpx.AsyncClient]]:
-    app = create_app(settings)
-    async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
+async def composed_api(
+    settings: GateSettings,
+) -> AsyncIterator[tuple[Runtimes, httpx.AsyncClient]]:
+    runtimes = Runtimes(api=create_app(settings), ingress=create_ingress_app(settings))
+    async with (
+        runtimes.api.router.lifespan_context(runtimes.api),
+        runtimes.ingress.router.lifespan_context(runtimes.ingress),
+    ):
+        transport = httpx.ASGITransport(app=edge(runtimes))
         async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as http:
-            yield app, http
+            yield runtimes, http
 
 
 def ingest_headers(token: str | None = TOKEN, key: str = "gate-key-0001") -> dict[str, str]:
@@ -453,13 +463,7 @@ async def state_rows(
 
 
 def points(bucket: str) -> dict[tuple[Any, ...], dict[str, Any]]:
-    """Every point of both measurements, keyed by (measurement, tag set, time), with every field
-    except `ingested_at_ns` (A4 point equality)."""
-    flux = (
-        f'from(bucket: "{bucket}") |> range(start: {TIME_MIN}, stop: {TIME_MAX}) '
-        f'|> filter(fn: (r) => r._measurement == "{OBSERVATION_MEASUREMENT}" or '
-        f'r._measurement == "{LEGACY_MEASUREMENT}")'
-    )
+    flux = f'from(bucket: "{bucket}") |> range(start: {TIME_MIN}, stop: {TIME_MAX})'
     with influx_clients(bucket) as (query_api, _write_api):
         tables = query_api.query(flux, org=influx_settings().org)
     found: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -565,11 +569,6 @@ async def kit_world(tables: IngestionTables, *, deployment: bool = True) -> KitW
 
 @dataclass
 class LegacyWorld:
-    """The G15 fixture, seeded through the production path: `seed_local.py`'s legacy tenant, pond
-    and device (`DynamoDomainRepository`), the M1 backfill (`DefaultSiteAssetMigrator`: the v1 pond
-    projection, the default Component and its Deployment) and `seed_ingest_local.seed` (the
-    `https_direct` IntegrationAccount, its DeviceIntegration for the device and a credential)."""
-
     token: str
     seeded_at: datetime
     integration_account_id: str
@@ -642,20 +641,6 @@ def https_observations(reading_: tuple[datetime, int, dict[str, float]]) -> list
         }
         for field_, metric, unit in LEGACY_FIELDS
     ]
-
-
-def telegraf_line(reading_: tuple[datetime, int, dict[str, float]]) -> str:
-    """The `water_quality` line Telegraf writes for one legacy MQTT reading."""
-    observed_at, seq, values = reading_
-    fields = ",".join(
-        f"{name}={int(values[name])}i" if name == "rssi" else f"{name}={values[name]!r}"
-        for name, _metric, _unit in LEGACY_FIELDS
-    )
-    return (
-        f"water_quality,device_id={LEGACY_DEVICE},pond_id={LEGACY_POND},schema_version=1,"
-        f"source=mqtt,tenant_id={LEGACY_TENANT},topic=limnopulse/v1/devices/{LEGACY_DEVICE}/readings "
-        f"{fields},seq={seq}i {ns(observed_at)}"
-    )
 
 
 async def post_legacy_readings(
@@ -744,36 +729,40 @@ async def test_gate1_accepted_only_after_the_queue_write(
     await kit_world(ingestion_tables)
     at = recent()
     observations = [reading(at, 21.5, sequence=1)]
-    async with composed_api(settings) as (app, http):
-        producer = app.state.ingress_queue_producer
-        receipts = app.state.ingress_receipt_repository
+    async with composed_api(settings) as (runtimes, http):
+        producer = runtimes.ingress.state.ingress_queue_producer
+        receipts = runtimes.ingress.state.ingress_receipt_repository
 
         # A failing queue: 503, the receipt stays pending and nothing is queued.
-        app.state.ingress_queue_producer = SqsIngressQueue(
+        runtimes.ingress.state.ingress_queue_producer = SqsIngressQueue(
             client=sqs_client(), queue_url=queues.source_url + "-missing"
         )
         failed = await post_batch(http, observations, key="g1-queue-down")
         assert (failed.status_code, failed.json()) == (503, {"detail": "service unavailable"})
         pending = await receipt_of(ingestion_tables, "g1-queue-down")
         assert pending is not None and pending.state == IngressReceiptState.PENDING
-        app.state.ingress_queue_producer = producer
+        runtimes.ingress.state.ingress_queue_producer = producer
 
         # A receipt store failing before the send (lookup, then claim): 503 and nothing queued.
         for operation, key in (("get_item", "g1-lookup-down"), ("put_item", "g1-claim-down")):
-            app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, operation)
+            runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+                ingestion_tables, operation
+            )
             response = await post_batch(http, observations, key=key)
             assert response.status_code == 503, (operation, response.text)
             assert await receipt_of(ingestion_tables, key) is None
         assert queue_counts(queues.source_url) == (0, 0)
 
         # A mark failure after a successful send is still 202 (route step 15).
-        app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, "update_item")
+        runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+            ingestion_tables, "update_item"
+        )
         marked = await post_batch(http, observations, key="g1-mark-down")
         assert marked.status_code == 202, marked.text
         assert queue_counts(queues.source_url)[0] == 1
         unmarked = await receipt_of(ingestion_tables, "g1-mark-down")
         assert unmarked is not None and unmarked.state == IngressReceiptState.PENDING
-        app.state.ingress_receipt_repository = receipts
+        runtimes.ingress.state.ingress_receipt_repository = receipts
 
         # After recovery the retry enqueues the first `received_at`.
         await asyncio.sleep(0.05)
@@ -897,7 +886,7 @@ async def test_gate3_no_cross_tenant_claim_and_forged_envelopes_are_fenced(
     at = recent()
     other_obs = [reading(at, 30.0, component_id=OTHER_COMPONENT, sequence=1)]
     own_obs = [reading(at, 20.0, sequence=1)]
-    async with composed_api(settings) as (app, http):
+    async with composed_api(settings) as (runtimes, http):
         # Before the other tenant maps the id, its credential cannot reach our device.
         claimed = await post_batch(http, other_obs, key="g3-claim", token=OTHER_TOKEN)
         assert (claimed.status_code, claimed.json()) == (403, {"detail": "forbidden"})
@@ -920,7 +909,7 @@ async def test_gate3_no_cross_tenant_claim_and_forged_envelopes_are_fenced(
         assert (theirs.status_code, ours.status_code) == (202, 202)
 
         # A cross-tenant credential revoke is 404 and leaves the credential working.
-        app.state.membership_service = _ConfiguredMembership()
+        runtimes.api.state.membership_service = _ConfiguredMembership()
         revoke = await http.post(
             f"/v2/tenants/{OTHER_TENANT}/integration-accounts/{OTHER_ACCOUNT}"
             f"/ingest-credentials/{CREDENTIAL}/revoke",
@@ -1086,8 +1075,8 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
     at = recent()
     lost = [reading(at, 20.0, sequence=1)]
     marked = [reading(at + timedelta(seconds=1), 21.0, sequence=2)]
-    async with composed_api(settings) as (app, http):
-        receipts = app.state.ingress_receipt_repository
+    async with composed_api(settings) as (runtimes, http):
+        receipts = runtimes.ingress.state.ingress_receipt_repository
         # Lost response: the retry is answered from the enqueued receipt, nothing new is queued.
         first = await post_batch(http, lost, key="g5-lost-response")
         await asyncio.sleep(0.05)
@@ -1097,9 +1086,11 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
         assert queue_counts(queues.source_url)[0] == 1
 
         # Send OK, mark failed: the receipt stays pending; the retry re-enqueues the same message.
-        app.state.ingress_receipt_repository = faulting_receipts(ingestion_tables, "update_item")
+        runtimes.ingress.state.ingress_receipt_repository = faulting_receipts(
+            ingestion_tables, "update_item"
+        )
         sent = await post_batch(http, marked, key="g5-mark-failed")
-        app.state.ingress_receipt_repository = receipts
+        runtimes.ingress.state.ingress_receipt_repository = receipts
         assert sent.status_code == 202, sent.text
         pending = await receipt_of(ingestion_tables, "g5-mark-failed")
         assert pending is not None and pending.state == IngressReceiptState.PENDING
@@ -1136,8 +1127,24 @@ async def test_gate5_idempotent_retries_keep_the_first_received_at(
 # --- G6 ------------------------------------------------------------------------------------------
 
 
-async def _reset_worker_rows(settings: Settings, world: LegacyWorld) -> None:
-    """Forget the worker's rows (state, health, quarantine) so a second run starts clean."""
+def _forget_completions(settings: Settings, bodies: Sequence[str]) -> None:
+    client = dynamodb_client()
+    subject = DynamoIngestionSubject(
+        client,
+        domain_table=settings.dynamodb_domain_table,
+        audit_table=settings.dynamodb_audit_table,
+    )
+    for body in bodies:
+        key = subject.integrations.keys.ingress_completion(
+            IngressEnvelope.model_validate_json(body).ingress_id
+        )
+        client.delete_item(
+            TableName=settings.dynamodb_domain_table, Key=subject.integrations.serialize_item(key)
+        )
+
+
+async def _reset_worker_rows(settings: Settings, world: LegacyWorld, bodies: Sequence[str]) -> None:
+    _forget_completions(settings, bodies)
     client = dynamodb_client()
     subject = DynamoIngestionSubject(
         client,
@@ -1186,9 +1193,7 @@ async def test_gate6_redelivery_and_shuffling_converge_on_points_and_state(
     metric_lines: MetricLines,
 ) -> None:
     queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    ordered_settings = gate_settings(
-        ingestion_tables, queues, influx_bucket, legacy_dual_write=True
-    )
+    ordered_settings = gate_settings(ingestion_tables, queues, influx_bucket)
     world = await legacy_world(ordered_settings)
     readings = legacy_readings(world.seeded_at, 4)
     async with composed_api(ordered_settings) as (_app, http):
@@ -1209,10 +1214,8 @@ async def test_gate6_redelivery_and_shuffling_converge_on_points_and_state(
         await worker.wait_handled(5, outcome="processed")
     ordered = await _legacy_snapshot(ordered_settings, world)
 
-    await _reset_worker_rows(ordered_settings, world)
-    shuffled_settings = gate_settings(
-        ingestion_tables, queues, control_bucket, legacy_dual_write=True
-    )
+    await _reset_worker_rows(ordered_settings, world, bodies)
+    shuffled_settings = gate_settings(ingestion_tables, queues, control_bucket)
     deliveries = [*bodies, *bodies, bodies[1]]
     random.Random(11).shuffle(deliveries)
     resend(queues.source_url, deliveries)
@@ -1220,7 +1223,7 @@ async def test_gate6_redelivery_and_shuffling_converge_on_points_and_state(
         await worker.wait_handled(5 + len(deliveries), outcome="processed")
     shuffled = await _legacy_snapshot(shuffled_settings, world)
 
-    assert measurements(ordered["points"]) == {OBSERVATION_MEASUREMENT: 28, LEGACY_MEASUREMENT: 4}
+    assert measurements(ordered["points"]) == {OBSERVATION_MEASUREMENT: 28}
     assert shuffled["points"] == ordered["points"]
     assert ordered["state"]["component"]["last_observed_sequence"] == 103
     assert ordered["state"]["device"] is not None and ordered["state"]["connector"] is not None
@@ -1243,9 +1246,7 @@ async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_ba
     control_queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
     influx_url = urlparse(influx_settings().url)
     with ToggleableTcpProxy(influx_url.hostname or "127.0.0.1", influx_url.port or 8086) as proxy:
-        settings = gate_settings(
-            ingestion_tables, queues, influx_bucket, influx_url=proxy.url, legacy_dual_write=True
-        )
+        settings = gate_settings(ingestion_tables, queues, influx_bucket, influx_url=proxy.url)
         world = await legacy_world(settings)
         readings = legacy_readings(world.seeded_at, 2)
         proxy.down()
@@ -1286,14 +1287,13 @@ async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_ba
         assert queue_counts(queues.source_url) == (0, 0)
 
     # The no-fault baseline: the same bodies through a healthy worker into a control bucket.
-    control = gate_settings(
-        ingestion_tables, control_queues, control_bucket, legacy_dual_write=True
-    )
+    control = gate_settings(ingestion_tables, control_queues, control_bucket)
+    _forget_completions(control, dead)
     resend(control_queues.source_url, dead)
     async with running_worker(control, metric_lines) as worker:
         await worker.wait_handled(4, outcome="processed")
     expected = points(control_bucket)
-    assert measurements(expected) == {OBSERVATION_MEASUREMENT: 14, LEGACY_MEASUREMENT: 2}
+    assert measurements(expected) == {OBSERVATION_MEASUREMENT: 14}
     assert points(influx_bucket) == expected
 
 
@@ -1676,7 +1676,7 @@ async def test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_row
     key = "g12-raw-idempotency-key-0001"
     sentinel = "SENTINEL-g12-do-not-echo"
     at = recent()
-    async with composed_api(settings) as (app, http):
+    async with composed_api(settings) as (runtimes, http):
         await post_batch(
             http,
             [reading(at, 1.0)],
@@ -1695,7 +1695,7 @@ async def test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_row
             key=key,
         )
         assert accepted.status_code == 202, accepted.text
-        app.state.ingress_queue_producer = SqsIngressQueue(
+        runtimes.ingress.state.ingress_queue_producer = SqsIngressQueue(
             client=sqs_client(), queue_url=queues.source_url + "-missing"
         )
         unavailable = await post_batch(http, [reading(at, 3.0)], key="g12-unavailable")
@@ -1733,75 +1733,3 @@ async def test_gate12_no_secret_or_raw_identifier_in_logs_bodies_receipts_or_row
         assert set(record["labels"]) == set(allowed), record
         for label, value in record["labels"].items():
             assert value in allowed[label], record
-
-
-# --- G15 -----------------------------------------------------------------------------------------
-
-
-def _count(bucket: str, start: datetime, stop: datetime, measurement: str, field_: str) -> int:
-    flux = (
-        f'from(bucket: "{bucket}") |> range(start: {iso(start)}, stop: {iso(stop)}) '
-        f'|> filter(fn: (r) => r._measurement == "{measurement}" and r._field == "{field_}" '
-        f'and r.tenant_id == "{LEGACY_TENANT}") |> group() |> count()'
-    )
-    with influx_clients(bucket) as (query_api, _write_api):
-        tables = query_api.query(flux, org=influx_settings().org)
-    return sum(int(record.get_value()) for table in tables for record in table.records)
-
-
-async def test_gate15_https_path_matches_the_independent_legacy_writer(
-    ingestion_tables: IngestionTables,
-    ingestion_queue_pair: QueueFactory,
-    influx_bucket: str,
-    metric_lines: MetricLines,
-) -> None:
-    queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    # D16: legacy dual write OFF, so `water_quality` comes only from the legacy writer.
-    settings = gate_settings(ingestion_tables, queues, influx_bucket, legacy_dual_write=False)
-    world = await legacy_world(settings)
-    readings = legacy_readings(world.seeded_at, 6)
-    await asyncio.sleep(max(0.0, (readings[-1][0] - datetime.now(UTC)).total_seconds()) + 0.1)
-
-    async with composed_api(settings) as (_app, http):
-        await post_legacy_readings(http, world, readings, "g15")
-    async with running_worker(settings, metric_lines) as worker:
-        await worker.wait_handled(len(readings), outcome="processed")
-    assert await quarantine_rows(ingestion_tables, LEGACY_TENANT) == []
-    start, stop = readings[0][0], readings[-1][0] + timedelta(seconds=1)
-    # With legacy dual write off the worker wrote no `water_quality` point at all ...
-    assert _count(influx_bucket, start, stop, LEGACY_MEASUREMENT, "temp_c") == 0
-    assert _count(influx_bucket, start, stop, OBSERVATION_MEASUREMENT, "value") == 7 * len(readings)
-
-    # ... so `water_quality` comes only from the independent legacy writer (Telegraf's shape).
-    write_lines(influx_bucket, [telegraf_line(item) for item in readings])
-    assert _count(influx_bucket, start, stop, LEGACY_MEASUREMENT, "temp_c") == len(readings)
-
-    # The P2 runbook's keyed checks over exactly [min observed_at, max observed_at] ...
-    first_at, last_at = readings[0][0], readings[-1][0] + timedelta(microseconds=1)
-
-    def divergences(name: str) -> list[dict[str, Any]]:
-        query = fill_divergence_check(
-            divergence_checks()[name],
-            bucket=influx_bucket,
-            tenant_id=LEGACY_TENANT,
-            pond_id=LEGACY_POND,
-            asset_id=asset_id_for_legacy_pond(LEGACY_TENANT, LEGACY_POND),
-            component_ids=(LEGACY_COMPONENT,),
-            start=first_at,
-            stop=last_at,
-        )
-        return query_records(influx_bucket, query)
-
-    for name in ("points", "latest", "summary"):
-        assert divergences(name) == [], name
-    # ... and through the P2 gate's own runner (its [now - 2 h, now] covers that window).
-    now = datetime.now(UTC) + timedelta(seconds=1)
-    assert now - timedelta(hours=2) < start and stop <= now + timedelta(seconds=1)
-    for name in ("points", "latest", "summary"):
-        assert run_divergence_check(SimpleNamespace(bucket=influx_bucket), name, now) == [], name
-
-    # The check is not vacuous: one changed legacy value is reported.
-    changed = (readings[2][0], readings[2][1], {**readings[2][2], "temp_c": 99.5})
-    write_lines(influx_bucket, [telegraf_line(changed)])
-    reported = divergences("points")
-    assert [(row["device_id"], row["field"]) for row in reported] == [(LEGACY_DEVICE, "temp_c")]
