@@ -71,10 +71,6 @@ explicit_package_bases = true
 module = ["influxdb_client.*"]
 ignore_missing_imports = true
 
-[[tool.mypy.overrides]]
-module = ["limnopulse_api.*", "limnopulse_ingress.*", "limnopulse_workers.*", "scripts.*"]
-follow_imports = "silent"
-
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
