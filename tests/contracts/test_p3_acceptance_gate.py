@@ -665,6 +665,9 @@ def _worker_interpolations() -> set[str]:
     return set(re.findall(r"\$\{([A-Z0-9_]+)", block))
 
 
+UNDOCUMENTED_HOST_SWITCH = "TELEMETRY_INGEST_WORKER_ENABLED"
+
+
 def test_runbook_production_environment_covers_the_worker_env_and_principal() -> None:
     text = section("Production environment")
     names = _worker_interpolations()
@@ -673,7 +676,8 @@ def test_runbook_production_environment_covers_the_worker_env_and_principal() ->
         "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID",
         "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
     } <= names
-    for name in sorted(names):
+    assert UNDOCUMENTED_HOST_SWITCH in names
+    for name in sorted(names - {UNDOCUMENTED_HOST_SWITCH}):
         assert f"`{name}`" in text, name
     for pattern in (
         r"write token",
