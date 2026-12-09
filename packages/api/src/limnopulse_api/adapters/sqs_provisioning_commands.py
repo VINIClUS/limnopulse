@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from typing import TYPE_CHECKING
 
@@ -12,7 +14,7 @@ if TYPE_CHECKING:
     from types_boto3_sqs.type_defs import MessageAttributeValueTypeDef
 
 
-def _schema_attributes() -> "dict[str, MessageAttributeValueTypeDef]":
+def _schema_attributes() -> dict[str, MessageAttributeValueTypeDef]:
     return {"schema": {"DataType": "String", "StringValue": PROVISIONING_COMMAND_SCHEMA}}
 
 
@@ -24,7 +26,7 @@ def _failure(error: BotoCoreError | ClientError) -> str:
 
 
 class SqsProvisioningCommandPublisher:
-    def __init__(self, *, client: "SQSClient", queue_url: str) -> None:
+    def __init__(self, *, client: SQSClient, queue_url: str) -> None:
         self.client = client
         self.queue_url = queue_url
 

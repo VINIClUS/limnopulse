@@ -217,6 +217,7 @@ def test_openapi_generation_does_not_enter_lifespan(
 
 class FakeRedisClient:
     async def aclose(self, close_connection_pool=None) -> None:
+        del close_connection_pool
         return None
 
 

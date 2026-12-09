@@ -429,13 +429,11 @@ class FakeLoop:
 
     def __init__(self, signum: int | None) -> None:
         self.signum = signum
-        self.stop_seen: asyncio.Event | None = None
         self.stopped = False
         self.drained = False
         self.cancelled = False
 
     async def run(self, stop: asyncio.Event) -> None:
-        self.stop_seen = stop
         try:
             if self.signum is not None:
                 os.kill(os.getpid(), self.signum)
@@ -471,8 +469,9 @@ def fallback_signal_handlers():
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+@pytest.mark.usefixtures("hard_bound")
 def test_main_runs_the_built_loop_and_a_signal_sets_stop(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers, signum: int
+    monkeypatch: pytest.MonkeyPatch, fallback_signal_handlers, signum: int
 ) -> None:
     _configure_environment(monkeypatch)
     fake = FakeLoop(signum)
@@ -499,8 +498,9 @@ class CrashingLoop:
         raise RuntimeError("sentinel-crash-detail")
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_main_exits_non_zero_when_the_loop_crashes_without_logging_the_error_text(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A crash must not look like a clean stop: it exits 1, so `unless-stopped` restarts it."""
     _configure_environment(monkeypatch)
@@ -660,8 +660,9 @@ class ReturningLoop:
         return None
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_a_loop_that_returns_without_a_stop_exits_1(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Exit 0 means a stop signal and nothing else."""
     _configure_environment(monkeypatch)
@@ -675,8 +676,9 @@ def test_a_loop_that_returns_without_a_stop_exits_1(
     assert "telemetry ingest worker loop ended without a stop" in caplog.text
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_main_without_an_argument_still_starts_the_worker(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers
+    monkeypatch: pytest.MonkeyPatch, fallback_signal_handlers
 ) -> None:
     _configure_environment(monkeypatch)
     fake = FakeLoop(signal.SIGTERM)
@@ -738,9 +740,9 @@ class FastWatchdog:
             assert not watchdog.alive
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_a_stalled_loop_is_cancelled_and_exits_1(
     monkeypatch: pytest.MonkeyPatch,
-    hard_bound,
     caplog: pytest.LogCaptureFixture,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
@@ -762,9 +764,8 @@ def test_a_stalled_loop_is_cancelled_and_exits_1(
     assert watch.exits == [1]
 
 
-def test_a_blocked_event_loop_gets_the_forced_exit(
-    monkeypatch: pytest.MonkeyPatch, hard_bound
-) -> None:
+@pytest.mark.usefixtures("hard_bound")
+def test_a_blocked_event_loop_gets_the_forced_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A blocked event loop never runs the cancel: only the thread's forced exit ends it."""
     _configure_environment(monkeypatch)
     watch = FastWatchdog(monkeypatch, grace=0.1)
@@ -780,8 +781,9 @@ def test_a_blocked_event_loop_gets_the_forced_exit(
     watch.join()
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_a_stop_signal_disarms_the_watchdog_for_the_drain(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers
+    monkeypatch: pytest.MonkeyPatch, fallback_signal_handlers
 ) -> None:
     _configure_environment(monkeypatch)
     watch = FastWatchdog(monkeypatch, grace=0.1)
@@ -796,9 +798,8 @@ def test_a_stop_signal_disarms_the_watchdog_for_the_drain(
     assert fallback_signal_handlers == []
 
 
-def test_the_watchdog_watches_the_stamp_the_loop_marks(
-    monkeypatch: pytest.MonkeyPatch, hard_bound
-) -> None:
+@pytest.mark.usefixtures("hard_bound")
+def test_the_watchdog_watches_the_stamp_the_loop_marks(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure_environment(monkeypatch)
     watch = FastWatchdog(monkeypatch, grace=0.1)
     built: list[dict[str, object]] = []
@@ -930,8 +931,9 @@ def test_the_stall_exit_grace_is_the_a47_stop_budget() -> None:
     )
 
 
+@pytest.mark.usefixtures("hard_bound")
 def test_main_starts_with_only_the_queue_configured(
-    monkeypatch: pytest.MonkeyPatch, hard_bound, fallback_signal_handlers
+    monkeypatch: pytest.MonkeyPatch, fallback_signal_handlers
 ) -> None:
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)

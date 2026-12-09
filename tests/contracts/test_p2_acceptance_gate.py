@@ -170,6 +170,7 @@ class RecordingWriteApi:
         self.calls = 0
 
     def write(self, *, bucket: str, org: str, record: list[str], write_precision: Any) -> None:
+        del write_precision
         self.calls += 1
         self.lines.extend(record)
 
@@ -242,7 +243,6 @@ class Line:
     measurement: str
     tags: Mapping[str, str]
     fields: Mapping[str, str]
-    time_ns: int
 
 
 def _split_unescaped(text: str, separator: str) -> list[str]:
@@ -272,7 +272,8 @@ def parse_line(line: str) -> Line:
     measurement, *tag_pairs = _split_unescaped(head, ",")
     tags = dict(pair.split("=", 1) for pair in tag_pairs)
     field_map = dict(pair.split("=", 1) for pair in _split_unescaped(fields, ","))
-    return Line(measurement=measurement, tags=tags, fields=field_map, time_ns=int(timestamp))
+    assert timestamp.isdigit(), line
+    return Line(measurement=measurement, tags=tags, fields=field_map)
 
 
 def string_field(value: str) -> str:

@@ -36,8 +36,6 @@ class Settings(BaseSettings):
     telemetry_max_limit: int = Field(default=1_000, ge=1, le=10_000)
     jwks_cache_ttl_seconds: int = Field(default=43_200, ge=21_600, le=86_400)
     membership_cache_ttl_seconds: int = Field(default=120, ge=60, le=300)
-    device_cache_ttl_seconds: int = Field(default=1_800, ge=900, le=3_600)
-    tenant_settings_cache_ttl_seconds: int = Field(default=1_800, ge=900, le=3_600)
     telegram_webhook_enabled: bool = True
     telegram_bot_username: str = Field(
         default="limnopulse_local_bot",

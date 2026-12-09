@@ -780,9 +780,9 @@ def _seed_direct_telegram_delivery(runtime: Runtime, now: datetime) -> dict[str,
     return {"outbox_id": outbox_id, "delivery_id": delivery_id, "body_text": body_text}
 
 
+@pytest.mark.usefixtures("telegram_fake")
 def test_telegram_worker_sends_once_through_dedicated_queue_and_local_fake(
     runtime: Runtime,
-    telegram_fake: None,
 ) -> None:
     _reset_wiremock()
     identity = _seed_direct_telegram_delivery(

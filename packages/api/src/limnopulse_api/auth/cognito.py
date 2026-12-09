@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from time import time
 from typing import Any
 
@@ -13,17 +12,6 @@ from limnopulse_api.core.config import Settings
 from limnopulse_api.repositories.cache import CacheRepository
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import AuthError
-
-
-@dataclass
-class StaticJwksKeyStore:
-    keys_by_kid: dict[str, Any]
-
-    async def get_key(self, kid: str) -> Any:
-        key = self.keys_by_kid.get(kid)
-        if key is None:
-            raise AuthError("unknown jwt key id")
-        return key
 
 
 class JwksKeyStore:

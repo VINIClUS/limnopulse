@@ -100,8 +100,9 @@ def enroll_responses(stub: Stubber, csr: str, pem: str) -> str:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_generation")
 async def test_enrollment_sends_only_the_csr_and_never_creates_keys(
-    no_key_generation: None, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
     world = ProvisioningWorld()
@@ -144,7 +145,8 @@ async def test_enrollment_sends_only_the_csr_and_never_creates_keys(
 
 
 @pytest.mark.asyncio
-async def test_create_certificate_requests_an_inactive_certificate(no_key_generation: None) -> None:
+@pytest.mark.usefixtures("no_key_generation")
+async def test_create_certificate_requests_an_inactive_certificate() -> None:
     adapter, stub, operations = stubbed()
     csr = request_pem(0)
     pem = sign_request(csr, 8)
