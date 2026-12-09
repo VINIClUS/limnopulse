@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**Superseded by [ADR-021](ADR-021-delivery-is-gitops-on-k3s.md) and epic [#180](https://github.com/VINIClUS/limnopulse/issues/180).** The systemd units, the workers bundle, the activation helper and the Compose production deployment are gone. Every worker role now runs on Kubernetes from the `go-workers` and `python-workers` images, declared by the `workload` blocks of `ops/workers/roles.yaml` and delivered through Argo CD. The rest of this record is historical.
+
 **Superseded in part by P5 (#18).** The Python ingest worker no longer runs from the API image. It has its own package, `limnopulse_workers` (`packages/workers`), and its own image, `ghcr.io/viniclus/limnopulse/python-workers`, published under the same release tag. It stays a Compose service in profile `ingestion`.
 
 ## Context

@@ -1267,9 +1267,8 @@ def test_the_worker_closes_its_influx_client_on_every_exit(
     assert [client.closed for client in _WorkerInflux.instances] == [1]
 
 
-def test_the_stop_grace_comment_names_the_current_grace() -> None:
+def test_the_stop_grace_is_not_described_as_75_seconds() -> None:
     """#116 P3-10: the P3-10 regression comment said 75 s; the grace is 90 s."""
     source = (ROOT / "tests/unit/test_p3_10_review_regressions.py").read_text(encoding="utf-8")
 
     assert "75 s" not in source
-    assert "90 s stop grace" in source

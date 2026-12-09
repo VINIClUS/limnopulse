@@ -78,38 +78,12 @@ indexed.
 
 ## Scheduler examples
 
-The scheduler is deliberately outside the domain. A systemd installation can
-use a oneshot service and timer:
-
-```ini
-# /etc/systemd/system/limnopulse-alert-evaluator.service
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/limnopulse/workers/alert-evaluator.env
-Environment=GOTRACEBACK=crash LIMNOPULSE_SUPERVISOR=systemd
-LoadCredential=aws-access-key-id:/etc/limnopulse/workers/credentials/alert-evaluator/aws-access-key-id
-LoadCredential=aws-secret-access-key:/etc/limnopulse/workers/credentials/alert-evaluator/aws-secret-access-key
-LoadCredential=influxdb-token:/etc/limnopulse/workers/credentials/alert-evaluator/influxdb-token
-ExecStart=/opt/limnopulse/workers/current/bin/alert-evaluator run --shard=0 --shard-count=1
-TimeoutStartSec=50
-```
-
-```ini
-# /etc/systemd/system/limnopulse-alert-evaluator.timer
-[Timer]
-OnCalendar=*-*-* *:*:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-This is the shape of the unit that `ops/workers/roles.yaml` describes (the
-credential list, `go_unit_environment` and `paths.credential_source`); see
-`ops/workers/README.md`. Under systemd the evaluator reads the InfluxDB token from
-its `influxdb-token` credential, never from the env file: `INFLUXDB_TOKEN` set next to a loaded
-credential exits 78. AWS keys come from the `aws-access-key-id` and
-`aws-secret-access-key` credentials.
+The scheduler is deliberately outside the domain. In production the evaluator is a Kubernetes
+CronJob declared by `workload` in `ops/workers/roles.yaml` and deployed from `limnopulse-gitops`
+(epic #180). With `LIMNOPULSE_SUPERVISOR=kubernetes` it reads the InfluxDB token from its
+`influxdb-token` credential file under `CREDENTIALS_DIRECTORY`, never from the environment:
+`INFLUXDB_TOKEN` set next to a loaded credential exits 78. AWS keys come from the
+`aws-access-key-id` and `aws-secret-access-key` credentials.
 
 A Kubernetes `CronJob` should use `schedule: "* * * * *"`,
 `concurrencyPolicy: Forbid`, `activeDeadlineSeconds: 50` and the same container

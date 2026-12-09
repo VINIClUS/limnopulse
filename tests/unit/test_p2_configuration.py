@@ -9,7 +9,7 @@ from limnopulse_api.core.config import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = ROOT / ".env.example"
-ENV_EXAMPLES = (ENV_EXAMPLE, ROOT / ".env.production.example")
+ENV_EXAMPLES = (ENV_EXAMPLE,)
 ARCHITECTURE = ROOT / "docs/architecture.md"
 
 REMOVED_FLAGS = {
