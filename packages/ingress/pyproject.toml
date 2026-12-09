@@ -17,3 +17,6 @@ dependencies = [
   "starlette>=0.40",
   "uvicorn[standard]>=0.30",
 ]
+
+[tool.deptry.per_rule_ignores]
+DEP002 = ["uvicorn"]

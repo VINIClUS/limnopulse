@@ -21,18 +21,48 @@ STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@2026.2.2"
 REQUIRED_TLA_MODULES = ["IngestIdempotency", "CredentialLifecycle", "DecommissionFence"]
 UV_SYNC = "uv sync --locked --extra dev"
 TLA_RECIPE = ["scripts/dev/tlc.sh formal/tla"]
+GO_DEADCODE_SCRIPT = ROOT / "scripts/dev/go_deadcode.sh"
+GO_DEADCODE = "golang.org/x/tools/cmd/deadcode@v0.53.0"
+WORKSPACE_MEMBERS = ("core", "api", "ingress", "workers")
+VULTURE_PATHS = [
+    "packages/api/src",
+    "packages/core/src",
+    "packages/ingress/src",
+    "packages/workers/src",
+    "scripts",
+    "tests",
+]
+DEPTRY_RUNTIME_ENTRYPOINTS = {"api": ["uvicorn"], "ingress": ["uvicorn"]}
 QUALITY_RECIPES = {
     "lint": [UV_SYNC, "uv run --locked --no-sync ruff check"],
     "typecheck": [UV_SYNC, "uv run --locked --no-sync mypy"],
     "go-lint": ["go vet ./...", f"go run {STATICCHECK} ./..."],
     "tla": TLA_RECIPE,
     "formal": [*TLA_RECIPE, UV_SYNC, "uv run --locked --no-sync python -m pytest -q tests/formal"],
+    "deadcode": [UV_SYNC, "uv run --locked --no-sync vulture", "scripts/dev/go_deadcode.sh"],
+    "deps": [
+        UV_SYNC,
+        *(
+            f"uv run --locked --no-sync deptry packages/{member}/src"
+            f" --config packages/{member}/pyproject.toml"
+            for member in WORKSPACE_MEMBERS
+        ),
+        "go mod tidy -diff",
+    ],
 }
 AGGREGATED_TARGETS = ("lint", "formal")
+PYTHON_AND_GO_ACTIONS = [
+    "actions/checkout",
+    "actions/setup-python",
+    "astral-sh/setup-uv",
+    "actions/setup-go",
+]
 QUALITY_JOBS = {
     "lint": ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
     "typecheck": ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
     "go-lint": ["actions/checkout", "actions/setup-go"],
+    "deadcode": PYTHON_AND_GO_ACTIONS,
+    "deps": PYTHON_AND_GO_ACTIONS,
 }
 FORMAL_JOB_ACTIONS = [
     "actions/checkout",
@@ -41,7 +71,7 @@ FORMAL_JOB_ACTIONS = [
     "actions/setup-python",
     "astral-sh/setup-uv",
 ]
-RUFF_RULES = {"E", "F", "I", "B", "UP", "SIM", "RUF"}
+RUFF_RULES = {"E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"}
 TYPE_STUB_SERVICES = {"dynamodb", "sqs", "cognito-idp", "iot"}
 
 
@@ -87,7 +117,7 @@ def test_verify_aggregate_runs_lint_and_formal_but_not_typecheck_or_go_lint() ->
 
 
 @pytest.mark.parametrize("name", sorted(QUALITY_JOBS))
-def test_lint_typecheck_and_go_lint_jobs_block_the_workflow(name: str) -> None:
+def test_quality_jobs_block_the_workflow(name: str) -> None:
     job = _workflow_jobs()[name]
 
     assert "continue-on-error" not in job
@@ -118,7 +148,7 @@ def test_formal_job_blocks_and_caches_the_pinned_tla2tools_jar() -> None:
 
 def test_quality_job_names_are_the_ones_p5_27_flips() -> None:
     jobs = _workflow_jobs()
-    assert {"lint", "typecheck", "go-lint", "formal"} <= set(jobs)
+    assert {"lint", "typecheck", "go-lint", "formal", "deadcode", "deps"} <= set(jobs)
 
 
 def test_tlc_runner_pins_the_tla2tools_release_and_invocation() -> None:
@@ -408,3 +438,81 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     lint = pyproject["tool"]["ruff"]["lint"]
     assert RUFF_RULES <= set(lint["select"])
     assert lint["per-file-ignores"] == {"tests/**": ["B", "SIM", "RUF"]}
+
+
+def test_dead_code_and_dependency_tools_are_pinned_and_configured() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev = {
+        requirement.name.lower(): requirement
+        for requirement in map(Requirement, pyproject["project"]["optional-dependencies"]["dev"])
+    }
+    assert str(dev["vulture"].specifier) == "==2.16"
+    assert str(dev["deptry"].specifier) == "==0.25.1"
+
+    vulture = pyproject["tool"]["vulture"]
+    assert vulture["paths"] == VULTURE_PATHS
+    assert "min_confidence" not in vulture
+    assert "exclude" not in vulture
+    assert vulture["ignore_names"] == sorted(set(vulture["ignore_names"]))
+    assert not [name for name in vulture["ignore_names"] if set(name) & set("*?[")]
+
+    for member in WORKSPACE_MEMBERS:
+        package = tomllib.loads(
+            (ROOT / "packages" / member / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        deptry = package.get("tool", {}).get("deptry")
+        if member in DEPTRY_RUNTIME_ENTRYPOINTS:
+            assert deptry == {"per_rule_ignores": {"DEP002": DEPTRY_RUNTIME_ENTRYPOINTS[member]}}
+        else:
+            assert deptry is None
+
+
+def test_go_deadcode_runner_pins_the_tool_and_its_test_flag() -> None:
+    assert GO_DEADCODE_SCRIPT.stat().st_mode & stat.S_IXUSR
+    text = GO_DEADCODE_SCRIPT.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/env bash\n")
+    assert "set -euo pipefail" in text
+    syntax = subprocess.run(
+        ["bash", "-n", str(GO_DEADCODE_SCRIPT)], check=False, capture_output=True
+    )
+    assert syntax.returncode == 0, syntax.stderr
+    assert f"go run {GO_DEADCODE} -test ./..." in text
+
+
+@pytest.mark.parametrize(
+    ("output", "code", "passes"),
+    [
+        ("", 0, True),
+        ("internal/planted/planted.go:3:6: unreachable func: Planted\n", 0, False),
+        ("", 2, False),
+    ],
+    ids=["clean", "dead-code", "tool-error"],
+)
+def test_go_deadcode_runner_fails_on_any_report_or_tool_error(
+    tmp_path: Path, output: str, code: int, passes: bool
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "go-calls.log"
+    report = tmp_path / "report.txt"
+    report.write_text(output, encoding="utf-8")
+    fake = bin_dir / "go"
+    fake.write_text(
+        f'#!/bin/sh\necho "$@" >> "{calls}"\ncat "{report}"\nexit {code}\n', encoding="utf-8"
+    )
+    fake.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    result = subprocess.run(
+        ["bash", str(GO_DEADCODE_SCRIPT)],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert calls.read_text(encoding="utf-8") == f"run {GO_DEADCODE} -test ./...\n"
+    assert (result.returncode == 0) is passes, result.stdout + result.stderr
+    assert result.stdout == output

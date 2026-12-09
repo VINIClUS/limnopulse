@@ -51,7 +51,7 @@ WORKERS_RECIPES = {
     ],
     "workers-clean": ["rm -rf dist/workers"],
 }
-QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal")
+QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal", "deadcode", "deps")
 AGGREGATED_QUALITY_RECIPES = {
     "lint": ["uv sync --locked --extra dev", "uv run --locked --no-sync ruff check"],
     "formal": [
@@ -133,6 +133,8 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "typecheck",
         "go-lint",
         "formal",
+        "deadcode",
+        "deps",
     }
     expected_jobs = {
         "python": (
@@ -161,6 +163,24 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
             "typecheck",
         ),
         "go-lint": (["actions/checkout", "actions/setup-go"], "go-lint"),
+        "deadcode": (
+            [
+                "actions/checkout",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+                "actions/setup-go",
+            ],
+            "deadcode",
+        ),
+        "deps": (
+            [
+                "actions/checkout",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+                "actions/setup-go",
+            ],
+            "deps",
+        ),
         "formal": (
             [
                 "actions/checkout",
