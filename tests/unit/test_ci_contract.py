@@ -207,7 +207,13 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     frontend_actions = [step["uses"].partition("@")[0] for step in frontend_steps if "uses" in step]
     frontend_runs = [step["run"] for step in frontend_steps if "run" in step]
     assert frontend_actions == ["actions/checkout", "actions/setup-node"]
-    assert frontend_runs == ["npm ci", "npm test", "npm run typecheck", "npm run build"]
+    assert frontend_runs == [
+        "npm ci",
+        "npm test",
+        "npm run typecheck",
+        "npm run knip",
+        "npm run build",
+    ]
 
     assert [name for name, job in workflow["jobs"].items() if "services" in job] == [
         "influx",

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
-export const fixedTime = new Date("2026-09-19T20:30:00-03:00");
-export const tenants = [
+const fixedTime = new Date("2026-09-19T20:30:00-03:00");
+const tenants = [
   {
     tenant_id: "tnt_1",
     name: "Fazenda Santana",
@@ -16,7 +16,7 @@ export const tenants = [
     status: "active",
   },
 ];
-export const ponds = Array.from({ length: 4 }, (_, i) => ({
+const ponds = Array.from({ length: 4 }, (_, i) => ({
   tenant_id: "tnt_1",
   pond_id: `pond_${i + 1}`,
   asset_id: `ast_${i + 1}`,

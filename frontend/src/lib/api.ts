@@ -94,7 +94,7 @@ export type Device = {
   name: string;
   status: string;
 };
-export type MetricKey =
+type MetricKey =
   | "water.temperature"
   | "water.ph"
   | "water.dissolved_oxygen"
@@ -116,14 +116,14 @@ export type Observation = {
   component_id: string;
   quality: { state: string; flags: string[]; provenance: string[] };
 };
-export type Stats = {
+type Stats = {
   unit: string;
   count: number;
   min: number | null;
   max: number | null;
   mean: number | null;
 };
-export type SummaryPoint = {
+type SummaryPoint = {
   observed_at: string;
   metric_key: MetricKey;
   mean: number;

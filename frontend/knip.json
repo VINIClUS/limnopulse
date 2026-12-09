@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/main.tsx", "scripts/*.mjs"],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "e2e/**/*.ts",
+    "scripts/**/*.mjs",
+    "*.config.ts"
+  ],
+  "vitest": {
+    "config": ["vite.config.ts"],
+    "entry": ["src/**/*.test.{ts,tsx}", "src/test/setup.ts"]
+  },
+  "playwright": {
+    "config": ["playwright*.config.ts"],
+    "entry": ["e2e/**/*.spec.ts"]
+  }
+}
