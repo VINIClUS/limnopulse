@@ -46,8 +46,8 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
   sandbox-recipient verification. `SES_FROM_EMAIL` is a runtime secret/config
   chosen per environment, not a generic stack default.
 - Container orchestration, worker autoscaling or dashboards. The relay,
-  evaluator and monitor schedules are systemd timers in the workers bundle
-  (ADR-020), not cloud resources.
+  evaluator and monitor schedules are Kubernetes CronJobs in the gitops
+  repository, not cloud resources.
 - Telegram container orchestration, webhook registration and secret values.
 - WhatsApp, SMS, or mobile push delivery.
 
@@ -118,8 +118,7 @@ the state would be a plaintext secret. Each `<principal>_iam_user_name` output
 names a user. When enabling a role, an operator creates its key out of band
 with their own credentials. They write it straight into the role's
 `aws-access-key-id` and `aws-secret-access-key` credentials under
-`/etc/limnopulse/workers/credentials/<role>/`
-([`ops/workers/README.md`](../../ops/workers/README.md)), so the secret never
+`/limnopulse/cloud/<role>/credentials/` in SSM Parameter Store, so the secret never
 reaches a terminal, a shell history, an env file, a ticket or chat.
 
 The function below works in this order:
@@ -207,7 +206,7 @@ To enable a role:
 1. If the role has a delivery flag, turn it on; its principal and alarms then
    exist. Leave `<role>_enabled` false.
 2. Create the role's access key and install it, as above.
-3. Enable its unit or timer with a persistent `systemctl enable --now`.
+3. Enable its workload in the gitops overlay (`suspend: false` or `replicas: 1`).
 4. Wait for the first `UnitHealthy` datapoint, then until every alarm of the
    role is `OK`: its unit-health alarm and, for a consumer, its queue age, depth
    and DLQ alarms. CloudWatch acts only on state changes, so an alarm already in
@@ -226,7 +225,7 @@ To enable a role:
 To disable a role, reverse the order:
 
 1. Set `<role>_enabled = false` and apply it.
-2. Disable the unit or timer. `worker-monitor` stops publishing for the role.
+2. Disable its workload in the gitops overlay. `worker-monitor` stops publishing for the role.
 3. Delete the role's access key (`aws iam delete-access-key`) and its
    credential files.
 4. Turn a delivery flag off only after every role it carries is disabled and
@@ -370,3 +369,15 @@ enabled role has run under its own principal:
    `notification_jobs_access`, `email_worker` in `ses.tf`, `telegram_worker` in
    `telegram.tf`), the `workers_iam_user_name` output, and the `workers` checks in
    `tests/unit/test_iam_runtime_transactions.py`.
+
+## Delivery
+
+`delivery.tf` holds the principals of the Argo CD and Kubernetes delivery path:
+
+- `<project_name>-<environment>-external-secrets` reads SSM parameters under
+  `/<project_name>/<environment>/*` and decrypts them through the SSM default key.
+- `alias/<project_name>-<environment>-image-signing` is an `ECC_NIST_P256`
+  `SIGN_VERIFY` key. `<project_name>-<environment>-image-signer` may only sign
+  with it, read its public key and describe it.
+
+Create both users' access keys out of band, as for the worker roles.

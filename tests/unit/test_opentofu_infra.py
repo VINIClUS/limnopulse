@@ -453,12 +453,21 @@ UNCHANGED_FILE_SHA256 = {
 # may only append telemetry_ingress* / telemetry_ingest* blocks to those files, and ADR-020
 # S6 only the ADR020_VARIABLES and ADR020_OUTPUTS blocks.
 INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
+DELIVERY_OUTPUTS = frozenset(
+    {
+        "external_secrets_iam_user_name",
+        "image_signing_kms_key_arn",
+        "image_signing_kms_alias_name",
+        "image_signer_iam_user_name",
+    }
+)
 PRE_P3_BLOCKS_SHA256 = {
     "variables.tf": "065e3ab3c03a0c7ca7383974d56d2893ef8a2f7c85a6d3d46cbded158b9b6fd6",
     "outputs.tf": "67f70e1569ba6bb1fc765025f92b8358101f8b90fc453272e8d46fd960aadda4",
 }
 MODULE_TF_FILES = {
     "cognito.tf",
+    "delivery.tf",
     "dynamodb.tf",
     "iam_runtime.tf",
     "ingestion_queues.tf",
@@ -632,7 +641,8 @@ def _pre_p3_digest(relative_path: str) -> str:
             block.labels
             and (
                 block.labels[0].startswith(("telemetry_ingress", "telemetry_ingest"))
-                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS
+                or block.labels[0]
+                in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS | DELIVERY_OUTPUTS
                 or block.labels[0] in IOT_VARIABLES | set(IOT_OUTPUTS)
             )
         )
@@ -1434,7 +1444,7 @@ def test_worker_alarms_are_exactly_the_role_table_alarms() -> None:
 
     expected: set[str] = set()
     for role in table["roles"]:
-        if role["lifecycle"] == "compose":
+        if role["lifecycle"] == "python":
             continue  # the ingest worker's queue alarms live in ingestion_queues.tf
         gate = principals[role["iam_principal"]].attrs.get("count")
         consumed = [queue["queue"] for queue in role["queues"] if queue["access"] == "consume"]
@@ -2242,3 +2252,72 @@ def test_iot_queue_alarms_watch_age_depth_and_dead_letters_on_the_worker_topic()
             assert alarm.blocks == [], label
             _queue_alarm_attrs(alarm, kind, queue, queues)
     assert set(alarms) == expected
+
+
+def _delivery_blocks() -> list[_HclBlock]:
+    return _tofu_blocks("delivery.tf")
+
+
+def _delivery_statements() -> dict[str, _HclBlock]:
+    document = _policy_documents(_delivery_blocks())["external_secrets_read"]
+    return {block.attrs["sid"].strip('"'): block for block in document.nested("statement")}
+
+
+def test_delivery_tf_external_secrets_user_reads_only_its_ssm_prefix() -> None:
+    users = _resources(_delivery_blocks(), "aws_iam_user")
+    statements = _delivery_statements()
+    text = _strip_comments(_read("delivery.tf"))
+
+    assert users["external_secrets"].attrs["name"] == (
+        '"${var.project_name}-${var.environment}-external-secrets"'
+    )
+    assert users["external_secrets"].attrs["tags"] == "local.common_tags"
+    read = statements["ReadParameters"]
+    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == {
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+        "ssm:DescribeParameters",
+    }
+    assert read.attrs["resources"].count("parameter/${var.project_name}/${var.environment}/*") == 1
+    assert "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}" in (
+        read.attrs["resources"]
+    )
+    decrypt = statements["DecryptParametersWithTheSsmDefaultKey"]
+    assert decrypt.attrs["actions"].strip("[] \n") == '"kms:Decrypt"'
+    (condition,) = decrypt.nested("condition")
+    assert condition.attrs["variable"] == '"kms:ViaService"'
+    assert condition.attrs["values"] == '["ssm.${var.aws_region}.amazonaws.com"]'
+    assert "ssm:PutParameter" not in text
+
+
+def test_delivery_tf_signing_key_is_asymmetric_and_only_the_signer_uses_it() -> None:
+    blocks = _delivery_blocks()
+    (key,) = _resources(blocks, "aws_kms_key").values()
+    (alias,) = _resources(blocks, "aws_kms_alias").values()
+    users = _resources(blocks, "aws_iam_user")
+    document = _policy_documents(blocks)["image_signer"]
+    (statement,) = document.nested("statement")
+
+    assert key.attrs["key_usage"] == '"SIGN_VERIFY"'
+    assert key.attrs["customer_master_key_spec"] == '"ECC_NIST_P256"'
+    assert alias.attrs["name"] == '"alias/${var.project_name}-${var.environment}-image-signing"'
+    assert alias.attrs["target_key_id"] == "aws_kms_key.image_signing.key_id"
+    assert users["image_signer"].attrs["name"] == (
+        '"${var.project_name}-${var.environment}-image-signer"'
+    )
+    assert set(re.findall(r'"(kms:\w+)"', statement.attrs["actions"])) == {
+        "kms:Sign",
+        "kms:GetPublicKey",
+        "kms:DescribeKey",
+    }
+    assert statement.attrs["resources"] == "[aws_kms_key.image_signing.arn]"
+
+
+def test_delivery_tf_creates_no_access_keys_and_exposes_outputs() -> None:
+    text = _strip_comments(_read("delivery.tf"))
+    outputs = _read("outputs.tf")
+
+    assert "aws_iam_access_key" not in text
+    for name in sorted(DELIVERY_OUTPUTS):
+        assert f'output "{name}"' in outputs

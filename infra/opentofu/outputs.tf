@@ -237,3 +237,23 @@ output "aws_account_id" {
   description = "AWS_ACCOUNT_ID"
   value       = try(data.aws_caller_identity.iot[0].account_id, null)
 }
+
+output "external_secrets_iam_user_name" {
+  description = "IAM user External Secrets Operator reads SSM parameters with; create its access key out of band."
+  value       = aws_iam_user.external_secrets.name
+}
+
+output "image_signing_kms_key_arn" {
+  description = "Asymmetric KMS key cosign signs the Limnopulse images with."
+  value       = aws_kms_key.image_signing.arn
+}
+
+output "image_signing_kms_alias_name" {
+  description = "Alias of the image signing key; cosign addresses it as awskms:///<alias>."
+  value       = aws_kms_alias.image_signing.name
+}
+
+output "image_signer_iam_user_name" {
+  description = "IAM user the image pipeline signs with; create its access key out of band."
+  value       = aws_iam_user.image_signer.name
+}
