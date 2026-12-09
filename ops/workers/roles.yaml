@@ -1,9 +1,4 @@
-# ADR-020 normative worker role table. tests/unit/test_worker_roles.py validates it, and
-# the workers bundle ships it as roles.json for worker-monitor. Keep it the single source
-# for unit names, paths, credentials, IAM principals, alarms and enable variables.
-#
-# shared_lifecycles lists roles that share one supervised process (the same service unit
-# or Compose service). Each entry needs {roles: [...], justification: "..."}. None today.
+# Normative worker role table; see tests/unit/test_worker_roles.py.
 
 schema_version: 1
 
@@ -13,73 +8,18 @@ exit_codes:
   partial_run: 2
   configuration_error: 78
 
-paths:
-  workers_root: /opt/limnopulse/workers
-  releases: /opt/limnopulse/workers/releases
-  current: /opt/limnopulse/workers/current
-  state: /opt/limnopulse/workers/state
-  config: /etc/limnopulse/workers
-  credentials: /etc/limnopulse/workers/credentials
-  # LoadCredential=<name>:<credential_source>. Every role reads its own principal's keys
-  # from its own directory, even though the credential names repeat across roles.
-  credential_source: /etc/limnopulse/workers/credentials/{role}/{credential}
-  units: /etc/systemd/system
-
 unit_health:
   namespace: Limnopulse/Workers
   metric: UnitHealthy
   dimension: Role
-  # A one-shot role is unhealthy when its last successful run is older than this many
-  # schedule intervals, or when its timer is not active.
   oneshot_stale_after_intervals: 3
-  # Only these exit codes count as a successful run. Exit 2 (partial) is unhealthy, and
-  # units never set SuccessExitStatus=2.
   oneshot_success_exit_codes: [0]
-  # Published only for roles whose service (continuous) or timer (one-shot) has
-  # UnitFileState=enabled. A disabled role publishes nothing.
-  published_when: unit_file_enabled
+  published_when: workload_enabled
   treat_missing_data: breaching
 
-bundle:
-  format: 1
-  oci_repository: ghcr.io/viniclus/limnopulse/workers
-  artifact_type: application/vnd.limnopulse.workers.bundle.v1
-  layer_media_type: application/vnd.limnopulse.workers.bundle.v1.tar+gzip
-  file: limnopulse-workers-{tag}.tar.gz
-  checksum_manifest: SHA256SUMS
-  metadata: bundle.env
-  role_table: roles.json
-  binaries: bin
-  units: systemd
-  releases_kept: 2
-
-activation:
-  helper: /usr/local/sbin/limnopulse-workers-activate
-  commands: [stage, activate, deactivate, status]
-  exit_codes:
-    success: 0
-    failure: 1
-    floor_refused: 3
-    usage: 78
-  sudoers: "limnopulse-deploy ALL=(root) NOPASSWD: /usr/local/sbin/limnopulse-workers-activate"
-
-deploy:
-  forced_command: "^main-[0-9a-f]{40} [0-9a-f]{64}$"
-  compose_profiles: [ingestion, ingress, aws-iot]
-  profiled_services:
-    - compose_service: ingress
-      compose_profile: ingress
-      host_enable_env: INGRESS_ENABLED
-
-# Set on every Go unit. GOTRACEBACK=crash: an unrecovered panic dies by SIGABRT instead
-# of exiting 2, so it cannot pass for a partial run. LIMNOPULSE_SUPERVISOR=systemd: the
-# worker then requires CREDENTIALS_DIRECTORY instead of falling back to the AWS default
-# chain (INVOCATION_ID cannot tell, terminals and CI runners inherit it).
 go_unit_environment:
   GOTRACEBACK: crash
-  LIMNOPULSE_SUPERVISOR: systemd
-
-shared_lifecycles: []
+  LIMNOPULSE_SUPERVISOR: kubernetes
 
 roles:
   - name: alert-evaluator
@@ -88,15 +28,18 @@ roles:
     work: rules → outbox
     schedule_seconds: 60
     timeout_start_seconds: 50
-    units:
-      service: limnopulse-alert-evaluator.service
-      timer: limnopulse-alert-evaluator.timer
-    binary: /opt/limnopulse/workers/current/bin/alert-evaluator
-    env_file: /etc/limnopulse/workers/alert-evaluator.env
+    workload:
+      kind: CronJob
+      image: go-workers
+      command: [/usr/local/bin/alert-evaluator]
+      schedule: "* * * * *"
+      active_deadline_seconds: 50
+      termination_grace_seconds: 30
+      strategy: RollingUpdate
     credentials: [aws-access-key-id, aws-secret-access-key, influxdb-token]
     iam_principal: alert_evaluator
     enable_variable: alert_evaluator_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues: []
     alarms: [unit-health]
     rollback:
@@ -109,15 +52,18 @@ roles:
     work: outbox → channel SQS lanes
     schedule_seconds: 60
     timeout_start_seconds: 50
-    units:
-      service: limnopulse-notification-relay.service
-      timer: limnopulse-notification-relay.timer
-    binary: /opt/limnopulse/workers/current/bin/notification-relay
-    env_file: /etc/limnopulse/workers/notification-relay.env
+    workload:
+      kind: CronJob
+      image: go-workers
+      command: [/usr/local/bin/notification-relay]
+      schedule: "* * * * *"
+      active_deadline_seconds: 50
+      termination_grace_seconds: 30
+      strategy: RollingUpdate
     credentials: [aws-access-key-id, aws-secret-access-key]
     iam_principal: notification_relay
     enable_variable: notification_relay_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues:
       - {queue: notification_jobs, access: produce}
       - {queue: telegram_notification_jobs, access: produce}
@@ -132,16 +78,18 @@ roles:
     work: SQS email jobs → SES (SES consumer 1)
     single_instance: false
     stall_after_seconds: 90
-    watchdog_seconds: 120
     timeout_stop_seconds: 45
-    units:
-      service: limnopulse-email-worker.service
-    binary: /opt/limnopulse/workers/current/bin/email-worker
-    env_file: /etc/limnopulse/workers/email-worker.env
+    workload:
+      kind: Deployment
+      image: go-workers
+      command: [/usr/local/bin/email-worker]
+      healthcheck: [/usr/local/bin/email-worker, healthcheck]
+      termination_grace_seconds: 60
+      strategy: RollingUpdate
     credentials: [aws-access-key-id, aws-secret-access-key]
     iam_principal: email_worker
     enable_variable: email_worker_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues:
       - {queue: notification_jobs, access: consume}
     alarms: [unit-health, queue-age, queue-depth, queue-dlq]
@@ -155,22 +103,22 @@ roles:
     work: SQS SES events → delivery state (SES consumer 2)
     single_instance: true
     stall_after_seconds: 90
-    watchdog_seconds: 120
     timeout_stop_seconds: 45
-    units:
-      service: limnopulse-ses-feedback-worker.service
-    binary: /opt/limnopulse/workers/current/bin/ses-feedback-worker
-    env_file: /etc/limnopulse/workers/ses-feedback-worker.env
+    workload:
+      kind: Deployment
+      image: go-workers
+      command: [/usr/local/bin/ses-feedback-worker]
+      healthcheck: [/usr/local/bin/ses-feedback-worker, healthcheck]
+      termination_grace_seconds: 60
+      strategy: Recreate
     credentials: [aws-access-key-id, aws-secret-access-key]
     iam_principal: ses_feedback_worker
     enable_variable: ses_feedback_worker_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues:
       - {queue: ses_events, access: consume}
     alarms: [unit-health, queue-age, queue-depth, queue-dlq]
     rollback:
-      # Raise floor to this release's epoch when it changes feedback recovery semantics;
-      # automatic rollback then refuses to activate an older epoch for this role.
       epoch: 1
       floor: 0
 
@@ -180,17 +128,18 @@ roles:
     work: SQS Telegram jobs → Bot API
     single_instance: false
     stall_after_seconds: 90
-    watchdog_seconds: 120
     timeout_stop_seconds: 45
-    units:
-      service: limnopulse-telegram-worker.service
-    binary: /opt/limnopulse/workers/current/bin/telegram-worker
-    env_file: /etc/limnopulse/workers/telegram-worker.env
-    # The Redis password reaches the unit through LoadCredential=, never the env file.
+    workload:
+      kind: Deployment
+      image: go-workers
+      command: [/usr/local/bin/telegram-worker]
+      healthcheck: [/usr/local/bin/telegram-worker, healthcheck]
+      termination_grace_seconds: 60
+      strategy: RollingUpdate
     credentials: [aws-access-key-id, aws-secret-access-key, redis-password]
     iam_principal: telegram_worker
     enable_variable: telegram_worker_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues:
       - {queue: telegram_notification_jobs, access: consume}
     alarms: [unit-health, queue-age, queue-depth, queue-dlq]
@@ -201,18 +150,21 @@ roles:
   - name: worker-monitor
     entrypoint: cmd/worker-monitor
     lifecycle: oneshot
-    work: unit health → CloudWatch
+    work: workload health → CloudWatch
     schedule_seconds: 60
     timeout_start_seconds: 50
-    units:
-      service: limnopulse-worker-monitor.service
-      timer: limnopulse-worker-monitor.timer
-    binary: /opt/limnopulse/workers/current/bin/worker-monitor
-    env_file: /etc/limnopulse/workers/worker-monitor.env
+    workload:
+      kind: CronJob
+      image: go-workers
+      command: [/usr/local/bin/worker-monitor]
+      schedule: "* * * * *"
+      active_deadline_seconds: 50
+      termination_grace_seconds: 30
+      strategy: RollingUpdate
     credentials: [aws-access-key-id, aws-secret-access-key]
     iam_principal: worker_monitor
     enable_variable: worker_monitor_enabled
-    unit_health: systemd
+    unit_health: kubernetes
     queues: []
     alarms: [unit-health]
     rollback:
@@ -223,11 +175,9 @@ roles:
     entrypoint: cmd/limnopulse-admin
     lifecycle: cli
     work: backfills
-    binary: /opt/limnopulse/workers/current/bin/limnopulse-admin
-    # An operator runs it by hand with operator-supplied credentials; it has no unit.
     iam_principal: limnopulse_admin
     unit_health: none
-    unit_health_reason: operator CLI with no unit
+    unit_health_reason: operator CLI with no workload
     queues: []
     alarms: []
     rollback:
@@ -236,50 +186,40 @@ roles:
 
   - name: telemetry-ingest
     entrypoint: python -m limnopulse_workers.telemetry_ingest
-    image: ghcr.io/viniclus/limnopulse/python-workers
-    lifecycle: compose
+    lifecycle: python
     work: SQS telemetry ingress → observations
-    compose_service: telemetry-ingest-worker
-    compose_profile: ingestion
-    restart: unless-stopped
-    # Written on every loop turn; the stall threshold is derived from the worker's deadlines
-    # and recorded in the stamp itself. A stall exits 1, a configuration error exits 78 and
-    # the Compose entrypoint guard then parks the container.
+    workload:
+      kind: Deployment
+      image: python-workers
+      command: [python, -m, limnopulse_workers.telemetry_ingest]
+      healthcheck: [python, -m, limnopulse_workers.telemetry_ingest, healthcheck]
+      termination_grace_seconds: 90
+      strategy: Recreate
     liveness_file: /tmp/limnopulse-telemetry-ingest.liveness
-    healthcheck: python -m limnopulse_workers.telemetry_ingest healthcheck
-    configuration_error: park
     iam_principal: telemetry_ingest
     enable_variable: telemetry_ingress
-    # The VPS-side switch, distinct from enable_variable (the OpenTofu/AWS gate). The deploy
-    # starts and waits for this worker only when Compose resolves it to true, else removes it.
-    host_enable_env: TELEMETRY_INGEST_WORKER_ENABLED
     unit_health: none
-    unit_health_reason: >-
-      worker-monitor gets no Docker socket; the Compose healthcheck and the
-      telemetry-ingress queue age, depth and DLQ alarms observe this role
+    unit_health_reason: the Deployment probe and the telemetry-ingress queue age, depth and DLQ alarms observe this role
     queues:
       - {queue: telemetry_ingress, access: consume}
     alarms: [queue-age, queue-depth, queue-dlq]
 
   - name: aws-iot-provisioning
     entrypoint: python -m limnopulse_workers.aws_iot_provisioning
-    image: ghcr.io/viniclus/limnopulse/python-workers
-    lifecycle: compose
+    lifecycle: python
     work: SQS provisioning commands and device connection events → AWS IoT things and certificates
-    compose_service: aws-iot-provisioning-worker
-    compose_profile: aws-iot
-    restart: unless-stopped
+    workload:
+      kind: Deployment
+      image: python-workers
+      command: [python, -m, limnopulse_workers.aws_iot_provisioning]
+      healthcheck: [python, -m, limnopulse_workers.aws_iot_provisioning, healthcheck]
+      termination_grace_seconds: 90
+      strategy: Recreate
     liveness_file: /tmp/limnopulse-aws-iot-provisioning.liveness
-    healthcheck: python -m limnopulse_workers.aws_iot_provisioning healthcheck
-    configuration_error: park
     iam_principal: aws_iot_provisioning
     enable_variable: aws_iot
-    host_enable_env: AWS_IOT_PROVISIONING_WORKER_ENABLED
     unit_health: none
-    unit_health_reason: >-
-      worker-monitor gets no Docker socket; the Compose healthcheck and the
-      provisioning-commands and device-connection-events queue age, depth and
-      DLQ alarms observe this role
+    unit_health_reason: the Deployment probe and the provisioning-commands and device-connection-events queue age, depth and DLQ alarms observe this role
     queues:
       - {queue: provisioning_commands, access: consume}
       - {queue: device_connection_events, access: consume}
