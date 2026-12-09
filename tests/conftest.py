@@ -1,11 +1,24 @@
 """Suite-wide fixtures."""
 
 import logging
+import os
 from collections.abc import Iterator
 
 import pytest
+from hypothesis import settings
 
 from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
+
+settings.register_profile(
+    "ci",
+    settings.get_profile("ci"),
+    derandomize=True,
+    deadline=None,
+    max_examples=200,
+    print_blob=True,
+)
+settings.register_profile("dev", max_examples=100, deadline=None)
+settings.load_profile("ci" if os.environ.get("CI") == "true" else "dev")
 
 
 @pytest.fixture(autouse=True)

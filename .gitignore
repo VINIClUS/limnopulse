@@ -35,3 +35,4 @@ frontend/.env.*.local
 artifacts/visual/playwright-report/
 artifacts/visual/test-results/
 artifacts/local-tests/
+.hypothesis/

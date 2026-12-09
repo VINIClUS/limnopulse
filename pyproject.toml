@@ -10,6 +10,7 @@ dev = [
   "deptry==0.25.1",
   "fakeredis>=2.23",
   "httpx>=0.27",
+  "hypothesis==6.170.36",
   "mypy>=2.4",
   "PyYAML>=6.0",
   "pytest>=8.2",
