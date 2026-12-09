@@ -22,7 +22,6 @@ import (
 func newSupervisor(stallAfter time.Duration, signals chan os.Signal) workerproc.Continuous {
 	return workerproc.Continuous{
 		StallAfter: stallAfter, StallExitGrace: time.Second,
-		Lookup:  func(string) (string, bool) { return "", false },
 		Signals: signals,
 	}
 }
@@ -250,11 +249,11 @@ func TestRoleMainExits78BeforeRunningOnABadSettingOrFlag(t *testing.T) {
 	}
 }
 
-func TestRoleMainExits78WithoutCredentialsUnderSystemd(t *testing.T) {
+func TestRoleMainExits78WithoutCredentialsUnderKubernetes(t *testing.T) {
 	loads, runs := 0, 0
 	var output bytes.Buffer
 	code := testRole(&loads, &runs).Main(context.Background(), nil, &output,
-		roleEnv(map[string]string{"ROLE_SETTING": "on", workerproc.SupervisorEnv: "systemd"}),
+		roleEnv(map[string]string{"ROLE_SETTING": "on", workerproc.SupervisorEnv: "kubernetes"}),
 		newSupervisor(time.Second, make(chan os.Signal)))
 	if code != workerproc.ExitConfiguration || loads != 0 || runs != 0 {
 		t.Fatalf("exit=%d loads=%d runs=%d", code, loads, runs)
@@ -317,5 +316,41 @@ func TestRoleMainNamesTheFailingSetting(t *testing.T) {
 		newSupervisor(time.Second, make(chan os.Signal)))
 	if !strings.Contains(output.String(), `"settings":["ROLE_SETTING"]`) {
 		t.Fatalf("output = %s", output.String())
+	}
+}
+
+func TestRoleMainHealthcheckAnswersFromTheLivenessStamp(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	loads, runs := 0, 0
+	role := testRole(&loads, &runs)
+	role.Name = "consumer-test"
+	var output bytes.Buffer
+	if code := role.Main(context.Background(), []string{"healthcheck"}, &output, roleEnv(nil), workerproc.Continuous{}); code != workerproc.ExitFailure {
+		t.Fatalf("without a stamp: exit %d", code)
+	}
+	signals := make(chan os.Signal, 1)
+	supervisor := newSupervisor(time.Second, signals)
+	supervisor.LivenessFile = workerproc.LivenessPath(role.Name)
+	done := runAsync(supervisor, &bytes.Buffer{}, func(ctx context.Context, loop worker.Loop) (worker.RunSummary, error) {
+		if err := loop.Ready(); err != nil {
+			return worker.RunSummary{}, err
+		}
+		<-ctx.Done()
+		return worker.RunSummary{Result: "success", Graceful: true}, nil
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for workerproc.Healthcheck(supervisor.LivenessFile, &bytes.Buffer{}, nil) != workerproc.ExitSuccess {
+		if time.Now().After(deadline) {
+			t.Fatal("no fresh stamp")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code := role.Main(context.Background(), []string{"healthcheck"}, &output, roleEnv(nil), workerproc.Continuous{}); code != workerproc.ExitSuccess {
+		t.Fatalf("with a stamp: exit %d", code)
+	}
+	signals <- syscall.SIGTERM
+	<-done
+	if loads != 0 || runs != 0 {
+		t.Fatalf("healthcheck loaded %d and ran %d", loads, runs)
 	}
 }

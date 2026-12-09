@@ -24,7 +24,10 @@ import (
 )
 
 // stallAfter is this role's stall_after_seconds in ops/workers/roles.yaml.
-const stallAfter = 90 * time.Second
+const (
+	roleName   = "email-worker"
+	stallAfter = 90 * time.Second
+)
 
 type dependencies struct {
 	Output     io.Writer
@@ -36,12 +39,13 @@ type dependencies struct {
 func main() {
 	os.Exit(runMain(context.Background(), os.Args[1:], dependencies{
 		Output: os.Stdout, LookupEnv: os.LookupEnv,
-		Supervisor: workerproc.Continuous{StallAfter: stallAfter}, Run: workercompose.Run,
+		Supervisor: workerproc.Continuous{StallAfter: stallAfter, LivenessFile: workerproc.LivenessPath(roleName)}, Run: workercompose.Run,
 	}))
 }
 
 func runMain(ctx context.Context, args []string, deps dependencies) int {
 	return consumer.Role[workerconfig.RunConfig]{
+		Name: roleName,
 		Load: func(args []string, lookup func(string) (string, bool)) (workerconfig.RunConfig, error) {
 			config, err := workerconfig.LoadEmail(args, lookup)
 			if err != nil {

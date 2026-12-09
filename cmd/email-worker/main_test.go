@@ -35,7 +35,7 @@ func environment(extra map[string]string) func(string) (string, bool) {
 
 func supervisor(signals chan os.Signal) workerproc.Continuous {
 	return workerproc.Continuous{
-		StallAfter: time.Second, Lookup: func(string) (string, bool) { return "", false }, Signals: signals,
+		StallAfter: time.Second, Signals: signals,
 	}
 }
 
@@ -77,7 +77,7 @@ func TestEmailWorkerExits78OnConfigurationErrors(t *testing.T) {
 		"feedback flag":   {args: []string{"--feedback-concurrency=2"}, lookup: environment(nil)},
 		"bad flag":        {args: []string{"--send-concurrency=x"}, lookup: environment(nil)},
 		"missing sender":  {lookup: environment(map[string]string{"SES_FROM_EMAIL": ""})},
-		"no credentials":  {lookup: environment(map[string]string{workerproc.SupervisorEnv: "systemd"})},
+		"no credentials":  {lookup: environment(map[string]string{workerproc.SupervisorEnv: "kubernetes"})},
 		"unknown APP_ENV": {lookup: environment(map[string]string{"APP_ENV": "dev"})},
 		"malformed SES source": {lookup: environment(map[string]string{
 			"NOTIFICATION_EMAIL_SENDER_MODE": "aws", "SES_FROM_EMAIL": "Alerts alerts@example.com",
@@ -145,5 +145,20 @@ func TestEmailWorkerRejectsASendRateWhoseWaitOutlastsTheStallLimit(t *testing.T)
 		if (err != nil) != test.wantErr {
 			t.Fatalf("rate %v: err=%v", test.rate, err)
 		}
+	}
+}
+
+func TestHealthcheckFailsWithoutALivenessStampAndStartsNothing(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	started := false
+	code := runMain(context.Background(), []string{"healthcheck"}, dependencies{
+		Output: &bytes.Buffer{}, LookupEnv: environment(nil), Supervisor: supervisor(make(chan os.Signal)),
+		Run: func(context.Context, workerconfig.RunConfig, workercmd.AWSLoader, worker.Loop) (worker.RunSummary, error) {
+			started = true
+			return worker.RunSummary{}, nil
+		},
+	})
+	if code != workerproc.ExitFailure || started {
+		t.Fatalf("exit=%d started=%t", code, started)
 	}
 }

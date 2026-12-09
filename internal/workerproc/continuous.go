@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"os/signal"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,24 +28,24 @@ const (
 
 // Loop is what a continuous worker reports to its supervisor.
 type Loop interface {
-	// Ready sends READY=1 once start-up has finished; it also counts as progress.
+	// Ready marks the end of start-up; it also counts as progress.
 	Ready() error
 	// Progress records that the loop advanced: a receive turn returned or a message
-	// finished. Only fresh progress feeds the systemd watchdog.
+	// finished. It refreshes the liveness stamp.
 	Progress()
 }
 
-// Continuous supervises one continuous worker inside its process (ADR-020): it sends
-// READY=1 and STOPPING=1, feeds the systemd watchdog only while the loop makes progress,
-// and ends the process with exit 1 when progress stops for StallAfter. The worker exits
-// 0 only after a stop signal.
+// Continuous supervises one continuous worker inside its process: it refreshes the
+// liveness stamp on every progress mark and ends the process with exit 1 when progress
+// stops for StallAfter. The worker exits 0 only after a stop signal.
 type Continuous struct {
-	// StallAfter is the longest legitimate gap between two progress marks. It must stay
-	// below the unit's WatchdogSec so this clean exit normally wins over SIGABRT.
+	// StallAfter is the longest legitimate gap between two progress marks. It is also the
+	// threshold recorded in the liveness stamp.
 	StallAfter time.Duration
+	// LivenessFile is where the stamp is written; empty disables it.
+	LivenessFile string
 	// StallExitGrace bounds the wait for run to return after a stall; zero means 5 s.
 	StallExitGrace time.Duration
-	Lookup         LookupEnv
 	// Signals replaces SIGTERM/SIGINT delivery in tests.
 	Signals <-chan os.Signal
 	Now     func() time.Time
@@ -69,17 +68,6 @@ func (supervisor Continuous) Run(parent context.Context, run func(context.Contex
 	if now == nil {
 		now = time.Now
 	}
-	notifier, err := NotifierFromEnv(supervisor.Lookup)
-	if err != nil {
-		return configurationOutcome(err)
-	}
-	watchdog, err := WatchdogTimeout(supervisor.Lookup, os.Getpid())
-	if err != nil {
-		return configurationOutcome(err)
-	}
-	if watchdog > 0 && watchdog <= supervisor.StallAfter {
-		return configurationOutcome(errors.New("WatchdogSec must exceed the stall threshold"))
-	}
 	signals := supervisor.Signals
 	if signals == nil {
 		delivered := make(chan os.Signal, 1)
@@ -93,29 +81,26 @@ func (supervisor Continuous) Run(parent context.Context, run func(context.Contex
 	}
 
 	// Only the supervisor cancels the worker: a parent cancellation goes through stop()
-	// first, so the drain is always classified as a stop and announced with STOPPING=1.
+	// first, so the drain is always classified as a stop.
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
 	defer cancel(nil)
-	loop := &loopState{notifier: notifier, now: now, start: now()}
+	loop := &loopState{now: now, start: now()}
+	if supervisor.LivenessFile != "" {
+		loop.stamp = &stamp{path: supervisor.LivenessFile, threshold: supervisor.StallAfter}
+	}
 	loop.Progress()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, loop) }()
 
-	check := supervisor.StallAfter / 4
-	if watchdog > 0 && watchdog/2 < check {
-		check = watchdog / 2
-	}
-	ticker := time.NewTicker(max(check, time.Millisecond))
+	ticker := time.NewTicker(max(supervisor.StallAfter/4, time.Millisecond))
 	defer ticker.Stop()
 	stopping := false
 	stop := func() {
 		if !stopping {
 			stopping = true
-			_ = notifier.Stopping()
 			cancel(ErrStopSignal)
 		}
 	}
-	var lastPing time.Time
 	parentDone := parent.Done()
 	for {
 		select {
@@ -127,7 +112,7 @@ func (supervisor Continuous) Run(parent context.Context, run func(context.Contex
 			parentDone = nil
 			stop()
 		case <-ticker.C:
-			// Shutdown has its own drain budget and the unit's TimeoutStopSec.
+			// Shutdown has its own drain budget and the pod's termination grace period.
 			if stopping {
 				continue
 			}
@@ -139,11 +124,6 @@ func (supervisor Continuous) Run(parent context.Context, run func(context.Contex
 				case <-time.After(grace):
 				}
 				return Outcome{ExitCode: ExitFailure, Reason: ReasonStalled, Err: ErrStalled}
-			}
-			if watchdog > 0 && current.Sub(lastPing) >= watchdog/2 {
-				// A failed ping is left to the systemd watchdog itself.
-				_ = notifier.Watchdog()
-				lastPing = current
 			}
 		}
 	}
@@ -171,24 +151,25 @@ func configurationOutcome(err error) Outcome {
 }
 
 type loopState struct {
-	notifier *Notifier
-	now      func() time.Time
+	stamp *stamp
+	now   func() time.Time
 	// start keeps time.Now's monotonic reading; progress is stored as the elapsed time
 	// since start so wall-clock steps never shift stall detection.
-	start     time.Time
-	elapsed   atomic.Int64
-	readyOnce sync.Once
-	readyErr  error
+	start   time.Time
+	elapsed atomic.Int64
 }
 
 func (loop *loopState) Ready() error {
-	loop.readyOnce.Do(func() { loop.readyErr = loop.notifier.Ready() })
 	loop.Progress()
-	return loop.readyErr
+	return nil
 }
 
 func (loop *loopState) Progress() {
-	loop.elapsed.Store(int64(loop.now().Sub(loop.start)))
+	current := loop.now()
+	loop.elapsed.Store(int64(current.Sub(loop.start)))
+	if loop.stamp != nil {
+		_ = loop.stamp.write(current)
+	}
 }
 
 func (loop *loopState) last() time.Time {

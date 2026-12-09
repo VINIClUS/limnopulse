@@ -15,7 +15,7 @@ from limnopulse_workers.settings import WorkerSettings
 from tests.support.local_workers import LOCAL_ENV_DIR, ROOT, RUN_WORKER, local_env
 from tests.support.worker_roles import load_roles, roles_by_name
 
-# worker-monitor reads systemd and publishes to CloudWatch; it has nothing to do locally.
+# worker-monitor reads the Kubernetes API and publishes to CloudWatch; it has nothing to do locally.
 LOCAL_ROLES = (
     "alert-evaluator",
     "notification-relay",
@@ -38,7 +38,7 @@ AWS_SDK_VARIABLES = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_META
 
 def test_compose_runs_no_go_worker():
     services = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["services"]
-    go_roles = {role["name"] for role in load_roles()["roles"] if role["lifecycle"] != "compose"}
+    go_roles = {role["name"] for role in load_roles()["roles"] if role["lifecycle"] != "python"}
     for name, service in services.items():
         assert name not in go_roles, name
         assert "notifications" not in str(service.get("build", "")), name
@@ -50,8 +50,8 @@ def test_each_local_role_has_local_settings_on_the_emulator_host_ports():
         LOCAL_ROLES + PYTHON_LOCAL_ROLES
     )
     roles = load_roles()["roles"]
-    go_roles = {role["name"] for role in roles if role["lifecycle"] != "compose"}
-    compose_roles = {role["name"] for role in roles if role["lifecycle"] == "compose"}
+    go_roles = {role["name"] for role in roles if role["lifecycle"] != "python"}
+    compose_roles = {role["name"] for role in roles if role["lifecycle"] == "python"}
     assert set(LOCAL_ROLES) <= go_roles
     assert set(PYTHON_LOCAL_ROLES) <= compose_roles
     for role in LOCAL_ROLES + PYTHON_LOCAL_ROLES:
@@ -108,7 +108,7 @@ def test_run_worker_builds_the_role_and_runs_it_with_the_local_settings(tmp_path
         "--receive-wait=0s",
         NOTIFY_SOCKET="/run/systemd/notify",
         CREDENTIALS_DIRECTORY="/run/credentials/x",
-        LIMNOPULSE_SUPERVISOR="systemd",
+        LIMNOPULSE_SUPERVISOR="kubernetes",
         SQS_NOTIFICATION_JOBS_URL="http://127.0.0.1:9324/000000000000/other-jobs",
     )
     assert result.returncode == 0, result.stderr

@@ -1,4 +1,4 @@
-// Package consumer runs one notification SQS consumer as its own ADR-020 process:
+// Package consumer runs one notification SQS consumer as its own process:
 // workerproc.Continuous supervises it, and the run ends with one JSON summary line.
 package consumer
 
@@ -17,13 +17,14 @@ import (
 // Role is one consumer entrypoint: the loader of its configuration and the composition that
 // runs it. Main is the whole process.
 type Role[C any] struct {
+	Name string
 	Load func(args []string, lookup func(string) (string, bool)) (C, error)
 	Run  func(context.Context, C, workercmd.AWSLoader, worker.Loop) (worker.RunSummary, error)
-	// Secret, when set, is an env key whose value comes from a credential under systemd.
+	// Secret, when set, is an env key whose value comes from a credential under Kubernetes.
 	Secret *Secret
 }
 
-// Secret names the LoadCredential= credential that replaces an env key.
+// Secret names the credential that replaces an env key.
 type Secret struct {
 	Credential string
 	Key        string
@@ -38,6 +39,9 @@ func (role Role[C]) Main(
 	lookup func(string) (string, bool),
 	supervisor workerproc.Continuous,
 ) int {
+	if workerproc.IsHealthcheck(args) {
+		return workerproc.Healthcheck(workerproc.LivenessPath(role.Name), output, nil)
+	}
 	load, creds, err := workercmd.AWSLoaderFromEnv(lookup)
 	if err != nil {
 		return workercmd.Fail(output, err, "credentials")

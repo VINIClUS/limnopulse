@@ -16,20 +16,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 )
 
-var testTable = filepath.Join("..", "..", "internal", "workermonitor", "testdata", "roles.json")
-
-type stubSystemctl struct {
-	states map[string]workermonitor.UnitState
+type stubWorkloads struct {
+	states map[string]workermonitor.WorkloadState
 	err    error
 	calls  int
 }
 
-func (stub *stubSystemctl) Show(_ context.Context, unit string) (workermonitor.UnitState, error) {
+func (stub *stubWorkloads) State(_ context.Context, _, name string) (workermonitor.WorkloadState, error) {
 	stub.calls++
-	if stub.err != nil {
-		return workermonitor.UnitState{}, stub.err
-	}
-	return stub.states[unit], nil
+	return stub.states[name], stub.err
 }
 
 type stubCloudWatch struct {
@@ -50,20 +45,20 @@ type harness struct {
 	env        environment
 	vars       map[string]string
 	stdout     *bytes.Buffer
-	systemctl  *stubSystemctl
+	workloads  *stubWorkloads
 	cloudwatch *stubCloudWatch
 }
 
-// newHarness runs the entrypoint with one enabled, running continuous role and the
-// process environment of a local run (no CREDENTIALS_DIRECTORY, not under systemd).
+// newHarness runs the entrypoint with one enabled, available deployment and the
+// process environment of a local run (no CREDENTIALS_DIRECTORY, not under Kubernetes).
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	isolateAWS(t, "us-east-1")
 	h := &harness{
 		vars:   make(map[string]string),
 		stdout: &bytes.Buffer{},
-		systemctl: &stubSystemctl{states: map[string]workermonitor.UnitState{
-			"limnopulse-email-worker.service": {LoadState: "loaded", UnitFileState: "enabled", ActiveState: "active", SubState: "running"},
+		workloads: &stubWorkloads{states: map[string]workermonitor.WorkloadState{
+			"email-worker": {Found: true, DesiredReplicas: 1, AvailableReplicas: 1},
 		}},
 		cloudwatch: &stubCloudWatch{},
 	}
@@ -72,8 +67,10 @@ func newHarness(t *testing.T) *harness {
 			value, ok := h.vars[key]
 			return value, ok
 		},
-		stdout:    h.stdout,
-		systemctl: h.systemctl,
+		stdout: h.stdout,
+		workloads: func(workerproc.LookupEnv) (workermonitor.Workloads, error) {
+			return h.workloads, nil
+		},
 		publisher: func(config aws.Config) workermonitor.MetricPublisher {
 			h.cloudwatch.config = config
 			return h.cloudwatch
@@ -117,7 +114,7 @@ func (h *harness) summary(t *testing.T) summaryLine {
 
 func TestRunMainPublishesUnitHealthAndExitsZero(t *testing.T) {
 	h := newHarness(t)
-	if code := runMain([]string{"-roles", testTable}, h.env); code != workerproc.ExitSuccess {
+	if code := runMain(nil, h.env); code != workerproc.ExitSuccess {
 		t.Fatalf("exit %d, want 0; summary %s", code, h.stdout.String())
 	}
 	line := h.summary(t)
@@ -129,7 +126,7 @@ func TestRunMainPublishesUnitHealthAndExitsZero(t *testing.T) {
 	}
 }
 
-func TestRunMainUsesLoadCredentialKeysUnderSystemd(t *testing.T) {
+func TestRunMainUsesMountedCredentialKeysUnderKubernetes(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
 	keys := map[string]string{
@@ -142,8 +139,8 @@ func TestRunMainUsesLoadCredentialKeysUnderSystemd(t *testing.T) {
 		}
 	}
 	h.vars["CREDENTIALS_DIRECTORY"] = dir
-	h.vars[workerproc.SupervisorEnv] = "systemd"
-	if code := runMain([]string{"-roles", testTable}, h.env); code != workerproc.ExitSuccess {
+	h.vars[workerproc.SupervisorEnv] = "kubernetes"
+	if code := runMain(nil, h.env); code != workerproc.ExitSuccess {
 		t.Fatalf("exit %d, want 0; summary %s", code, h.stdout.String())
 	}
 	credentials, err := h.cloudwatch.config.Credentials.Retrieve(context.Background())
@@ -151,7 +148,7 @@ func TestRunMainUsesLoadCredentialKeysUnderSystemd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if credentials.AccessKeyID != "test-key-id" {
-		t.Fatalf("CloudWatch access key id = %q, want the LoadCredential= one", credentials.AccessKeyID)
+		t.Fatalf("CloudWatch access key id = %q, want the mounted one", credentials.AccessKeyID)
 	}
 }
 
@@ -160,29 +157,25 @@ func TestRunMainExitsConfigurationBeforeAnyQuery(t *testing.T) {
 		name  string
 		setup func(t *testing.T, h *harness) []string
 	}{
-		{"unknown flag", func(*testing.T, *harness) []string { return []string{"-roles", testTable, "-interval", "60"} }},
-		{"extra argument", func(*testing.T, *harness) []string { return []string{"-roles", testTable, "now"} }},
-		{"missing role table", func(t *testing.T, _ *harness) []string {
-			return []string{"-roles", filepath.Join(t.TempDir(), "roles.json")}
-		}},
-		{"invalid role table", func(t *testing.T, _ *harness) []string {
-			path := filepath.Join(t.TempDir(), "roles.json")
-			if err := os.WriteFile(path, []byte(`{"schema_version": 1}`), 0o600); err != nil {
-				t.Fatal(err)
+		{"unknown flag", func(*testing.T, *harness) []string { return []string{"-interval", "60"} }},
+		{"extra argument", func(*testing.T, *harness) []string { return []string{"now"} }},
+		{"no service account mount", func(_ *testing.T, h *harness) []string {
+			h.env.workloads = func(workerproc.LookupEnv) (workermonitor.Workloads, error) {
+				return nil, workerproc.Configuration(errors.New("no service account"))
 			}
-			return []string{"-roles", path}
+			return nil
 		}},
-		{"systemd without a credentials directory", func(_ *testing.T, h *harness) []string {
-			h.vars[workerproc.SupervisorEnv] = "systemd"
-			return []string{"-roles", testTable}
+		{"kubernetes without a credentials directory", func(_ *testing.T, h *harness) []string {
+			h.vars[workerproc.SupervisorEnv] = "kubernetes"
+			return nil
 		}},
 		{"credentials directory without keys", func(t *testing.T, h *harness) []string {
 			h.vars["CREDENTIALS_DIRECTORY"] = t.TempDir()
-			return []string{"-roles", testTable}
+			return nil
 		}},
 		{"no region", func(t *testing.T, _ *harness) []string {
 			isolateAWS(t, "")
-			return []string{"-roles", testTable}
+			return nil
 		}},
 	}
 	for _, tc := range cases {
@@ -195,8 +188,8 @@ func TestRunMainExitsConfigurationBeforeAnyQuery(t *testing.T) {
 			if line := h.summary(t); line.Result != "configuration_error" || line.Error == "" {
 				t.Fatalf("summary %+v", line)
 			}
-			if h.systemctl.calls != 0 || len(h.cloudwatch.inputs) != 0 {
-				t.Fatalf("%d systemctl queries and %d publishes after a configuration error", h.systemctl.calls, len(h.cloudwatch.inputs))
+			if h.workloads.calls != 0 || len(h.cloudwatch.inputs) != 0 {
+				t.Fatalf("%d workload queries and %d publishes after a configuration error", h.workloads.calls, len(h.cloudwatch.inputs))
 			}
 		})
 	}
@@ -207,15 +200,15 @@ func TestRunMainHelpExitsZero(t *testing.T) {
 	if code := runMain([]string{"-h"}, h.env); code != workerproc.ExitSuccess {
 		t.Fatalf("exit %d, want 0", code)
 	}
-	if h.stdout.Len() != 0 || h.systemctl.calls != 0 {
-		t.Fatalf("help wrote %q and ran %d queries", h.stdout.String(), h.systemctl.calls)
+	if h.stdout.Len() != 0 || h.workloads.calls != 0 {
+		t.Fatalf("help wrote %q and ran %d queries", h.stdout.String(), h.workloads.calls)
 	}
 }
 
 func TestRunMainExitsOneWhenAQueryFails(t *testing.T) {
 	h := newHarness(t)
-	h.systemctl.err = errors.New("Failed to connect to bus")
-	if code := runMain([]string{"-roles", testTable}, h.env); code != workerproc.ExitFailure {
+	h.workloads.err = errors.New("connection refused")
+	if code := runMain(nil, h.env); code != workerproc.ExitFailure {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if line := h.summary(t); line.Result != "failure" || line.Published != 0 || len(h.cloudwatch.inputs) != 0 {
@@ -226,7 +219,7 @@ func TestRunMainExitsOneWhenAQueryFails(t *testing.T) {
 func TestRunMainExitsOneWhenThePublishFails(t *testing.T) {
 	h := newHarness(t)
 	h.cloudwatch.err = errors.New("AccessDenied")
-	if code := runMain([]string{"-roles", testTable}, h.env); code != workerproc.ExitFailure {
+	if code := runMain(nil, h.env); code != workerproc.ExitFailure {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if line := h.summary(t); line.Result != "failure" || line.Published != 0 || len(line.Roles) == 0 {
@@ -234,11 +227,10 @@ func TestRunMainExitsOneWhenThePublishFails(t *testing.T) {
 	}
 }
 
-func TestDefaultEnvironmentUsesSystemctlAndCloudWatch(t *testing.T) {
+func TestDefaultEnvironmentUsesKubernetesAndCloudWatch(t *testing.T) {
 	env := defaultEnvironment()
-	systemctl, ok := env.systemctl.(workermonitor.ExecSystemctl)
-	if !ok || systemctl.Path != workermonitor.SystemctlPath {
-		t.Fatalf("systemctl = %#v", env.systemctl)
+	if _, err := env.workloads(func(string) (string, bool) { return "", false }); !workerproc.IsConfiguration(err) {
+		t.Fatalf("workloads without a cluster: %v", err)
 	}
 	if _, ok := env.publisher(aws.Config{Region: "us-east-1"}).(*cloudwatch.Client); !ok {
 		t.Fatal("publisher is not a CloudWatch client")
