@@ -110,11 +110,13 @@ def parse_go_file(path: Path, import_path: str) -> GoFile:
 def package_files(import_path: str) -> tuple[GoFile, ...]:
     """The non-test Go files of one of this module's packages."""
     directory = ROOT / import_path.removeprefix(MODULE)
-    return tuple(
-        parse_go_file(path, import_path)
-        for path in sorted(directory.glob("*.go"))
-        if not path.name.endswith("_test.go")
-    )
+    files = []
+    for path in sorted(directory.glob("*.go")):
+        if path.name.endswith("_test.go"):
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        files.append(GoFile(path=path, package=import_path, code=code, imports=_imports(code)))
+    return tuple(files)
 
 
 @cache
