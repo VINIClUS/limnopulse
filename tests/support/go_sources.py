@@ -101,6 +101,11 @@ def _imports(code: str) -> dict[str, frozenset[str]]:
     return {path: frozenset(local) for path, local in names.items()}
 
 
+def parse_go_file(path: Path, import_path: str) -> GoFile:
+    code = strip_comments(path.read_text(encoding="utf-8"))
+    return GoFile(path=path, package=import_path, code=code, imports=_imports(code))
+
+
 @cache
 def package_files(import_path: str) -> tuple[GoFile, ...]:
     """The non-test Go files of one of this module's packages."""

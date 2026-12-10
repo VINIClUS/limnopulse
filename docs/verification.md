@@ -38,6 +38,94 @@ each of the five images, `go-workers` included.
 `internal/workermonitor/roles.json`, which worker-monitor embeds;
 `tests/unit/test_worker_monitor_table.py` fails when the two drift.
 
+## Engineering practice gates
+
+[AGENTS.md](../AGENTS.md) says when each practice applies. These gates enforce
+the practices, and each runs as a blocking job in `verify.yml`.
+
+- **Typing.** `make typecheck` runs `mypy --strict` over the four workspace
+  packages and `scripts`. `make go-lint` runs `go vet` and staticcheck
+  2026.2.2. The `frontend` job runs `npm run typecheck`.
+- **Lint.** `make lint` runs ruff with the rules E, F, I, B, UP, SIM, RUF and
+  ERA. ERA rejects commented-out code.
+- **Import boundaries and architecture.** These run inside
+  `make verify-python`:
+  - `tests/unit/test_import_boundaries.py` gives every workspace package a
+    forbidden-import rule.
+  - `tests/unit/test_go_import_boundaries.py` allow-lists the imports between
+    top-level `internal/` packages. No `internal/` package imports `cmd/`, and
+    `metriccatalog` imports no other internal package.
+    `internal/notifications` never imports `internal/alertevaluator`, which may
+    import only the root notifications model. The `workerproc`, `workerflag` and
+    `workercmd` plumbing imports no domain package.
+  - `tests/unit/test_adr020_go_entrypoints.py`, `tests/unit/test_no_scan_guard.py`
+    and `tests/contracts/test_api_has_no_provider_client.py` guard the ADR rules.
+
+  Each checker has planted-violation cases.
+- **Dead code.** `make deadcode` runs two tools:
+  - vulture 2.16, configured in `[tool.vulture]` in `pyproject.toml`. It scans
+    the four `packages/*/src` trees, `scripts` and `tests`, so code used only by
+    tests counts as used. Framework entrypoints are listed in
+    `ignore_decorators` and `ignore_names`.
+  - `scripts/dev/go_deadcode.sh`, which runs
+    `golang.org/x/tools/cmd/deadcode@v0.53.0 -test ./...` and fails on any
+    report.
+
+  The `frontend` job runs `npm run knip` (knip 6.55.0, configured in
+  `frontend/knip.json`), which also reports unused files, exports and
+  dependencies. `make deadcode` is not part of `make verify`.
+- **Unused dependencies.** `make deps` runs deptry 0.25.1 once per workspace
+  member with that member's `pyproject.toml`, because deptry does not walk uv
+  workspaces, and then `go mod tidy -diff`. `uvicorn` is ignored in `api` and
+  `ingress` because only their container entrypoints use it. `make deps` is
+  not part of `make verify`.
+- **Contract tests.** Go and Python assert the same vectors in `testdata/`.
+  `scripts/dev/export_metric_catalog.py`,
+  `scripts/dev/export_telemetry_v2_vectors.py` and
+  `scripts/dev/export_v1_openapi.py` regenerate them; with `--check` they fail
+  on drift. The v1 HTTP contract is the golden
+  `tests/contracts/openapi/v1.json`.
+- **Property-based tests.** They run inside the existing gates:
+  - Python uses hypothesis 6.170.36 in `tests/unit/test_*_properties.py`. The
+    profiles live in `tests/conftest.py`: `ci` (derandomized, 200 examples, no
+    deadline) loads when `CI=true`, and `dev` (100 examples) loads otherwise.
+    A failure prints a `@reproduce_failure` blob. Shared strategies are in
+    `tests/support/property_strategies.py`.
+  - Go uses `pgregory.net/rapid` v1.3.0 in `*_property_test.go`. Replay a
+    failure with
+    `go test ./internal/alertevaluator -run <Test> -rapid.seed=<n>`; the
+    `-rapid.*` flags go after the package path.
+  - The frontend uses fast-check 4.11.0 in `*.test.ts` under `npm test`.
+- **Sensor simulation.** `scripts/dev/sensor_sim.py` is a seeded simulator. The
+  same `--seed` gives byte-identical output.
+  - Its sensor profiles come from `testdata/metric_catalog.json`.
+  - `--fault KIND[:RATE[:MAGNITUDE]]` adds noise, drift, spike, stuck, gap,
+    duplicate, out_of_order, clock_skew or out_of_range faults.
+  - `--entry-point https|iot` selects the HTTPS ingress or the AWS IoT-direct
+    message.
+  - `--emit jsonl` writes the payloads to standard output. `--target URL` posts
+    them with `Authorization: Bearer $SENSOR_SIM_INGEST_TOKEN` and exits 0 only
+    when every delivery returns 202. A live run needs `--start now`.
+
+  Run it with:
+
+  ```
+  python scripts/dev/sensor_sim.py --seed 1 --fault duplicate --emit jsonl
+  ```
+
+  `tests/unit/test_sensor_sim.py` checks that every payload validates against
+  the ingress and worker models. `tests/support/sensor_sim_strategies.py`
+  exposes the fault model as a hypothesis strategy.
+  `tests/ingestion/test_sensor_sim_scenarios.py` drives duplicates, out-of-order
+  readings, out-of-range values and gaps through the real worker under
+  `make verify-ingestion`.
+- **Formal checks.** `make formal` model-checks `formal/tla` with the pinned
+  TLC runner `scripts/dev/tlc.sh`. Every `formal/tla/expect-fail` config must
+  produce exactly the violation named on its first line. It then runs
+  `tests/formal`: TLA+ conformance tests and the z3 device-policy proof. TLC
+  needs Java on `PATH`.
+
+
 Leave rollout variables unset for the normal test command so each test can
 choose its settings. Keep local `.env` rollout flags absent or at their
 documented defaults.

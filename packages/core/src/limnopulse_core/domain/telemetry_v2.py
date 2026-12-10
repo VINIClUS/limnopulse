@@ -196,7 +196,7 @@ class ReadOnlyDict(dict[str, str]):
     def __copy__(self) -> "ReadOnlyDict":
         return self
 
-    def __deepcopy__(self, memo: dict[int, object]) -> "ReadOnlyDict":
+    def __deepcopy__(self, _memo: dict[int, object]) -> "ReadOnlyDict":
         return self
 
 

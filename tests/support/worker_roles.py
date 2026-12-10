@@ -29,7 +29,6 @@ EXIT_CODES = {
     "configuration_error": 78,
 }
 GO_UNIT_ENVIRONMENT = {"GOTRACEBACK": "crash", "LIMNOPULSE_SUPERVISOR": "kubernetes"}
-SES_CONSUMERS = frozenset({"email-worker", "ses-feedback-worker"})
 SES_ROUTING_ALARM = {
     "name": "ses-events-routing-dlq",
     "queue": "ses_events_routing_dlq",

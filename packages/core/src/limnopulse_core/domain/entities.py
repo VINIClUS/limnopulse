@@ -24,7 +24,7 @@ class Tenant(VersionedEntity):
     name: str
     settings: Mapping[str, Any] = Field(default_factory=dict)
 
-    def model_post_init(self, __context: Any) -> None:
+    def model_post_init(self, _context: Any) -> None:
         object.__setattr__(self, "settings", MappingProxyType(dict(self.settings)))
 
     @field_serializer("settings")

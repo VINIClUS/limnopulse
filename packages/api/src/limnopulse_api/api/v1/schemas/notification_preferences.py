@@ -24,14 +24,6 @@ class EmailNotificationPreferenceResponse(BaseModel):
     effective_enabled: bool
 
 
-class NotificationPreferenceResponse(BaseModel):
-    configured: bool
-    version: int | None
-    email: EmailNotificationPreferenceResponse
-    telegram: "TelegramNotificationPreferenceResponse"
-    minimum_severity: AlertSeverity
-
-
 class TelegramNotificationPreferenceResponse(BaseModel):
     enabled: bool
     status: str
@@ -40,3 +32,11 @@ class TelegramNotificationPreferenceResponse(BaseModel):
     pending_request_id: str | None
     pending_expires_at: datetime | None
     effective_enabled: bool
+
+
+class NotificationPreferenceResponse(BaseModel):
+    configured: bool
+    version: int | None
+    email: EmailNotificationPreferenceResponse
+    telegram: TelegramNotificationPreferenceResponse
+    minimum_severity: AlertSeverity

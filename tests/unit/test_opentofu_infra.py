@@ -2272,7 +2272,6 @@ def _delivery_statements(document_name: str) -> dict[str, _HclBlock]:
     return {block.attrs["sid"].strip('"'): block for block in document.nested("statement")}
 
 
-SSM_PREFIX = "parameter/${var.project_name}/${var.environment}"
 SSM_READ_ACTIONS = {
     "ssm:GetParameter",
     "ssm:GetParameters",

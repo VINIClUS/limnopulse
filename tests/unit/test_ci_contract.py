@@ -39,7 +39,7 @@ NOTIFICATIONS_RECIPE = [
     "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q "
     "tests/integration/test_notifications_local.py",
 ]
-QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal")
+QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal", "deadcode", "deps")
 AGGREGATED_QUALITY_RECIPES = {
     "lint": ["uv sync --locked --extra dev", "uv run --locked --no-sync ruff check"],
     "formal": [
@@ -121,6 +121,8 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "typecheck",
         "go-lint",
         "formal",
+        "deadcode",
+        "deps",
     }
     expected_jobs = {
         "python": (
@@ -149,6 +151,24 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
             "typecheck",
         ),
         "go-lint": (["actions/checkout", "actions/setup-go"], "go-lint"),
+        "deadcode": (
+            [
+                "actions/checkout",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+                "actions/setup-go",
+            ],
+            "deadcode",
+        ),
+        "deps": (
+            [
+                "actions/checkout",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+                "actions/setup-go",
+            ],
+            "deps",
+        ),
         "formal": (
             [
                 "actions/checkout",
@@ -175,7 +195,13 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     frontend_actions = [step["uses"].partition("@")[0] for step in frontend_steps if "uses" in step]
     frontend_runs = [step["run"] for step in frontend_steps if "run" in step]
     assert frontend_actions == ["actions/checkout", "actions/setup-node"]
-    assert frontend_runs == ["npm ci", "npm test", "npm run typecheck", "npm run build"]
+    assert frontend_runs == [
+        "npm ci",
+        "npm test",
+        "npm run typecheck",
+        "npm run knip",
+        "npm run build",
+    ]
 
     assert [name for name, job in workflow["jobs"].items() if "services" in job] == [
         "influx",

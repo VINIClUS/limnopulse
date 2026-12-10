@@ -3,7 +3,7 @@ TOFU ?= tofu
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@2026.2.2
 TLA_DIR ?= formal/tla
 
-.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-influx verify-ingestion lint typecheck go-lint tla formal
+.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-influx verify-ingestion lint typecheck go-lint tla formal deadcode deps
 
 verify: verify-python verify-go verify-tofu verify-compose lint formal
 
@@ -34,6 +34,19 @@ typecheck:
 go-lint:
 	go vet ./...
 	go run $(STATICCHECK) ./...
+
+deadcode:
+	$(UV) sync --locked --extra dev
+	$(UV) run --locked --no-sync vulture
+	scripts/dev/go_deadcode.sh
+
+deps:
+	$(UV) sync --locked --extra dev
+	$(UV) run --locked --no-sync deptry packages/core/src --config packages/core/pyproject.toml
+	$(UV) run --locked --no-sync deptry packages/api/src --config packages/api/pyproject.toml
+	$(UV) run --locked --no-sync deptry packages/ingress/src --config packages/ingress/pyproject.toml
+	$(UV) run --locked --no-sync deptry packages/workers/src --config packages/workers/pyproject.toml
+	go mod tidy -diff
 
 tla:
 	scripts/dev/tlc.sh $(TLA_DIR)

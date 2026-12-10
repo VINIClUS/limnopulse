@@ -290,9 +290,14 @@ files, plans, account IDs, domains or secrets.
 ## Tests
 
 ```bash
-python -m pytest -q
-go test -race ./...
+make verify
 ```
+
+`make verify` runs the Python and Go suites (`python -m pytest -q`, `go test -race ./...`),
+the OpenTofu and Compose checks, lint and the formal checks. The other blocking gates
+(`make typecheck`, `make go-lint`, `make deadcode`, `make deps`, the integration gates and
+the frontend checks) are listed in [docs/verification.md](docs/verification.md).
+[AGENTS.md](AGENTS.md) lists the engineering practices every change follows.
 
 The multiprocess notification suite is opt-in because it requires healthy local
 DynamoDB, ElasticMQ, Redis and WireMock services:

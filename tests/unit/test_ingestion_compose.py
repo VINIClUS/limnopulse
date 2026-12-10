@@ -23,8 +23,6 @@ WORKER = "telemetry-ingest-worker"
 INGRESS = "ingress"
 PROVISIONING_WORKER = "aws-iot-provisioning-worker"
 PROFILE = "ingestion"
-INGRESS_PROFILE = "ingress"
-INGRESS_SWITCH = "INGRESS_ENABLED"
 INGRESS_DOCKERFILE = "Dockerfile.ingress"
 HEALTH_PROBE = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"
 REMOVED_FLAG = "INGEST_V2_ENABLED"
@@ -32,7 +30,6 @@ REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
 ENTRYPOINT = ["python", "-m", "limnopulse_workers.telemetry_ingest"]
-IMAGE_TAG = "main-0000000000000000000000000000000000000000"
 WORKER_DOCKERFILE = "Dockerfile.python-workers"
 AWS_SDK_VARIABLES = frozenset(
     {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}
@@ -69,7 +66,6 @@ P3_SETTINGS = {
     "TELEMETRY_INGEST_DRAIN_SECONDS": "telemetry_ingest_drain_seconds",
 }
 EMPTY_BY_DEFAULT = ("SQS_TELEMETRY_INGRESS_QUEUE_URL", "SQS_TELEMETRY_INGRESS_DLQ_URL")
-INTERPOLATION = re.compile(r"\$\{(?P<name>[A-Z0-9_]+)(?:(?P<op>:?[-?])(?P<arg>[^}]*))?\}")
 
 
 def _docker_compose_available() -> bool:
@@ -127,20 +123,6 @@ def _assignments(path: Path) -> dict[str, str]:
         assignments[name] = value
     return assignments
 
-
-def _interpolate(value: str, variables: dict[str, str]) -> str:
-    """Compose-style `${VAR}`, `${VAR:-default}` and `${VAR:?error}` interpolation."""
-
-    def replace(match: re.Match[str]) -> str:
-        name, op, arg = match.group("name"), match.group("op"), match.group("arg")
-        current = variables.get(name)
-        if op in (":-", "-") and (current is None or (op == ":-" and current == "")):
-            return arg or ""
-        if op in (":?", "?") and (current is None or (op == ":?" and current == "")):
-            raise AssertionError(f"required variable {name} is unset")
-        return current or ""
-
-    return INTERPOLATION.sub(replace, value)
 
 
 def _environment(service: dict[str, Any]) -> dict[str, str]:

@@ -253,6 +253,7 @@ def test_ingress_creates_no_client_before_its_lifespan(monkeypatch: pytest.Monke
 
 class FakeRedisClient:
     async def aclose(self, close_connection_pool=None) -> None:
+        del close_connection_pool
         return None
 
 

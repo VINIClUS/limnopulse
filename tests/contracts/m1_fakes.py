@@ -956,7 +956,6 @@ class M1AcceptanceScenario:
         self.deployments = DeploymentService(
             deployments, device_components, site_assets, clock=clock
         )
-        self._device_components = device_components
         self._tenants_by_device: dict[str, str] = {}
         self._tenants_by_component: dict[str, str] = {}
         self._keys = 0

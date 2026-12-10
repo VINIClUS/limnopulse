@@ -55,6 +55,7 @@ class FakeRedisClient:
         self.closed = False
 
     async def aclose(self, close_connection_pool=None) -> None:
+        del close_connection_pool
         self.closed = True
 
 

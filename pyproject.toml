@@ -7,8 +7,10 @@ dependencies = ["limnopulse-api", "limnopulse-core", "limnopulse-ingress", "limn
 [project.optional-dependencies]
 dev = [
   "cryptography>=42",
+  "deptry==0.25.1",
   "fakeredis>=2.23",
   "httpx>=0.27",
+  "hypothesis==6.170.36",
   "mypy>=2.4",
   "PyYAML>=6.0",
   "pytest>=8.2",
@@ -17,6 +19,7 @@ dev = [
   "ruff>=0.17",
   "types-boto3[cognito-idp,dynamodb,iot,sqs]>=1.44",
   "types-PyYAML>=6.0",
+  "vulture==2.16",
   "z3-solver>=5.5",
 ]
 
@@ -48,10 +51,94 @@ target-version = "py312"
 src = [".", "packages/api/src", "packages/core/src", "packages/ingress/src", "packages/workers/src"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B", "SIM", "RUF"]
+
+[tool.vulture]
+paths = [
+  "packages/api/src",
+  "packages/core/src",
+  "packages/ingress/src",
+  "packages/workers/src",
+  "scripts",
+  "tests",
+]
+ignore_decorators = [
+  "@app.get",
+  "@app.post",
+  "@app.put",
+  "@field_serializer",
+  "@field_validator",
+  "@model_validator",
+  "@pytest.fixture",
+  "@pytest.hookimpl",
+  "@router.delete",
+  "@router.get",
+  "@router.patch",
+  "@router.post",
+  "@router.put",
+]
+ignore_names = [
+  "ASSETS",
+  "AccessToken",
+  "CERTIFIED",
+  "COMPATIBLE",
+  "DELIVERABLE",
+  "DEVICES",
+  "DISCONNECTED",
+  "DISCOVERED",
+  "GREATER_THAN",
+  "GREATER_THAN_OR_EQUAL",
+  "INSTANCE_OVERRIDE",
+  "LAST",
+  "LESS_THAN_OR_EQUAL",
+  "MAX",
+  "MEAN",
+  "MessageId",
+  "OBSERVED_AT_INVALID",
+  "R3",
+  "R4",
+  "SEQUENCE_GAP",
+  "SEQUENCE_REGRESSION",
+  "SITES",
+  "UNSUPPORTED",
+  "acknowledged_at",
+  "acknowledged_by",
+  "alert_event_repository",
+  "aws_access_key_id",
+  "aws_secret_access_key",
+  "channels",
+  "confirmed_open_window_end",
+  "consent",
+  "consumed_at",
+  "cooldown_seconds",
+  "date",
+  "do_POST",
+  "is_bot",
+  "last_evaluated_at",
+  "last_evaluation_quality",
+  "lead_repository",
+  "log_message",
+  "model_post_init",
+  "next_after",
+  "observation_count",
+  "opened_at",
+  "phone",
+  "property_name",
+  "pytest_collection_modifyitems",
+  "pytest_plugins",
+  "pytestmark",
+  "resolved_at",
+  "resolved_by",
+  "rule_name",
+  "rule_version",
+  "session_id",
+  "suppression_source_event_id",
+  "window_end",
+  "window_start",
+]
 
 [tool.mypy]
 strict = true
