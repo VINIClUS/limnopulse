@@ -395,7 +395,7 @@ Agents do not change production. These are owner actions, recorded on #15:
   (G1–G14 green, drills executed); the flips themselves are the owner's.
 - **Required status checks.** Add the CI checks to the default-branch ruleset, with strict
   up-to-date branches and required thread resolution: `python`, `go`, `opentofu`, `compose`,
-  `frontend`, `influx`, `ingestion`, `notifications`, `lint`, `typecheck`, `go-lint`, `formal` (from `verify.yml`) and `sonar`, plus the Trivy
+  `frontend`, `influx`, `ingestion`, `notifications`, `lint`, `typecheck`, `go-lint`, `formal`, `deadcode`, `deps` (from `verify.yml`) and `sonar`, plus the Trivy
   and build workflow jobs if wanted.
 
 ## ADR gate map
