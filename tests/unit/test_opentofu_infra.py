@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 TOFU_ROOT = ROOT / "infra" / "opentofu"
 
@@ -249,7 +251,7 @@ def test_email_worker_policy_scopes_send_email_to_configured_sender() -> None:
 
     policy_match = re.search(
         r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource '
-        r'|\Z)',
+        r"|\Z)",
         ses,
         re.DOTALL,
     )
@@ -455,7 +457,8 @@ UNCHANGED_FILE_SHA256 = {
 INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
 DELIVERY_OUTPUTS = frozenset(
     {
-        "external_secrets_iam_user_name",
+        "external_secrets_runtime_iam_user_name",
+        "external_secrets_delivery_iam_user_name",
         "image_signing_kms_key_arn",
         "image_signing_kms_alias_name",
         "image_signer_iam_user_name",
@@ -2258,37 +2261,79 @@ def _delivery_blocks() -> list[_HclBlock]:
     return _tofu_blocks("delivery.tf")
 
 
-def _delivery_statements() -> dict[str, _HclBlock]:
-    document = _policy_documents(_delivery_blocks())["external_secrets_read"]
+def _delivery_statements(document_name: str) -> dict[str, _HclBlock]:
+    document = _policy_documents(_delivery_blocks())[document_name]
     return {block.attrs["sid"].strip('"'): block for block in document.nested("statement")}
 
 
-def test_delivery_tf_external_secrets_user_reads_only_its_ssm_prefix() -> None:
+SSM_PREFIX = "parameter/${var.project_name}/${var.environment}"
+SSM_READ_ACTIONS = {
+    "ssm:GetParameter",
+    "ssm:GetParameters",
+    "ssm:GetParametersByPath",
+    "ssm:DescribeParameters",
+}
+
+
+@pytest.mark.parametrize("suffix", ["runtime", "delivery"])
+def test_delivery_tf_external_secrets_users_are_separate_and_tagged(suffix: str) -> None:
     users = _resources(_delivery_blocks(), "aws_iam_user")
-    statements = _delivery_statements()
+    policies = _resources(_delivery_blocks(), "aws_iam_user_policy")
+
+    assert set(users) >= {"external_secrets_runtime", "external_secrets_delivery"}
+    assert "external_secrets" not in users
+    user = users[f"external_secrets_{suffix}"]
+    assert user.attrs["name"] == (
+        f'"${{var.project_name}}-${{var.environment}}-external-secrets-{suffix}"'
+    )
+    assert user.attrs["tags"] == "local.common_tags"
+    assert policies[f"external_secrets_{suffix}"].attrs["user"] == (
+        f"aws_iam_user.external_secrets_{suffix}.name"
+    )
+
+
+def test_delivery_tf_runtime_reader_denies_build_and_bootstrap_parameters() -> None:
+    statements = _delivery_statements("external_secrets_runtime")
+    read = statements["ReadParameters"]
+    deny = statements["DenyDeliveryAndBootstrapParameters"]
+
+    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
+    assert read.attrs["resources"].count(f"{SSM_PREFIX}/*") == 1
+    assert deny.attrs["effect"] == '"Deny"'
+    assert f"{SSM_PREFIX}/build/*" in deny.attrs["resources"]
+    assert f"{SSM_PREFIX}/bootstrap/*" in deny.attrs["resources"]
+    assert {"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"} == set(
+        re.findall(r'"(ssm:\w+)"', deny.attrs["actions"])
+    )
+
+
+def test_delivery_tf_delivery_reader_reads_only_build_parameters() -> None:
+    statements = _delivery_statements("external_secrets_delivery")
+    read = statements["ReadParameters"]
+
+    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
+    assert read.attrs["resources"].count("parameter/") == 1
+    assert f"{SSM_PREFIX}/build/*" in read.attrs["resources"]
+    assert "bootstrap" not in read.attrs["resources"]
+    assert "DenyDeliveryAndBootstrapParameters" not in statements
+
+
+@pytest.mark.parametrize("document", ["external_secrets_runtime", "external_secrets_delivery"])
+def test_delivery_tf_readers_decrypt_only_through_ssm_and_never_write(document: str) -> None:
+    statements = _delivery_statements(document)
     text = _strip_comments(_read("delivery.tf"))
 
-    assert users["external_secrets"].attrs["name"] == (
-        '"${var.project_name}-${var.environment}-external-secrets"'
-    )
-    assert users["external_secrets"].attrs["tags"] == "local.common_tags"
-    read = statements["ReadParameters"]
-    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == {
-        "ssm:GetParameter",
-        "ssm:GetParameters",
-        "ssm:GetParametersByPath",
-        "ssm:DescribeParameters",
-    }
-    assert read.attrs["resources"].count("parameter/${var.project_name}/${var.environment}/*") == 1
-    assert "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}" in (
-        read.attrs["resources"]
-    )
     decrypt = statements["DecryptParametersWithTheSsmDefaultKey"]
     assert decrypt.attrs["actions"].strip("[] \n") == '"kms:Decrypt"'
     (condition,) = decrypt.nested("condition")
     assert condition.attrs["variable"] == '"kms:ViaService"'
     assert condition.attrs["values"] == '["ssm.${var.aws_region}.amazonaws.com"]'
     assert "ssm:PutParameter" not in text
+    assert "parameter/${var.project_name}/${var.environment}/bootstrap" not in "".join(
+        block.attrs["resources"]
+        for name, block in statements.items()
+        if block.attrs["effect"] != '"Deny"'
+    )
 
 
 def test_delivery_tf_signing_key_is_asymmetric_and_only_the_signer_uses_it() -> None:

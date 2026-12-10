@@ -1,6 +1,6 @@
 data "aws_caller_identity" "delivery" {}
 
-data "aws_iam_policy_document" "external_secrets_read" {
+data "aws_iam_policy_document" "external_secrets_runtime" {
   statement {
     sid    = "ReadParameters"
     effect = "Allow"
@@ -12,6 +12,16 @@ data "aws_iam_policy_document" "external_secrets_read" {
     ]
     resources = [
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/*",
+    ]
+  }
+
+  statement {
+    sid     = "DenyDeliveryAndBootstrapParameters"
+    effect  = "Deny"
+    actions = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
+    resources = [
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/bootstrap/*",
     ]
   }
 
@@ -29,17 +39,59 @@ data "aws_iam_policy_document" "external_secrets_read" {
   }
 }
 
-resource "aws_iam_user" "external_secrets" {
-  name          = "${var.project_name}-${var.environment}-external-secrets"
+data "aws_iam_policy_document" "external_secrets_delivery" {
+  statement {
+    sid    = "ReadParameters"
+    effect = "Allow"
+    actions = [
+      "ssm:GetParameter",
+      "ssm:GetParameters",
+      "ssm:GetParametersByPath",
+      "ssm:DescribeParameters",
+    ]
+    resources = [
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
+    ]
+  }
+
+  statement {
+    sid       = "DecryptParametersWithTheSsmDefaultKey"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.aws_region}.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_user" "external_secrets_runtime" {
+  name          = "${var.project_name}-${var.environment}-external-secrets-runtime"
   force_destroy = true
 
   tags = local.common_tags
 }
 
-resource "aws_iam_user_policy" "external_secrets_read" {
-  name   = "${var.project_name}-${var.environment}-external-secrets-read"
-  user   = aws_iam_user.external_secrets.name
-  policy = data.aws_iam_policy_document.external_secrets_read.json
+resource "aws_iam_user_policy" "external_secrets_runtime" {
+  name   = "${var.project_name}-${var.environment}-external-secrets-runtime"
+  user   = aws_iam_user.external_secrets_runtime.name
+  policy = data.aws_iam_policy_document.external_secrets_runtime.json
+}
+
+resource "aws_iam_user" "external_secrets_delivery" {
+  name          = "${var.project_name}-${var.environment}-external-secrets-delivery"
+  force_destroy = true
+
+  tags = local.common_tags
+}
+
+resource "aws_iam_user_policy" "external_secrets_delivery" {
+  name   = "${var.project_name}-${var.environment}-external-secrets-delivery"
+  user   = aws_iam_user.external_secrets_delivery.name
+  policy = data.aws_iam_policy_document.external_secrets_delivery.json
 }
 
 resource "aws_kms_key" "image_signing" {

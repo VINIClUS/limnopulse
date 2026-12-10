@@ -238,9 +238,14 @@ output "aws_account_id" {
   value       = try(data.aws_caller_identity.iot[0].account_id, null)
 }
 
-output "external_secrets_iam_user_name" {
-  description = "IAM user External Secrets Operator reads SSM parameters with; create its access key out of band."
-  value       = aws_iam_user.external_secrets.name
+output "external_secrets_runtime_iam_user_name" {
+  description = "IAM user the runtime External Secrets store reads SSM parameters with, never build or bootstrap ones; create its access key out of band."
+  value       = aws_iam_user.external_secrets_runtime.name
+}
+
+output "external_secrets_delivery_iam_user_name" {
+  description = "IAM user the delivery External Secrets store reads the build SSM parameters with; create its access key out of band."
+  value       = aws_iam_user.external_secrets_delivery.name
 }
 
 output "image_signing_kms_key_arn" {
