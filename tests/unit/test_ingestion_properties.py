@@ -41,7 +41,6 @@ from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
     DEVICE,
-    OBSERVED,
     RECEIVED,
     TENANT,
     canonical_observation,
@@ -359,33 +358,41 @@ def test_classification_ignores_delivery_order_and_redelivery(
     )
 
 
-readings = st.lists(
-    st.tuples(
-        st.integers(-5, 5),
-        st.none() | st.integers(0, 20),
-        st.sampled_from(
-            [
-                (),
-                (QualityFlag.DELAYED,),
-                (QualityFlag.CLOCK_SKEW_FUTURE,),
-                (QualityFlag.CLOCK_SKEW_PAST_EXTREME, QualityFlag.DELAYED),
-            ]
-        ),
-    ),
-    min_size=1,
-    max_size=6,
-)
+FLAG_SETS = [
+    (),
+    (QualityFlag.DELAYED,),
+    (QualityFlag.CLOCK_SKEW_FUTURE,),
+    (QualityFlag.CLOCK_SKEW_PAST_EXTREME, QualityFlag.DELAYED),
+]
 
 
-@given(readings, st.booleans())
+@st.composite
+def readings(draw: st.DrawFn) -> list[tuple[datetime, int | None, tuple[QualityFlag, ...]]]:
+    config = draw(simulation_configs())
+    identity = draw(device_identities())
+    metric = config.metrics[0]
+    simulated = [
+        item
+        for delivery in deliveries(config, identity, EntryPoint.HTTPS)
+        for item in delivery["body"]["observations"]
+        if item["metric_key"] == metric
+    ][:6]
+    assume(simulated)
+    size = len(simulated)
+    flags = draw(st.lists(st.sampled_from(FLAG_SETS), min_size=size, max_size=size))
+    return [
+        (datetime.fromisoformat(item["observed_at"]), item.get("sequence"), flag)
+        for item, flag in zip(simulated, flags, strict=True)
+    ]
+
+
+@given(readings(), st.booleans())
 def test_marks_hold_the_largest_unskewed_pair_and_replays_mark_nothing(
-    batch: list[tuple[int, int | None, tuple[QualityFlag, ...]]], replay: bool
+    batch: list[tuple[datetime, int | None, tuple[QualityFlag, ...]]], replay: bool
 ) -> None:
     accepted = tuple(
-        canonical_observation(
-            observed_at=OBSERVED + timedelta(minutes=minutes), sequence=sequence, flags=flags
-        )
-        for minutes, sequence, flags in batch
+        canonical_observation(observed_at=observed_at, sequence=sequence, flags=flags)
+        for observed_at, sequence, flags in batch
     )
     outcome = PipelineOutcome(
         written=None,  # type: ignore[arg-type]
