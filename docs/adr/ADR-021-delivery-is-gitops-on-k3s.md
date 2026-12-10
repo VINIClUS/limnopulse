@@ -10,7 +10,7 @@ Delivery was GitHub Actions publishing images, a manual `deploy.yml`, an SSH for
 
 **Runtime.** A single-node k3s runs on the VPS beside Docker. The shared Caddy keeps terminating TLS and proxies to the Traefik NodePort `30080`, reachable only on `172.16.3.1`. The Hostinger firewall allows only TCP 22, 80 and 443.
 
-**Delivery.** Argo CD manages itself and the platform as an app-of-apps from `limnopulse-infra`. The runtime desired state lives in `limnopulse-gitops`. Both repositories are private and bounded to Limnopulse, with a write boundary: the build pipeline writes only to `limnopulse-gitops`, and only through a pull request.
+**Delivery.** Argo CD manages itself and the platform as an app-of-apps from `limnopulse-infra`. The runtime desired state lives in `limnopulse-gitops`. Both repositories are bounded to Limnopulse. `limnopulse-infra` is private and writable only by the owner. `limnopulse-gitops` is public, because GitHub Free offers no branch protection for private repositories and it holds no secrets, only SSM references; its `main` is protected by a ruleset that requires a pull request, linear history and the `yamllint`, `policy-tests`, `manifests` and `promotion` checks on an up-to-date branch. There is a write boundary: the build pipeline writes only to `limnopulse-gitops`, and only through a pull request.
 
 **Builds.** An Argo Workflows CronWorkflow builds the five images (`api`, `frontend`, `ingress`, `python-workers`, `go-workers`) with rootless BuildKit inside the cluster, without a self-hosted runner. GHCR stays the registry. Images carry provenance and an SBOM and are signed with cosign using an AWS KMS key, without Rekor. Only commits of `main` with a green `verify` push run are built.
 
