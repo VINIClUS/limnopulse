@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -27,11 +28,12 @@ type stampBody struct {
 }
 
 type stamp struct {
+	mutex     sync.Mutex
 	path      string
 	threshold time.Duration
 }
 
-func (target stamp) write(at time.Time) error {
+func (target *stamp) write(at time.Time) error {
 	body, err := json.Marshal(stampBody{
 		MarkedAt:         float64(at.UnixNano()) / float64(time.Second),
 		StallAfterSecond: target.threshold.Seconds(),
@@ -39,11 +41,24 @@ func (target stamp) write(at time.Time) error {
 	if err != nil {
 		return err
 	}
-	temporary := target.path + ".tmp"
-	if err := os.WriteFile(temporary, body, 0o600); err != nil {
+	target.mutex.Lock()
+	defer target.mutex.Unlock()
+	file, err := os.CreateTemp(filepath.Dir(target.path), filepath.Base(target.path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(temporary, target.path)
+	temporary := file.Name()
+	_, writeErr := file.Write(body)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	if err := os.Rename(temporary, target.path); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	return nil
 }
 
 func Healthcheck(path string, output io.Writer, now func() time.Time) int {

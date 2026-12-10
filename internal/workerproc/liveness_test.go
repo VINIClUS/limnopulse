@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ func env(values map[string]string) LookupEnv {
 func writeStamp(t *testing.T, markedAt time.Time, threshold time.Duration) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "role.liveness")
-	if err := (stamp{path: path, threshold: threshold}).write(markedAt); err != nil {
+	if err := (&stamp{path: path, threshold: threshold}).write(markedAt); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -68,5 +69,53 @@ func TestLivenessPathLivesInTheTempDirectory(t *testing.T) {
 	t.Setenv("TMPDIR", "/tmp")
 	if got := LivenessPath("email-worker"); got != "/tmp/limnopulse-email-worker.liveness" {
 		t.Fatal(got)
+	}
+}
+
+func TestConcurrentWritersNeverExposeAPartialStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "role.liveness")
+	target := &stamp{path: path, threshold: time.Minute}
+	if err := target.write(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var writers sync.WaitGroup
+	for range 8 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for range 200 {
+				if err := target.write(time.Now()); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		writers.Wait()
+		close(done)
+	}()
+	for {
+		select {
+		case <-done:
+			entries, err := os.ReadDir(filepath.Dir(path))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("leftover files: %v, %v", entries, err)
+			}
+			return
+		default:
+			var output bytes.Buffer
+			if code := Healthcheck(path, &output, time.Now); code != ExitSuccess {
+				t.Fatalf("reader saw an unhealthy stamp: %s", output.String())
+			}
+		}
+	}
+}
+
+func TestStampWriteFailureIsReported(t *testing.T) {
+	target := &stamp{path: filepath.Join(t.TempDir(), "missing", "role.liveness"), threshold: time.Minute}
+	if err := target.write(time.Now()); err == nil {
+		t.Fatal("a stamp that cannot be written must return an error")
 	}
 }

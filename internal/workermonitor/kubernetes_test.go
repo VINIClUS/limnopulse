@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func kubernetesServer(t *testing.T, routes map[string]string) Kubernetes {
 func TestKubernetesReadsCronJobsAndDeployments(t *testing.T) {
 	source := kubernetesServer(t, map[string]string{
 		"/apis/batch/v1/namespaces/limnopulse/cronjobs/alert-evaluator":       `{"spec":{"suspend":false},"status":{"lastSuccessfulTime":"2026-11-01T12:00:00Z"}}`,
+		"/apis/batch/v1/namespaces/limnopulse/jobs":                           `{"items":[]}`,
 		"/apis/batch/v1/namespaces/limnopulse/cronjobs/notification-relay":    `{"spec":{"suspend":true},"status":{}}`,
 		"/apis/apps/v1/namespaces/limnopulse/deployments/email-worker":        `{"spec":{"replicas":2},"status":{"availableReplicas":1}}`,
 		"/apis/apps/v1/namespaces/limnopulse/deployments/telegram-worker":     `{"spec":{"replicas":0},"status":{}}`,
@@ -126,5 +128,58 @@ func TestNewKubernetesRejectsAnIncompleteEnvironmentAsConfiguration(t *testing.T
 		if _, err := NewKubernetes(lookup(tc.env), tc.dir); !workerproc.IsConfiguration(err) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+}
+
+func job(created, owner, condition string) string {
+	return `{"metadata":{"creationTimestamp":"` + created + `","ownerReferences":[{"kind":"CronJob","name":"` + owner +
+		`"}]},"status":{"conditions":[{"type":"` + condition + `","status":"True"}]}}`
+}
+
+func TestKubernetesReadsTheLatestFinishedRunOfTheCronJob(t *testing.T) {
+	cases := []struct {
+		name  string
+		items []string
+		want  RunOutcome
+	}{
+		{"no jobs", nil, RunUnknown},
+		{"failure after success", []string{
+			job("2026-11-01T12:00:00Z", "alert-evaluator", "Complete"),
+			job("2026-11-01T12:01:00Z", "alert-evaluator", "Failed"),
+		}, RunFailed},
+		{"success after failure", []string{
+			job("2026-11-01T12:01:00Z", "alert-evaluator", "Complete"),
+			job("2026-11-01T12:00:00Z", "alert-evaluator", "Failed"),
+		}, RunSucceeded},
+		{"another cronjob's failure is ignored", []string{
+			job("2026-11-01T12:00:00Z", "alert-evaluator", "Complete"),
+			job("2026-11-01T12:01:00Z", "notification-relay", "Failed"),
+		}, RunSucceeded},
+		{"a running job is not a finished run", []string{
+			job("2026-11-01T12:00:00Z", "alert-evaluator", "Complete"),
+			`{"metadata":{"creationTimestamp":"2026-11-01T12:01:00Z","ownerReferences":[{"kind":"CronJob","name":"alert-evaluator"}]},"status":{}}`,
+		}, RunSucceeded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := kubernetesServer(t, map[string]string{
+				"/apis/batch/v1/namespaces/limnopulse/cronjobs/alert-evaluator": `{"spec":{"suspend":false},"status":{}}`,
+				"/apis/batch/v1/namespaces/limnopulse/jobs":                     `{"items":[` + strings.Join(tc.items, ",") + `]}`,
+			})
+			got, err := source.State(context.Background(), KindCronJob, "alert-evaluator")
+			if err != nil || got.LatestRun != tc.want {
+				t.Fatalf("%+v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestKubernetesTreatsAMissingJobListAsNoRuns(t *testing.T) {
+	source := kubernetesServer(t, map[string]string{
+		"/apis/batch/v1/namespaces/limnopulse/cronjobs/alert-evaluator": `{"spec":{"suspend":false},"status":{}}`,
+	})
+	source.Token = "service-token"
+	if _, err := source.State(context.Background(), KindCronJob, "alert-evaluator"); err != nil {
+		t.Fatalf("a missing job list is no jobs, got %v", err)
 	}
 }

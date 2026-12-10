@@ -3,6 +3,7 @@ package workerproc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"sync/atomic"
@@ -168,7 +169,9 @@ func (loop *loopState) Progress() {
 	current := loop.now()
 	loop.elapsed.Store(int64(current.Sub(loop.start)))
 	if loop.stamp != nil {
-		_ = loop.stamp.write(current)
+		if err := loop.stamp.write(current); err != nil {
+			fmt.Fprintf(os.Stderr, "liveness stamp not written: %v\n", err)
+		}
 	}
 }
 

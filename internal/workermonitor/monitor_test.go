@@ -58,6 +58,11 @@ func cronJob(suspended bool, lastSuccess time.Time) WorkloadState {
 	return WorkloadState{Found: true, Suspended: suspended, LastSuccess: lastSuccess}
 }
 
+func withRun(state WorkloadState, run RunOutcome) WorkloadState {
+	state.LatestRun = run
+	return state
+}
+
 func deployment(desired, available int) WorkloadState {
 	return WorkloadState{Found: true, DesiredReplicas: desired, AvailableReplicas: available}
 }
@@ -102,6 +107,15 @@ func TestMonitorPublishesHealthForEnabledRolesOnly(t *testing.T) {
 		{"cronjob success ahead of the clock", map[string]WorkloadState{
 			"notification-relay": cronJob(false, testNow.Add(time.Minute)),
 		}, map[string]float64{"notification-relay": 0}},
+		{"latest run failed after an earlier success", map[string]WorkloadState{
+			"alert-evaluator": withRun(cronJob(false, ago(61)), RunFailed),
+		}, map[string]float64{"alert-evaluator": 0}},
+		{"latest run partial after an earlier success", map[string]WorkloadState{
+			"notification-relay": withRun(cronJob(false, ago(30)), RunFailed),
+		}, map[string]float64{"notification-relay": 0}},
+		{"latest run succeeded", map[string]WorkloadState{
+			"alert-evaluator": withRun(cronJob(false, ago(61)), RunSucceeded),
+		}, map[string]float64{"alert-evaluator": 1}},
 		{"deployment with no available replica", map[string]WorkloadState{
 			"telegram-worker": deployment(1, 0),
 		}, map[string]float64{"telegram-worker": 0}},

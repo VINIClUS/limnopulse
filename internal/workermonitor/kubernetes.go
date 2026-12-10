@@ -87,6 +87,74 @@ type object struct {
 	} `json:"status"`
 }
 
+func (source Kubernetes) get(ctx context.Context, path string, target any) (bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source.BaseURL+path, nil)
+	if err != nil {
+		return false, err
+	}
+	request.Header.Set("Authorization", "Bearer "+source.Token)
+	request.Header.Set("Accept", "application/json")
+	response, err := source.Client.Do(request)
+	if err != nil {
+		return false, fmt.Errorf("get %s: %w", path, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("get %s: status %d", path, response.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(target); err != nil {
+		return false, fmt.Errorf("decode %s: %w", path, err)
+	}
+	return true, nil
+}
+
+type jobList struct {
+	Items []struct {
+		Metadata struct {
+			CreationTimestamp time.Time `json:"creationTimestamp"`
+			OwnerReferences   []struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"ownerReferences"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+func (list jobList) latestRun(cronJob string) RunOutcome {
+	var newest time.Time
+	outcome := RunUnknown
+	for _, job := range list.Items {
+		owned := false
+		for _, owner := range job.Metadata.OwnerReferences {
+			owned = owned || (owner.Kind == "CronJob" && owner.Name == cronJob)
+		}
+		if !owned || job.Metadata.CreationTimestamp.Before(newest) {
+			continue
+		}
+		for _, condition := range job.Status.Conditions {
+			if condition.Status != "True" {
+				continue
+			}
+			switch condition.Type {
+			case "Complete":
+				newest, outcome = job.Metadata.CreationTimestamp, RunSucceeded
+			case "Failed":
+				newest, outcome = job.Metadata.CreationTimestamp, RunFailed
+			}
+		}
+	}
+	return outcome
+}
+
 func (source Kubernetes) State(ctx context.Context, kind, name string) (WorkloadState, error) {
 	var path string
 	switch kind {
@@ -97,27 +165,11 @@ func (source Kubernetes) State(ctx context.Context, kind, name string) (Workload
 	default:
 		return WorkloadState{}, fmt.Errorf("unsupported workload kind %q", kind)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		source.BaseURL+fmt.Sprintf(path, url.PathEscape(source.Namespace), url.PathEscape(name)), nil)
-	if err != nil {
-		return WorkloadState{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+source.Token)
-	request.Header.Set("Accept", "application/json")
-	response, err := source.Client.Do(request)
-	if err != nil {
-		return WorkloadState{}, fmt.Errorf("get %s %s: %w", kind, name, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return WorkloadState{}, nil
-	}
-	if response.StatusCode != http.StatusOK {
-		return WorkloadState{}, fmt.Errorf("get %s %s: status %d", kind, name, response.StatusCode)
-	}
+	namespace := url.PathEscape(source.Namespace)
 	var found object
-	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&found); err != nil {
-		return WorkloadState{}, fmt.Errorf("decode %s %s: %w", kind, name, err)
+	exists, err := source.get(ctx, fmt.Sprintf(path, namespace, url.PathEscape(name)), &found)
+	if err != nil || !exists {
+		return WorkloadState{}, err
 	}
 	state := WorkloadState{
 		Found:             true,
@@ -130,6 +182,13 @@ func (source Kubernetes) State(ctx context.Context, kind, name string) (Workload
 	}
 	if found.Status.LastSuccessfulTime != nil {
 		state.LastSuccess = *found.Status.LastSuccessfulTime
+	}
+	if kind == KindCronJob {
+		var jobs jobList
+		if _, err := source.get(ctx, fmt.Sprintf("/apis/batch/v1/namespaces/%s/jobs", namespace), &jobs); err != nil {
+			return WorkloadState{}, err
+		}
+		state.LatestRun = jobs.latestRun(name)
 	}
 	return state, nil
 }

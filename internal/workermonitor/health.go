@@ -11,7 +11,16 @@ type WorkloadState struct {
 	DesiredReplicas   int
 	AvailableReplicas int
 	LastSuccess       time.Time
+	LatestRun         RunOutcome
 }
+
+type RunOutcome int
+
+const (
+	RunUnknown RunOutcome = iota
+	RunSucceeded
+	RunFailed
+)
 
 type Report struct {
 	Role    string `json:"role"`
@@ -72,6 +81,9 @@ func evaluateCronJob(role Role, health UnitHealth, state WorkloadState, now time
 func cronJobHealth(role Role, health UnitHealth, state WorkloadState, now time.Time) (bool, string) {
 	if role.Name == SelfRole {
 		return true, "cronjob active; this run is the monitor's own"
+	}
+	if state.LatestRun == RunFailed {
+		return false, "latest finished run failed"
 	}
 	if state.LastSuccess.IsZero() {
 		return false, "no successful run yet"
