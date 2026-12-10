@@ -34,8 +34,8 @@ Every job in `.github/workflows/verify.yml` blocks the merge.
 | Sensor simulation scenarios | `make verify-ingestion` | `ingestion` |
 | TLA+ model checking and z3 proofs | `make formal` | `formal` |
 
-`make verify` aggregates `verify-python`, `verify-go`, `verify-tofu`, `verify-compose`,
-`verify-compose-production`, `lint` and `formal`. Run the other targets on their own.
+`make verify` aggregates `verify-python`, `verify-go`, `verify-tofu`, `verify-compose`, `lint`
+and `formal`. Run the other targets on their own.
 
 ## Practices
 

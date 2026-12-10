@@ -1,6 +1,6 @@
 // Command telegram-worker is the ADR-020 telegram-worker role: SQS Telegram jobs → Bot API,
 // behind the shared Redis rate limiter. It runs continuously under workerproc.Continuous.
-// Under systemd the Redis password is the redis-password credential, never the env file.
+// The Redis password is the redis-password credential.
 //
 // Exit codes: 0 after SIGTERM/SIGINT, 1 on a runtime failure or a stalled loop, 78 on a
 // configuration error.
@@ -22,7 +22,10 @@ import (
 )
 
 // stallAfter is this role's stall_after_seconds in ops/workers/roles.yaml.
-const stallAfter = 90 * time.Second
+const (
+	roleName   = "telegram-worker"
+	stallAfter = 90 * time.Second
+)
 
 type dependencies struct {
 	Output     io.Writer
@@ -34,12 +37,13 @@ type dependencies struct {
 func main() {
 	os.Exit(runMain(context.Background(), os.Args[1:], dependencies{
 		Output: os.Stdout, LookupEnv: os.LookupEnv,
-		Supervisor: workerproc.Continuous{StallAfter: stallAfter}, Run: telegramcompose.Run,
+		Supervisor: workerproc.Continuous{StallAfter: stallAfter, LivenessFile: workerproc.LivenessPath(roleName)}, Run: telegramcompose.Run,
 	}))
 }
 
 func runMain(ctx context.Context, args []string, deps dependencies) int {
 	return consumer.Role[telegramworkerconfig.RunConfig]{
+		Name: roleName,
 		Load: func(args []string, lookup func(string) (string, bool)) (telegramworkerconfig.RunConfig, error) {
 			config, err := telegramworkerconfig.Load(args, lookup)
 			if err != nil {

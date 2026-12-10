@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build one ADR-020 worker executable and run it against the local emulators.
+# Build one worker executable and run it against the local emulators.
 #
 #   scripts/dev/run_worker.sh <role> [arguments...]
 #
@@ -8,8 +8,8 @@
 # ${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/workers/bin with `${GO:-go} build`; the Python
 # role runs `python -m limnopulse_workers.<role>` through `${UV:-uv} run`. It exports
 # each local setting the caller has not set already, and runs the worker with the
-# remaining arguments. Production runs the same Go executables under systemd instead
-# (ops/workers/systemd); Docker never runs a Go worker.
+# remaining arguments. Production runs the same Go executables in the go-workers image on
+# Kubernetes; Compose never runs a Go worker.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -41,8 +41,8 @@ else
   fail "role '$role' is neither cmd/$role nor limnopulse_workers.$module"
 fi
 
-# A shell started by systemd or a CI runner must not make a local run look supervised:
-# with these set, the worker would wait for LoadCredential= files or sd_notify.
+# A shell inside a pod or a CI runner must not make a local run look supervised: with
+# these set, the worker would wait for mounted credentials.
 unset NOTIFY_SOCKET WATCHDOG_USEC WATCHDOG_PID CREDENTIALS_DIRECTORY LIMNOPULSE_SUPERVISOR
 
 while IFS= read -r line || [[ -n "$line" ]]; do

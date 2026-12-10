@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 TOFU_ROOT = ROOT / "infra" / "opentofu"
 
@@ -249,7 +251,7 @@ def test_email_worker_policy_scopes_send_email_to_configured_sender() -> None:
 
     policy_match = re.search(
         r'data "aws_iam_policy_document" "email_worker"\s*\{(?P<body>.*?)(?=\ndata |\nresource '
-        r'|\Z)',
+        r"|\Z)",
         ses,
         re.DOTALL,
     )
@@ -453,12 +455,22 @@ UNCHANGED_FILE_SHA256 = {
 # may only append telemetry_ingress* / telemetry_ingest* blocks to those files, and ADR-020
 # S6 only the ADR020_VARIABLES and ADR020_OUTPUTS blocks.
 INGRESS_OUTPUTS = frozenset({"ingress_iam_user_name"})
+DELIVERY_OUTPUTS = frozenset(
+    {
+        "external_secrets_runtime_iam_user_name",
+        "external_secrets_delivery_iam_user_name",
+        "image_signing_kms_key_arn",
+        "image_signing_kms_alias_name",
+        "image_signer_iam_user_name",
+    }
+)
 PRE_P3_BLOCKS_SHA256 = {
     "variables.tf": "065e3ab3c03a0c7ca7383974d56d2893ef8a2f7c85a6d3d46cbded158b9b6fd6",
     "outputs.tf": "67f70e1569ba6bb1fc765025f92b8358101f8b90fc453272e8d46fd960aadda4",
 }
 MODULE_TF_FILES = {
     "cognito.tf",
+    "delivery.tf",
     "dynamodb.tf",
     "iam_runtime.tf",
     "ingestion_queues.tf",
@@ -632,7 +644,8 @@ def _pre_p3_digest(relative_path: str) -> str:
             block.labels
             and (
                 block.labels[0].startswith(("telemetry_ingress", "telemetry_ingest"))
-                or block.labels[0] in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS
+                or block.labels[0]
+                in ADR020_VARIABLES | ADR020_OUTPUTS | INGRESS_OUTPUTS | DELIVERY_OUTPUTS
                 or block.labels[0] in IOT_VARIABLES | set(IOT_OUTPUTS)
             )
         )
@@ -978,7 +991,13 @@ def test_ingestion_queues_tf_operator_policy_is_unattached_and_workers_not_widen
     # Nothing telemetry-related may live outside the P3-02 files: no grant to the new user,
     # no inline policy and no ungated alarm smuggled into another module file.
     for path in sorted(TOFU_ROOT.glob("*.tf")):
-        if path.name in {"ingestion_queues.tf", "iot.tf", "variables.tf", "outputs.tf"}:
+        if path.name in {
+            "ingestion_queues.tf",
+            "iot.tf",
+            "variables.tf",
+            "outputs.tf",
+            "delivery.tf",
+        }:
             continue
         text = _strip_comments(path.read_text(encoding="utf-8"))
         assert re.search(r"telemetry[_-]ingest|telemetry[_-]ingress", text) is None, path
@@ -1434,7 +1453,7 @@ def test_worker_alarms_are_exactly_the_role_table_alarms() -> None:
 
     expected: set[str] = set()
     for role in table["roles"]:
-        if role["lifecycle"] == "compose":
+        if role["lifecycle"] == "python":
             continue  # the ingest worker's queue alarms live in ingestion_queues.tf
         gate = principals[role["iam_principal"]].attrs.get("count")
         consumed = [queue["queue"] for queue in role["queues"] if queue["access"] == "consume"]
@@ -2242,3 +2261,152 @@ def test_iot_queue_alarms_watch_age_depth_and_dead_letters_on_the_worker_topic()
             assert alarm.blocks == [], label
             _queue_alarm_attrs(alarm, kind, queue, queues)
     assert set(alarms) == expected
+
+
+def _delivery_blocks() -> list[_HclBlock]:
+    return _tofu_blocks("delivery.tf")
+
+
+def _delivery_statements(document_name: str) -> dict[str, _HclBlock]:
+    document = _policy_documents(_delivery_blocks())[document_name]
+    return {block.attrs["sid"].strip('"'): block for block in document.nested("statement")}
+
+
+SSM_READ_ACTIONS = {
+    "ssm:GetParameter",
+    "ssm:GetParameters",
+    "ssm:GetParametersByPath",
+    "ssm:DescribeParameters",
+}
+
+
+@pytest.mark.parametrize("suffix", ["runtime", "delivery"])
+def test_delivery_tf_external_secrets_users_are_separate_and_tagged(suffix: str) -> None:
+    users = _resources(_delivery_blocks(), "aws_iam_user")
+    policies = _resources(_delivery_blocks(), "aws_iam_user_policy")
+    attachments = _resources(_delivery_blocks(), "aws_iam_user_policy_attachment")
+
+    assert set(users) >= {"external_secrets_runtime", "external_secrets_delivery"}
+    assert "external_secrets" not in users
+    user = users[f"external_secrets_{suffix}"]
+    assert user.attrs["name"] == (
+        f'"${{var.project_name}}-${{var.environment}}-external-secrets-{suffix}"'
+    )
+    assert user.attrs["tags"] == "local.common_tags"
+    name = f"external_secrets_{suffix}"
+    binding = policies.get(name) or attachments[name]
+    assert binding.attrs["user"] == f"aws_iam_user.external_secrets_{suffix}.name"
+
+
+def _runtime_workloads() -> list[str]:
+    match = re.search(
+        r"runtime_workloads = \[(.*?)\]", _strip_comments(_read("delivery.tf")), re.DOTALL
+    )
+    assert match is not None
+    return re.findall(r'"([a-z-]+)"', match.group(1))
+
+
+def test_delivery_tf_runtime_workloads_are_the_non_cli_roles_plus_the_platform_services() -> None:
+    from tests.support.worker_roles import load_roles
+
+    roles = {role["name"] for role in load_roles()["roles"] if role["lifecycle"] != "cli"}
+    assert sorted(_runtime_workloads()) == sorted(roles | {"api", "ingress", "influxdb"})
+
+
+def test_delivery_tf_runtime_reader_allows_only_explicit_workload_prefixes() -> None:
+    statements = _delivery_statements("external_secrets_runtime")
+    read = statements["ReadWorkloadParameters"]
+    resources = read.attrs["resources"]
+
+    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
+    assert "local.runtime_workloads" in resources
+    assert "${local.ssm_parameter_prefix}/${workload}" in resources
+    assert "${local.ssm_parameter_prefix}/${workload}/*" in resources
+    assert not re.search(r"ssm_parameter_prefix\}/\*", resources)
+    assert "/*" not in resources.replace("${workload}/*", "")
+    assert not {"build", "bootstrap"} & set(_runtime_workloads())
+
+
+def test_delivery_tf_runtime_reader_denies_parent_build_and_bootstrap_parameters() -> None:
+    deny = _delivery_statements("external_secrets_runtime")[
+        "DenyDeliveryBootstrapAndParentParameters"
+    ]
+
+    assert deny.attrs["effect"] == '"Deny"'
+    assert set(re.findall(r'"(ssm:\w+)"', deny.attrs["actions"])) == {
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+    }
+    listed = deny.attrs["resources"]
+    for entry in (
+        "local.ssm_parameter_prefix,",
+        '"${local.ssm_parameter_prefix}/",',
+        '"${local.ssm_parameter_prefix}/build",',
+        '"${local.ssm_parameter_prefix}/build/*",',
+        '"${local.ssm_parameter_prefix}/bootstrap",',
+        '"${local.ssm_parameter_prefix}/bootstrap/*",',
+    ):
+        assert entry in listed.replace("\n", "").replace(" ", "") or entry in listed, entry
+
+
+def test_delivery_tf_delivery_reader_reads_only_build_parameters() -> None:
+    statements = _delivery_statements("external_secrets_delivery")
+    read = statements["ReadBuildParameters"]
+
+    assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
+    assert read.attrs["resources"].count("ssm_parameter_prefix") == 2
+    assert '"${local.ssm_parameter_prefix}/build"' in read.attrs["resources"]
+    assert '"${local.ssm_parameter_prefix}/build/*"' in read.attrs["resources"]
+    assert "bootstrap" not in read.attrs["resources"]
+    assert set(statements) == {"ReadBuildParameters", "DecryptParametersWithTheSsmDefaultKey"}
+
+
+@pytest.mark.parametrize("document", ["external_secrets_runtime", "external_secrets_delivery"])
+def test_delivery_tf_readers_decrypt_only_through_ssm_and_never_write(document: str) -> None:
+    statements = _delivery_statements(document)
+    text = _strip_comments(_read("delivery.tf"))
+
+    decrypt = statements["DecryptParametersWithTheSsmDefaultKey"]
+    assert decrypt.attrs["actions"].strip("[] \n") == '"kms:Decrypt"'
+    (condition,) = decrypt.nested("condition")
+    assert condition.attrs["variable"] == '"kms:ViaService"'
+    assert condition.attrs["values"] == '["ssm.${var.aws_region}.amazonaws.com"]'
+    assert "ssm:PutParameter" not in text
+    assert "parameter/${var.project_name}/${var.environment}/bootstrap" not in "".join(
+        block.attrs["resources"]
+        for name, block in statements.items()
+        if block.attrs.get("effect") != '"Deny"' and "resources" in block.attrs
+    )
+
+
+def test_delivery_tf_signing_key_is_asymmetric_and_only_the_signer_uses_it() -> None:
+    blocks = _delivery_blocks()
+    (key,) = _resources(blocks, "aws_kms_key").values()
+    (alias,) = _resources(blocks, "aws_kms_alias").values()
+    users = _resources(blocks, "aws_iam_user")
+    document = _policy_documents(blocks)["image_signer"]
+    (statement,) = document.nested("statement")
+
+    assert key.attrs["key_usage"] == '"SIGN_VERIFY"'
+    assert key.attrs["customer_master_key_spec"] == '"ECC_NIST_P256"'
+    assert alias.attrs["name"] == '"alias/${var.project_name}-${var.environment}-image-signing"'
+    assert alias.attrs["target_key_id"] == "aws_kms_key.image_signing.key_id"
+    assert users["image_signer"].attrs["name"] == (
+        '"${var.project_name}-${var.environment}-image-signer"'
+    )
+    assert set(re.findall(r'"(kms:\w+)"', statement.attrs["actions"])) == {
+        "kms:Sign",
+        "kms:GetPublicKey",
+        "kms:DescribeKey",
+    }
+    assert statement.attrs["resources"] == "[aws_kms_key.image_signing.arn]"
+
+
+def test_delivery_tf_creates_no_access_keys_and_exposes_outputs() -> None:
+    text = _strip_comments(_read("delivery.tf"))
+    outputs = _read("outputs.tf")
+
+    assert "aws_iam_access_key" not in text
+    for name in sorted(DELIVERY_OUTPUTS):
+        assert f'output "{name}"' in outputs

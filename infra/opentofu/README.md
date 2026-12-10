@@ -46,8 +46,8 @@ This directory contains the OpenTofu scaffold for cloud infrastructure. Docker C
   sandbox-recipient verification. `SES_FROM_EMAIL` is a runtime secret/config
   chosen per environment, not a generic stack default.
 - Container orchestration, worker autoscaling or dashboards. The relay,
-  evaluator and monitor schedules are systemd timers in the workers bundle
-  (ADR-020), not cloud resources.
+  evaluator and monitor schedules are Kubernetes CronJobs in the gitops
+  repository, not cloud resources.
 - Telegram container orchestration, webhook registration and secret values.
 - WhatsApp, SMS, or mobile push delivery.
 
@@ -118,81 +118,15 @@ the state would be a plaintext secret. Each `<principal>_iam_user_name` output
 names a user. When enabling a role, an operator creates its key out of band
 with their own credentials. They write it straight into the role's
 `aws-access-key-id` and `aws-secret-access-key` credentials under
-`/etc/limnopulse/workers/credentials/<role>/`
-([`ops/workers/README.md`](../../ops/workers/README.md)), so the secret never
+`/limnopulse/cloud/<role>/credentials/` in SSM Parameter Store, so the secret never
 reaches a terminal, a shell history, an env file, a ticket or chat.
 
-The function below works in this order:
-
-1. It checks that the destination is writable before any key exists.
-2. It creates the key and writes both files as `.new`.
-3. It swaps both files in with one script on the host. That script backs up
-   the current pair as `.old` first, and removes a partial backup if a copy
-   fails. If either move fails, it puts both files back.
-4. It checks every step. On any failure it deletes the new key, so no live key
-   is left that nobody holds, and a running unit keeps a matching id and
-   secret.
-5. If the delete itself fails, it prints the new key's id, never the secret,
-   and the command to delete it.
-
-```bash
-install_worker_key() {  # <role> <IAM user> <worker host>
-  local dir="/etc/limnopulse/workers/credentials/$1" id secret
-  # Runs on the host as root, with the directory as $1: swaps both files in, or restores
-  # both (and removes a file that had no previous version).
-  local swap='cd "$1" || exit 1
-    for f in aws-access-key-id aws-secret-access-key; do
-      [ ! -e "$f" ] || cp -p "$f" "$f.old" ||
-        { rm -f aws-access-key-id.old aws-secret-access-key.old; exit 1; }
-    done
-    if mv aws-access-key-id.new aws-access-key-id &&
-       mv aws-secret-access-key.new aws-secret-access-key; then
-      rm -f aws-access-key-id.old aws-secret-access-key.old
-    else
-      for f in aws-access-key-id aws-secret-access-key; do
-        if [ -e "$f.old" ]; then mv "$f.old" "$f"; else rm -f "$f"; fi
-      done
-      exit 1
-    fi'
-  ssh "$3" "sudo -n test -d $dir -a -w $dir" \
-    || { echo "cannot write $dir on $3; no key created" >&2; return 1; }
-  read -r id secret < <(aws iam create-access-key --user-name "$2" \
-      --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text) && [ -n "$secret" ] \
-    || { echo "create-access-key failed" >&2; return 1; }
-  if printf '%s' "$id" | ssh "$3" "sudo -n sh -c 'umask 077; cat > $dir/aws-access-key-id.new'" &&
-     printf '%s' "$secret" | ssh "$3" "sudo -n sh -c 'umask 077; cat > $dir/aws-secret-access-key.new'" &&
-     ssh "$3" "sudo -n sh -s $dir" <<<"$swap"; then
-    echo "installed a new key for $1"
-    return 0
-  fi
-  echo "installing the key failed; the previous files stay in place" >&2
-  ssh "$3" "sudo -n rm -f $dir/aws-access-key-id.new $dir/aws-secret-access-key.new"
-  aws iam delete-access-key --user-name "$2" --access-key-id "$id" && return 1
-  echo "deleting the new key failed; delete it with:" >&2
-  echo "  aws iam delete-access-key --user-name $2 --access-key-id $id" >&2
-  return 1
-}
-```
-
-A failed backup removes its partial `.old` copies before anything moves. So
-`.old` files left in the directory after a failure mean the restore itself
-failed, and they hold the previous pair. Move them back by hand before
-restarting the unit.
-
-For example, for the email-worker, run this from this directory:
-
-```bash
-install_worker_key email-worker "$(tofu output -raw email_worker_iam_user_name)" <worker-host>
-```
-
-The key travels on stdin, so the host's `sudo` runs with `-n` and fails rather
-than prompting. That makes the first check fail before any key exists. On such
-a host, run the same steps in a root shell on the host itself, with the
-operator's AWS credentials there and without the `ssh "$3" "sudo -n …"`
-wrapper. To rotate a key, run the
-function again (IAM allows two keys per user), restart the unit, then delete the
-old key with `aws iam delete-access-key`. Check its id first with
-`aws iam list-access-keys`.
+The destinations are `/limnopulse/cloud/<role>/credentials/aws-access-key-id`,
+`aws-secret-access-key` and, for the alert-evaluator, `influxdb-token`. To rotate a
+key, create the second key (IAM allows two per user), write both values to SSM, let
+External Secrets refresh the role's `<role>-credentials` Secret, roll out the
+workload, then delete the old key with `aws iam delete-access-key` after checking its
+id with `aws iam list-access-keys`.
 
 ### Enabling and disabling a role
 
@@ -207,7 +141,7 @@ To enable a role:
 1. If the role has a delivery flag, turn it on; its principal and alarms then
    exist. Leave `<role>_enabled` false.
 2. Create the role's access key and install it, as above.
-3. Enable its unit or timer with a persistent `systemctl enable --now`.
+3. Enable its workload in the gitops overlay (`suspend: false` or `replicas: 1`).
 4. Wait for the first `UnitHealthy` datapoint, then until every alarm of the
    role is `OK`: its unit-health alarm and, for a consumer, its queue age, depth
    and DLQ alarms. CloudWatch acts only on state changes, so an alarm already in
@@ -226,7 +160,7 @@ To enable a role:
 To disable a role, reverse the order:
 
 1. Set `<role>_enabled = false` and apply it.
-2. Disable the unit or timer. `worker-monitor` stops publishing for the role.
+2. Disable its workload in the gitops overlay. `worker-monitor` stops publishing for the role.
 3. Delete the role's access key (`aws iam delete-access-key`) and its
    credential files.
 4. Turn a delivery flag off only after every role it carries is disabled and
@@ -286,12 +220,11 @@ account, from this directory:
    ```
 
    ```bash
-   dir=/etc/limnopulse/workers/credentials/email-worker
-   AWS_ACCESS_KEY_ID="$(cat "$dir/aws-access-key-id")" \
-   AWS_SECRET_ACCESS_KEY="$(cat "$dir/aws-secret-access-key")" \
+   AWS_ACCESS_KEY_ID="$(aws ssm get-parameter --with-decryption --name /limnopulse/cloud/email-worker/credentials/aws-access-key-id --query Parameter.Value --output text)" \
+   AWS_SECRET_ACCESS_KEY="$(aws ssm get-parameter --with-decryption --name /limnopulse/cloud/email-worker/credentials/aws-secret-access-key --query Parameter.Value --output text)" \
    aws sesv2 send-email --region <aws_region> --from-email-address <ses_from_address> \
      --destination ToAddresses=success@simulator.amazonses.com \
-     --content 'Simple={Subject={Data=email-worker check},Body={Text={Data=ADR-020 principal check}}}'
+     --content 'Simple={Subject={Data=email-worker check},Body={Text={Data=principal check}}}'
    ```
 
 ### limnopulse-admin
@@ -370,3 +303,15 @@ enabled role has run under its own principal:
    `notification_jobs_access`, `email_worker` in `ses.tf`, `telegram_worker` in
    `telegram.tf`), the `workers_iam_user_name` output, and the `workers` checks in
    `tests/unit/test_iam_runtime_transactions.py`.
+
+## Delivery
+
+`delivery.tf` holds the principals of the Argo CD and Kubernetes delivery path:
+
+- `<project_name>-<environment>-external-secrets` reads SSM parameters under
+  `/<project_name>/<environment>/*` and decrypts them through the SSM default key.
+- `alias/<project_name>-<environment>-image-signing` is an `ECC_NIST_P256`
+  `SIGN_VERIFY` key. `<project_name>-<environment>-image-signer` may only sign
+  with it, read its public key and describe it.
+
+Create both users' access keys out of band, as for the worker roles.

@@ -1,5 +1,5 @@
 // Package workercmd is the plumbing every ADR-020 Go role entrypoint shares on top of
-// workerproc: AWS configuration that takes the LoadCredential= keys, secrets served from a
+// workerproc: AWS configuration that takes the mounted credential keys, secrets served from a
 // credential instead of the env file, and the one JSON line a run ends with.
 package workercmd
 
@@ -25,7 +25,7 @@ import (
 type AWSLoader func(ctx context.Context, region, endpoint string) (aws.Config, error)
 
 // AWSLoaderFromEnv reads CREDENTIALS_DIRECTORY with workerproc.CredentialsFromEnv and returns
-// the loader for its AWS keys. Under systemd, a missing directory or key is a configuration
+// the loader for its AWS keys. Under Kubernetes, a missing directory or key is a configuration
 // error.
 func AWSLoaderFromEnv(lookup workerproc.LookupEnv) (AWSLoader, workerproc.Credentials, error) {
 	creds, err := workerproc.CredentialsFromEnv(lookup)
@@ -39,8 +39,8 @@ func AWSLoaderFromEnv(lookup workerproc.LookupEnv) (AWSLoader, workerproc.Creden
 	return load, creds, nil
 }
 
-// NewAWSLoader uses the aws-access-key-id and aws-secret-access-key credentials when systemd
-// supplied them. Without them, an endpoint override gets fixed local keys and every other
+// NewAWSLoader uses the aws-access-key-id and aws-secret-access-key credentials when the
+// credentials directory supplied them. Without them, an endpoint override gets fixed local keys and every other
 // service the AWS default chain, as local runs always have.
 func NewAWSLoader(creds workerproc.Credentials) (AWSLoader, error) {
 	supplied, err := creds.AWSLoadOptions()
@@ -64,8 +64,8 @@ func NewAWSLoader(creds workerproc.Credentials) (AWSLoader, error) {
 	}, nil
 }
 
-// SecretLookup serves the env key from the named credential when systemd supplied a
-// credentials directory, so the role never reads the env file's copy of a secret; an env
+// SecretLookup serves the env key from the named credential when a
+// credentials directory is mounted, so the role never reads the env file's copy of a secret; an env
 // file that still sets the key is a configuration error. Without a directory (local runs)
 // it returns lookup unchanged.
 func SecretLookup(

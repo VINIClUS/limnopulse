@@ -170,7 +170,7 @@ func TestRunRejectsInvalidSettingsAsConfigurationErrors(t *testing.T) {
 
 func TestEvaluatorReadsTheInfluxTokenFromItsCredential(t *testing.T) {
 	code, captured, output := evaluateWith(t, []string{"run"}, environment(map[string]string{
-		workerproc.SupervisorEnv: "systemd", "CREDENTIALS_DIRECTORY": credentialsDirectory(t, "credential-influx-token\n"),
+		workerproc.SupervisorEnv: "kubernetes", "CREDENTIALS_DIRECTORY": credentialsDirectory(t, "credential-influx-token\n"),
 	}), alertevaluator.RunSummary{}, nil)
 	if code != 0 || captured == nil || captured.InfluxDBToken != "credential-influx-token" {
 		t.Fatalf("exit=%d started=%t output=%s", code, captured != nil, output)
@@ -190,7 +190,7 @@ func TestEvaluatorKeepsTheEnvTokenForLocalRuns(t *testing.T) {
 
 func TestEvaluatorExits78OnCredentialErrors(t *testing.T) {
 	for name, lookup := range map[string]func(string) (string, bool){
-		"systemd without credentials": environment(map[string]string{workerproc.SupervisorEnv: "systemd"}),
+		"kubernetes without credentials": environment(map[string]string{workerproc.SupervisorEnv: "kubernetes"}),
 		"env token next to the credential": environment(map[string]string{
 			"CREDENTIALS_DIRECTORY": credentialsDirectory(t, "credential-token"), "INFLUXDB_TOKEN": "env-file-token",
 		}),

@@ -10,9 +10,7 @@ Install GNU Make, Python 3.12 or newer, uv, the Go version declared by
 `go.mod`, OpenTofu 1.10.0 or newer (required for the S3 backend's native
 locking used by `infra/opentofu/backend.example.hcl`), and Docker with the
 Compose plugin. The uv and OpenTofu binaries can be overridden with the `UV`
-and `TOFU` Make variables when a controlled local binary is required. The workers
-unit tests also need `systemd-analyze` from systemd 255 or newer; without it they
-skip locally and fail in CI.
+and `TOFU` Make variables when a controlled local binary is required.
 
 ## Local gates
 
@@ -24,25 +22,21 @@ skip locally and fail in CI.
   disabled, checks recursive formatting, and validates the configuration.
 - `make verify-compose` parses and validates `compose.yaml` quietly. It does
   not start, build, pull, or create services.
-- `make verify-compose-production` parses `compose.production.yaml` with
-  `.env.production.example` and a dummy image tag. It does not start, build,
-  pull, or create services. The build workflow uses this same target.
 - `make verify` runs these five boundaries plus `make lint` and `make formal`.
   Frontend checks remain separate: run `npm ci`, `npm test`, `npm run typecheck`
   and `npm run build` inside `frontend/` with Node 22, matching CI.
 
-`tests/unit/test_vps_deploy.py` executes the real deployment script in a
-temporary stack, replacing only Docker and SSH at the command boundary.
-It covers literal workflow inputs, promotion, pull/up failures, health
-timeout, rollback failure and first-deployment cleanup without deleting
-volumes. It never connects to the VPS.
+Build jobs for pull requests use read-only repository access, do not
+persist checkout credentials and never push: the `image` job builds the five
+images (`api`, `frontend`, `ingress`, `python-workers`, `go-workers`) as a
+pre-merge gate for the Dockerfiles. Images are built, signed and promoted
+in-cluster by Argo Workflows and Argo CD (epic #180), not by GitHub Actions.
+`tests/unit/test_build_workflow.py` pins this, and the trivy workflow scans
+each of the five images, `go-workers` included.
 
-Build jobs for pull requests use read-only repository access and do not
-persist checkout credentials. Only the separate publishers, gated on a push
-to `main`, receive `packages: write`: `publish` uses the same four-image matrix
-(`api`, `frontend`, `ingress`, `python-workers`) and build steps as `image`, and `workers-publish` the same
-steps as `workers-bundle` (below). The parse-only production gate remains
-read-only. `tests/unit/test_build_workflow.py` pins them.
+`scripts/workers/roles_json.py` renders `ops/workers/roles.yaml` into
+`internal/workermonitor/roles.json`, which worker-monitor embeds;
+`tests/unit/test_worker_monitor_table.py` fails when the two drift.
 
 ## Engineering practice gates
 
@@ -131,28 +125,6 @@ the practices, and each runs as a blocking job in `verify.yml`.
   `tests/formal`: TLA+ conformance tests and the z3 device-policy proof. TLC
   needs Java on `PATH`.
 
-## Workers bundle gate
-
-ADR-020 ships the Go workers as static executables in one workers bundle per
-release, never as container images (`ops/workers/README.md`). The normal
-`make verify-python` suite checks it without Go:
-
-- `tests/unit/test_workers_units.py` requires `ops/workers/systemd` to equal
-  the rendering of `ops/workers/roles.yaml` (`make workers-units`), checks
-  every unit setting against the table, runs `systemd-analyze verify` on all
-  units and pins each service's `systemd-analyze security` exposure.
-- `tests/unit/test_workers_bundle.py` packs bundles from fake executables
-  with `scripts/workers/build_bundle.py`, checks the layout and that two
-  builds produce the same bytes, and runs the S4 activation helper's `stage`
-  and `activate` against one.
-
-Real executables are built only in CI. The `workers-bundle` job of the build
-workflow runs `make workers-binaries` and `make workers-bundle`, rebuilds from
-a second checkout with an empty Go build cache and requires identical
-tarballs. It then verifies the bundle with `--static-elf` and runs
-`scripts/workers/smoke_units.sh` as root on the disposable runner, which
-installs the units on its systemd and starts each one once. The trivy
-workflow's `workers` job scans the executables with a rootfs scan.
 
 Leave rollout variables unset for the normal test command so each test can
 choose its settings. Keep local `.env` rollout flags absent or at their

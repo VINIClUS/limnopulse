@@ -16,6 +16,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest import build_worker, main
+from tests.support.worker_roles import load_roles, roles_by_name
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
@@ -171,37 +173,24 @@ def test_production_worker_with_its_credentials_starts(monkeypatch: pytest.Monke
     assert main() == 0
 
 
-def test_production_worker_passes_tuning_knobs_except_drain_and_wait() -> None:
-    compose = yaml.safe_load((ROOT / "compose.production.yaml").read_text(encoding="utf-8"))
-    environment = compose["services"]["telemetry-ingest-worker"]["environment"]
-    defaults = WorkerSettings(_env_file=None, app_env="test")
-
-    assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
-    for field in (
-        "telemetry_ingest_worker_concurrency",
-        "telemetry_ingest_worker_max_messages",
-        "telemetry_ingest_worker_visibility_seconds",
-        "telemetry_ingest_processing_deadline_seconds",
-        "telemetry_ingest_retry_base_seconds",
-        "telemetry_ingest_retry_cap_seconds",
-    ):
-        name = field.upper()
-        assert environment[name] == f"${{{name}:-{getattr(defaults, field)}}}", name
-    # A47 binds these two to the 90 s stop grace; they stay at their defaults.
-    assert "TELEMETRY_INGEST_DRAIN_SECONDS" not in environment
-    assert "TELEMETRY_INGEST_WORKER_WAIT_SECONDS" not in environment
-
-
-def _grace_seconds(path: Path) -> int:
-    compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+def _compose_grace_seconds() -> int:
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     value = compose["services"]["telemetry-ingest-worker"]["stop_grace_period"]
     match = re.fullmatch(r"(?:(?P<m>[0-9]+)m)?(?:(?P<s>[0-9]+)s)?", value)
     assert match is not None and value
     return int(match.group("m") or 0) * 60 + int(match.group("s") or 0)
 
 
-@pytest.mark.parametrize("name", ["compose.yaml", "compose.production.yaml"])
-def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) -> None:
+def _workload_grace_seconds() -> int:
+    grace = roles_by_name(load_roles())["telemetry-ingest"]["workload"]["termination_grace_seconds"]
+    assert isinstance(grace, int)
+    return grace
+
+
+@pytest.mark.parametrize("grace", [_compose_grace_seconds, _workload_grace_seconds])
+def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(
+    grace: Callable[[], int],
+) -> None:
     defaults = WorkerSettings(_env_file=None, app_env="test")
     budget = (
         defaults.telemetry_ingest_worker_wait_seconds
@@ -210,7 +199,7 @@ def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(name: str) ->
         + telemetry_ingest.shutdown_call_budget_seconds(defaults)
     )
 
-    assert _grace_seconds(ROOT / name) > budget
+    assert grace() > budget
 
 
 @pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])

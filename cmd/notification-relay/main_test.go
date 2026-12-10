@@ -87,7 +87,7 @@ func TestRelayConfigurationErrorsExit78BeforeAnyWork(t *testing.T) {
 		"invalid flag value":  {args: []string{"--max-work=0"}, lookup: relayEnvironment(nil)},
 		"unknown flag":        {args: []string{"--bogus"}, lookup: relayEnvironment(nil)},
 		"positional":          {args: []string{"relay"}, lookup: relayEnvironment(nil)},
-		"credentials":         {lookup: relayEnvironment(map[string]string{"LIMNOPULSE_SUPERVISOR": "systemd"})},
+		"credentials":         {lookup: relayEnvironment(map[string]string{"LIMNOPULSE_SUPERVISOR": "kubernetes"})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			runs := 0
@@ -162,7 +162,7 @@ func TestRelayUsesTheLoadCredentialKeys(t *testing.T) {
 	exitCode := runMain(context.Background(), nil, dependencies{
 		Output: &output,
 		LookupEnv: relayEnvironment(map[string]string{
-			"LIMNOPULSE_SUPERVISOR": "systemd", "CREDENTIALS_DIRECTORY": dir,
+			"LIMNOPULSE_SUPERVISOR": "kubernetes", "CREDENTIALS_DIRECTORY": dir,
 		}),
 		RunRelay: func(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLoader) (relay.RunSummary, error) {
 			awsConfig, err := load(ctx, config.AWSRegion, config.DynamoDBEndpoint)

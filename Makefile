@@ -1,13 +1,11 @@
 UV ?= uv
 TOFU ?= tofu
-# ADR-020 workers bundle: the release tag it is built for (output goes to dist/workers).
-WORKERS_TAG ?= main-0000000000000000000000000000000000000000
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@2026.2.2
 TLA_DIR ?= formal/tla
 
-.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-compose-production verify-influx verify-ingestion workers-units workers-binaries workers-bundle workers-clean lint typecheck go-lint tla formal deadcode deps
+.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-influx verify-ingestion lint typecheck go-lint tla formal deadcode deps
 
-verify: verify-python verify-go verify-tofu verify-compose verify-compose-production lint formal
+verify: verify-python verify-go verify-tofu verify-compose lint formal
 
 verify-python:
 	$(UV) lock --check
@@ -24,9 +22,6 @@ verify-tofu:
 
 verify-compose:
 	docker compose config --quiet
-
-verify-compose-production:
-	IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file .env.production.example -f compose.production.yaml config --quiet
 
 lint:
 	$(UV) sync --locked --extra dev
@@ -71,20 +66,3 @@ verify-influx:
 verify-ingestion:
 	$(UV) sync --locked --extra dev
 	RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 $(UV) run --locked --no-sync python -m pytest -q tests/ingestion
-
-# ADR-020 workers bundle (ops/workers/README.md). workers-units fails when ops/workers/systemd
-# drifted from roles.yaml; regenerate it with `python -m scripts.workers.units --write`.
-# workers-binaries runs `go build` for every Go role into dist/workers/bin; CI runs it, then
-# workers-bundle packs dist/workers/limnopulse-workers-$(WORKERS_TAG).tar.gz and verifies it.
-# workers-binaries refuses a non-empty bin/, so a rebuild starts with workers-clean.
-workers-units:
-	$(UV) run --locked --no-sync python -m scripts.workers.units
-
-workers-binaries:
-	$(UV) run --locked --no-sync python -m scripts.workers.build_bundle binaries
-
-workers-bundle:
-	$(UV) run --locked --no-sync python -m scripts.workers.build_bundle bundle --tag $(WORKERS_TAG)
-
-workers-clean:
-	rm -rf dist/workers

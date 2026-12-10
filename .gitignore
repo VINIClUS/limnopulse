@@ -7,8 +7,6 @@ __pycache__/
 .worktrees/
 .claude/
 .pytest_cache/
-# ADR-020 workers bundle builds (make workers-binaries / workers-bundle)
-/dist/
 # ops/lab bootstrap tools (uv, Go)
 .lab-tools/
 .terraform/

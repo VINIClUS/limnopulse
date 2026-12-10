@@ -148,7 +148,7 @@ binding and migration are verified.
    the next step.
 7. Start the Telegram worker with `TELEGRAM_DELIVERY_ENABLED=true` while relay
    and evaluator remain false. Confirm Redis and Bot API health, zero DLQ input,
-   and graceful shutdown behavior. Under systemd `telegram-worker` reads the
+   and graceful shutdown behavior. Under Kubernetes `telegram-worker` reads the
    Redis password from its `redis-password` credential and exits 78 if
    `REDIS_PASSWORD` is also set in its env file. It exits 0 only after
    `SIGTERM`/`SIGINT`, 1 after a fatal error or a stalled receive loop, and 78

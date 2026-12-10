@@ -1,5 +1,5 @@
 // Command alert-evaluator is the ADR-020 alert-evaluator role: one bounded pass over the
-// alert rules per invocation, started by its systemd timer. The schedule and active-alert
+// alert rules per invocation, started by its CronJob. The schedule and active-alert
 // index backfills moved to cmd/limnopulse-admin.
 //
 // Exit codes: 0 success, 1 fatal, 2 partial (the next run retries), 78 configuration error.
@@ -47,7 +47,7 @@ func runMain(ctx context.Context, args []string, deps dependencies) int {
 	if err != nil {
 		return workercmd.Fail(deps.Output, err, "credentials")
 	}
-	// Under systemd the token is the influxdb-token credential, never an env-file value.
+	// The token is the influxdb-token credential.
 	lookup, err := workercmd.SecretLookup(deps.LookupEnv, creds, workerproc.CredentialInfluxDBToken, "INFLUXDB_TOKEN")
 	if err != nil {
 		return workercmd.Fail(deps.Output, err, "credentials")

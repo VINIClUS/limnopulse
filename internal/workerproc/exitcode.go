@@ -1,6 +1,6 @@
-// Package workerproc is the process contract every ADR-020 worker role shares: exit
-// codes, configuration errors, systemd readiness and watchdog notifications, loop
-// progress stall detection, and secrets passed through LoadCredential=.
+// Package workerproc is the process contract every worker role shares: exit codes,
+// configuration errors, loop progress stall detection with its liveness stamp, and secrets
+// mounted in CREDENTIALS_DIRECTORY.
 package workerproc
 
 import "errors"

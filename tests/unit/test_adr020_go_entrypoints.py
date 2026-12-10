@@ -124,7 +124,7 @@ def test_each_role_has_its_own_executable(name: str) -> None:
 
 @pytest.mark.parametrize("name", S1_ROLES)
 def test_no_role_links_code_that_uses_the_multi_consumer_supervisor(name: str) -> None:
-    # The supervision moved to systemd: no role multiplexes consumers in one process.
+    # The supervision moved to Kubernetes: no role multiplexes consumers in one process.
     files = closure_files(f"cmd/{name}")
     assert files
     # ADR-020 S3 deleted the Supervisor with cmd/notifications; no file may bring it back.
@@ -176,8 +176,10 @@ def test_continuous_roles_run_under_workerproc_continuous_with_their_stall_limit
     role = _role(name)
     assert role["lifecycle"] == "continuous"
     main = _main(name)
-    assert f"const stallAfter = {role['stall_after_seconds']} * time.Second" in main
-    assert "workerproc.Continuous{StallAfter: stallAfter}" in main
+    assert f"stallAfter = {role['stall_after_seconds']} * time.Second" in main
+    assert f'roleName   = "{name}"' in main
+    assert "workerproc.Continuous{StallAfter: stallAfter, " in main
+    assert "LivenessFile: workerproc.LivenessPath(roleName)}" in main
     assert "consumer.Role[" in main
     # Continuous owns SIGTERM/SIGINT; a second handler would race its stop.
     assert "signal.Notify" not in main
@@ -299,9 +301,9 @@ def test_only_the_email_worker_links_ses(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", CONTINUOUS_ROLES)
-def test_a_stop_drains_and_flushes_within_the_units_stop_timeout(name: str) -> None:
-    # On SIGTERM a role drains in-flight work, then flushes telemetry; systemd kills it after
-    # TimeoutStopSec, which would cut a send or a delivery-state write short.
+def test_a_stop_drains_and_flushes_within_the_stop_timeout(name: str) -> None:
+    # On SIGTERM a role drains in-flight work, then flushes telemetry; Kubernetes kills it after
+    # the grace period, which would cut a send or a delivery-state write short.
     loader, constants = STOP_CONSTANTS[name]
     source = (ROOT / loader).read_text(encoding="utf-8")
     # The drain budget is a constant, not a setting an env file or flag could raise.

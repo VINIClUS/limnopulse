@@ -37,25 +37,24 @@ func TestCredentialsWithoutDirectoryKeepTheDefaultChain(t *testing.T) {
 }
 
 func TestSupervisedProcessWithoutCredentialsDirectoryIsAConfigurationError(t *testing.T) {
-	if _, err := CredentialsFromEnv(env(map[string]string{SupervisorEnv: "systemd"})); !IsConfiguration(err) {
-		t.Fatalf("worker unit without CREDENTIALS_DIRECTORY: got %v", err)
+	if _, err := CredentialsFromEnv(env(map[string]string{SupervisorEnv: "kubernetes"})); !IsConfiguration(err) {
+		t.Fatalf("worker pod without CREDENTIALS_DIRECTORY: got %v", err)
 	}
 	dir := credentialDir(t, nil)
-	creds, err := CredentialsFromEnv(env(map[string]string{SupervisorEnv: "systemd", "CREDENTIALS_DIRECTORY": dir}))
+	creds, err := CredentialsFromEnv(env(map[string]string{SupervisorEnv: "kubernetes", "CREDENTIALS_DIRECTORY": dir}))
 	if err != nil || !creds.Available() {
-		t.Fatalf("worker unit with a credentials directory: %v", err)
+		t.Fatalf("worker pod with a credentials directory: %v", err)
 	}
 }
 
-func TestAnyUnitInvocationIsNotAWorkerUnit(t *testing.T) {
-	// A terminal or CI runner started by systemd inherits INVOCATION_ID.
-	creds, err := CredentialsFromEnv(env(map[string]string{"INVOCATION_ID": "abc"}))
+func TestAnyOtherSupervisorIsNotAWorkerPod(t *testing.T) {
+	creds, err := CredentialsFromEnv(env(map[string]string{SupervisorEnv: "systemd", "INVOCATION_ID": "abc"}))
 	if err != nil || creds.Available() {
-		t.Fatalf("INVOCATION_ID alone: %v", err)
+		t.Fatalf("a foreign supervisor: %v", err)
 	}
 }
 
-func TestCredentialsReadLoadCredentialFiles(t *testing.T) {
+func TestCredentialsReadMountedFiles(t *testing.T) {
 	dir := credentialDir(t, map[string]string{
 		CredentialAWSAccessKeyID:     "AKIAEXAMPLE\n",
 		CredentialAWSSecretAccessKey: "secret-example\n",

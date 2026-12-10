@@ -1,5 +1,5 @@
 // Command notification-relay is the ADR-020 notification-relay role: one bounded relay run
-// (outbox → channel SQS lanes) per invocation, started by its systemd timer. It has no loop
+// (outbox → channel SQS lanes) per invocation, started by its CronJob. It has no loop
 // and no sleep; overlapping runs stay safe through the relay's leases and fencing.
 //
 // Exit codes: 0 success, 1 runtime failure, 2 partial run, 78 configuration error.

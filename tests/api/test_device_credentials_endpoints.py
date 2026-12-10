@@ -5,7 +5,6 @@ from typing import Any
 
 import boto3
 import pytest
-import yaml
 from botocore.exceptions import BotoCoreError, ClientError
 from botocore.stub import ANY, Stubber
 from fastapi import FastAPI, Request
@@ -1304,19 +1303,8 @@ def test_the_lifespan_leaves_the_producer_unwired_without_a_queue(
         )
 
 
-def test_production_compose_requires_the_environment_name_for_the_api() -> None:
-    compose = yaml.safe_load((ROOT / "compose.production.yaml").read_text(encoding="utf-8"))
-
-    environment = compose["services"]["api"]["environment"]
-
-    assert re.fullmatch(r"\$\{ENVIRONMENT_NAME:\?[^}]*\}", environment["ENVIRONMENT_NAME"])
-
-
-def test_the_env_examples_name_the_provisioning_queue_for_the_api() -> None:
+def test_the_env_example_names_the_provisioning_queue_for_the_api() -> None:
     local = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
-    production = (ROOT / ".env.production.example").read_text(encoding="utf-8").splitlines()
 
     assert "PROVISIONING_COMMANDS_QUEUE_URL=" in local
     assert "ENVIRONMENT_NAME=local" in local
-    assert "PROVISIONING_COMMANDS_QUEUE_URL=" in production
-    assert "ENVIRONMENT_NAME=cloud" in production
