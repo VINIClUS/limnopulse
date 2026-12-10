@@ -18,7 +18,12 @@ TLA2TOOLS_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla
 TLA2TOOLS_SHA256 = "28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b"
 TLC_PASS_MARKER = "Model checking completed. No error has been found."
 STATICCHECK = "honnef.co/go/tools/cmd/staticcheck@2026.2.2"
-REQUIRED_TLA_MODULES = ["IngestIdempotency", "CredentialLifecycle", "DecommissionFence"]
+REQUIRED_TLA_MODULES = [
+    "IngestIdempotency",
+    "CredentialLifecycle",
+    "DecommissionFence",
+    "ReleasePromotion",
+]
 UV_SYNC = "uv sync --locked --extra dev"
 TLA_RECIPE = ["scripts/dev/tlc.sh formal/tla"]
 QUALITY_RECIPES = {

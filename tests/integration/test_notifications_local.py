@@ -47,11 +47,8 @@ HELP_REQUESTS = {
     "telegram-worker": (["-h"], "telegram-worker"),
     "limnopulse-admin": (["backfill-relay", "-h"], "limnopulse-admin backfill-relay"),
 }
-# A developer shell or CI runner must not make a test process look systemd-supervised.
+# A developer shell or CI runner must not make a test process look Kubernetes-supervised.
 SUPERVISOR_ENVIRONMENT = (
-    "NOTIFY_SOCKET",
-    "WATCHDOG_USEC",
-    "WATCHDOG_PID",
     "CREDENTIALS_DIRECTORY",
     "LIMNOPULSE_SUPERVISOR",
 )

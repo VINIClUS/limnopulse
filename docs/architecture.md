@@ -81,21 +81,16 @@ configuration, IAM principal and alarms
 ([ADR-020](adr/ADR-020-each-worker-role-is-a-supervised-process.md)).
 [`ops/workers/roles.yaml`](../ops/workers/roles.yaml) is the role table.
 
-- **Go roles** are static executables in one workers bundle per release. On the
-  VPS they run as systemd units: the evaluator, the relay and worker-monitor are
-  one-shot services started every 60 seconds by their timers, and the email,
-  SES-feedback and Telegram workers are continuous notify/watchdog services.
-  `limnopulse-admin` is an operator CLI with no unit.
-- **The telemetry ingest worker** stays a Compose service in profile
-  `ingestion`, restarted `unless-stopped` and observed through its healthcheck.
-- **The AWS IoT provisioning worker** is a Compose service in profile `aws-iot`,
-  from the same `python-workers` image and with the same restart and healthcheck rules.
-- **One release tag** moves the API image, the profiled Compose workers and the
-  bundle together.
-- **worker-monitor** publishes `Limnopulse/Workers` `UnitHealthy` for each
-  enabled unit role.
-
-The [worker runtime runbook](worker-runtime-runbook.md) covers operating them.
+- **Go roles** are static executables in the `go-workers` image. The evaluator, the relay
+  and worker-monitor are Kubernetes CronJobs that run every minute, and the email,
+  SES-feedback and Telegram workers are Deployments probed by their `healthcheck` subcommand.
+  `limnopulse-admin` is an operator CLI with no workload.
+- **The telemetry ingest worker** and **the AWS IoT provisioning worker** are Deployments
+  from the `python-workers` image, observed through their `healthcheck` exec probe.
+- **One release tag** moves all five images together, promoted by a pull request in
+  `limnopulse-gitops` (epic #180).
+- **worker-monitor** reads the Kubernetes API and publishes `Limnopulse/Workers`
+  `UnitHealthy` for each enabled workload.
 
 ## Canonical names
 
@@ -215,15 +210,15 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 ## V4 P3 ingestion wiring (behind a disabled rollout switch)
 
-P3 composes the generic HTTPS ingress and the telemetry ingest worker. It ships dark (D16): the ingress service's existence is the switch. The ingress is its own process, `limnopulse_ingress` (`packages/ingress`, image `ghcr.io/viniclus/limnopulse/ingress`), and production runs it only while the host switch `INGRESS_ENABLED` is on: every deploy then passes `--profile ingress` and waits for its `GET /health`, and while it is off the deploy removes it. `IngressSettings` refuses to start without a non-empty `SQS_TELEMETRY_INGRESS_QUEUE_URL`. In production the ingress runs as the dedicated `ingress` IAM user, from `INGRESS_AWS_ACCESS_KEY_ID` / `INGRESS_AWS_SECRET_ACCESS_KEY` and with no `env_file`; it may send to the ingress queue and get, put and update items of the domain table, and the API holds no ingress grant.
+P3 composes the generic HTTPS ingress and the telemetry ingest worker. It ships dark (D16): the ingress service's existence is the switch. The ingress is its own process, `limnopulse_ingress` (`packages/ingress`, image `ghcr.io/viniclus/limnopulse/ingress`), and production runs it only while its replica count in `limnopulse-gitops` is above zero, probed on its `GET /health`. `IngressSettings` refuses to start without a non-empty `SQS_TELEMETRY_INGRESS_QUEUE_URL`. In production the ingress runs as the dedicated `ingress` IAM user, with its credentials from its own Secret; it may send to the ingress queue and get, put and update items of the domain table, and the API holds no ingress grant.
 
 Composition (`limnopulse_ingress.main:create_app`, run by `uvicorn --factory`; its lifespan): one boto3 SQS client (`sqs_client_kwargs`, mirroring the DynamoDB kwargs) backs `SqsIngressQueue` as `app.state.ingress_queue_producer`; its own DynamoDB client backs the connector authenticator (over the ingest-credential and integration repositories), the receipts repository and `TrustedMappingService`. The three in-process token buckets (process-global pre-auth keyed `"*"`, per-credential pre-auth, per-account), `AllowDirectIngressEntitlements` and `StructuredLogTelemetryMetrics` complete the frozen `app.state` names of `limnopulse_ingress/api/ingestion_dependencies.py`, which are also part of the lifespan's pre-wired guard. The ingress serves no OpenAPI document. The API lifespan always wires the ingest-credential and integration-lifecycle repositories (both with the audit table for the D23 audit items) and never an SQS client for the telemetry ingress queue; its only SQS client is the P5 provisioning-commands producer.
 
-Routes (D15): the ingress serves exactly `POST /ingest/v2/observations` (not tenant-scoped; the ingest credential is its only authority) and `GET /health`, and Caddy sends `api.limnopulse.com/ingest/*` to it under the edge alias `limnopulse-ingress`. The API never mounts `/ingest` and always mounts the 5 owner/admin tenant routes: issue, list and revoke ingest credentials, and the IntegrationAccount and DeviceIntegration status transitions. With the five P5 device credential routes it has 63 tenant routes (24 `/v1`, 39 `/v2`); `/v1` and its OpenAPI golden are unchanged.
+Routes (D15): the ingress serves exactly `POST /ingest/v2/observations` (not tenant-scoped; the ingest credential is its only authority) and `GET /health`, and the edge Ingress sends `api.limnopulse.com/ingest/*` to it. The API never mounts `/ingest` and always mounts the 5 owner/admin tenant routes: issue, list and revoke ingest credentials, and the IntegrationAccount and DeviceIntegration status transitions. With the five P5 device credential routes it has 63 tenant routes (24 `/v1`, 39 `/v2`); `/v1` and its OpenAPI golden are unchanged.
 
-Worker (D7; ADR-020): `python -m limnopulse_workers.telemetry_ingest` runs from its own image, not the API image (`limnopulse_workers` in `packages/workers`, `Dockerfile.python-workers`, `ghcr.io/viniclus/limnopulse/python-workers`), as the `telemetry-ingest-worker` compose service in profile `ingestion` (both compose files; `docker compose --profile ingestion` starts it, and since ADR-020 every production deploy passes the profile while `TELEMETRY_INGEST_WORKER_ENABLED` is on). `build_worker(settings)` composes the DynamoDB and SQS clients (finite botocore timeouts; the SQS read timeout outlasts the long poll), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories, `IngestMessageProcessor` and `IngestWorkerLoop`; it never calls `create_app`, so no optional cache client exists. `main()` exits 78 (a configuration error) unless the queue URL is set, and SIGTERM/SIGINT set the loop's stop for a bounded drain; it exits 0 only after that stop and 1 on a crash or a stall. The loop marks a liveness stamp every turn, a watchdog thread exits 1 when the marks stop for the stall threshold (the worst message lifetime, 111 s at the defaults), and the `healthcheck` subcommand answers from the stamp alone. In production the service restarts `unless-stopped`, its entrypoint guard parks the container on exit 78 instead of letting Docker restart it, and InfluxDB is published on host loopback (`127.0.0.1:8086`) only. In production it runs as the dedicated `telemetry_ingest` IAM user, from `TELEMETRY_INGEST_AWS_ACCESS_KEY_ID` / `TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY` and its own InfluxDB write token, and never loads the API's env file or keys.
+Worker (D7; ADR-020): `python -m limnopulse_workers.telemetry_ingest` runs from its own image, not the API image (`limnopulse_workers` in `packages/workers`, `Dockerfile.python-workers`, `ghcr.io/viniclus/limnopulse/python-workers`), as the `telemetry-ingest-worker` compose service in profile `ingestion` locally and as the `telemetry-ingest` Deployment in production. `build_worker(settings)` composes the DynamoDB and SQS clients (finite botocore timeouts; the SQS read timeout outlasts the long poll), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories, `IngestMessageProcessor` and `IngestWorkerLoop`; it never calls `create_app`, so no optional cache client exists. `main()` exits 78 (a configuration error) unless the queue URL is set, and SIGTERM/SIGINT set the loop's stop for a bounded drain; it exits 0 only after that stop and 1 on a crash or a stall. The loop marks a liveness stamp every turn, a watchdog thread exits 1 when the marks stop for the stall threshold (the worst message lifetime, 111 s at the defaults), and the `healthcheck` subcommand answers from the stamp alone. In production an exit 78 crash-loops the pod, and it runs as the dedicated `telemetry_ingest` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
-**Rollback:** set `INGRESS_ENABLED=false` and remove the ingress (`docker compose ... --profile ingress rm --stop --force ingress`; later deploys keep it removed), then stop the `ingestion` profile, in the rollback order of `docs/p3-ingestion-rollout-runbook.md` (P3-11). Queued messages are kept in the queue and the DLQ.
+**Rollback:** set the `ingress` replicas to 0, then the `telemetry-ingest` replicas, in `limnopulse-gitops`, in the rollback order of `docs/p3-ingestion-rollout-runbook.md` (P3-11). Queued messages are kept in the queue and the DLQ.
 
 ## V4 P5 AWS IoT direct adapter (default-off)
 

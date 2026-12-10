@@ -143,7 +143,7 @@ func TestAdminExits78WithoutCredentialsUnderSystemd(t *testing.T) {
 	deps := fakeDependencies(&output, &fakeDynamo{}, &loadCalls)
 	deps.LookupEnv = func(key string) (string, bool) {
 		if key == workerproc.SupervisorEnv {
-			return "systemd", true
+			return "kubernetes", true
 		}
 		return "", false
 	}

@@ -35,7 +35,7 @@ func environment(extra map[string]string) func(string) (string, bool) {
 
 func supervisor(signals chan os.Signal) workerproc.Continuous {
 	return workerproc.Continuous{
-		StallAfter: time.Second, Lookup: func(string) (string, bool) { return "", false }, Signals: signals,
+		StallAfter: time.Second, Signals: signals,
 	}
 }
 
@@ -75,7 +75,7 @@ func TestSESFeedbackWorkerExits78OnConfigurationErrors(t *testing.T) {
 	}{
 		"email flag":     {args: []string{"--send-concurrency=2"}, lookup: environment(nil)},
 		"missing queue":  {lookup: environment(map[string]string{"SQS_SES_EVENTS_URL": ""})},
-		"no credentials": {lookup: environment(map[string]string{workerproc.SupervisorEnv: "systemd"})},
+		"no credentials": {lookup: environment(map[string]string{workerproc.SupervisorEnv: "kubernetes"})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			runs := 0
@@ -91,5 +91,20 @@ func TestSESFeedbackWorkerExits78OnConfigurationErrors(t *testing.T) {
 				t.Fatalf("exit=%d runs=%d output=%s", code, runs, output.String())
 			}
 		})
+	}
+}
+
+func TestHealthcheckFailsWithoutALivenessStampAndStartsNothing(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	started := false
+	code := runMain(context.Background(), []string{"healthcheck"}, dependencies{
+		Output: &bytes.Buffer{}, LookupEnv: environment(nil), Supervisor: supervisor(make(chan os.Signal)),
+		Run: func(context.Context, feedbackconfig.RunConfig, workercmd.AWSLoader, worker.Loop) (worker.RunSummary, error) {
+			started = true
+			return worker.RunSummary{}, nil
+		},
+	})
+	if code != workerproc.ExitFailure || started {
+		t.Fatalf("exit=%d started=%t", code, started)
 	}
 }

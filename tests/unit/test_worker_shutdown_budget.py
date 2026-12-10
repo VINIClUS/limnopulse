@@ -8,6 +8,7 @@ cannot pass the way the fake-factory checks in `test_p3_10_review_regressions.py
 
 import copy
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest import build_worker
 from limnopulse_workers.telemetry_ingest_loop import _POLL_GRACE_SECONDS
+from tests.support.worker_roles import load_roles, roles_by_name
 
 ROOT = Path(__file__).resolve().parents[2]
 QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
@@ -82,12 +84,18 @@ def _built() -> _RealClients:
     return clients
 
 
-def _grace_seconds(path: Path) -> int:
-    compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+def _compose_grace_seconds() -> int:
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     value = compose["services"]["telemetry-ingest-worker"]["stop_grace_period"]
     match = re.fullmatch(r"(?:(?P<m>[0-9]+)m)?(?:(?P<s>[0-9]+)s)?", value)
     assert match is not None and value
     return int(match.group("m") or 0) * 60 + int(match.group("s") or 0)
+
+
+def _workload_grace_seconds() -> int:
+    grace = roles_by_name(load_roles())["telemetry-ingest"]["workload"]["termination_grace_seconds"]
+    assert isinstance(grace, int)
+    return grace
 
 
 def test_worker_sqs_client_makes_a_single_attempt() -> None:
@@ -107,8 +115,8 @@ def test_shutdown_call_budget_covers_the_real_worst_call(service_name: str) -> N
     assert worst <= telemetry_ingest.shutdown_call_budget_seconds(_defaults())
 
 
-@pytest.mark.parametrize("name", ["compose.yaml", "compose.production.yaml"])
-def test_stop_grace_covers_the_real_worst_in_flight_call(name: str) -> None:
+@pytest.mark.parametrize("grace", [_compose_grace_seconds, _workload_grace_seconds])
+def test_stop_grace_covers_the_real_worst_in_flight_call(grace: Callable[[], int]) -> None:
     """A47, from the built clients rather than the budget function: the in-flight long poll, then
     the drain, then the longest boto3 call still in flight must all end before SIGKILL."""
     settings = _defaults()
@@ -119,4 +127,4 @@ def test_stop_grace_covers_the_real_worst_in_flight_call(name: str) -> None:
         + max(_built().worst.values())
     )
 
-    assert stop < _grace_seconds(ROOT / name)
+    assert stop < grace()

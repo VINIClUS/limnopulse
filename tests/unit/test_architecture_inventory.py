@@ -95,6 +95,7 @@ EXPECTED_ADR_FILES = (
     "ADR-018-eum-push-and-sms-are-provider-adapters.md",
     "ADR-019-redis-valkey-is-optional-acceleration.md",
     "ADR-020-each-worker-role-is-a-supervised-process.md",
+    "ADR-021-delivery-is-gitops-on-k3s.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -164,6 +165,10 @@ EXPECTED_ADR_TITLES = {
         "# ADR-020 — Each independently operated worker role has its own supervised "
         "process; Go workers run as native systemd units."
     ),
+    "ADR-021-delivery-is-gitops-on-k3s.md": (
+        "# ADR-021 — Delivery is GitOps on a single-node k3s; images are built in the cluster "
+        "and promoted by one reviewed pull request."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -190,6 +195,7 @@ EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-020-each-worker-role-is-a-supervised-process.md": (
         "Before any Go worker runs in production"
     ),
+    "ADR-021-delivery-is-gitops-on-k3s.md": "Delivery after the Compose production path",
 }
 EXPECTED_ADR_SECTION_HEADINGS = (
     "## Context",
@@ -562,6 +568,7 @@ REQUIRED_ADR_GATE_PATTERNS = {
     ),
     "ADR-019-redis-valkey-is-optional-acceleration.md": (),
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
+    "ADR-021-delivery-is-gitops-on-k3s.md": (),
 }
 FORBIDDEN_ADR_GATE_PATTERNS = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -820,6 +827,7 @@ FORBIDDEN_ADR_GATE_PATTERNS = {
     ),
     "ADR-019-redis-valkey-is-optional-acceleration.md": (),
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
+    "ADR-021-delivery-is-gitops-on-k3s.md": (),
     "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md": (
         r"\bStripe webhook ingress may return 2xx before durable queue acceptance\b",
         r"\btransient Stripe enqueue failure may return 2xx instead of 5xx\b",

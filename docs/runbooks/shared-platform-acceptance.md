@@ -50,13 +50,11 @@ Use the source runbook for execution and this page only as an evidence index:
 | --- | --- |
 | M1 compatibility and migration | [`m1-acceptance-runbook.md`](../m1-acceptance-runbook.md) |
 | P3 ingress, worker, queue and rollback | [`p3-ingestion-rollout-runbook.md`](../p3-ingestion-rollout-runbook.md) |
-| Worker units, leases and release state | [`worker-runtime-runbook.md`](../worker-runtime-runbook.md) |
 | Credential-free local/CI verification | [`verification.md`](../verification.md) |
-| VPS bootstrap, Caddy and deploy recovery | [`ops/vps/README.md`](../../ops/vps/README.md) |
-| Worker roles and activation contract | [`ops/workers/README.md`](../../ops/workers/README.md) |
+| Worker roles and workloads | [`ops/workers/roles.yaml`](../../ops/workers/roles.yaml) |
 | Release architecture and process boundary | [`ADR-020`](../adr/ADR-020-each-worker-role-is-a-supervised-process.md) |
-| Production promotion workflow | [`deploy.yml`](../../.github/workflows/deploy.yml) |
-| Build and bundle provenance | [`build.yml`](../../.github/workflows/build.yml) |
+| Delivery: build, signing and promotion | epic #180 (`limnopulse-infra`, `limnopulse-gitops`) |
+| Pre-merge image build | [`build.yml`](../../.github/workflows/build.yml) |
 
 The LimnoPulse edge documentation names Caddy, not Nginx, as its shared reverse
 proxy. A platform that uses Nginx must supply its own exact public/redacted ref and
@@ -71,16 +69,16 @@ private logs in approved storage.
 
 | Evidence item | Required public/redacted reference | Current source or gap |
 | --- | --- | --- |
-| Platform/release | Candidate source SHA, release tag, image digest, workers bundle SHA-256 | Source SHA is recorded above; image and bundle digests are missing. |
+| Platform/release | Candidate source SHA, release tag, image digests | Source SHA is recorded above; image digests are missing. |
 | Inventory | Versioned platform/host/service inventory ref and digest | No production inventory or readback is attached to run `41521975392`. |
-| Dependencies | Exact dependency lock/ref and relevant image/tool digests | Source pins exist in `verify.yml` and the build/deploy workflows; no candidate readback is attached. |
+| Dependencies | Exact dependency lock/ref and relevant image/tool digests | Source pins exist in `verify.yml` and the build workflow; no candidate readback is attached. |
 | Preflight | Immutable preflight/plan result ref, including the checked source | No artifact or preflight result is recoverable from the candidate. |
-| Dispatcher | `deploy.yml` ref and installed forced-command/deployer ref | Workflow source is linkable; installed host version is unproven. |
+| Dispatcher | Promotion pull request ref in `limnopulse-gitops` | Not produced by this repository; missing owner evidence. |
 | Roles Anywhere / OIDC | External producer contract ref, public/redacted digest, and readback | Not produced by this repository; missing owner evidence. |
 | Lease/fencing | Before/after lease and fencing readback ref, without secrets | Runbooks define the contract; no production readback is attached. |
 | Edge proxy | Caddyfile/deployed proxy ref and validation/reload evidence | Caddy is documented; live ref, validation, and reload evidence are missing. |
 | DNS/CA | Authoritative record and certificate-chain evidence ref | External owner evidence is missing; no DNS operation is authorized here. |
-| Recovery | Prior release/bundle refs, recovery result, and redacted logs | Runbook describes recovery; candidate has no recoverable recovery evidence. |
+| Recovery | Prior release refs, recovery result, and redacted logs | Runbook describes recovery; candidate has no recoverable recovery evidence. |
 
 Source-level dependency pins are not deployment evidence. The current source pins
 include ORAS `1.3.6` with SHA-256
@@ -100,7 +98,7 @@ change and repeats the same observation immediately after it.
 
 | Change surface | Before change | After change | Pass evidence |
 | --- | --- | --- | --- |
-| Release/platform | Record source, image, bundle, dispatcher and inventory refs; verify the preflight ref is the expected source. | Repeat refs and read the running version; no unexpected component changed. | Redacted readback with immutable refs/digests. |
+| Release/platform | Record source, image, dispatcher and inventory refs; verify the preflight ref is the expected source. | Repeat refs and read the running version; no unexpected component changed. | Redacted readback with immutable refs/digests. |
 | OIDC / Roles Anywhere | Credential-free health and tenant-bound read-only request; record trust/profile/CA contract refs only. | Repeat the request and record the same authorization boundary and certificate/RA readback. | Owner-approved RA/OIDC readback; no token or private ARN. |
 | KMS / evidence store | Write/read a non-sensitive canary or approved metadata object and record its digest. | Read the same object, verify digest/signature/retention, and remove only through the approved retention procedure. | Recoverable object/signature ref and digest. |
 | Backend/state | Read-only backend and lock-health check; record state/lock contract ref. | Repeat lock/state check and confirm no unexpected state mutation. | Redacted backend and lock readback. |
@@ -114,13 +112,11 @@ An HTTP success, a deploy conclusion, or a unit test cannot substitute for a pai
 
 ## Recovery and rollback evidence
 
-Use the existing [P3 rollback](../p3-ingestion-rollout-runbook.md#rollback),
-[worker deployment recovery](../worker-runtime-runbook.md#look-at-the-workers), and
-[VPS deployment recovery](../../ops/vps/README.md#deployment-verification-and-recovery).
+Use the existing [P3 rollback](../p3-ingestion-rollout-runbook.md#rollback) and the rollback promotion in `limnopulse-gitops`.
 Do not invent a second rollback procedure in this index.
 
-Before a shared change, record the prior release tag, image digest, workers bundle
-digest, dispatcher/proxy refs, and the applicable lease/queue checkpoint. After a
+Before a shared change, record the prior release tag, image digest,
+dispatcher/proxy refs, and the applicable lease/queue checkpoint. After a
 failed smoke, the owner records the recovery decision, exact prior refs, recovery
 readback, and a new before/after pair before retrying. Preserve queued work and
 history according to the source runbook; never purge data as a smoke shortcut.

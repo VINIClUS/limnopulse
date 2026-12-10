@@ -33,7 +33,7 @@ func environment(extra map[string]string) func(string) (string, bool) {
 
 func supervisor(signals chan os.Signal) workerproc.Continuous {
 	return workerproc.Continuous{
-		StallAfter: time.Second, Lookup: func(string) (string, bool) { return "", false }, Signals: signals,
+		StallAfter: time.Second, Signals: signals,
 	}
 }
 
@@ -73,7 +73,7 @@ func run(t *testing.T, lookup func(string) (string, bool)) (telegramworkerconfig
 
 func TestTelegramWorkerReadsTheRedisPasswordFromItsCredential(t *testing.T) {
 	config, started, code, output := run(t, environment(map[string]string{
-		workerproc.SupervisorEnv: "systemd", "CREDENTIALS_DIRECTORY": credentialsDirectory(t),
+		workerproc.SupervisorEnv: "kubernetes", "CREDENTIALS_DIRECTORY": credentialsDirectory(t),
 	}))
 	if !started || code != 0 || config.RedisPassword != "credential-redis-password" || config.SendConcurrency != 2 {
 		t.Fatalf("started=%t exit=%d config=%#v output=%s", started, code, config, output)
@@ -108,7 +108,7 @@ func TestTelegramWorkerExits78OnConfigurationErrors(t *testing.T) {
 		"delivery disabled":                      environment(map[string]string{"TELEGRAM_DELIVERY_ENABLED": "false"}),
 		"global rate below the stall limit":      environment(map[string]string{"TELEGRAM_GLOBAL_RATE": "0.012"}),
 		"destination rate below the stall limit": environment(map[string]string{"TELEGRAM_DESTINATION_RATE": "0.012"}),
-		"no credentials":                         environment(map[string]string{workerproc.SupervisorEnv: "systemd"}),
+		"no credentials":                         environment(map[string]string{workerproc.SupervisorEnv: "kubernetes"}),
 		"missing password credential": environment(map[string]string{
 			"CREDENTIALS_DIRECTORY": func() string {
 				dir := credentialsDirectory(t)
@@ -142,5 +142,20 @@ func TestTelegramWorkerRejectsARateWhoseWaitOutlastsTheStallLimit(t *testing.T) 
 		if (test.wantErr == "" && err != nil) || (test.wantErr != "" && (err == nil || !strings.HasPrefix(err.Error(), test.wantErr))) {
 			t.Fatalf("global=%v destination=%v: err=%v, want %q", test.global, test.destination, err, test.wantErr)
 		}
+	}
+}
+
+func TestHealthcheckFailsWithoutALivenessStampAndStartsNothing(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	started := false
+	code := runMain(context.Background(), []string{"healthcheck"}, dependencies{
+		Output: &bytes.Buffer{}, LookupEnv: environment(nil), Supervisor: supervisor(make(chan os.Signal)),
+		Run: func(context.Context, telegramworkerconfig.RunConfig, workercmd.AWSLoader, worker.Loop) (worker.RunSummary, error) {
+			started = true
+			return worker.RunSummary{}, nil
+		},
+	})
+	if code != workerproc.ExitFailure || started {
+		t.Fatalf("exit=%d started=%t", code, started)
 	}
 }

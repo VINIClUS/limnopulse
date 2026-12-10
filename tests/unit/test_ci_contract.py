@@ -39,18 +39,6 @@ NOTIFICATIONS_RECIPE = [
     "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q "
     "tests/integration/test_notifications_local.py",
 ]
-# ADR-020 workers bundle targets; CI's workers-bundle job and trivy's workers scan run them.
-WORKERS_RECIPES = {
-    "workers-units": ["uv run --locked --no-sync python -m scripts.workers.units"],
-    "workers-binaries": [
-        "uv run --locked --no-sync python -m scripts.workers.build_bundle binaries"
-    ],
-    "workers-bundle": [
-        "uv run --locked --no-sync python -m scripts.workers.build_bundle bundle"
-        " --tag main-0000000000000000000000000000000000000000"
-    ],
-    "workers-clean": ["rm -rf dist/workers"],
-}
 QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal")
 AGGREGATED_QUALITY_RECIPES = {
     "lint": ["uv sync --locked --extra dev", "uv run --locked --no-sync ruff check"],
@@ -314,10 +302,6 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
             "tofu -chdir=infra/opentofu validate -no-color",
         ],
         "verify-compose": ["docker compose config --quiet"],
-        "verify-compose-production": [
-            "IMAGE_TAG=main-0000000000000000000000000000000000000000 docker compose --env-file "
-            ".env.production.example -f compose.production.yaml config --quiet"
-        ],
     }
     influx_recipe = [
         "uv sync --locked --extra dev",
@@ -332,7 +316,6 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         "verify-influx",
         "verify-ingestion",
         *expected,
-        *WORKERS_RECIPES,
         *QUALITY_TARGETS,
     }
 
@@ -344,7 +327,6 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         **expected,
         "verify-influx": influx_recipe,
         "verify-ingestion": INGESTION_RECIPE,
-        **WORKERS_RECIPES,
     }.items():
         result = subprocess.run(
             ["make", "--no-print-directory", "-n", "UV=uv", "TOFU=tofu", target],

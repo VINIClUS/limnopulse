@@ -23,7 +23,6 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
-import yaml
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
@@ -79,7 +78,6 @@ ADR_DIR = ROOT / "docs/adr"
 ADR_006 = ADR_DIR / "ADR-006-telemetry-has-three-timestamps.md"
 ADR_007 = ADR_DIR / "ADR-007-influx-v2-dual-write-migration.md"
 ADR_016 = ADR_DIR / "ADR-016-eventbridge-is-selective-sqs-is-durable.md"
-COMPOSE_PRODUCTION = ROOT / "compose.production.yaml"
 GATES = range(1, 15)
 
 
@@ -579,7 +577,6 @@ def test_gate14_the_composed_ingest_route_has_no_cache_dependency() -> None:
 RUNBOOK_SECTIONS = (
     "Preconditions",
     "Enablement order",
-    "Production environment",
     "Alarms and deadlines",
     "DLQ drill",
     "Quarantine reconciliation drill",
@@ -643,8 +640,8 @@ def test_runbook_records_the_section_21_2_queue_properties() -> None:
 
 ENABLEMENT_STEPS = (
     ("infrastructure flag", (r"`telemetry_ingress`", r"tofu|OpenTofu")),
-    ("worker", (r"`TELEMETRY_INGEST_WORKER_ENABLED`", r"telemetry_ingest", r"principal|IAM user")),
-    ("endpoint", (r"`INGRESS_ENABLED`", r"ingress")),
+    ("worker", (r"`telemetry-ingest`", r"telemetry_ingest", r"principal|IAM user")),
+    ("endpoint", (r"`ingress`", r"limnopulse-gitops")),
     ("pilot onboarding", (r"account.*credential.*DeviceIntegration.*activ", r"pilot")),
 )
 
@@ -657,54 +654,12 @@ def test_runbook_enablement_order_is_the_plan_order() -> None:
             assert re.search(pattern, item), (step, pattern)
 
 
-def _worker_interpolations() -> set[str]:
-    text = COMPOSE_PRODUCTION.read_text(encoding="utf-8")
-    start = text.index("  telemetry-ingest-worker:")
-    following = re.search(r"^  [a-z][a-z0-9-]*:\s*$", text[start + 3 :], flags=re.MULTILINE)
-    block = text[start : start + 3 + following.start()] if following else text[start:]
-    return set(re.findall(r"\$\{([A-Z0-9_]+)", block))
 
 
-def test_runbook_production_environment_covers_the_worker_env_and_principal() -> None:
-    text = section("Production environment")
-    names = _worker_interpolations()
-    assert {
-        "TELEMETRY_INGEST_INFLUXDB_TOKEN",
-        "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID",
-        "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
-    } <= names
-    assert "TELEMETRY_INGEST_WORKER_ENABLED" in names
-    for name in sorted(names):
-        assert f"`{name}`" in text, name
-    for pattern in (
-        r"write token",
-        r"never .{0,40}(bootstrap|admin) .{0,20}token",
-        r"`telemetry_ingest_iam_user_name`",
-        r"access key",
-        r"empty",
-        r"exit(s)? 78|exit code 78",
-        r"`stop_grace_period`",
-        r"(exceed|above|more than|greater)[^.]{0,60}drain.{0,40}wait.{0,40}5 ?s",
-        r"`--env-file`",
-    ):
-        assert re.search(pattern, text, re.IGNORECASE), pattern
 
 
-def _ingress_interpolations() -> set[str]:
-    ingress = yaml.safe_load(COMPOSE_PRODUCTION.read_text(encoding="utf-8"))["services"]["ingress"]
-    return set(re.findall(r"\$\{([A-Z0-9_]+)", json.dumps(ingress)))
 
 
-def test_runbook_production_environment_covers_the_ingress_env_and_principal() -> None:
-    text = section("Production environment")
-    names = _ingress_interpolations()
-    required = {"INGRESS_AWS_ACCESS_KEY_ID", "INGRESS_AWS_SECRET_ACCESS_KEY", "INGRESS_ENABLED"}
-    assert required <= names
-    for name in sorted(names - {"IMAGE_TAG"}):
-        assert f"`{name}`" in text, name
-    for pattern in (r"`ingress_iam_user_name`", r"`--profile ingress`", r"`limnopulse-ingress`"):
-        assert re.search(pattern, text), pattern
-    assert "INGEST_V2_ENABLED" not in runbook()
 
 
 def test_runbook_alarms_and_deadlines() -> None:
@@ -844,8 +799,8 @@ def test_runbook_rollback_order_keeps_the_queued_messages() -> None:
         return matches[0]
 
     pilots = first(r"pilot")
-    endpoint = first(r"`INGRESS_ENABLED=false`")
-    worker = first(r"`TELEMETRY_INGEST_WORKER_ENABLED=false`")
+    endpoint = first(r"`ingress` replicas to 0")
+    worker = first(r"`telemetry-ingest` replicas to 0")
     assert pilots < endpoint < worker
     text = " ".join(raw.split())
     for pattern in (r"§24", r"retain", r"never purge|do not purge", r"DLQ"):

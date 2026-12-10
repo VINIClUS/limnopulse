@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -28,23 +30,23 @@ func waitOutcome(t *testing.T, outcome <-chan Outcome) Outcome {
 	}
 }
 
-func TestStopSignalExitsZeroAfterReadyAndStopping(t *testing.T) {
-	path, messages := listenNotify(t)
+func TestStopSignalExitsZeroAfterReady(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	causes := make(chan error, 1)
+	ready := make(chan struct{})
 	outcome := runAsync(Continuous{
 		StallAfter: time.Second,
-		Lookup:     env(map[string]string{"NOTIFY_SOCKET": path}),
 		Signals:    signals,
 	}, context.Background(), func(ctx context.Context, loop Loop) error {
 		if err := loop.Ready(); err != nil {
 			return err
 		}
+		close(ready)
 		<-ctx.Done()
 		causes <- context.Cause(ctx)
 		return nil
 	})
-	expectMessage(t, messages, "READY=1")
+	<-ready
 	signals <- syscall.SIGTERM
 	got := waitOutcome(t, outcome)
 	if got.ExitCode != ExitSuccess || got.Reason != ReasonStopped {
@@ -53,7 +55,6 @@ func TestStopSignalExitsZeroAfterReadyAndStopping(t *testing.T) {
 	if cause := <-causes; !errors.Is(cause, ErrStopSignal) {
 		t.Fatalf("run saw cause %v", cause)
 	}
-	expectMessage(t, messages, "STOPPING=1")
 }
 
 func TestReturningTheContextErrorAfterAStopExitsZero(t *testing.T) {
@@ -66,7 +67,6 @@ func TestReturningTheContextErrorAfterAStopExitsZero(t *testing.T) {
 		signals := make(chan os.Signal, 1)
 		outcome := runAsync(Continuous{
 			StallAfter: time.Second,
-			Lookup:     env(nil),
 			Signals:    signals,
 		}, context.Background(), func(ctx context.Context, loop Loop) error {
 			<-ctx.Done()
@@ -79,17 +79,14 @@ func TestReturningTheContextErrorAfterAStopExitsZero(t *testing.T) {
 	}
 }
 
-func TestFreshProgressFeedsTheWatchdog(t *testing.T) {
-	path, messages := listenNotify(t)
+func TestFreshProgressKeepsALoopAliveAndStamped(t *testing.T) {
 	signals := make(chan os.Signal, 1)
+	stampPath := filepath.Join(t.TempDir(), "role.liveness")
 	outcome := runAsync(Continuous{
-		StallAfter: 200 * time.Millisecond,
-		Lookup:     env(map[string]string{"NOTIFY_SOCKET": path, "WATCHDOG_USEC": "400000"}),
-		Signals:    signals,
+		StallAfter:   200 * time.Millisecond,
+		LivenessFile: stampPath,
+		Signals:      signals,
 	}, context.Background(), func(ctx context.Context, loop Loop) error {
-		if err := loop.Ready(); err != nil {
-			return err
-		}
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -101,10 +98,10 @@ func TestFreshProgressFeedsTheWatchdog(t *testing.T) {
 			}
 		}
 	})
-	expectMessage(t, messages, "WATCHDOG=1")
-	expectMessage(t, messages, "WATCHDOG=1")
-	// Running well past StallAfter must not stall a loop that keeps progressing.
 	time.Sleep(500 * time.Millisecond)
+	if code := Healthcheck(stampPath, io.Discard, nil); code != ExitSuccess {
+		t.Fatalf("healthcheck exit %d for a progressing loop", code)
+	}
 	signals <- syscall.SIGTERM
 	if got := waitOutcome(t, outcome); got.ExitCode != ExitSuccess {
 		t.Fatalf("got %+v", got)
@@ -118,7 +115,6 @@ func TestStalledLoopExitsOneEvenWhenRunIgnoresCancellation(t *testing.T) {
 	got := waitOutcome(t, runAsync(Continuous{
 		StallAfter:     100 * time.Millisecond,
 		StallExitGrace: 50 * time.Millisecond,
-		Lookup:         env(nil),
 		Signals:        make(chan os.Signal),
 	}, context.Background(), func(ctx context.Context, loop Loop) error {
 		_ = loop.Ready()
@@ -137,7 +133,6 @@ func TestStalledLoopSeesTheStallCause(t *testing.T) {
 	causes := make(chan error, 1)
 	got := waitOutcome(t, runAsync(Continuous{
 		StallAfter: 100 * time.Millisecond,
-		Lookup:     env(nil),
 		Signals:    make(chan os.Signal),
 	}, context.Background(), func(ctx context.Context, loop Loop) error {
 		<-ctx.Done()
@@ -156,7 +151,6 @@ func TestStopSignalDisarmsStallDetectionDuringDrain(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	outcome := runAsync(Continuous{
 		StallAfter: 100 * time.Millisecond,
-		Lookup:     env(nil),
 		Signals:    signals,
 	}, context.Background(), func(ctx context.Context, loop Loop) error {
 		_ = loop.Ready()
@@ -171,7 +165,6 @@ func TestStopSignalDisarmsStallDetectionDuringDrain(t *testing.T) {
 }
 
 func TestParentCancellationIsAStop(t *testing.T) {
-	path, messages := listenNotify(t)
 	// A worker that returns the instant its context ends must still be classified as a
 	// stop; repeat to catch a select that sees the worker's return before the cancellation.
 	for attempt := range 200 {
@@ -179,7 +172,6 @@ func TestParentCancellationIsAStop(t *testing.T) {
 		causes := make(chan error, 1)
 		outcome := runAsync(Continuous{
 			StallAfter: time.Second,
-			Lookup:     env(map[string]string{"NOTIFY_SOCKET": path}),
 			Signals:    make(chan os.Signal),
 		}, parent, func(ctx context.Context, loop Loop) error {
 			<-ctx.Done()
@@ -193,12 +185,11 @@ func TestParentCancellationIsAStop(t *testing.T) {
 		if cause := <-causes; !errors.Is(cause, ErrStopSignal) {
 			t.Fatalf("attempt %d: run saw cause %v", attempt, cause)
 		}
-		expectMessage(t, messages, "STOPPING=1")
 	}
 }
 
 func TestProgressKeepsTheMonotonicClockReading(t *testing.T) {
-	loop := &loopState{notifier: &Notifier{}, now: time.Now, start: time.Now()}
+	loop := &loopState{now: time.Now, start: time.Now()}
 	loop.Progress()
 	// time.Time prints its monotonic reading as "m=..."; a wall-clock-only timestamp
 	// would let a clock step delay or force a stall.
@@ -224,7 +215,6 @@ func TestRunResultsMapToSharedExitCodes(t *testing.T) {
 	for _, tc := range cases {
 		got := waitOutcome(t, runAsync(Continuous{
 			StallAfter: time.Second,
-			Lookup:     env(nil),
 			Signals:    make(chan os.Signal),
 		}, context.Background(), func(context.Context, Loop) error { return tc.result }))
 		if got.ExitCode != tc.wantCode || got.Reason != tc.wantReason {
@@ -238,9 +228,7 @@ func TestInvalidSupervisionIsAConfigurationError(t *testing.T) {
 		name       string
 		supervisor Continuous
 	}{
-		{"no stall threshold", Continuous{Lookup: env(nil)}},
-		{"relative notify socket", Continuous{StallAfter: time.Second, Lookup: env(map[string]string{"NOTIFY_SOCKET": "notify"})}},
-		{"watchdog shorter than stall", Continuous{StallAfter: time.Second, Lookup: env(map[string]string{"WATCHDOG_USEC": "500000"})}},
+		{"no stall threshold", Continuous{}},
 	}
 	for _, tc := range cases {
 		ran := false

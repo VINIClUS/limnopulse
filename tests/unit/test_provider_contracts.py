@@ -803,7 +803,6 @@ def test_the_identifiers_follow_the_role_table_conventions() -> None:
     ingest = roles()["telemetry-ingest"]
     role = ids.PROVISIONING_ROLE
 
-    assert ingest["compose_service"] == "telemetry-ingest-worker"
     assert ingest["iam_principal"] == "telemetry_ingest"
     assert ids.PROVISIONING_COMPOSE_SERVICE == f"{role}-worker"
     assert ids.PROVISIONING_IAM_PRINCIPAL == role.replace("-", "_")
@@ -815,7 +814,6 @@ def test_a_role_table_entry_for_the_provisioning_worker_uses_the_frozen_identifi
     if entry is None:
         pytest.skip("the role table entry lands in P5-34")
 
-    assert entry["compose_service"] == ids.PROVISIONING_COMPOSE_SERVICE
     assert entry["iam_principal"] == ids.PROVISIONING_IAM_PRINCIPAL
     assert entry["enable_variable"] == ids.PROVIDER_ENABLE_VARIABLE
     assert {queue["queue"] for queue in entry["queues"]} == set(ids.PROVISIONING_QUEUES)

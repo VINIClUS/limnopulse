@@ -15,9 +15,12 @@ type MetricPublisher interface {
 	PutMetricData(ctx context.Context, params *cloudwatch.PutMetricDataInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.PutMetricDataOutput, error)
 }
 
-// Monitor runs one unit-health pass.
+type Workloads interface {
+	State(ctx context.Context, kind, name string) (WorkloadState, error)
+}
+
 type Monitor struct {
-	Systemctl Systemctl
+	Workloads Workloads
 	Publisher MetricPublisher
 	Now       func() time.Time
 }
@@ -28,23 +31,18 @@ type Summary struct {
 	Roles     []Report `json:"roles"`
 }
 
-// Run queries every monitored role's units, then sends one UnitHealthy datum per enabled
+// Run queries every monitored role's workload, then sends one UnitHealthy datum per enabled
 // role in a single PutMetricData call. A failed query publishes nothing; a failed query or
 // publish is a runtime error (exit 1), and the alarms then see missing data, which
 // breaches. With no enabled role it makes no call at all.
 func (monitor Monitor) Run(ctx context.Context, table Table) (Summary, error) {
-	states := make(map[string]UnitState)
+	states := make(map[string]WorkloadState)
 	for _, role := range table.Monitored() {
-		for _, unit := range []string{role.Units.Service, role.Units.Timer} {
-			if unit == "" {
-				continue
-			}
-			state, err := monitor.Systemctl.Show(ctx, unit)
-			if err != nil {
-				return Summary{}, err
-			}
-			states[unit] = state
+		state, err := monitor.Workloads.State(ctx, role.Workload.Kind, role.Name)
+		if err != nil {
+			return Summary{}, err
 		}
+		states[role.Name] = state
 	}
 	now := monitor.Now()
 	summary := Summary{Roles: Evaluate(table, states, now)}

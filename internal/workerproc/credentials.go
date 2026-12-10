@@ -13,7 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
-// Credential names, matching the LoadCredential= names in ops/workers/roles.yaml.
+// Credential names, matching the credentials in ops/workers/roles.yaml.
 const (
 	CredentialAWSAccessKeyID     = "aws-access-key-id"
 	CredentialAWSSecretAccessKey = "aws-secret-access-key"
@@ -21,22 +21,31 @@ const (
 	CredentialRedisPassword      = "redis-password"
 )
 
+type LookupEnv func(string) (string, bool)
+
+func lookupOrOS(lookup LookupEnv) LookupEnv {
+	if lookup == nil {
+		return os.LookupEnv
+	}
+	return lookup
+}
+
 var credentialName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// Credentials reads the secrets systemd places in CREDENTIALS_DIRECTORY. Without that
+// Credentials reads the secrets mounted in CREDENTIALS_DIRECTORY. Without that
 // variable (local runs) nothing is available and callers keep their usual sources.
 type Credentials struct {
 	dir string
 }
 
-// CredentialsFromEnv refuses to fall back to the default chain under systemd: a unit
-// without CREDENTIALS_DIRECTORY lost its LoadCredential= lines and is misconfigured.
+// CredentialsFromEnv refuses to fall back to the default chain under Kubernetes: a pod
+// without CREDENTIALS_DIRECTORY lost its credentials mount and is misconfigured.
 func CredentialsFromEnv(lookup LookupEnv) (Credentials, error) {
 	get := lookupOrOS(lookup)
 	dir, _ := get("CREDENTIALS_DIRECTORY")
 	if dir == "" {
 		if supervised(get) {
-			return Credentials{}, Configuration(errors.New("CREDENTIALS_DIRECTORY is not set under systemd"))
+			return Credentials{}, Configuration(errors.New("CREDENTIALS_DIRECTORY is not set under kubernetes"))
 		}
 		return Credentials{}, nil
 	}
@@ -46,14 +55,13 @@ func CredentialsFromEnv(lookup LookupEnv) (Credentials, error) {
 	return Credentials{dir: dir}, nil
 }
 
-// SupervisorEnv is set to "systemd" by every worker unit (go_unit_environment in
-// ops/workers/roles.yaml). INVOCATION_ID is no marker: desktop terminals and CI runners
-// inherit it from their own units.
+// SupervisorEnv is set to "kubernetes" on every Go workload (go_unit_environment in
+// ops/workers/roles.yaml).
 const SupervisorEnv = "LIMNOPULSE_SUPERVISOR"
 
 func supervised(get LookupEnv) bool {
 	value, _ := get(SupervisorEnv)
-	return value == "systemd"
+	return value == "kubernetes"
 }
 
 func (creds Credentials) Available() bool {
@@ -97,8 +105,8 @@ func (creds Credentials) AWSProvider() (aws.CredentialsProvider, bool, error) {
 	return credentials.NewStaticCredentialsProvider(keyID, secret, ""), true, nil
 }
 
-// AWSLoadOptions adds the LoadCredential= keys to config.LoadDefaultConfig when systemd
-// supplied them; otherwise it adds nothing and the default chain applies.
+// AWSLoadOptions adds the mounted keys to config.LoadDefaultConfig when the credentials
+// directory supplied them; otherwise it adds nothing and the default chain applies.
 func (creds Credentials) AWSLoadOptions() ([]func(*awsconfig.LoadOptions) error, error) {
 	provider, ok, err := creds.AWSProvider()
 	if err != nil || !ok {

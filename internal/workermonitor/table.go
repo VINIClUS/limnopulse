@@ -1,42 +1,38 @@
 package workermonitor
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
-	"strings"
 
 	"github.com/VINIClUS/limnopulse/internal/workerproc"
 )
 
-// DefaultTablePath is paths.current + "/" + bundle.role_table in ops/workers/roles.yaml.
-// The table cannot locate itself, so a test pins this constant to roles.yaml instead.
-const DefaultTablePath = "/opt/limnopulse/workers/current/roles.json"
+//go:embed roles.json
+var embeddedTable []byte
 
-// SelfRole is the role this process runs as. It reports its own unit health too.
 const SelfRole = "worker-monitor"
 
 const (
-	LifecycleContinuous = "continuous"
-	LifecycleOneshot    = "oneshot"
-	UnitHealthSystemd   = "systemd"
-	UnitHealthNone      = "none"
+	LifecycleContinuous  = "continuous"
+	LifecycleOneshot     = "oneshot"
+	UnitHealthKubernetes = "kubernetes"
+	UnitHealthNone       = "none"
+	KindCronJob          = "CronJob"
+	KindDeployment       = "Deployment"
 
 	supportedSchemaVersion = 1
-	publishedWhenEnabled   = "unit_file_enabled"
+	publishedWhenEnabled   = "workload_enabled"
 )
 
-// Table is the part of roles.json (roles.yaml rendered as JSON) the monitor reads. Every
-// other field of the role table is ignored.
 type Table struct {
 	SchemaVersion int        `json:"schema_version"`
 	UnitHealth    UnitHealth `json:"unit_health"`
 	Roles         []Role     `json:"roles"`
 }
 
-// UnitHealth is the table's top-level unit_health block: the metric names and the rules.
 type UnitHealth struct {
 	Namespace                  string `json:"namespace"`
 	Metric                     string `json:"metric"`
@@ -46,38 +42,24 @@ type UnitHealth struct {
 	PublishedWhen              string `json:"published_when"`
 }
 
-// Role is one row of the table. Its unit_health is a string ("systemd" or "none"), unlike
-// the table's top-level unit_health block.
 type Role struct {
-	Name            string `json:"name"`
-	Lifecycle       string `json:"lifecycle"`
-	ScheduleSeconds int    `json:"schedule_seconds"`
-	Units           Units  `json:"units"`
-	UnitHealth      string `json:"unit_health"`
+	Name            string   `json:"name"`
+	Lifecycle       string   `json:"lifecycle"`
+	ScheduleSeconds int      `json:"schedule_seconds"`
+	UnitHealth      string   `json:"unit_health"`
+	Workload        Workload `json:"workload"`
 }
 
-type Units struct {
-	Service string `json:"service"`
-	Timer   string `json:"timer"`
+type Workload struct {
+	Kind string `json:"kind"`
 }
 
-var (
-	roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-	// Unit names reach systemctl as arguments, after "--". They still may not look like
-	// an option.
-	unitNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]*$`)
-)
+var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// LoadTable reads and validates the role table. Every failure is a configuration error.
-func LoadTable(path string) (Table, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return Table{}, workerproc.Configuration(fmt.Errorf("read role table: %w", err))
-	}
-	return ParseTable(raw)
+func EmbeddedTable() (Table, error) {
+	return ParseTable(embeddedTable)
 }
 
-// ParseTable decodes and validates roles.json. Every failure is a configuration error.
 func ParseTable(raw []byte) (Table, error) {
 	var table Table
 	if err := json.Unmarshal(raw, &table); err != nil {
@@ -89,12 +71,10 @@ func ParseTable(raw []byte) (Table, error) {
 	return table, nil
 }
 
-// Monitored returns the roles with systemd unit health, in table order. Roles with
-// unit_health none (the operator CLI and the Compose ingest worker) are skipped.
 func (table Table) Monitored() []Role {
 	var roles []Role
 	for _, role := range table.Roles {
-		if role.UnitHealth == UnitHealthSystemd {
+		if role.UnitHealth == UnitHealthKubernetes {
 			roles = append(roles, role)
 		}
 	}
@@ -123,7 +103,7 @@ func (table Table) validate() error {
 			return nil
 		}
 	}
-	return fmt.Errorf("role %s must be a one-shot role with systemd unit health", SelfRole)
+	return fmt.Errorf("role %s must be a one-shot role with kubernetes unit health", SelfRole)
 }
 
 func (health UnitHealth) validate() error {
@@ -154,29 +134,24 @@ func (role Role) validate() error {
 	switch role.UnitHealth {
 	case UnitHealthNone:
 		return nil
-	case UnitHealthSystemd:
+	case UnitHealthKubernetes:
 	default:
-		return fmt.Errorf("role %s: unit_health %q is not %s or %s", role.Name, role.UnitHealth, UnitHealthSystemd, UnitHealthNone)
-	}
-	if !validUnit(role.Units.Service, ".service") {
-		return fmt.Errorf("role %s: invalid service unit %q", role.Name, role.Units.Service)
+		return fmt.Errorf("role %s: unit_health %q is not %s or %s", role.Name, role.UnitHealth, UnitHealthKubernetes, UnitHealthNone)
 	}
 	switch role.Lifecycle {
 	case LifecycleContinuous:
-		return nil
+		if role.Workload.Kind != KindDeployment {
+			return fmt.Errorf("role %s: a continuous role is a %s, not %q", role.Name, KindDeployment, role.Workload.Kind)
+		}
 	case LifecycleOneshot:
-		if !validUnit(role.Units.Timer, ".timer") {
-			return fmt.Errorf("role %s: invalid timer unit %q", role.Name, role.Units.Timer)
+		if role.Workload.Kind != KindCronJob {
+			return fmt.Errorf("role %s: a one-shot role is a %s, not %q", role.Name, KindCronJob, role.Workload.Kind)
 		}
 		if role.ScheduleSeconds < 1 {
 			return fmt.Errorf("role %s: schedule_seconds must be at least 1", role.Name)
 		}
-		return nil
 	default:
-		return fmt.Errorf("role %s: lifecycle %q has no systemd unit health", role.Name, role.Lifecycle)
+		return fmt.Errorf("role %s: lifecycle %q has no workload health", role.Name, role.Lifecycle)
 	}
-}
-
-func validUnit(name, suffix string) bool {
-	return unitNamePattern.MatchString(name) && strings.HasSuffix(name, suffix)
+	return nil
 }

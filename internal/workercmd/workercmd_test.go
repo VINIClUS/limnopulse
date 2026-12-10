@@ -46,7 +46,7 @@ func TestNewAWSLoaderPrefersTheLoadCredentialKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Even an endpoint override keeps the keys systemd supplied.
+	// Even an endpoint override keeps the keys the credentials directory supplied.
 	config, err := load(context.Background(), "sa-east-1", "http://127.0.0.1:9")
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestNewAWSLoaderWithoutCredentialsKeepsTheLocalSources(t *testing.T) {
 }
 
 func TestAWSLoaderFromEnvRefusesAMissingCredentialsDirectoryUnderSystemd(t *testing.T) {
-	_, _, err := AWSLoaderFromEnv(env(map[string]string{workerproc.SupervisorEnv: "systemd"}))
+	_, _, err := AWSLoaderFromEnv(env(map[string]string{workerproc.SupervisorEnv: "kubernetes"}))
 	if !workerproc.IsConfiguration(err) {
 		t.Fatalf("error = %v, want a configuration error", err)
 	}
