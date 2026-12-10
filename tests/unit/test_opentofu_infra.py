@@ -2285,6 +2285,7 @@ SSM_READ_ACTIONS = {
 def test_delivery_tf_external_secrets_users_are_separate_and_tagged(suffix: str) -> None:
     users = _resources(_delivery_blocks(), "aws_iam_user")
     policies = _resources(_delivery_blocks(), "aws_iam_user_policy")
+    attachments = _resources(_delivery_blocks(), "aws_iam_user_policy_attachment")
 
     assert set(users) >= {"external_secrets_runtime", "external_secrets_delivery"}
     assert "external_secrets" not in users
@@ -2293,9 +2294,9 @@ def test_delivery_tf_external_secrets_users_are_separate_and_tagged(suffix: str)
         f'"${{var.project_name}}-${{var.environment}}-external-secrets-{suffix}"'
     )
     assert user.attrs["tags"] == "local.common_tags"
-    assert policies[f"external_secrets_{suffix}"].attrs["user"] == (
-        f"aws_iam_user.external_secrets_{suffix}.name"
-    )
+    name = f"external_secrets_{suffix}"
+    binding = policies.get(name) or attachments[name]
+    assert binding.attrs["user"] == f"aws_iam_user.external_secrets_{suffix}.name"
 
 
 def _runtime_workloads() -> list[str]:

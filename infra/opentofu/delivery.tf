@@ -100,10 +100,15 @@ resource "aws_iam_user" "external_secrets_runtime" {
   tags = local.common_tags
 }
 
-resource "aws_iam_user_policy" "external_secrets_runtime" {
+resource "aws_iam_policy" "external_secrets_runtime" {
   name   = "${var.project_name}-${var.environment}-external-secrets-runtime"
-  user   = aws_iam_user.external_secrets_runtime.name
   policy = data.aws_iam_policy_document.external_secrets_runtime.json
+  tags   = local.common_tags
+}
+
+resource "aws_iam_user_policy_attachment" "external_secrets_runtime" {
+  user       = aws_iam_user.external_secrets_runtime.name
+  policy_arn = aws_iam_policy.external_secrets_runtime.arn
 }
 
 resource "aws_iam_user" "external_secrets_delivery" {
