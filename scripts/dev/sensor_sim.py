@@ -6,6 +6,7 @@ import math
 import os
 import random
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -351,8 +352,15 @@ def simulate(
     return tuple(simulation.stream(simulation.frames()))
 
 
-def idempotency_key(config: SimulationConfig, step: int) -> str:
-    return f"sim-{config.fingerprint()}-{step:06d}"
+def idempotency_key(config: SimulationConfig, identity: DeviceIdentity, step: int) -> str:
+    request = {
+        "config": config.fingerprint(),
+        "external_device_id": identity.external_device_id,
+        "component_id": identity.component_id,
+        "with_sequence": identity.with_sequence,
+    }
+    encoded = json.dumps(request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"sim-{hashlib.sha256(encoded).hexdigest()[:12]}-{step:06d}"
 
 
 def _observations(frame: Frame, identity: DeviceIdentity) -> list[dict[str, Any]]:
@@ -375,7 +383,7 @@ def _observations(frame: Frame, identity: DeviceIdentity) -> list[dict[str, Any]
 def https_delivery(
     frame: Frame, config: SimulationConfig, identity: DeviceIdentity
 ) -> dict[str, Any]:
-    key = idempotency_key(config, frame.step)
+    key = idempotency_key(config, identity, frame.step)
     return {
         "entry_point": EntryPoint.HTTPS.value,
         "index": frame.index,
@@ -443,11 +451,33 @@ def _open(request: urllib.request.Request, timeout: float) -> Any:
     return urllib.request.urlopen(request, timeout=timeout)
 
 
+Clock = Callable[[], datetime]
+Sleeper = Callable[[float], None]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def send_time(config: SimulationConfig, item: Mapping[str, Any]) -> datetime:
+    return config.start + int(item["step"]) * config.interval
+
+
 def post_deliveries(
-    items: Sequence[Mapping[str, Any]], url: str, token: str, opener: Opener = _open
+    items: Sequence[Mapping[str, Any]],
+    url: str,
+    token: str,
+    opener: Opener = _open,
+    send_at: Callable[[Mapping[str, Any]], datetime] | None = None,
+    clock: Clock = _now,
+    sleep: Sleeper = time.sleep,
 ) -> int:
     failures = 0
     for item in items:
+        if send_at is not None:
+            wait = (send_at(item) - clock()).total_seconds()
+            if wait > 0:
+                sleep(wait)
         body = json.dumps(item["body"], separators=(",", ":"), allow_nan=False).encode("utf-8")
         request = urllib.request.Request(
             url,
@@ -557,7 +587,12 @@ def _write_lines(lines: Sequence[str]) -> None:
         os.dup2(devnull, sys.stdout.fileno())
 
 
-def main(argv: Sequence[str] | None = None, opener: Opener = _open) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    opener: Opener = _open,
+    clock: Clock = _now,
+    sleep: Sleeper = time.sleep,
+) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
     entry_point = EntryPoint(arguments.entry_point)
@@ -589,7 +624,15 @@ def main(argv: Sequence[str] | None = None, opener: Opener = _open) -> int:
     token = os.environ.get(TOKEN_ENV, "").strip()
     if not token:
         parser.error(f"{TOKEN_ENV} must hold the connector's ingest token")
-    return post_deliveries(items, arguments.target, token, opener)
+    return post_deliveries(
+        items,
+        arguments.target,
+        token,
+        opener,
+        send_at=lambda item: send_time(config, item),
+        clock=clock,
+        sleep=sleep,
+    )
 
 
 if __name__ == "__main__":

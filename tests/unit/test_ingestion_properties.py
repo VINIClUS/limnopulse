@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
@@ -35,6 +35,7 @@ from limnopulse_core.domain.telemetry_v2 import (
 from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN
 from limnopulse_ingress.services.ingestion import ingest_request_sha256
 from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
+from scripts.dev.sensor_sim import EntryPoint, deliveries
 from tests.formal.test_tla_conformance_ingest import spec_receipt_transitions, spec_sequence_table
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -53,6 +54,7 @@ from tests.support.property_strategies import (
     safe_ids,
     utc_instants,
 )
+from tests.support.sensor_sim_strategies import device_identities, simulation_configs
 
 MICROSECOND = timedelta(microseconds=1)
 TTL_US = INGRESS_RECEIPT_TTL // MICROSECOND
@@ -143,19 +145,16 @@ def delivered_pairs(draw: st.DrawFn) -> list[tuple[datetime, int | None]]:
 
 @st.composite
 def request_bodies(draw: st.DrawFn) -> dict[str, Any]:
-    observation = st.fixed_dictionaries(
-        {
-            "metric_key": st.sampled_from(KEYS),
-            "value": source_values,
-            "source_unit": st.sampled_from(["degC", "pH", "mg/L", "V"]),
-            "observed_at": utc_instants(),
-        },
-        optional={"component_id": canonical_ids("cmp"), "sequence": st.integers(0, 10**9)},
-    )
-    return {
-        "external_device_id": draw(safe_ids()),
-        "observations": draw(st.lists(observation, min_size=1, max_size=5)),
-    }
+    config = draw(simulation_configs())
+    identity = draw(device_identities())
+    items = deliveries(config, identity, EntryPoint.HTTPS)
+    assume(items)
+    body = draw(st.sampled_from(items))["body"]
+    observations = [
+        {**item, "observed_at": datetime.fromisoformat(item["observed_at"])}
+        for item in body["observations"]
+    ]
+    return {**body, "observations": observations}
 
 
 def render(body: dict[str, Any], zone: tzinfo, rng: Random) -> str:

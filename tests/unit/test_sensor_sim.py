@@ -6,7 +6,7 @@ import sys
 import threading
 import urllib.error
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -480,3 +480,48 @@ def test_start_now_is_accepted_for_live_targets(capsys: pytest.CaptureFixture[st
 )
 def test_targets_are_rebuilt_from_validated_parts(value: str, expected: str) -> None:
     assert parse_target(value) == expected + "/ingest/v2/observations"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        DeviceIdentity(external_device_id="sensor-sim-02"),
+        DeviceIdentity(component_id=COMPONENT),
+        DeviceIdentity(with_sequence=False),
+    ],
+)
+def test_a_different_request_identity_gets_different_idempotency_keys(
+    other: DeviceIdentity,
+) -> None:
+    config = SimulationConfig(seed=5, steps=3, faults=(Fault(FaultKind.DUPLICATE, 1.0, 1.0),))
+    base = deliveries(config, DeviceIdentity(), EntryPoint.HTTPS)
+    changed = deliveries(config, other, EntryPoint.HTTPS)
+
+    assert {item["idempotency_key"] for item in base}.isdisjoint(
+        item["idempotency_key"] for item in changed
+    )
+    for items in (base, changed):
+        by_step: dict[int, set[str]] = {}
+        for item in items:
+            by_step.setdefault(item["step"], set()).add(item["idempotency_key"])
+        assert all(len(keys) == 1 for keys in by_step.values())
+
+
+def test_a_live_target_paces_deliveries_on_the_simulated_timeline(
+    ingest_server: _IngestServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    elapsed: list[float] = []
+
+    def clock() -> datetime:
+        return start + timedelta(seconds=sum(elapsed))
+
+    arguments = ["--steps", "3", "--interval-seconds", "60", "--start", "2030-01-01T00:00:00Z"]
+
+    assert (
+        main([*arguments, "--target", url_of(ingest_server)], clock=clock, sleep=elapsed.append)
+        == 0
+    )
+    assert elapsed == [60.0, 60.0]
+    assert len(ingest_server.requests) == 3
