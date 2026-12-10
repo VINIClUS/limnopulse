@@ -99,6 +99,7 @@ CRONJOB_SCHEDULE = "* * * * *"
 CRONJOB_GRACE_SECONDS = 30
 GO_DEPLOYMENT_GRACE_SECONDS = 60
 PYTHON_DEPLOYMENT_GRACE_SECONDS = 90
+GO_COMMAND_ARGUMENTS = {"alert-evaluator": ["run"]}
 STRATEGIES = {"Recreate", "RollingUpdate"}
 WORKLOAD_HEALTH_ROLES = ("oneshot", "continuous")
 QUEUE_ALARMS = ("queue-age", "queue-depth", "queue-dlq")
@@ -290,7 +291,7 @@ def _validate_workload(name: str, role: dict[str, Any]) -> list[str]:
         module = role["entrypoint"].removeprefix("python -m ")
         expected_command = ["python", "-m", module]
     else:
-        expected_command = [f"/usr/local/bin/{name}"]
+        expected_command = [f"/usr/local/bin/{name}", *GO_COMMAND_ARGUMENTS.get(name, [])]
     if command != expected_command:
         problems.append(f"{name}: workload command must be {expected_command}")
     if kind == "Deployment" and workload["healthcheck"] != [*expected_command, "healthcheck"]:

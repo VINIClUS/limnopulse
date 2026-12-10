@@ -76,7 +76,7 @@ def test_the_evaluator_and_relay_are_every_minute_cronjobs(table):
         assert role["workload"] == {
             "kind": "CronJob",
             "image": "go-workers",
-            "command": [f"/usr/local/bin/{name}"],
+            "command": [f"/usr/local/bin/{name}", *(["run"] if name == "alert-evaluator" else [])],
             "schedule": "* * * * *",
             "active_deadline_seconds": role["timeout_start_seconds"],
             "termination_grace_seconds": 30,

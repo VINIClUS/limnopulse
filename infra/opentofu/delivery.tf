@@ -20,7 +20,9 @@ data "aws_iam_policy_document" "external_secrets_runtime" {
     effect  = "Deny"
     actions = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
     resources = [
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build",
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/bootstrap",
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/bootstrap/*",
     ]
   }
@@ -50,6 +52,7 @@ data "aws_iam_policy_document" "external_secrets_delivery" {
       "ssm:DescribeParameters",
     ]
     resources = [
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build",
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
     ]
   }

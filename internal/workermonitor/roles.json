@@ -36,7 +36,8 @@
       "workload": {
         "active_deadline_seconds": 50,
         "command": [
-          "/usr/local/bin/alert-evaluator"
+          "/usr/local/bin/alert-evaluator",
+          "run"
         ],
         "image": "go-workers",
         "kind": "CronJob",

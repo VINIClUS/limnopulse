@@ -2300,8 +2300,9 @@ def test_delivery_tf_runtime_reader_denies_build_and_bootstrap_parameters() -> N
     assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
     assert read.attrs["resources"].count(f"{SSM_PREFIX}/*") == 1
     assert deny.attrs["effect"] == '"Deny"'
-    assert f"{SSM_PREFIX}/build/*" in deny.attrs["resources"]
-    assert f"{SSM_PREFIX}/bootstrap/*" in deny.attrs["resources"]
+    for path in ("build", "bootstrap"):
+        assert f'{SSM_PREFIX}/{path}"' in deny.attrs["resources"]
+        assert f"{SSM_PREFIX}/{path}/*" in deny.attrs["resources"]
     assert {"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"} == set(
         re.findall(r'"(ssm:\w+)"', deny.attrs["actions"])
     )
@@ -2312,7 +2313,8 @@ def test_delivery_tf_delivery_reader_reads_only_build_parameters() -> None:
     read = statements["ReadParameters"]
 
     assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
-    assert read.attrs["resources"].count("parameter/") == 1
+    assert read.attrs["resources"].count("parameter/") == 2
+    assert f'{SSM_PREFIX}/build"' in read.attrs["resources"]
     assert f"{SSM_PREFIX}/build/*" in read.attrs["resources"]
     assert "bootstrap" not in read.attrs["resources"]
     assert "DenyDeliveryAndBootstrapParameters" not in statements

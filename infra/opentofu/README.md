@@ -121,77 +121,12 @@ with their own credentials. They write it straight into the role's
 `/limnopulse/cloud/<role>/credentials/` in SSM Parameter Store, so the secret never
 reaches a terminal, a shell history, an env file, a ticket or chat.
 
-The function below works in this order:
-
-1. It checks that the destination is writable before any key exists.
-2. It creates the key and writes both files as `.new`.
-3. It swaps both files in with one script on the host. That script backs up
-   the current pair as `.old` first, and removes a partial backup if a copy
-   fails. If either move fails, it puts both files back.
-4. It checks every step. On any failure it deletes the new key, so no live key
-   is left that nobody holds, and a running unit keeps a matching id and
-   secret.
-5. If the delete itself fails, it prints the new key's id, never the secret,
-   and the command to delete it.
-
-```bash
-install_worker_key() {  # <role> <IAM user> <worker host>
-  local dir="/etc/limnopulse/workers/credentials/$1" id secret
-  # Runs on the host as root, with the directory as $1: swaps both files in, or restores
-  # both (and removes a file that had no previous version).
-  local swap='cd "$1" || exit 1
-    for f in aws-access-key-id aws-secret-access-key; do
-      [ ! -e "$f" ] || cp -p "$f" "$f.old" ||
-        { rm -f aws-access-key-id.old aws-secret-access-key.old; exit 1; }
-    done
-    if mv aws-access-key-id.new aws-access-key-id &&
-       mv aws-secret-access-key.new aws-secret-access-key; then
-      rm -f aws-access-key-id.old aws-secret-access-key.old
-    else
-      for f in aws-access-key-id aws-secret-access-key; do
-        if [ -e "$f.old" ]; then mv "$f.old" "$f"; else rm -f "$f"; fi
-      done
-      exit 1
-    fi'
-  ssh "$3" "sudo -n test -d $dir -a -w $dir" \
-    || { echo "cannot write $dir on $3; no key created" >&2; return 1; }
-  read -r id secret < <(aws iam create-access-key --user-name "$2" \
-      --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text) && [ -n "$secret" ] \
-    || { echo "create-access-key failed" >&2; return 1; }
-  if printf '%s' "$id" | ssh "$3" "sudo -n sh -c 'umask 077; cat > $dir/aws-access-key-id.new'" &&
-     printf '%s' "$secret" | ssh "$3" "sudo -n sh -c 'umask 077; cat > $dir/aws-secret-access-key.new'" &&
-     ssh "$3" "sudo -n sh -s $dir" <<<"$swap"; then
-    echo "installed a new key for $1"
-    return 0
-  fi
-  echo "installing the key failed; the previous files stay in place" >&2
-  ssh "$3" "sudo -n rm -f $dir/aws-access-key-id.new $dir/aws-secret-access-key.new"
-  aws iam delete-access-key --user-name "$2" --access-key-id "$id" && return 1
-  echo "deleting the new key failed; delete it with:" >&2
-  echo "  aws iam delete-access-key --user-name $2 --access-key-id $id" >&2
-  return 1
-}
-```
-
-A failed backup removes its partial `.old` copies before anything moves. So
-`.old` files left in the directory after a failure mean the restore itself
-failed, and they hold the previous pair. Move them back by hand before
-restarting the unit.
-
-For example, for the email-worker, run this from this directory:
-
-```bash
-install_worker_key email-worker "$(tofu output -raw email_worker_iam_user_name)" <worker-host>
-```
-
-The key travels on stdin, so the host's `sudo` runs with `-n` and fails rather
-than prompting. That makes the first check fail before any key exists. On such
-a host, run the same steps in a root shell on the host itself, with the
-operator's AWS credentials there and without the `ssh "$3" "sudo -n …"`
-wrapper. To rotate a key, run the
-function again (IAM allows two keys per user), restart the unit, then delete the
-old key with `aws iam delete-access-key`. Check its id first with
-`aws iam list-access-keys`.
+The destinations are `/limnopulse/cloud/<role>/credentials/aws-access-key-id`,
+`aws-secret-access-key` and, for the alert-evaluator, `influxdb-token`. To rotate a
+key, create the second key (IAM allows two per user), write both values to SSM, let
+External Secrets refresh the role's `<role>-credentials` Secret, roll out the
+workload, then delete the old key with `aws iam delete-access-key` after checking its
+id with `aws iam list-access-keys`.
 
 ### Enabling and disabling a role
 
@@ -285,12 +220,11 @@ account, from this directory:
    ```
 
    ```bash
-   dir=/etc/limnopulse/workers/credentials/email-worker
-   AWS_ACCESS_KEY_ID="$(cat "$dir/aws-access-key-id")" \
-   AWS_SECRET_ACCESS_KEY="$(cat "$dir/aws-secret-access-key")" \
+   AWS_ACCESS_KEY_ID="$(aws ssm get-parameter --with-decryption --name /limnopulse/cloud/email-worker/credentials/aws-access-key-id --query Parameter.Value --output text)" \
+   AWS_SECRET_ACCESS_KEY="$(aws ssm get-parameter --with-decryption --name /limnopulse/cloud/email-worker/credentials/aws-secret-access-key --query Parameter.Value --output text)" \
    aws sesv2 send-email --region <aws_region> --from-email-address <ses_from_address> \
      --destination ToAddresses=success@simulator.amazonses.com \
-     --content 'Simple={Subject={Data=email-worker check},Body={Text={Data=ADR-020 principal check}}}'
+     --content 'Simple={Subject={Data=email-worker check},Body={Text={Data=principal check}}}'
    ```
 
 ### limnopulse-admin

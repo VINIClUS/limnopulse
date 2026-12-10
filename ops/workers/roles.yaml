@@ -31,7 +31,7 @@ roles:
     workload:
       kind: CronJob
       image: go-workers
-      command: [/usr/local/bin/alert-evaluator]
+      command: [/usr/local/bin/alert-evaluator, run]
       schedule: "* * * * *"
       active_deadline_seconds: 50
       termination_grace_seconds: 30
