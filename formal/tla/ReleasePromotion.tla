@@ -4,12 +4,18 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS
     NumTags,
     NumImages,
-    Floor,
+    FloorTag,
+    EpochCheck,
     EnforceAncestry,
     CutoverGuard
 
+ASSUME NumTags = 3
+
 Tags == 1..NumTags
+Roles == 1..2
 InitialTag == 2
+Epoch == <<<<1, 2>>, <<2, 1>>, <<2, 2>>>>
+DeclaredFloor == <<<<0, 0>>, <<0, 0>>, <<2, 1>>>>
 
 VARIABLES
     green,
@@ -24,14 +30,14 @@ VARIABLES
     composeConsumer,
     desiredReplicas,
     k8sReplicas,
-    unlabelledRegression,
-    labelledBelowFloor
+    active,
+    unlabelledRegression
 
-vars == <<green, latest, published, building, signed, prTags, label, prod, synced, composeConsumer, desiredReplicas, k8sReplicas, unlabelledRegression, labelledBelowFloor>>
+vars == <<green, latest, published, building, signed, prTags, label, prod, synced, composeConsumer, desiredReplicas, k8sReplicas, active, unlabelledRegression>>
 pipelineVars == <<published, building, signed>>
 promotionVars == <<prTags, label, prod>>
 cutoverVars == <<composeConsumer, desiredReplicas, k8sReplicas>>
-historyVars == <<unlabelledRegression, labelledBelowFloor>>
+historyVars == <<active, unlabelledRegression>>
 
 Init ==
     /\ green = {InitialTag}
@@ -46,8 +52,8 @@ Init ==
     /\ composeConsumer = TRUE
     /\ desiredReplicas = 0
     /\ k8sReplicas = 0
+    /\ active = [r \in Roles |-> 0]
     /\ unlabelledRegression = FALSE
-    /\ labelledBelowFloor = FALSE
 
 GreenRun(t) ==
     /\ t \notin green
@@ -101,8 +107,13 @@ LabelRollback ==
     /\ label' = TRUE
     /\ UNCHANGED <<green, latest, pipelineVars, prTags, prod, synced, cutoverVars, historyVars>>
 
+RollbackAllowed(t) ==
+    IF EpochCheck
+    THEN \A r \in Roles : Epoch[t][r] >= active[r]
+    ELSE t >= FloorTag
+
 AncestryAllows(t) ==
-    ~EnforceAncestry \/ t > prod \/ (label /\ t >= Floor)
+    ~EnforceAncestry \/ t > prod \/ (label /\ RollbackAllowed(t))
 
 Merge(t) ==
     /\ t \in prTags
@@ -112,7 +123,7 @@ Merge(t) ==
     /\ prTags' = {}
     /\ label' = FALSE
     /\ unlabelledRegression' = (unlabelledRegression \/ (t < prod /\ ~label))
-    /\ labelledBelowFloor' = (labelledBelowFloor \/ (t < prod /\ label /\ t < Floor))
+    /\ active' = [r \in Roles |-> IF DeclaredFloor[t][r] > active[r] THEN DeclaredFloor[t][r] ELSE active[r]]
     /\ UNCHANGED <<green, latest, pipelineVars, synced, cutoverVars>>
 
 ArgoSync ==
@@ -175,6 +186,7 @@ TypeOk ==
     /\ composeConsumer \in BOOLEAN
     /\ desiredReplicas \in 0..1
     /\ k8sReplicas \in 0..1
+    /\ active \in [Roles -> 0..2]
 
 SignedImpliesPublished ==
     \A t \in signed : published[t] = NumImages
@@ -190,7 +202,7 @@ PrCarriesExactlyOneTag ==
 
 ProductionOnlyAdvances == ~unlabelledRegression
 
-RollbackFloorHolds == ~labelledBelowFloor
+RollbackFloorHolds == \A r \in Roles : Epoch[prod][r] >= active[r]
 
 AtMostOneIngestConsumer ==
     (IF composeConsumer THEN 1 ELSE 0) + k8sReplicas <= 1

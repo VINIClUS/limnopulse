@@ -47,3 +47,14 @@ def test_dropping_the_ancestry_check_is_refuted_for_production_moving_back() -> 
 
 def test_dropping_the_cutover_guard_is_refuted_for_two_ingest_consumers() -> None:
     _mutation("NoCutoverGuard", "CutoverGuard", "FALSE", "AtMostOneIngestConsumer")
+
+
+def test_comparing_revision_order_instead_of_epochs_is_refuted_for_the_floor() -> None:
+    _mutation("OrderInsteadOfEpochs", "EpochCheck", "FALSE", "RollbackFloorHolds")
+
+
+def test_the_model_declares_per_role_epochs_and_floors() -> None:
+    spec = SPEC.read_text(encoding="utf-8")
+    for definition in ("Epoch", "DeclaredFloor", "RollbackAllowed"):
+        assert re.search(rf"^{definition}(\(\w+\))?\s*==", spec, flags=re.MULTILINE), definition
+    assert "Epoch[prod][r] >= active[r]" in spec
