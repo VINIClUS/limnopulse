@@ -1,5 +1,6 @@
 import math
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,6 +25,7 @@ from limnopulse_core.domain.telemetry_v2 import (
 )
 from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN, format_utc_timestamp
 from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, classify_quality, delay_ms
+from scripts.dev.sensor_sim import EntryPoint, deliveries
 from tests.support.property_strategies import (
     HEX_DIGITS,
     WINDOW_FIRST,
@@ -35,6 +37,7 @@ from tests.support.property_strategies import (
     safe_ids,
     utc_instants,
 )
+from tests.support.sensor_sim_strategies import device_identities, simulation_configs
 
 TELEMETRY_TIME: TypeAdapter[datetime] = TypeAdapter(TelemetryDatetime)
 POLICY = QUALITY_POLICIES["quality-policy@1"]
@@ -50,21 +53,31 @@ source_values = st.integers(-(2**53) + 1, 2**53 - 1) | st.floats(
 metadata = st.just({}) | st.builds(lambda value: {"firmware_version": value}, printable_text(0, 64))
 
 
-def observation_payloads() -> st.SearchStrategy[dict[str, Any]]:
-    return st.fixed_dictionaries(
-        {
-            "component_id": canonical_ids("cmp"),
-            "metric_key": printable_text(1, 64),
-            "value": source_values,
-            "source_unit": printable_text(1, 16),
-            "observed_at": offset_instants(),
-        },
-        optional={
-            "sequence": st.none() | st.integers(0, MAX_SEQUENCE),
-            "source_event_id": st.none() | printable_text(1, 128),
-            "source_metadata": metadata,
-        },
+@st.composite
+def observation_payloads(draw: st.DrawFn) -> dict[str, Any]:
+    config = draw(simulation_configs())
+    identity = replace(draw(device_identities()), component_id=draw(canonical_ids("cmp")))
+    items = deliveries(config, identity, EntryPoint.HTTPS)
+    assume(items)
+    simulated = draw(
+        st.sampled_from([item for delivery in items for item in delivery["body"]["observations"]])
     )
+    observed_at = datetime.fromisoformat(simulated["observed_at"]).astimezone(draw(fixed_offsets()))
+    boundary = draw(
+        st.fixed_dictionaries(
+            {},
+            optional={
+                "metric_key": printable_text(1, 64),
+                "value": source_values,
+                "source_unit": printable_text(1, 16),
+                "observed_at": offset_instants(),
+                "sequence": st.none() | st.integers(0, MAX_SEQUENCE),
+                "source_event_id": st.none() | printable_text(1, 128),
+                "source_metadata": metadata,
+            },
+        )
+    )
+    return {**simulated, "observed_at": observed_at, **boundary}
 
 
 def device_ids() -> st.SearchStrategy[str]:
