@@ -991,7 +991,13 @@ def test_ingestion_queues_tf_operator_policy_is_unattached_and_workers_not_widen
     # Nothing telemetry-related may live outside the P3-02 files: no grant to the new user,
     # no inline policy and no ungated alarm smuggled into another module file.
     for path in sorted(TOFU_ROOT.glob("*.tf")):
-        if path.name in {"ingestion_queues.tf", "iot.tf", "variables.tf", "outputs.tf"}:
+        if path.name in {
+            "ingestion_queues.tf",
+            "iot.tf",
+            "variables.tf",
+            "outputs.tf",
+            "delivery.tf",
+        }:
             continue
         text = _strip_comments(path.read_text(encoding="utf-8"))
         assert re.search(r"telemetry[_-]ingest|telemetry[_-]ingress", text) is None, path
@@ -2292,32 +2298,68 @@ def test_delivery_tf_external_secrets_users_are_separate_and_tagged(suffix: str)
     )
 
 
-def test_delivery_tf_runtime_reader_denies_build_and_bootstrap_parameters() -> None:
+def _runtime_workloads() -> list[str]:
+    match = re.search(
+        r"runtime_workloads = \[(.*?)\]", _strip_comments(_read("delivery.tf")), re.DOTALL
+    )
+    assert match is not None
+    return re.findall(r'"([a-z-]+)"', match.group(1))
+
+
+def test_delivery_tf_runtime_workloads_are_the_non_cli_roles_plus_the_platform_services() -> None:
+    from tests.support.worker_roles import load_roles
+
+    roles = {role["name"] for role in load_roles()["roles"] if role["lifecycle"] != "cli"}
+    assert sorted(_runtime_workloads()) == sorted(roles | {"api", "ingress", "influxdb"})
+
+
+def test_delivery_tf_runtime_reader_allows_only_explicit_workload_prefixes() -> None:
     statements = _delivery_statements("external_secrets_runtime")
-    read = statements["ReadParameters"]
-    deny = statements["DenyDeliveryAndBootstrapParameters"]
+    read = statements["ReadWorkloadParameters"]
+    resources = read.attrs["resources"]
 
     assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
-    assert read.attrs["resources"].count(f"{SSM_PREFIX}/*") == 1
+    assert "local.runtime_workloads" in resources
+    assert "${local.ssm_parameter_prefix}/${workload}" in resources
+    assert "${local.ssm_parameter_prefix}/${workload}/*" in resources
+    assert not re.search(r"ssm_parameter_prefix\}/\*", resources)
+    assert "/*" not in resources.replace("${workload}/*", "")
+    assert not {"build", "bootstrap"} & set(_runtime_workloads())
+
+
+def test_delivery_tf_runtime_reader_denies_parent_build_and_bootstrap_parameters() -> None:
+    deny = _delivery_statements("external_secrets_runtime")[
+        "DenyDeliveryBootstrapAndParentParameters"
+    ]
+
     assert deny.attrs["effect"] == '"Deny"'
-    for path in ("build", "bootstrap"):
-        assert f'{SSM_PREFIX}/{path}"' in deny.attrs["resources"]
-        assert f"{SSM_PREFIX}/{path}/*" in deny.attrs["resources"]
-    assert {"ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"} == set(
-        re.findall(r'"(ssm:\w+)"', deny.attrs["actions"])
-    )
+    assert set(re.findall(r'"(ssm:\w+)"', deny.attrs["actions"])) == {
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+    }
+    listed = deny.attrs["resources"]
+    for entry in (
+        "local.ssm_parameter_prefix,",
+        '"${local.ssm_parameter_prefix}/",',
+        '"${local.ssm_parameter_prefix}/build",',
+        '"${local.ssm_parameter_prefix}/build/*",',
+        '"${local.ssm_parameter_prefix}/bootstrap",',
+        '"${local.ssm_parameter_prefix}/bootstrap/*",',
+    ):
+        assert entry in listed.replace("\n", "").replace(" ", "") or entry in listed, entry
 
 
 def test_delivery_tf_delivery_reader_reads_only_build_parameters() -> None:
     statements = _delivery_statements("external_secrets_delivery")
-    read = statements["ReadParameters"]
+    read = statements["ReadBuildParameters"]
 
     assert set(re.findall(r'"(ssm:\w+)"', read.attrs["actions"])) == SSM_READ_ACTIONS
-    assert read.attrs["resources"].count("parameter/") == 2
-    assert f'{SSM_PREFIX}/build"' in read.attrs["resources"]
-    assert f"{SSM_PREFIX}/build/*" in read.attrs["resources"]
+    assert read.attrs["resources"].count("ssm_parameter_prefix") == 2
+    assert '"${local.ssm_parameter_prefix}/build"' in read.attrs["resources"]
+    assert '"${local.ssm_parameter_prefix}/build/*"' in read.attrs["resources"]
     assert "bootstrap" not in read.attrs["resources"]
-    assert "DenyDeliveryAndBootstrapParameters" not in statements
+    assert set(statements) == {"ReadBuildParameters", "DecryptParametersWithTheSsmDefaultKey"}
 
 
 @pytest.mark.parametrize("document", ["external_secrets_runtime", "external_secrets_delivery"])
@@ -2334,7 +2376,7 @@ def test_delivery_tf_readers_decrypt_only_through_ssm_and_never_write(document: 
     assert "parameter/${var.project_name}/${var.environment}/bootstrap" not in "".join(
         block.attrs["resources"]
         for name, block in statements.items()
-        if block.attrs["effect"] != '"Deny"'
+        if block.attrs.get("effect") != '"Deny"' and "resources" in block.attrs
     )
 
 

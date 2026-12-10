@@ -1,8 +1,25 @@
 data "aws_caller_identity" "delivery" {}
 
+locals {
+  runtime_workloads = [
+    "api",
+    "ingress",
+    "telemetry-ingest",
+    "aws-iot-provisioning",
+    "influxdb",
+    "alert-evaluator",
+    "notification-relay",
+    "email-worker",
+    "ses-feedback-worker",
+    "telegram-worker",
+    "worker-monitor",
+  ]
+  ssm_parameter_prefix = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}"
+}
+
 data "aws_iam_policy_document" "external_secrets_runtime" {
   statement {
-    sid    = "ReadParameters"
+    sid    = "ReadWorkloadParameters"
     effect = "Allow"
     actions = [
       "ssm:GetParameter",
@@ -10,20 +27,25 @@ data "aws_iam_policy_document" "external_secrets_runtime" {
       "ssm:GetParametersByPath",
       "ssm:DescribeParameters",
     ]
-    resources = [
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/*",
-    ]
+    resources = flatten([
+      for workload in local.runtime_workloads : [
+        "${local.ssm_parameter_prefix}/${workload}",
+        "${local.ssm_parameter_prefix}/${workload}/*",
+      ]
+    ])
   }
 
   statement {
-    sid     = "DenyDeliveryAndBootstrapParameters"
+    sid     = "DenyDeliveryBootstrapAndParentParameters"
     effect  = "Deny"
     actions = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
     resources = [
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build",
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/bootstrap",
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/bootstrap/*",
+      local.ssm_parameter_prefix,
+      "${local.ssm_parameter_prefix}/",
+      "${local.ssm_parameter_prefix}/build",
+      "${local.ssm_parameter_prefix}/build/*",
+      "${local.ssm_parameter_prefix}/bootstrap",
+      "${local.ssm_parameter_prefix}/bootstrap/*",
     ]
   }
 
@@ -43,7 +65,7 @@ data "aws_iam_policy_document" "external_secrets_runtime" {
 
 data "aws_iam_policy_document" "external_secrets_delivery" {
   statement {
-    sid    = "ReadParameters"
+    sid    = "ReadBuildParameters"
     effect = "Allow"
     actions = [
       "ssm:GetParameter",
@@ -52,8 +74,8 @@ data "aws_iam_policy_document" "external_secrets_delivery" {
       "ssm:DescribeParameters",
     ]
     resources = [
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build",
-      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.delivery.account_id}:parameter/${var.project_name}/${var.environment}/build/*",
+      "${local.ssm_parameter_prefix}/build",
+      "${local.ssm_parameter_prefix}/build/*",
     ]
   }
 
