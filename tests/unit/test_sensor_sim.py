@@ -50,6 +50,7 @@ from scripts.dev.sensor_sim import (
     jsonl,
     load_profiles,
     main,
+    parse_target,
     simulate,
 )
 from tests.support.sensor_sim_strategies import device_identities, simulation_configs
@@ -429,15 +430,21 @@ def test_target_reports_transport_failures(
     def unreachable(request: Any, timeout: float) -> Any:
         raise urllib.error.URLError("refused")
 
-    assert main(["--steps", "2", "--target", "http://127.0.0.1:9/x"], opener=unreachable) == 1
+    target = "http://127.0.0.1:9/ingest/v2/observations"
+    assert main(["--steps", "2", "--target", target], opener=unreachable) == 1
     assert capsys.readouterr().out.count("failed in transport: URLError") == 2
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["--target", "http://127.0.0.1:9/x"],
-        ["--target", "http://127.0.0.1:9/x", "--entry-point", "iot"],
+        ["--target", "http://127.0.0.1:9/ingest/v2/observations"],
+        ["--target", "http://127.0.0.1:9/ingest/v2/observations", "--entry-point", "iot"],
+        ["--target", "http://example.com/ingest/v2/observations"],
+        ["--target", "https://ingest.example/other"],
+        ["--target", "https://user:pw@ingest.example/ingest/v2/observations"],
+        ["--target", "https://ingest.example/ingest/v2/observations?x=1"],
+        ["--target", "file:///etc/passwd"],
         ["--emit", "jsonl", "--fault", "bogus"],
         ["--emit", "jsonl", "--fault", "spike:2"],
         ["--emit", "jsonl", "--fault", "spike:0.1:1:2"],
@@ -460,3 +467,16 @@ def test_the_cli_refuses_bad_usage(arguments: list[str], monkeypatch: pytest.Mon
 def test_start_now_is_accepted_for_live_targets(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--emit", "jsonl", "--steps", "1", "--start", "now"]) == 0
     assert len(capsys.readouterr().out.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://ingest.example/ingest/v2/observations", "https://ingest.example"),
+        ("https://ingest.example:8443/ingest/v2/observations", "https://ingest.example:8443"),
+        ("HTTP://127.0.0.1:9/ingest/v2/observations", "http://127.0.0.1:9"),
+        ("http://[::1]:9/ingest/v2/observations", "http://[::1]:9"),
+    ],
+)
+def test_targets_are_rebuilt_from_validated_parts(value: str, expected: str) -> None:
+    assert parse_target(value) == expected + "/ingest/v2/observations"

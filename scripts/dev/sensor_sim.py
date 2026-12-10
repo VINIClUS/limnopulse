@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from limnopulse_core.adapters.aws_iot_naming import DEVICE_TOPIC_ROOT, AwsIotThingNaming
 from limnopulse_core.domain.ingestion import epoch_microseconds
@@ -37,6 +38,8 @@ DEFAULT_ENVIRONMENT = "dev"
 MAX_CLOCK_SKEW_SECONDS = 86_400.0
 TIME_MARGIN = timedelta(days=2)
 TIMEOUT_SECONDS = 20
+INGEST_PATH = "/ingest/v2/observations"
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 HEALTHY_READINGS: Mapping[str, tuple[float, float]] = {
     "water.temperature": (27.0, 0.8),
     "water.ph": (7.2, 0.15),
@@ -499,6 +502,25 @@ def parse_start(text: str) -> datetime:
     return value.astimezone(UTC)
 
 
+def parse_target(value: str) -> str:
+    parts = urlsplit(value)
+    host = parts.hostname or ""
+    if parts.scheme == "https" and host:
+        scheme = "https"
+    elif parts.scheme == "http" and host in LOOPBACK_HOSTS:
+        scheme = "http"
+    else:
+        raise argparse.ArgumentTypeError("--target must be https, or http on a loopback host")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise argparse.ArgumentTypeError("--target takes no credentials, query or fragment")
+    if parts.path != INGEST_PATH:
+        raise argparse.ArgumentTypeError(f"--target path must be {INGEST_PATH}")
+    netloc = f"[{host}]" if ":" in host else host
+    if parts.port is not None:
+        netloc = f"{netloc}:{parts.port}"
+    return urlunsplit((scheme, netloc, INGEST_PATH, "", ""))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sensor_sim.py",
@@ -506,7 +528,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--emit", choices=["jsonl"])
-    output.add_argument("--target", metavar="URL")
+    output.add_argument("--target", metavar="URL", type=parse_target)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--interval-seconds", type=float, default=60.0)
