@@ -1,37 +1,31 @@
-import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
-from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, ingress_receipt_from_item
 from limnopulse_core.domain.ingestion import (
-    INGRESS_RECEIPT_TTL,
+    INGRESS_COMPLETION_TTL,
     ComponentIngestState,
-    IngressReceiptAction,
-    IngressReceiptState,
     SequenceEvent,
     classify_component_sequence,
-    decide_receipt_replay,
-    new_ingress_receipt,
 )
-from limnopulse_core.domain.telemetry_v2 import NormalizationVersions
-from limnopulse_ingress.adapters.dynamodb_ingress_receipts import DynamoIngressReceiptRepository
-from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
+from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
 SPEC = FORMAL / "IngestIdempotency.tla"
 SAFETY_CFG = FORMAL / "IngestIdempotency.cfg"
-RECLAIM_CFG = FORMAL / "IngestIdempotency.Reclaim.cfg"
+DUPLICATES_CFG = FORMAL / "IngestIdempotency.Duplicates.cfg"
 LIVENESS_CFG = FORMAL / "IngestIdempotency.Liveness.cfg"
 EXPECT_FAIL = FORMAL / "expect-fail"
 
-ABSENT = "absent"
 NO_PREVIOUS = "none"
 SAFETY_PROPERTIES = frozenset(
     {
         "AtMostOnceEffect",
+        "SingleIngressPerPublish",
         "MonotoneIngestState",
         "ReplayNoop",
         "OutOfOrderNoRegression",
@@ -46,20 +40,13 @@ GUARDS = frozenset(
         "ConditionalMarks",
         "DeleteAfterDurable",
         "DeadLetterQueue",
+        "DeterministicIngressId",
     }
 )
 
-TABLE = "LimnopulseDomain"
-ACCOUNT = "ia_" + "1" * 32
-TENANT = "tenant-1"
-KEY_SHA = "c" * 64
-REQUEST_SHA = "d" * 64
-FIRST_INGRESS = "ing_" + "4" * 32
-SECOND_INGRESS = "ing_" + "5" * 32
-CLAIMED = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
-LIVE = CLAIMED + timedelta(minutes=5)
-EXPIRED = CLAIMED + INGRESS_RECEIPT_TTL + timedelta(seconds=1)
+SQS_RETENTION = timedelta(days=14)
 
+TENANT = "tenant-1"
 PREVIOUS_AT = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
 PREVIOUS_SEQUENCE = 5
 TIME_RELATIONS = {
@@ -124,82 +111,8 @@ def literal_tuples(body: str, pattern: re.Pattern[str]) -> set[tuple[str, ...]]:
     return tuples
 
 
-def spec_receipt_transitions() -> set[tuple[str, str]]:
-    return literal_tuples(definition_body(spec_text(), "ReceiptTransitions"), _PAIR)
-
-
 def spec_sequence_table() -> set[tuple[str, str, str]]:
     return literal_tuples(definition_body(spec_text(), "SequenceTruthTable"), _TRIPLE)
-
-
-def receipt(ingress_id: str, created_at: datetime):
-    return new_ingress_receipt(
-        integration_account_id=ACCOUNT,
-        tenant_id=TENANT,
-        key_sha256=KEY_SHA,
-        request_sha256=REQUEST_SHA,
-        ingress_id=ingress_id,
-        received_at=created_at,
-        mapping_versions=NormalizationVersions(),
-        created_at=created_at,
-    )
-
-
-class ReceiptStore:
-    def __init__(self) -> None:
-        self.client = IngestionDynamoClient()
-        self.repository = DynamoIngressReceiptRepository(TABLE, self.client)
-        key = DynamoV2KeyBuilder().ingress_receipt(ACCOUNT, KEY_SHA)
-        self.row_key = (key["PK"], key["SK"])
-
-    def row(self) -> tuple[str, str]:
-        item = self.client.items.get(self.row_key)
-        if item is None:
-            return (ABSENT, "")
-        stored = ingress_receipt_from_item(item)
-        return (stored.state.value, stored.ingress_id)
-
-    async def seed(self, state: str) -> None:
-        if state == ABSENT:
-            return
-        await self.repository.claim_ingress_receipt(receipt(FIRST_INGRESS, CLAIMED), now=CLAIMED)
-        if state == IngressReceiptState.ENQUEUED.value:
-            await self.repository.mark_ingress_receipt_enqueued(
-                ACCOUNT, KEY_SHA, FIRST_INGRESS, at=CLAIMED
-            )
-        assert self.row()[0] == state
-
-    async def claim_if_admitted(self, now: datetime) -> None:
-        current = await self.repository.get_ingress_receipt(ACCOUNT, KEY_SHA)
-        action = decide_receipt_replay(current, request_sha256=REQUEST_SHA, now=now)
-        if action is IngressReceiptAction.ADMIT:
-            await self.repository.claim_ingress_receipt(receipt(SECOND_INGRESS, now), now=now)
-
-    async def mark(self, ingress_id: str) -> None:
-        await self.repository.mark_ingress_receipt_enqueued(
-            ACCOUNT, KEY_SHA, ingress_id, at=CLAIMED
-        )
-
-
-async def python_receipt_transitions() -> set[tuple[str, str]]:
-    states = [ABSENT, *(state.value for state in IngressReceiptState)]
-    operations = {
-        "claim_live": lambda store: store.claim_if_admitted(LIVE),
-        "claim_expired": lambda store: store.claim_if_admitted(EXPIRED),
-        "mark_first": lambda store: store.mark(FIRST_INGRESS),
-        "mark_other": lambda store: store.mark(SECOND_INGRESS),
-    }
-    transitions: set[tuple[str, str]] = set()
-    for state in states:
-        for operation in operations.values():
-            store = ReceiptStore()
-            await store.seed(state)
-            before = store.row()
-            await operation(store)
-            after = store.row()
-            if after != before:
-                transitions.add((before[0], after[0]))
-    return transitions
 
 
 def python_sequence_table() -> set[tuple[str, str, str]]:
@@ -258,20 +171,8 @@ def expected_violation(path: Path) -> str | None:
 def test_the_spec_and_its_configs_exist() -> None:
     assert SPEC.is_file()
     assert SAFETY_CFG.is_file()
-    assert RECLAIM_CFG.is_file()
+    assert DUPLICATES_CFG.is_file()
     assert LIVENESS_CFG.is_file()
-
-
-def test_receipt_states_match_the_python_enum() -> None:
-    transitions = spec_receipt_transitions()
-
-    assert transitions
-    states = {state for transition in transitions for state in transition} - {ABSENT}
-    assert states == {state.value for state in IngressReceiptState}
-
-
-def test_receipt_transitions_match_what_the_adapter_allows() -> None:
-    assert spec_receipt_transitions() == asyncio.run(python_receipt_transitions())
 
 
 def test_sequence_events_match_the_python_enum() -> None:
@@ -285,11 +186,8 @@ def test_sequence_truth_table_matches_the_python_classifier() -> None:
     assert spec_sequence_table() == python_sequence_table()
 
 
-@pytest.mark.parametrize("name", ["ReceiptTransitions", "SequenceTruthTable"])
-def test_next_uses_each_conformance_operator(name: str) -> None:
-    uses = re.findall(rf"\b{name}\b", spec_text())
-
-    assert len(uses) >= 2, f"{name} is defined but never used by the transition relation"
+def test_the_transition_relation_uses_the_sequence_truth_table() -> None:
+    assert len(re.findall(r"\bSequenceTruthTable\b", spec_text())) >= 2
 
 
 def test_the_spec_has_no_comments() -> None:
@@ -298,7 +196,7 @@ def test_the_spec_has_no_comments() -> None:
     assert strip_tla_comments(raw) == raw
 
 
-@pytest.mark.parametrize("path", [SAFETY_CFG, RECLAIM_CFG], ids=lambda path: path.name)
+@pytest.mark.parametrize("path", [SAFETY_CFG, DUPLICATES_CFG], ids=lambda path: path.name)
 def test_the_safety_configs_check_every_property_with_every_guard(path: Path) -> None:
     assert checked_names(path) >= SAFETY_PROPERTIES
     assert guard_values(path) == dict.fromkeys(GUARDS, "TRUE")
@@ -337,3 +235,62 @@ def test_the_current_design_is_kept_as_an_expected_failure() -> None:
     assert values["CompletionLedger"] == "FALSE"
     assert values["ResolutionHorizon"] == "FALSE"
     assert checked_names(current) >= SAFETY_PROPERTIES
+
+
+def test_the_producer_is_modelled_without_the_https_receipt() -> None:
+    forbidden = r"\b(receipt|client|http|Claimable|ReceiptTransitions|FirstRequestClaims)\b"
+
+    assert re.search(forbidden, spec_text()) is None
+
+
+def test_the_duplicates_config_delivers_more_than_one_copy_of_a_publish() -> None:
+    assert int(constant_values(DUPLICATES_CFG)["RuleCopies"]) >= 2
+    assert int(constant_values(LIVENESS_CFG)["RuleCopies"]) >= 2
+
+
+def test_the_non_deterministic_id_mutation_duplicates_a_publish() -> None:
+    mutation = EXPECT_FAIL / "IngestIdempotency.NonDeterministicIngressId.cfg"
+    values = constant_values(mutation)
+
+    assert values["DeterministicIngressId"] == "FALSE"
+    assert int(values["RuleCopies"]) >= 2
+    assert expected_violation(mutation) == "SingleIngressPerPublish"
+
+
+def test_the_completion_ledger_outlives_the_queue_retention() -> None:
+    assert INGRESS_COMPLETION_TTL > SQS_RETENTION
+
+
+provider_keys = st.from_regex(r"[a-z][a-z0-9_]{0,15}(\.[a-z0-9_]{1,8}){0,2}", fullmatch=True)
+integration_ids = st.uuids().map(lambda value: "di_" + value.hex)
+streams = st.sampled_from(ProviderStream)
+payloads = st.binary(min_size=1, max_size=256)
+
+
+@given(provider_keys, integration_ids, streams, payloads)
+def test_copies_of_one_publish_share_one_ingress_id(
+    provider_key: str, integration_id: str, stream: ProviderStream, payload: bytes
+) -> None:
+    first = provider_ingress_id(provider_key, integration_id, stream, payload)
+    second = provider_ingress_id(provider_key, integration_id, stream, bytes(payload))
+
+    assert first == second
+
+
+@given(provider_keys, integration_ids, integration_ids, streams, payloads, payloads)
+def test_distinct_publishes_get_distinct_ingress_ids(
+    provider_key: str,
+    first_integration: str,
+    second_integration: str,
+    stream: ProviderStream,
+    first_payload: bytes,
+    second_payload: bytes,
+) -> None:
+    base = provider_ingress_id(provider_key, first_integration, stream, first_payload)
+
+    if first_payload != second_payload:
+        assert base != provider_ingress_id(provider_key, first_integration, stream, second_payload)
+    if first_integration != second_integration:
+        assert base != provider_ingress_id(provider_key, second_integration, stream, first_payload)
+    other_stream = next(item for item in ProviderStream if item is not stream)
+    assert base != provider_ingress_id(provider_key, first_integration, other_stream, first_payload)
