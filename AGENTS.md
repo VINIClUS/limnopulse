@@ -6,10 +6,10 @@ loads this file through `CLAUDE.md`; Codex and other agents read it directly.
 
 ## Repository map
 
-- `packages/core`, `packages/api`, `packages/ingress`, `packages/workers`: the uv
-  workspace. `core` holds the domain, adapters and repositories; `api` is the control
-  API; `ingress` is the HTTPS ingest service; `workers` runs the Python workers. Each has
-  its own settings, image and composition root.
+- `packages/core`, `packages/api`, `packages/workers`: the uv workspace. `core` holds
+  the domain, adapters and repositories; `api` is the control API; `workers` runs the
+  Python workers, including telemetry ingest from AWS IoT Core, the only device ingress
+  (ADR-022). Each has its own settings, image and composition root.
 - `cmd/` and `internal/`: the Go worker roles, one executable per role (ADR-020).
 - `formal/tla`: TLA+ specs. `tests/formal`: TLC conformance tests and z3 proofs.
 - `testdata/`: contract vectors shared by the Go and Python suites.

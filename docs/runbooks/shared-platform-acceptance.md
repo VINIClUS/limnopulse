@@ -49,7 +49,7 @@ Use the source runbook for execution and this page only as an evidence index:
 | Concern | Canonical source |
 | --- | --- |
 | M1 compatibility and migration | [`m1-acceptance-runbook.md`](../m1-acceptance-runbook.md) |
-| P3 ingress, worker, queue and rollback | [`p3-ingestion-rollout-runbook.md`](../p3-ingestion-rollout-runbook.md) |
+| P3 telemetry ingest worker, queue and rollback | [`telemetry-ingest.md`](telemetry-ingest.md) |
 | Credential-free local/CI verification | [`verification.md`](../verification.md) |
 | Worker roles and workloads | [`ops/workers/roles.yaml`](../../ops/workers/roles.yaml) |
 | Release architecture and process boundary | [`ADR-020`](../adr/ADR-020-each-worker-role-is-a-supervised-process.md) |
@@ -112,7 +112,7 @@ An HTTP success, a deploy conclusion, or a unit test cannot substitute for a pai
 
 ## Recovery and rollback evidence
 
-Use the existing [P3 rollback](../p3-ingestion-rollout-runbook.md#rollback) and the rollback promotion in `limnopulse-gitops`.
+Use the existing [telemetry ingest rollback](telemetry-ingest.md#rollback) and the rollback promotion in `limnopulse-gitops`.
 Do not invent a second rollback procedure in this index.
 
 Before a shared change, record the prior release tag, image digest,

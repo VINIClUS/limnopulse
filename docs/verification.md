@@ -24,12 +24,12 @@ OpenTofu is verified in `limnopulse-infra`, not here.
   and `npm run build` inside `frontend/` with Node 22, matching CI.
 
 Build jobs for pull requests use read-only repository access, do not
-persist checkout credentials and never push: the `image` job builds the five
-images (`api`, `frontend`, `ingress`, `python-workers`, `go-workers`) as a
+persist checkout credentials and never push: the `image` job builds the four
+images (`api`, `frontend`, `python-workers`, `go-workers`) as a
 pre-merge gate for the Dockerfiles. Images are built, signed and promoted
 in-cluster by Argo Workflows and Argo CD (epic #180), not by GitHub Actions.
 `tests/unit/test_build_workflow.py` pins this, and the trivy workflow scans
-each of the five images, `go-workers` included.
+each of the four images, `go-workers` included.
 
 `scripts/workers/roles_json.py` renders `ops/workers/roles.yaml` into
 `internal/workermonitor/roles.json`, which worker-monitor embeds;
@@ -73,8 +73,8 @@ the practices, and each runs as a blocking job in `verify.yml`.
   dependencies. `make deadcode` is not part of `make verify`.
 - **Unused dependencies.** `make deps` runs deptry 0.25.1 once per workspace
   member with that member's `pyproject.toml`, because deptry does not walk uv
-  workspaces, and then `go mod tidy -diff`. `uvicorn` is ignored in `api` and
-  `ingress` because only their container entrypoints use it. `make deps` is
+  workspaces, and then `go mod tidy -diff`. `uvicorn` is ignored in `api`
+  because only its container entrypoint uses it. `make deps` is
   not part of `make verify`.
 - **Contract tests.** Go and Python assert the same vectors in `testdata/`.
   `scripts/dev/export_metric_catalog.py`,
@@ -98,11 +98,11 @@ the practices, and each runs as a blocking job in `verify.yml`.
   - Its sensor profiles come from `testdata/metric_catalog.json`.
   - `--fault KIND[:RATE[:MAGNITUDE]]` adds noise, drift, spike, stuck, gap,
     duplicate, out_of_order, clock_skew or out_of_range faults.
-  - `--entry-point https|iot` selects the HTTPS ingress or the AWS IoT-direct
-    message.
-  - `--emit jsonl` writes the payloads to standard output. `--target URL` posts
-    them with `Authorization: Bearer $SENSOR_SIM_INGEST_TOKEN` and exits 0 only
-    when every delivery returns 202. A live run needs `--start now`.
+  - Every delivery is the `provider-ingress@1` message the AWS IoT telemetry
+    Rule sends, the only device ingress (ADR-022).
+  - `--emit jsonl` writes the messages to standard output. `--queue-url URL`
+    sends them to that SQS queue (`SQS_ENDPOINT_URL` selects ElasticMQ), paced
+    by `--interval-seconds`. A live run needs `--start now`.
 
   Run it with:
 
@@ -110,8 +110,8 @@ the practices, and each runs as a blocking job in `verify.yml`.
   python scripts/dev/sensor_sim.py --seed 1 --fault duplicate --emit jsonl
   ```
 
-  `tests/unit/test_sensor_sim.py` checks that every payload validates against
-  the ingress and worker models. `tests/support/sensor_sim_strategies.py`
+  `tests/unit/test_sensor_sim.py` checks that every message validates against
+  the worker models. `tests/support/sensor_sim_strategies.py`
   exposes the fault model as a hypothesis strategy.
   `tests/ingestion/test_sensor_sim_scenarios.py` drives duplicates, out-of-order
   readings, out-of-range values and gaps through the real worker under

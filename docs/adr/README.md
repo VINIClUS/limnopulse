@@ -25,3 +25,4 @@ These accepted records map the V4 architecture to explicit implementation gates.
 | [ADR-019](ADR-019-redis-valkey-is-optional-acceleration.md) | Phase 7A |
 | [ADR-020](ADR-020-each-worker-role-is-a-supervised-process.md) | Before any Go worker runs in production |
 | [ADR-021](ADR-021-delivery-is-gitops-on-k3s.md) | Delivery after the Compose production path |
+| [ADR-022](ADR-022-iot-core-is-the-only-device-ingress.md) | After the Phase 5 AWS IoT cutover |
