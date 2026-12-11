@@ -7,7 +7,7 @@ DynamoDB authorizes every item of a `TransactWriteItems` call on its own: a `Put
 action at all.
 
 These tests derive every transaction item and every standalone write from the sources of the two
-runtime principals in `infra/opentofu/iam_runtime.tf`:
+runtime principals in limnopulse-infra's `opentofu/iam_runtime.tf`:
 
 - `api`: the Python packages `packages/api/src/limnopulse_api` and
   `packages/core/src/limnopulse_core`, whose shared adapters the API runs. The telemetry ingest
@@ -36,6 +36,9 @@ it is removed. Each per-role principal must grant exactly what its role's Go imp
 rooted at `cmd/<role>`, calls: every AWS operation and transaction item, the table or index each
 Query names, and each service's resources (queues, secret, SES identity and configuration set,
 the unit-health namespace). Nothing more, nothing less, and nothing the scan cannot model.
+
+The derivation is exported to `testdata/infra/iam_required.json`; limnopulse-infra checks the
+grants against it.
 """
 
 import ast

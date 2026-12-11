@@ -15,8 +15,11 @@ loads this file through `CLAUDE.md`; Codex and other agents read it directly.
 - `testdata/`: contract vectors shared by the Go and Python suites.
 - `tests/`: `unit`, `contracts`, `api`, `formal`, `influx`, `ingestion`, `integration`,
   with shared helpers in `tests/support`.
-- `frontend/`: React and Vite. `infra/opentofu`, `ops/`, `scripts/`: infrastructure,
-  deployment units and tooling.
+- `frontend/`: React and Vite. `compose/`: local emulator config for `compose.yaml`.
+  `ops/workers/roles.yaml`: the worker role table that `limnopulse-gitops` reads.
+  `scripts/`: tooling.
+- Cloud infrastructure and host roles live in `limnopulse-infra`; it checks them against
+  the vectors in `testdata/infra/` (`scripts/dev/export_infra_contract.py`).
 
 ## Gates
 
@@ -34,7 +37,7 @@ Every job in `.github/workflows/verify.yml` blocks the merge.
 | Sensor simulation scenarios | `make verify-ingestion` | `ingestion` |
 | TLA+ model checking and z3 proofs | `make formal` | `formal` |
 
-`make verify` aggregates `verify-python`, `verify-go`, `verify-tofu`, `verify-compose`, `lint`
+`make verify` aggregates `verify-python`, `verify-go`, `verify-compose`, `lint`
 and `formal`. Run the other targets on their own.
 
 ## Practices

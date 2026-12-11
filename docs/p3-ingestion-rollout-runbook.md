@@ -73,7 +73,7 @@ Each step is a separate change. Verify each one before moving to the next.
      backfilled device keeps its legacy default Component, so the connector may omit
      `component_id`; a backfilled one is deployed from its `created_at`.
    - **A connector on the production host itself** (the simulated pilot in
-     [`ops/vps/pilot-sim/`](../ops/vps/pilot-sim/README.md)) needs no hand-over: issue the credential
+     the `pilot_sim` Ansible role in `limnopulse-infra`) needs no hand-over: issue the credential
      with `IngestCredentialService.issue` inside the `api` container and redirect its stdout straight
      into a root-owned 0600 file (`umask 077`, `set -o noclobber`), so the token is never printed.
      Record the audit actor you used (for example `operator:pilot-onboarding`), because this path

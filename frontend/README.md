@@ -28,7 +28,7 @@ O modo de desenvolvimento exige servidor Vite dev ou modo `test`, `VITE_DEV_AUTH
 
 Copie `.env.example` para `.env.local` e configure `VITE_COGNITO_USER_POOL_ID` e `VITE_COGNITO_CLIENT_ID` com os IDs públicos existentes. Remova `VITE_DEV_AUTH`. Nunca coloque segredo de cliente ou credenciais AWS em variáveis `VITE_*`.
 
-O cliente existente em `infra/opentofu/cognito.tf` já permite `ALLOW_USER_SRP_AUTH` e refresh, sem secret. Configure a API com `AUTH_MODE=cognito`, pool, client e issuer correspondentes. As contas devem existir previamente no Cognito.
+O cliente existente em `opentofu/cognito.tf`, no repositório `limnopulse-infra`, já permite `ALLOW_USER_SRP_AUTH` e refresh, sem secret. Configure a API com `AUTH_MODE=cognito`, pool, client e issuer correspondentes. As contas devem existir previamente no Cognito.
 
 - Login próprio via Amplify Auth/SRP. API recebe **access token**, nunca ID token.
 - `fetchAuthSession` renova tokens expirados; após 401, uma renovação forçada e uma repetição são permitidas.

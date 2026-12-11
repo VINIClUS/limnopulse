@@ -1,11 +1,10 @@
 UV ?= uv
-TOFU ?= tofu
 STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@2026.2.2
 TLA_DIR ?= formal/tla
 
-.PHONY: verify verify-python verify-go verify-tofu verify-compose verify-influx verify-ingestion lint typecheck go-lint tla formal deadcode deps
+.PHONY: verify verify-python verify-go verify-compose verify-influx verify-ingestion lint typecheck go-lint tla formal deadcode deps
 
-verify: verify-python verify-go verify-tofu verify-compose lint formal
+verify: verify-python verify-go verify-compose lint formal
 
 verify-python:
 	$(UV) lock --check
@@ -14,11 +13,6 @@ verify-python:
 
 verify-go:
 	go test -race ./...
-
-verify-tofu:
-	$(TOFU) -chdir=infra/opentofu init -backend=false -input=false
-	$(TOFU) -chdir=infra/opentofu fmt -check -recursive
-	$(TOFU) -chdir=infra/opentofu validate -no-color
 
 verify-compose:
 	docker compose config --quiet

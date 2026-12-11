@@ -37,7 +37,7 @@ REPO_ROOTS = (
     "testdata",
     "tests",
     "frontend",
-    "infra",
+    "compose",
     "ops",
     "scripts",
     "docs",

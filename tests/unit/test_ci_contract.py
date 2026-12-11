@@ -98,7 +98,6 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
         "actions/setup-go",
         "actions/setup-python",
         "astral-sh/setup-uv",
-        "opentofu/setup-opentofu",
     }
 
     pins: dict[str, set[str]] = {}
@@ -111,7 +110,6 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     assert set(workflow["jobs"]) == {
         "python",
         "go",
-        "opentofu",
         "compose",
         "frontend",
         "influx",
@@ -130,7 +128,6 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
             "verify-python",
         ),
         "go": (["actions/checkout", "actions/setup-go"], "verify-go"),
-        "opentofu": (["actions/checkout", "opentofu/setup-opentofu"], "verify-tofu"),
         "compose": (["actions/checkout"], "verify-compose"),
         "influx": (
             [
@@ -322,11 +319,6 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
             "uv run --locked --no-sync python -m pytest -q",
         ],
         "verify-go": ["go test -race ./..."],
-        "verify-tofu": [
-            "tofu -chdir=infra/opentofu init -backend=false -input=false",
-            "tofu -chdir=infra/opentofu fmt -check -recursive",
-            "tofu -chdir=infra/opentofu validate -no-color",
-        ],
         "verify-compose": ["docker compose config --quiet"],
     }
     influx_recipe = [
@@ -355,7 +347,7 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         "verify-ingestion": INGESTION_RECIPE,
     }.items():
         result = subprocess.run(
-            ["make", "--no-print-directory", "-n", "UV=uv", "TOFU=tofu", target],
+            ["make", "--no-print-directory", "-n", "UV=uv", target],
             cwd=ROOT,
             check=False,
             capture_output=True,
@@ -365,7 +357,7 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         assert result.stdout.splitlines() == commands
 
     aggregate = subprocess.run(
-        ["make", "--no-print-directory", "-n", "UV=uv", "TOFU=tofu", "verify"],
+        ["make", "--no-print-directory", "-n", "UV=uv", "verify"],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -390,7 +382,6 @@ def test_verification_docs_define_the_non_production_boundary() -> None:
     for target in (
         "make verify-python",
         "make verify-go",
-        "make verify-tofu",
         "make verify-compose",
         "make verify",
     ):
@@ -398,7 +389,6 @@ def test_verification_docs_define_the_non_production_boundary() -> None:
 
     assert "tests/integration/test_notifications_local.py" in text
     assert "RUN_NOTIFICATION_INTEGRATION=1" in text
-    assert "backend" in lowered and "disabled" in lowered
     assert "compose" in lowered and "parse" in lowered
     assert "does not start" in lowered
     assert "aws credentials" in lowered

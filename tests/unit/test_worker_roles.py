@@ -6,7 +6,6 @@ import pytest
 from tests.support.worker_roles import (
     ADR_ROLES,
     EXIT_CODES,
-    OPENTOFU_DIR,
     ROOT,
     load_roles,
     roles_by_name,
@@ -261,14 +260,6 @@ def test_a_missing_field_is_rejected(table, role, field):
             "queue notification_jobs has more than one consumer role",
         ),
         (
-            lambda t: roles_by_name(t)["email-worker"]["queues"][0].update(queue="email_jobs"),
-            "email-worker: queue email_jobs is not an OpenTofu SQS queue",
-        ),
-        (
-            lambda t: roles_by_name(t)["telemetry-ingest"].update(enable_variable="ingest_on"),
-            "telemetry-ingest: enable_variable ingest_on is not an OpenTofu variable",
-        ),
-        (
             lambda t: t["unit_health"].update(treat_missing_data="notBreaching"),
             "unit_health alarms must treat missing data as breaching",
         ),
@@ -321,37 +312,3 @@ def test_go_credential_names_cover_every_role_credential(table):
     declared = set(re.findall(r'^\s+Credential\w+\s+= "([a-z0-9-]+)"$', source, flags=re.MULTILINE))
     used = {credential for role in table["roles"] for credential in role.get("credentials", [])}
     assert used == declared
-
-
-def _opentofu_without(tmp_path, variable: str):
-    """A copy of the OpenTofu module with one variable block removed."""
-    directory = tmp_path / "opentofu"
-    directory.mkdir()
-    removed = 0
-    block = re.compile(
-        rf'^variable "{re.escape(variable)}" \{{\n.*?^\}}\n', re.MULTILINE | re.DOTALL
-    )
-    for path in sorted(OPENTOFU_DIR.glob("*.tf")):
-        text, count = block.subn("", path.read_text(encoding="utf-8"))
-        removed += count
-        (directory / path.name).write_text(text, encoding="utf-8")
-    assert removed == 1, variable
-    return directory
-
-
-@pytest.mark.parametrize(
-    "role",
-    [role["name"] for role in load_roles()["roles"] if "enable_variable" in role],
-)
-def test_an_enable_variable_missing_from_opentofu_is_rejected(table, tmp_path, role):
-    variable = roles_by_name(table)[role]["enable_variable"]
-    gated_alarms = [
-        f"{alarm['name']}: gate_variable {variable} is not an OpenTofu variable"
-        for alarm in table["standalone_alarms"]
-        if alarm["gate_variable"] == variable
-    ]
-
-    assert validate_roles(table, _opentofu_without(tmp_path, variable)) == [
-        f"{role}: enable_variable {variable} is not an OpenTofu variable",
-        *gated_alarms,
-    ]

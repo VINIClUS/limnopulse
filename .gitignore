@@ -7,8 +7,6 @@ __pycache__/
 .worktrees/
 .claude/
 .pytest_cache/
-# ops/lab bootstrap tools (uv, Go)
-.lab-tools/
 .terraform/
 *.tfstate
 *.tfstate.*

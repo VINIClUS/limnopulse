@@ -20,7 +20,7 @@ services:
   elasticmq:
     image: softwaremill/elasticmq-native:1.6.16
     volumes:
-      - ./infra/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro
+      - ./compose/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro
     ports:
       - "127.0.0.1:9324:9324"
     healthcheck:
@@ -57,7 +57,7 @@ services:
     ports:
       - "127.0.0.1:8089:8080"
     volumes:
-      - ./infra/telegram/wiremock:/home/wiremock/mappings:ro
+      - ./compose/wiremock/telegram:/home/wiremock/mappings:ro
 
   # V4 P3 telemetry ingest worker (D7, D21): `docker compose --profile ingestion up`.
   # It refuses to start (exit 78, a configuration error) unless the ingress queue URL is set.

@@ -28,8 +28,6 @@ OPERATOR_DOCUMENT_PATTERNS = (
     "docs/backlog/*.md",
     "docs/runbooks/*.md",
     "frontend/*.md",
-    "infra/**/*.md",
-    "ops/**/*.md",
 )
 OPERATOR_DOCUMENTS = tuple(
     sorted({path for pattern in OPERATOR_DOCUMENT_PATTERNS for path in ROOT.glob(pattern)})

@@ -58,14 +58,6 @@ GO_STANDALONE_WRITES = {
     "BatchExecuteStatement": "unclassified:PartiQL",
     "ExecuteTransaction": "unclassified:PartiQL",
 }
-WRITE_ACTIONS = {
-    action.lower()
-    for action in (
-        *ITEM_ACTIONS.values(),
-        *PY_WRITE_METHODS.values(),
-        *GO_STANDALONE_WRITES.values(),
-    )
-}
 
 
 # --- Python: transaction items and standalone writes -------------------------------------------

@@ -34,7 +34,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           exit-code: '1'
-          skip-dirs: '.worktrees,.venv,infra/opentofu/.terraform'
+          skip-dirs: '.worktrees,.venv'
           trivyignores: '.trivyignore'
           limit-severities-for-sarif: true
 
@@ -50,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Trivy config scan (Dockerfiles, compose, OpenTofu)
+      - name: Trivy config scan (Dockerfiles, compose)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'config'
@@ -59,7 +59,7 @@ jobs:
           output: 'trivy-config.sarif'
           severity: 'CRITICAL,HIGH'
           exit-code: '1'
-          skip-dirs: '.worktrees,.venv,infra/opentofu/.terraform'
+          skip-dirs: '.worktrees,.venv'
           trivyignores: '.trivyignore'
           limit-severities-for-sarif: true
 

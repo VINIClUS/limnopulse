@@ -77,8 +77,9 @@ def test_the_retired_delivery_path_is_gone():
         ".github/workflows/deploy.yml",
         "compose.production.yaml",
         ".env.production.example",
-        "ops/vps/limnopulse-deploy.sh",
-        "ops/vps/limnopulse-workers-activate",
+        "ops/vps",
+        "ops/lab",
+        "infra",
         "ops/workers/systemd",
         "scripts/workers/build_bundle.py",
     ):
