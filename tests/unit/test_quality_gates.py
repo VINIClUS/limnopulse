@@ -418,7 +418,10 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
         == "packages/api/src:packages/core/src:packages/ingress/src:packages/workers/src"
     )
     assert mypy["explicit_package_bases"] is True
-    assert mypy["overrides"] == [{"module": ["influxdb_client.*"], "ignore_missing_imports": True}]
+    assert mypy["overrides"] == [
+        {"module": ["influxdb_client.*"], "ignore_missing_imports": True},
+        {"module": ["tests.*"], "follow_imports": "skip"},
+    ]
     assert pyproject["tool"]["pydantic-mypy"] == {
         "init_forbid_extra": True,
         "init_typed": True,

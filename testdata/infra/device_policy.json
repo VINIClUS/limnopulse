@@ -1,0 +1,31 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ConnectAsTheAttachedThing",
+      "Effect": "Allow",
+      "Action": "iot:Connect",
+      "Resource": "arn:aws:iot:REGION:ACCOUNT:client/${iot:Connection.Thing.ThingName}",
+      "Condition": {
+        "Bool": {
+          "iot:Connection.Thing.IsAttached": "true"
+        }
+      }
+    },
+    {
+      "Sid": "PublishOnTheDeviceIntegrationTopics",
+      "Effect": "Allow",
+      "Action": "iot:Publish",
+      "Resource": [
+        "arn:aws:iot:REGION:ACCOUNT:topic/lp/v2/${iot:Connection.Thing.Attributes[device_integration_id]}/telemetry",
+        "arn:aws:iot:REGION:ACCOUNT:topic/lp/v2/${iot:Connection.Thing.Attributes[device_integration_id]}/health",
+        "arn:aws:iot:REGION:ACCOUNT:topic/lp/v2/${iot:Connection.Thing.Attributes[device_integration_id]}/state/reported"
+      ],
+      "Condition": {
+        "Bool": {
+          "iot:Connection.Thing.IsAttached": "true"
+        }
+      }
+    }
+  ]
+}

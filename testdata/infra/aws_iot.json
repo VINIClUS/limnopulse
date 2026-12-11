@@ -1,0 +1,8 @@
+{
+  "environment_name_pattern": "^[a-z][a-z0-9]{0,15}$",
+  "telemetry_rule_sql": "SELECT encode(*, 'base64') AS payload_b64, topic(3) AS device_integration_id, topic(4) AS stream, clientid() AS client_id, principal() AS principal_id, timestamp() AS received_at_ms, 'provider-ingress@1' AS schema FROM 'lp/v2/+/+' WHERE topic(4) = 'telemetry' OR topic(4) = 'health'",
+  "presence_rule_sql": {
+    "environment": "cloud",
+    "sql": "SELECT clientId AS client_id, principalIdentifier AS principal_id, eventType AS event_type, timestamp AS occurred_at_ms, sessionIdentifier AS session_id, 'connection-event@1' AS schema FROM '$aws/events/presence/connected/+' WHERE startswith(clientId, 'lp-cloud-')"
+  }
+}

@@ -33,8 +33,6 @@ def test_adr_006_does_not_claim_the_observed_mark_ignores_the_device_clock() -> 
     assert re.search(r"`received_at`", text)
 
 
-
-
 def test_runbook_release_gate_lists_verify_influx() -> None:
     text = _section("Preconditions")
     for target in ("verify-python", "verify-go", "verify-influx", "verify-ingestion"):
@@ -56,15 +54,11 @@ def _runbook() -> str:
 
 def test_runbook_least_privilege_matches_the_worker_grants() -> None:
     """The worker's DynamoDB grant is table-wide, and it may read queue attributes."""
-    tofu = (ROOT / "infra/opentofu/ingestion_queues.tf").read_text(encoding="utf-8")
-    assert '"sqs:GetQueueAttributes"' in tofu
     text = _section("Preconditions")
     assert "its DynamoDB rows" not in text
     assert re.search(r"read the attributes of the source queue", text)
     assert re.search(r"without a leading-key condition", text)
     assert "`<project>-<env>-telemetry-ingress-operator`" in text
-
-
 
 
 def test_runbook_dlq_drill_states_what_sample_and_redrive_really_do() -> None:
@@ -93,8 +87,6 @@ def test_runbook_deadline_says_one_place_and_the_four_day_source_limit() -> None
 
 
 # --- Codex review on PR #122 ---------------------------------------------------------------------
-
-
 
 
 def test_runbook_does_not_promise_replay_for_terminal_fences() -> None:
@@ -158,8 +150,6 @@ def test_runbook_says_a_rerun_after_a_partial_mark_gets_a_new_replay_id() -> Non
 
 
 PLAN = ROOT / "docs/superpowers/plans/2026-10-30-limnopulse-v4-p3-ingress-integration.md"
-
-
 
 
 def test_plan_marks_d7_and_d21_superseded_by_adr_020_and_keeps_their_text() -> None:

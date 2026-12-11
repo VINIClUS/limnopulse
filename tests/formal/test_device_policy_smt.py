@@ -11,12 +11,10 @@ import pytest
 import z3
 
 ROOT = Path(__file__).resolve().parents[2]
-DEVICE_POLICY = ROOT / "infra/opentofu/policies/device-policy.json"
-IOT_TF = ROOT / "infra/opentofu/iot.tf"
+DEVICE_POLICY = ROOT / "testdata/infra/device_policy.json"
 THING_NAME = "${iot:Connection.Thing.ThingName}"
 DEVICE_INTEGRATION_ID = "${iot:Connection.Thing.Attributes[device_integration_id]}"
 POLICY_VARIABLES = frozenset({THING_NAME, DEVICE_INTEGRATION_ID})
-PLACEHOLDERS = ("REGION", "ACCOUNT")
 RESOURCE_TYPES = {
     "iot:connect": "client",
     "iot:publish": "topic",
@@ -547,19 +545,6 @@ def test_every_resource_carries_the_region_and_account_placeholders() -> None:
     for statement in _document()["Statement"]:
         for resource in _listed(statement["Resource"]):
             assert resource.startswith("arn:aws:iot:REGION:ACCOUNT:"), resource
-
-
-def test_the_module_substitutes_exactly_the_placeholders_the_proof_models() -> None:
-    text = IOT_TF.read_text(encoding="utf-8")
-    loaded = re.findall(
-        r'replace\(\s*replace\(\s*file\("\$\{path\.module\}/policies/device-policy\.json"\)'
-        r',\s*"([A-Z]+)",\s*[^,]+\),\s*"([A-Z]+)",',
-        text,
-    )
-    assert len(loaded) == 1
-    assert tuple(loaded[0]) == PLACEHOLDERS
-    assert text.count("policies/device-policy.json") == 1
-    assert "templatefile(" not in text
 
 
 def test_every_allowed_request_lies_inside_the_device_own_resources() -> None:

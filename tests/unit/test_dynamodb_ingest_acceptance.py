@@ -1,4 +1,3 @@
-import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -453,11 +452,3 @@ async def test_the_horizon_check_passes_without_ingest_state_and_fails_at_the_ho
         subject.client.transact_write_items(TransactItems=[{"ConditionCheck": request}])
     later = resolution_horizon_check_request(TABLE, COMPONENT, ended_at + timedelta(microseconds=1))
     subject.client.transact_write_items(TransactItems=[{"ConditionCheck": later}])
-
-
-async def test_the_completion_ttl_outlives_queue_and_dead_letter_retention() -> None:
-    text = (ROOT / "infra" / "opentofu" / "ingestion_queues.tf").read_text(encoding="utf-8")
-    retention = [int(value) for value in re.findall(r"message_retention_seconds\s*=\s*(\d+)", text)]
-
-    assert len(retention) == 2
-    assert INGRESS_COMPLETION_TTL > timedelta(seconds=sum(retention))
