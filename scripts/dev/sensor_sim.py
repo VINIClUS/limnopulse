@@ -25,6 +25,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     MetricValueType,
 )
 from limnopulse_core.domain.v2_common import format_utc_timestamp
+from limnopulse_workers.settings import WorkerSettings, sqs_client_kwargs
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "testdata" / "metric_catalog.json"
 SIM_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
@@ -34,9 +35,6 @@ DEFAULT_ENVIRONMENT = "local"
 MAX_CLOCK_SKEW_SECONDS = 86_400.0
 TIME_MARGIN = timedelta(days=2)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-SQS_ENDPOINT_ENV = "SQS_ENDPOINT_URL"
-AWS_REGION_ENV = "AWS_REGION"
-DEFAULT_AWS_REGION = "us-east-1"
 HEALTHY_READINGS: Mapping[str, tuple[float, float]] = {
     "water.temperature": (27.0, 0.8),
     "water.ph": (7.2, 0.15),
@@ -413,11 +411,7 @@ class QueueClient(Protocol):
 
 
 def queue_client() -> QueueClient:
-    client: QueueClient = boto3.client(
-        "sqs",
-        region_name=os.environ.get(AWS_REGION_ENV, DEFAULT_AWS_REGION),
-        endpoint_url=os.environ.get(SQS_ENDPOINT_ENV) or None,
-    )
+    client: QueueClient = boto3.client("sqs", **sqs_client_kwargs(WorkerSettings()))
     return client
 
 

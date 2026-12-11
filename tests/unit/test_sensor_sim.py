@@ -534,6 +534,31 @@ def test_the_simulator_has_no_https_surface() -> None:
     assert not hasattr(sensor_sim, "TOKEN_ENV")
 
 
+def test_the_queue_client_uses_the_worker_local_sqs_configuration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("SQS_ENDPOINT_URL", "http://localhost:9324")
+    captured: dict[str, Any] = {}
+
+    def fake_client(service: str, **kwargs: Any) -> object:
+        captured["service"] = service
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("scripts.dev.sensor_sim.boto3.client", fake_client)
+    sensor_sim.queue_client()
+    assert captured == {
+        "service": "sqs",
+        "region_name": "us-east-1",
+        "endpoint_url": "http://localhost:9324",
+        "aws_access_key_id": "local",
+        "aws_secret_access_key": "local",
+    }
+
+
 def test_the_default_environment_is_the_one_the_local_seed_and_worker_use(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
