@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "IngestSourceObservation": {
+      "additionalProperties": false,
+      "description": "Public ingest observation: `SourceObservation` with an optional `component_id`.",
+      "properties": {
+        "component_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Component Id"
+        },
+        "metric_key": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Value"
+        },
+        "source_unit": {
+          "maxLength": 16,
+          "minLength": 1,
+          "title": "Source Unit",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "sequence": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sequence"
+        },
+        "source_event_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Event Id"
+        },
+        "source_metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Source Metadata",
+          "type": "object"
+        }
+      },
+      "required": [
+        "metric_key",
+        "value",
+        "source_unit",
+        "observed_at"
+      ],
+      "title": "IngestSourceObservation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "external_device_id": {
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f](?:[^\\x00-\\x1f\\x7f]*[^\\s\\x00-\\x1f\\x7f])?$",
+      "title": "External Device Id",
+      "type": "string"
+    },
+    "observations": {
+      "items": {
+        "$ref": "#/$defs/IngestSourceObservation"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "title": "Observations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "external_device_id",
+    "observations"
+  ],
+  "title": "IngestObservationBatch",
+  "type": "object"
+}

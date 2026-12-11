@@ -1,0 +1,1661 @@
+{
+  "dynamodb_writes": {
+    "api": [
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_events.py::DynamoAlertEventRepository._conditioned_put",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit",
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_events.py::DynamoAlertEventRepository._event_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_events.py::DynamoAlertEventRepository._resolved_state_put",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository._administrative_resolution_operations",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository._conditioned_put",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit",
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository._conditioned_rule_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository._state_put",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository._state_snapshot_condition",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/alert_rules.py::DynamoAlertRuleRepository.replace_rule",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb.py::DynamoDomainRepository._conditioned_put",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb.py::DynamoDomainRepository._conditioned_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb.py::DynamoDomainRepository._update_item",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb.py::DynamoDomainRepository.create_pond",
+        "operation": "put_item",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_default_site_asset_migration.py::DynamoDefaultSiteAssetMigrationStore.record_migration_receipt",
+        "operation": "update_item_sync",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository._legacy_pond_mirror",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.create_asset",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.create_asset",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.create_site",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.update_asset",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.update_site",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._active_site",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._default_site",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._default_site",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._end_current",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._pond_target",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._pond_target",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._project_device_update",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._project_device_update",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._project_device_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._put_asset_and_profile",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._put_component",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._put_deployment",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._put_marker",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection._start",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection.create_device.plan_create",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection.create_pond.plan_create",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection.update_device.plan_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection.update_pond.plan_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/leads.py::DynamoLeadRepository.create.write",
+        "operation": "put_item",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._legacy_suppression_migration",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._legacy_suppression_migration",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._telegram_eligibility_conditions",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository.save",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository.save",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.issue",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.issue",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.revoke",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.revoke",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._drift_repair_actions",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._drift_repair_actions",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._drift_repair_actions",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_component",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_deployment",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_deployment",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_device",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_device",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_pond",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_pond",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_pond",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_site",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._plan_site",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.end_deployment",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.end_deployment",
+        "operation": "Delete",
+        "action": "dynamodb:DeleteItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.end_deployment",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.start_deployment",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.start_deployment",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.start_deployment",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._binding_write",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._binding_write",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._credential_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._fence_mark",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._integration_updates",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._pending_release",
+        "operation": "Delete",
+        "action": "dynamodb:DeleteItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository._state_release",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.advance_reconcile_cursor",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.apply_credential_transition",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.apply_credential_transition",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.commit_decommission",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.commit_decommission",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.commit_decommission",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.record_credential_intent",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.record_credential_intent",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.record_credential_intent",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.record_integration_details",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository.settle_provisioning_command",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.create_capability",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.create_capability",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.create_component",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.create_component",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.create_device",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.update_component",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py::DynamoDeviceComponentRepository.update_device",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
+        "operation": "Delete",
+        "action": "dynamodb:DeleteItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.create_device_integration",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.create_device_integration",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.create_integration_account",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.transition_device_integration",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.transition_device_integration",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.transition_integration_account",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.transition_integration_account",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      }
+    ],
+    "workers": [
+      {
+        "site": "internal/alertevaluator/dynamo/backfill.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/alertevaluator/dynamo/store.go",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/alertevaluator/dynamo/store.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/alertevaluator/dynamo/store.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/dynamo/backfill.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/feedback/dynamo/recovery_dependency.go",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/feedback/dynamo/recovery_dependency.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/feedback/dynamo/transaction.go",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/feedback/dynamo/transaction.go",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/feedback/dynamo/transaction.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/relay/dynamo/fanout_transaction.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/relay/dynamo/lease.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/relay/dynamo/publication.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/relay/dynamo/recovery.go",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/relay/dynamo/store.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/acquire.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/attempts.go",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/attempts.go",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/attempts.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/mutations.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/mutations.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/recovery_dependency.go",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/recovery_dependency.go",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "internal/notifications/worker/dynamo/store.go",
+        "operation": "UpdateItem",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      }
+    ],
+    "telemetry_ingest": [
+      {
+        "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._acceptance_actions",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._acceptance_actions",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._acceptance_actions",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._advance",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py::DynamoQuarantineRepository.put_quarantine_entries",
+        "operation": "put_item",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      }
+    ],
+    "ingress": [
+      {
+        "site": "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py::DynamoIngressReceiptRepository.claim_ingress_receipt",
+        "operation": "put_item",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      },
+      {
+        "site": "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py::DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued",
+        "operation": "update_item",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": true
+      }
+    ]
+  },
+  "go_roles": {
+    "alert-evaluator": {
+      "operations": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:Query",
+        "dynamodb:UpdateItem"
+      ],
+      "queries": [
+        "index/AlertEvaluationByDue"
+      ],
+      "env_keys": [
+        "ALERT_EVALUATOR_ALLOWED_LATENESS",
+        "ALERT_EVALUATOR_DRAIN_GRACE",
+        "ALERT_EVALUATOR_EVALUATION_PARALLELISM",
+        "ALERT_EVALUATOR_EXPECTED_SAMPLE_INTERVAL",
+        "ALERT_EVALUATOR_GLOBAL_DEADLINE",
+        "ALERT_EVALUATOR_LEASE_TTL",
+        "ALERT_EVALUATOR_MAX_RULES",
+        "ALERT_EVALUATOR_MAX_SAMPLE_AGE",
+        "ALERT_EVALUATOR_MIN_COVERAGE_RATIO",
+        "ALERT_EVALUATOR_MIN_POINTS",
+        "ALERT_EVALUATOR_OTLP_FLUSH_TIMEOUT",
+        "ALERT_EVALUATOR_PAGE_SIZE",
+        "ALERT_EVALUATOR_PER_RULE_TIMEOUT",
+        "ALERT_EVALUATOR_QUERY_PARALLELISM",
+        "ALERT_EVALUATOR_SHARD",
+        "ALERT_EVALUATOR_SHARD_COUNT",
+        "ALERT_EVALUATOR_SYSTEMIC_ERROR_THRESHOLD",
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "INFLUXDB_BUCKET_RAW",
+        "INFLUXDB_ORG",
+        "INFLUXDB_TOKEN",
+        "INFLUXDB_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "TELEGRAM_DELIVERY_ENABLED"
+      ]
+    },
+    "notification-relay": {
+      "operations": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+        "dynamodb:UpdateItem",
+        "sqs:SendMessage"
+      ],
+      "queries": [
+        "index/NotificationRelayByAvailableAt",
+        "table"
+      ],
+      "env_keys": [
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "LIMNOPULSE_WEB_URL",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "SQS_ENDPOINT_URL",
+        "SQS_NOTIFICATION_JOBS_URL",
+        "SQS_TELEGRAM_JOBS_URL",
+        "TELEGRAM_DELIVERY_ENABLED"
+      ]
+    },
+    "email-worker": {
+      "operations": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "ses:SendEmail",
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage",
+        "sqs:ReceiveMessage"
+      ],
+      "queries": [],
+      "env_keys": [
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "NOTIFICATION_EMAIL_SENDER_MODE",
+        "NOTIFICATION_FAKE_MESSAGE_ID",
+        "NOTIFICATION_MAX_SEND_RATE",
+        "NOTIFICATION_SEND_BURST",
+        "NOTIFICATION_SEND_CONCURRENCY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "SES_CONFIGURATION_SET_NAME",
+        "SES_ENDPOINT_URL",
+        "SES_FROM_EMAIL",
+        "SQS_ENDPOINT_URL",
+        "SQS_NOTIFICATION_JOBS_URL"
+      ]
+    },
+    "ses-feedback-worker": {
+      "operations": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage",
+        "sqs:ReceiveMessage"
+      ],
+      "queries": [],
+      "env_keys": [
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "NOTIFICATION_EMAIL_SENDER_MODE",
+        "NOTIFICATION_FAKE_MESSAGE_ID",
+        "NOTIFICATION_FEEDBACK_CONCURRENCY",
+        "NOTIFICATION_MAX_SEND_RATE",
+        "NOTIFICATION_SEND_BURST",
+        "NOTIFICATION_SEND_CONCURRENCY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "SES_CONFIGURATION_SET_NAME",
+        "SES_ENDPOINT_URL",
+        "SES_FROM_EMAIL",
+        "SQS_ENDPOINT_URL",
+        "SQS_NOTIFICATION_JOBS_URL",
+        "SQS_SES_EVENTS_URL"
+      ]
+    },
+    "telegram-worker": {
+      "operations": [
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "secretsmanager:GetSecretValue",
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage",
+        "sqs:ReceiveMessage"
+      ],
+      "queries": [],
+      "env_keys": [
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "REDIS_ADDR",
+        "REDIS_DB",
+        "REDIS_PASSWORD",
+        "REDIS_TLS_ENABLED",
+        "SQS_ENDPOINT_URL",
+        "SQS_TELEGRAM_JOBS_URL",
+        "TELEGRAM_BOT_API_BASE_URL",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_TOKEN_SECRET_ARN",
+        "TELEGRAM_DELIVERY_ENABLED",
+        "TELEGRAM_DESTINATION_BURST",
+        "TELEGRAM_DESTINATION_RATE",
+        "TELEGRAM_GLOBAL_BURST",
+        "TELEGRAM_GLOBAL_RATE",
+        "TELEGRAM_SEND_CONCURRENCY"
+      ]
+    },
+    "worker-monitor": {
+      "operations": [
+        "cloudwatch:PutMetricData"
+      ],
+      "queries": [],
+      "env_keys": [
+        "CREDENTIALS_DIRECTORY",
+        "KUBERNETES_SERVICE_HOST",
+        "KUBERNETES_SERVICE_PORT",
+        "LIMNOPULSE_SUPERVISOR"
+      ]
+    },
+    "limnopulse-admin": {
+      "operations": [
+        "dynamodb:Query",
+        "dynamodb:UpdateItem"
+      ],
+      "queries": [
+        "table"
+      ],
+      "env_keys": [
+        "ALERT_EVALUATOR_ALLOWED_LATENESS",
+        "ALERT_EVALUATOR_DRAIN_GRACE",
+        "ALERT_EVALUATOR_EVALUATION_PARALLELISM",
+        "ALERT_EVALUATOR_EXPECTED_SAMPLE_INTERVAL",
+        "ALERT_EVALUATOR_GLOBAL_DEADLINE",
+        "ALERT_EVALUATOR_LEASE_TTL",
+        "ALERT_EVALUATOR_MAX_RULES",
+        "ALERT_EVALUATOR_MAX_SAMPLE_AGE",
+        "ALERT_EVALUATOR_MIN_COVERAGE_RATIO",
+        "ALERT_EVALUATOR_MIN_POINTS",
+        "ALERT_EVALUATOR_OTLP_FLUSH_TIMEOUT",
+        "ALERT_EVALUATOR_PAGE_SIZE",
+        "ALERT_EVALUATOR_PER_RULE_TIMEOUT",
+        "ALERT_EVALUATOR_QUERY_PARALLELISM",
+        "ALERT_EVALUATOR_SHARD",
+        "ALERT_EVALUATOR_SHARD_COUNT",
+        "ALERT_EVALUATOR_SYSTEMIC_ERROR_THRESHOLD",
+        "APP_ENV",
+        "AWS_REGION",
+        "CREDENTIALS_DIRECTORY",
+        "DYNAMODB_DOMAIN_TABLE",
+        "DYNAMODB_ENDPOINT_URL",
+        "INFLUXDB_BUCKET_RAW",
+        "INFLUXDB_ORG",
+        "INFLUXDB_TOKEN",
+        "INFLUXDB_URL",
+        "LIMNOPULSE_SUPERVISOR",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "TELEGRAM_DELIVERY_ENABLED"
+      ]
+    }
+  },
+  "aws_iot_provisioning": [
+    [
+      "dynamodb:ConditionCheckItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:DeleteItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:GetItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:PutItem",
+      "audit",
+      []
+    ],
+    [
+      "dynamodb:PutItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:Query",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:UpdateItem",
+      "table",
+      []
+    ],
+    [
+      "iot:AttachPolicy",
+      "iot/cert",
+      []
+    ],
+    [
+      "iot:AttachThingPrincipal",
+      "iot/cert",
+      [
+        "ArnLike",
+        "iot:thingArn",
+        [
+          "iot/thing"
+        ]
+      ]
+    ],
+    [
+      "iot:CreateCertificateFromCsr",
+      "*",
+      []
+    ],
+    [
+      "iot:CreateThing",
+      "iot/thing",
+      []
+    ],
+    [
+      "iot:DeleteCertificate",
+      "iot/cert",
+      []
+    ],
+    [
+      "iot:DeleteThing",
+      "iot/thing",
+      []
+    ],
+    [
+      "iot:DetachPolicy",
+      "iot/cert",
+      []
+    ],
+    [
+      "iot:DetachThingPrincipal",
+      "iot/cert",
+      [
+        "ArnLike",
+        "iot:thingArn",
+        [
+          "iot/thing"
+        ]
+      ]
+    ],
+    [
+      "iot:ListAttachedPolicies",
+      "*",
+      []
+    ],
+    [
+      "iot:ListPrincipalThings",
+      "iot/cert",
+      []
+    ],
+    [
+      "iot:ListThingPrincipals",
+      "iot/thing",
+      []
+    ],
+    [
+      "iot:ListThings",
+      "*",
+      []
+    ],
+    [
+      "iot:UpdateCertificate",
+      "iot/cert",
+      []
+    ],
+    [
+      "sqs:ChangeMessageVisibility",
+      "setting/DEVICE_CONNECTION_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:ChangeMessageVisibility",
+      "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:DeleteMessage",
+      "setting/DEVICE_CONNECTION_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:DeleteMessage",
+      "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:ReceiveMessage",
+      "setting/DEVICE_CONNECTION_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:ReceiveMessage",
+      "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ]
+  ]
+}

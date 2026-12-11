@@ -1,0 +1,6 @@
+{
+  "telemetry_ingress": {
+    "completion_ttl_seconds": 2592000,
+    "pending_max_receives": 7
+  }
+}

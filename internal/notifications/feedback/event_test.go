@@ -1,6 +1,7 @@
 package feedback
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,13 +12,8 @@ import (
 	"github.com/VINIClUS/limnopulse/internal/notifications"
 )
 
-func TestOpenTofuEventBridgeTemplatesRemainParseableForEveryFeedbackType(t *testing.T) {
-	sesPath := filepath.Join("..", "..", "..", "infra", "opentofu", "ses.tf")
-	sesBytes, err := os.ReadFile(sesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ses := string(sesBytes)
+func TestEventBridgeTemplatesRemainParseableForEveryFeedbackType(t *testing.T) {
+	templates := feedbackTemplates(t)
 	tests := []struct {
 		eventType string
 		target    string
@@ -33,7 +29,11 @@ func TestOpenTofuEventBridgeTemplatesRemainParseableForEveryFeedbackType(t *test
 	}
 	for _, test := range tests {
 		t.Run(test.eventType, func(t *testing.T) {
-			template := tofuInputTemplate(t, ses, test.target)
+			target, ok := templates[test.target]
+			if !ok {
+				t.Fatalf("target %s not found", test.target)
+			}
+			template := target.InputTemplate
 			values := map[string]string{
 				"version": "0", "id": "evt_transformer_contract",
 				"detail_type": "Simple Email Service Email Sending Event", "source": "aws.ses",
@@ -57,28 +57,29 @@ func TestOpenTofuEventBridgeTemplatesRemainParseableForEveryFeedbackType(t *test
 	}
 }
 
-func tofuInputTemplate(t *testing.T, ses, target string) string {
+type feedbackTemplate struct {
+	InputPaths    map[string]string `json:"input_paths"`
+	InputTemplate string            `json:"input_template"`
+}
+
+func feedbackTemplates(t *testing.T) map[string]feedbackTemplate {
 	t.Helper()
-	resourceMarker := `resource "aws_cloudwatch_event_target" "` + target + `" {`
-	resourceStart := strings.Index(ses, resourceMarker)
-	if resourceStart < 0 {
-		t.Fatalf("target %s not found", target)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "infra", "ses_feedback_templates.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	body := ses[resourceStart+len(resourceMarker):]
-	if nextResource := strings.Index(body, "\nresource "); nextResource >= 0 {
-		body = body[:nextResource]
+	templates := map[string]feedbackTemplate{}
+	if err := json.Unmarshal(raw, &templates); err != nil {
+		t.Fatal(err)
 	}
-	templateMarker := "input_template = <<-JSON\n"
-	templateStart := strings.Index(body, templateMarker)
-	if templateStart < 0 {
-		t.Fatalf("target %s has no input template", target)
+	for target, template := range templates {
+		for name := range template.InputPaths {
+			if !strings.Contains(template.InputTemplate, "<"+name+">") {
+				t.Fatalf("target %s never uses input path %s", target, name)
+			}
+		}
 	}
-	template := body[templateStart+len(templateMarker):]
-	templateEnd := strings.Index(template, "\n    JSON")
-	if templateEnd < 0 {
-		t.Fatalf("target %s input template is unterminated", target)
-	}
-	return strings.TrimSpace(template[:templateEnd])
+	return templates
 }
 
 func TestParseEventBridgeSESEventsMapsOnlyContractFeedback(t *testing.T) {

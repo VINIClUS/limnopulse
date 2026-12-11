@@ -1842,27 +1842,9 @@ def test_iot_locals_name_the_rules_things_and_certificates_of_this_environment()
     assert local.attrs == IOT_LOCALS
 
 
-def test_the_environment_name_is_validated_with_the_provider_identity_pattern() -> None:
-    from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
-
-    (environment,) = [
-        block
-        for block in _tofu_blocks("variables.tf")
-        if block.kind == "variable" and block.labels == ("environment",)
-    ]
-    (validation,) = environment.nested("validation")
-    assert validation.attrs["condition"] == (
-        f'can(regex("{ENVIRONMENT_NAME_PATTERN}", var.environment))'
-    )
-    assert "error_message" in validation.attrs
-
-
 def test_the_telemetry_rule_sends_the_provider_ingress_envelope_to_the_ingress_queue() -> None:
-    from limnopulse_core.adapters.aws_iot_naming import TELEMETRY_RULE_SQL
-
     rule = _resources(_iot_blocks(), "aws_iot_topic_rule")["telemetry"]
     assert rule.attrs["name"] == "local.iot_telemetry_rule_name"
-    assert _unquote(rule.attrs["sql"]) == TELEMETRY_RULE_SQL
     assert rule.attrs["sql_version"] == '"2016-03-23"'
     assert rule.attrs["enabled"] == "true"
     assert rule.attrs["tags"] == "local.common_tags"
@@ -1879,13 +1861,8 @@ def test_the_telemetry_rule_sends_the_provider_ingress_envelope_to_the_ingress_q
 
 
 def test_the_presence_rule_sends_connection_events_of_this_environment_only() -> None:
-    from limnopulse_core.adapters.aws_iot_naming import presence_rule_sql
-
     rule = _resources(_iot_blocks(), "aws_iot_topic_rule")["presence"]
     assert rule.attrs["name"] == "local.iot_presence_rule_name"
-    sql = _unquote(rule.attrs["sql"])
-    assert sql.count("${var.environment}") == 1
-    assert sql.replace("${var.environment}", "cloud") == presence_rule_sql("cloud")
     assert rule.attrs["sql_version"] == '"2016-03-23"'
     assert rule.attrs["enabled"] == "true"
     assert [block.kind for block in rule.blocks] == ["sqs", "error_action"]

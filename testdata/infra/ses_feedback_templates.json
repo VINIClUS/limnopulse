@@ -1,0 +1,43 @@
+{
+  "ses_events": {
+    "input_paths": {
+      "version": "$.version",
+      "id": "$.id",
+      "detail_type": "$.detail-type",
+      "source": "$.source",
+      "event_type": "$.detail.eventType",
+      "message_id": "$.detail.mail.messageId",
+      "delivery_id": "$.detail.mail.tags.delivery_id[0]",
+      "attempt_id": "$.detail.mail.tags.attempt_id[0]"
+    },
+    "input_template": "{\"version\":<version>,\"id\":<id>,\"detail-type\":<detail_type>,\"source\":<source>,\"detail\":{\"eventType\":<event_type>,\"mail\":{\"messageId\":<message_id>,\"tags\":{\"delivery_id\":[<delivery_id>],\"attempt_id\":[<attempt_id>]}},\"deliveryDelay\":{},\"complaint\":{}}}"
+  },
+  "ses_events_bounce": {
+    "input_paths": {
+      "version": "$.version",
+      "id": "$.id",
+      "detail_type": "$.detail-type",
+      "source": "$.source",
+      "event_type": "$.detail.eventType",
+      "message_id": "$.detail.mail.messageId",
+      "delivery_id": "$.detail.mail.tags.delivery_id[0]",
+      "attempt_id": "$.detail.mail.tags.attempt_id[0]",
+      "bounce_type": "$.detail.bounce.bounceType"
+    },
+    "input_template": "{\"version\":<version>,\"id\":<id>,\"detail-type\":<detail_type>,\"source\":<source>,\"detail\":{\"eventType\":<event_type>,\"mail\":{\"messageId\":<message_id>,\"tags\":{\"delivery_id\":[<delivery_id>],\"attempt_id\":[<attempt_id>]}},\"bounce\":{\"bounceType\":<bounce_type>}}}"
+  },
+  "ses_events_reject": {
+    "input_paths": {
+      "version": "$.version",
+      "id": "$.id",
+      "detail_type": "$.detail-type",
+      "source": "$.source",
+      "event_type": "$.detail.eventType",
+      "message_id": "$.detail.mail.messageId",
+      "delivery_id": "$.detail.mail.tags.delivery_id[0]",
+      "attempt_id": "$.detail.mail.tags.attempt_id[0]",
+      "reject_reason": "$.detail.reject.reason"
+    },
+    "input_template": "{\"version\":<version>,\"id\":<id>,\"detail-type\":<detail_type>,\"source\":<source>,\"detail\":{\"eventType\":<event_type>,\"mail\":{\"messageId\":<message_id>,\"tags\":{\"delivery_id\":[<delivery_id>],\"attempt_id\":[<attempt_id>]}},\"reject\":{\"reason\":<reject_reason>}}}"
+  }
+}

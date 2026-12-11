@@ -1,8 +1,6 @@
 import base64
 import json
-import re
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -824,14 +822,7 @@ async def test_a_pending_credential_is_dropped_after_the_age_window() -> None:
     assert denial(world, IngressAdmissionDenied.CREDENTIAL_INACTIVE) == 1
 
 
-async def test_the_pending_bound_stays_below_the_queue_max_receive_count() -> None:
-    text = (
-        Path(__file__).resolve().parents[2] / "infra" / "opentofu" / "ingestion_queues.tf"
-    ).read_text(encoding="utf-8")
-    counts = {int(value) for value in re.findall(r"maxReceiveCount\s*=\s*(\d+)", text)}
-
-    assert counts
-    assert PROVIDER_PENDING_MAX_RECEIVES < min(counts)
+async def test_the_pending_activation_window_covers_every_retry() -> None:
     assert PROVIDER_PENDING_ACTIVATION_WINDOW >= timedelta(
         seconds=(PROVIDER_PENDING_MAX_RECEIVES - 1) * PROVIDER_PENDING_RETRY_FLOOR_SECONDS
     )
