@@ -230,7 +230,7 @@ python scripts/dev/init_dynamodb.py && python scripts/dev/seed_local.py
 python -m scripts.migrations.m1_backfill_default_site_assets --tenant tnt_local_001 --apply
 python scripts/dev/seed_ingest_local.py   # prints the device_integration_id
 docker compose --profile ingestion up telemetry-ingest-worker
-python scripts/dev/sensor_sim.py --device-integration-id <device_integration_id> \
+python scripts/dev/sensor_sim.py --device-integration-id <device_integration_id> --start now \
   --queue-url http://localhost:9324/000000000000/limnopulse-telemetry-ingress
 ```
 

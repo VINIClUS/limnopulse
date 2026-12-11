@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -532,6 +533,18 @@ def test_the_simulator_has_no_https_surface() -> None:
     for removed in ("EntryPoint", "https_delivery", "lpi_", "Authorization", "/ingest/v2"):
         assert removed not in source
     assert not hasattr(sensor_sim, "TOKEN_ENV")
+
+
+def test_the_readme_rehearsal_sends_observations_after_the_seeded_deployment_started() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"python scripts/dev/sensor_sim\.py ((?:.*\\\n)*.*)", readme)
+    assert match
+    argv = shlex.split(match.group(1).replace("\\\n", " "))
+    arguments = sensor_sim.build_parser().parse_args(
+        [item.replace("<device_integration_id>", "di_" + "1" * 32) for item in argv]
+    )
+    assert arguments.queue_url
+    assert arguments.start > datetime.now(UTC) - timedelta(minutes=1)
 
 
 def test_the_queue_client_uses_the_worker_local_sqs_configuration(
