@@ -30,7 +30,7 @@ CATALOG_PATH = Path(__file__).resolve().parents[2] / "testdata" / "metric_catalo
 SIM_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
 DEFAULT_METRICS = ("water.temperature", "water.ph", "water.dissolved_oxygen")
 DEFAULT_DEVICE_INTEGRATION_ID = "di_" + "5" * 32
-DEFAULT_ENVIRONMENT = "dev"
+DEFAULT_ENVIRONMENT = "local"
 MAX_CLOCK_SKEW_SECONDS = 86_400.0
 TIME_MARGIN = timedelta(days=2)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

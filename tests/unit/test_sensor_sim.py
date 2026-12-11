@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 
+from limnopulse_api.core.config import Settings
 from limnopulse_core.adapters.aws_iot_naming import (
     TELEMETRY_RULE_SQL,
     AwsIotThingNaming,
@@ -34,6 +35,7 @@ from limnopulse_core.domain.provider_ingress import (
 from limnopulse_core.domain.telemetry_v2 import QualityFlag, QualityState, SourceObservation
 from limnopulse_workers.domain.telemetry_quality import classify_quality
 from limnopulse_workers.domain.telemetry_units import convert_to_canonical
+from limnopulse_workers.settings import WorkerSettings
 from scripts.dev import sensor_sim
 from scripts.dev.sensor_sim import (
     SIM_EPOCH,
@@ -530,3 +532,17 @@ def test_the_simulator_has_no_https_surface() -> None:
     for removed in ("EntryPoint", "https_delivery", "lpi_", "Authorization", "/ingest/v2"):
         assert removed not in source
     assert not hasattr(sensor_sim, "TOKEN_ENV")
+
+
+def test_the_default_environment_is_the_one_the_local_seed_and_worker_use(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    worker = WorkerSettings(_env_file=None).environment_name
+    api = Settings(_env_file=None).environment_name
+
+    assert sensor_sim.DEFAULT_ENVIRONMENT == worker == api
+    assert sensor_sim.main(["--emit", "jsonl", "--steps", "1"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines
+    for line in lines:
+        assert json.loads(line)["message"]["client_id"].startswith(f"lp-{worker}-")
