@@ -2,7 +2,7 @@
 name = "limnopulse"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["limnopulse-api", "limnopulse-core", "limnopulse-ingress", "limnopulse-workers"]
+dependencies = ["limnopulse-api", "limnopulse-core", "limnopulse-workers"]
 
 [project.optional-dependencies]
 dev = [
@@ -32,7 +32,6 @@ members = ["packages/*"]
 [tool.uv.sources]
 limnopulse-api = { workspace = true }
 limnopulse-core = { workspace = true }
-limnopulse-ingress = { workspace = true }
 limnopulse-workers = { workspace = true }
 
 [tool.pytest.ini_options]
@@ -41,14 +40,13 @@ pythonpath = [
   ".",
   "packages/api/src",
   "packages/core/src",
-  "packages/ingress/src",
   "packages/workers/src",
 ]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = [".", "packages/api/src", "packages/core/src", "packages/ingress/src", "packages/workers/src"]
+src = [".", "packages/api/src", "packages/core/src", "packages/workers/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"]
@@ -60,7 +58,6 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"]
 paths = [
   "packages/api/src",
   "packages/core/src",
-  "packages/ingress/src",
   "packages/workers/src",
   "scripts",
   "tests",
@@ -116,6 +113,7 @@ ignore_names = [
   "cooldown_seconds",
   "date",
   "do_POST",
+  "integration_lifecycle_repository",
   "is_bot",
   "last_evaluated_at",
   "last_evaluation_quality",
@@ -132,6 +130,7 @@ ignore_names = [
   "pytestmark",
   "resolved_at",
   "resolved_by",
+  "revoked_at",
   "rule_name",
   "rule_version",
   "session_id",
@@ -147,11 +146,10 @@ plugins = ["pydantic.mypy"]
 files = [
   "packages/api/src",
   "packages/core/src",
-  "packages/ingress/src",
   "packages/workers/src",
   "scripts",
 ]
-mypy_path = "packages/api/src:packages/core/src:packages/ingress/src:packages/workers/src"
+mypy_path = "packages/api/src:packages/core/src:packages/workers/src"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]

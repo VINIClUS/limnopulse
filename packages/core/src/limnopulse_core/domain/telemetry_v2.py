@@ -60,7 +60,6 @@ class MetricValueType(StrEnum):
 class SourceType(StrEnum):
     """Transport class; provider identity stays an opaque `ProviderKey`."""
 
-    HTTPS = "https"
     MQTT = "mqtt"
     VENDOR_WEBHOOK = "vendor_webhook"
     VENDOR_POLL = "vendor_poll"

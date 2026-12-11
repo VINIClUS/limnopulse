@@ -47,7 +47,6 @@ from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
 )
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
-from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.core.errors import TelemetryQueryError
@@ -101,7 +100,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "observation_reader",
                 "observation_writer",
                 "observation_write_service",
-                "ingest_credential_repository",
                 "integration_lifecycle_repository",
                 "device_provisioning_repository",
                 "provider_identity_naming",
@@ -155,11 +153,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.deployment_repository = DynamoDeploymentRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client
-        )
-        app.state.ingest_credential_repository = DynamoIngestCredentialRepository(
-            resolved_settings.dynamodb_domain_table,
-            dynamodb_client,
-            audit_table_name=resolved_settings.dynamodb_audit_table,
         )
         app.state.integration_lifecycle_repository = DynamoIntegrationRepository(
             resolved_settings.dynamodb_domain_table,

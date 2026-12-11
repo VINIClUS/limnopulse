@@ -71,6 +71,12 @@ class Settings(BaseSettings):
             raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
         return self
 
+    @model_validator(mode="after")
+    def validate_provisioning_queue_in_prod(self) -> "Settings":
+        if self.app_env == "prod" and not self.provisioning_commands_queue_url.strip():
+            raise ValueError("PROVISIONING_COMMANDS_QUEUE_URL is required in prod")
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:

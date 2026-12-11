@@ -38,7 +38,6 @@ deps:
 	$(UV) sync --locked --extra dev
 	$(UV) run --locked --no-sync deptry packages/core/src --config packages/core/pyproject.toml
 	$(UV) run --locked --no-sync deptry packages/api/src --config packages/api/pyproject.toml
-	$(UV) run --locked --no-sync deptry packages/ingress/src --config packages/ingress/pyproject.toml
 	$(UV) run --locked --no-sync deptry packages/workers/src --config packages/workers/pyproject.toml
 	go mod tidy -diff
 

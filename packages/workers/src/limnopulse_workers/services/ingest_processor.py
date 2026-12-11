@@ -173,8 +173,8 @@ class IngestMessageProcessor:
         state: IngestState,
         metrics: TelemetryMetrics,
         clock: Callable[[], datetime],
+        provider: ProviderIngress,
         retry: RetryPolicy | None = None,
-        provider: ProviderIngress | None = None,
     ) -> None:
         self.mapping = mapping
         self.pipeline = pipeline
@@ -197,7 +197,7 @@ class IngestMessageProcessor:
         try:
             if schema == INGRESS_ENVELOPE_SCHEMA:
                 return await self._categorize_envelope(message)
-            if schema == PROVIDER_INGRESS_SCHEMA and self.provider is not None:
+            if schema == PROVIDER_INGRESS_SCHEMA:
                 return await self._categorize_provider(message, self.provider)
             return _Verdict(_Category.ENVELOPE_INVALID)
         except TelemetryWriteError as error:
@@ -218,6 +218,8 @@ class IngestMessageProcessor:
         try:
             envelope = IngressEnvelope.model_validate_json(message.body)
         except ValueError:
+            return _Verdict(_Category.ENVELOPE_INVALID)
+        if not envelope.replay:
             return _Verdict(_Category.ENVELOPE_INVALID)
         if await self.state.is_completed(envelope.ingress_id):
             return _Verdict(_Category.DUPLICATE)

@@ -9,22 +9,17 @@ from typing import Protocol, runtime_checkable
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import DeviceV2
 from limnopulse_core.domain.ingestion import (
-    AuthenticatedSource,
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
-    IngestCredential,
     IngestMarks,
-    IngestObservationBatch,
     IngressAcceptance,
     IngressAcceptanceResult,
-    IngressAdmission,
     IngressDefer,
     IngressDenial,
     IngressEnvelope,
     IngressFence,
     IngressQueueMessage,
-    IngressReceipt,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
@@ -38,22 +33,17 @@ from limnopulse_core.domain.integrations import (
 )
 
 __all__ = [
-    "ConnectorAuthenticator",
     "ConsistentDeviceReader",
     "ExternalIdentityResolver",
-    "IngestCredentialRepository",
     "IngestMarks",
     "IngestStateRepository",
-    "IngressAdmission",
     "IngressDefer",
     "IngressDenial",
-    "IngressEntitlementCheck",
     "IngressFence",
     "IngressQueueConsumer",
     "IngressQueueMessage",
     "IngressQueueProducer",
     "IngressRateLimiter",
-    "IngressReceiptRepository",
     "IntegrationLifecycleRepository",
     "ProviderCredentialReader",
     "QuarantinePage",
@@ -62,39 +52,6 @@ __all__ = [
     "TrustedIngress",
     "TrustedMapping",
 ]
-
-
-@runtime_checkable
-class IngestCredentialRepository(Protocol):
-    async def get_ingest_credential(self, ingest_credential_id: str) -> IngestCredential | None: ...
-
-    async def list_ingest_credentials(
-        self, tenant_id: str, integration_account_id: str
-    ) -> list[IngestCredential]: ...
-
-    async def create_ingest_credential(
-        self, credential: IngestCredential, audit: AuditContext
-    ) -> IngestCredential:
-        """`ConflictError` when the slot is taken."""
-        ...
-
-    async def revoke_ingest_credential(
-        self,
-        tenant_id: str,
-        integration_account_id: str,
-        ingest_credential_id: str,
-        *,
-        expected_version: int,
-        revoked_at: datetime,
-        audit: AuditContext,
-    ) -> IngestCredential: ...
-
-
-@runtime_checkable
-class ConnectorAuthenticator(Protocol):
-    async def authenticate(self, token: str) -> AuthenticatedSource | None:
-        """`None` means 401; a store failure raises (503)."""
-        ...
 
 
 @runtime_checkable
@@ -145,30 +102,9 @@ class ConsistentDeviceReader(Protocol):
 
 @runtime_checkable
 class TrustedMapping(Protocol):
-    async def admit(
-        self, source: AuthenticatedSource, batch: IngestObservationBatch
-    ) -> IngressAdmission | IngressDenial: ...
-
     async def fence(
         self, envelope: IngressEnvelope
     ) -> TrustedIngress | IngressFence | IngressDefer: ...
-
-
-@runtime_checkable
-class IngressReceiptRepository(Protocol):
-    async def get_ingress_receipt(
-        self, integration_account_id: str, key_sha256: str
-    ) -> IngressReceipt | None: ...
-
-    async def claim_ingress_receipt(
-        self, receipt: IngressReceipt, *, now: datetime
-    ) -> IngressReceipt:
-        """Returns the winner: the new receipt, or the live one that was already there."""
-        ...
-
-    async def mark_ingress_receipt_enqueued(
-        self, integration_account_id: str, key_sha256: str, ingress_id: str, *, at: datetime
-    ) -> None: ...
 
 
 @runtime_checkable
@@ -258,13 +194,6 @@ class IngressRateLimiter(Protocol):
     def try_acquire(self, key: str, *, now: float) -> float | None:
         """`None` when allowed, else the retry-after seconds."""
         ...
-
-
-@runtime_checkable
-class IngressEntitlementCheck(Protocol):
-    async def allows(
-        self, tenant_id: str, integration_account_id: str, observation_count: int
-    ) -> bool: ...
 
 
 @runtime_checkable

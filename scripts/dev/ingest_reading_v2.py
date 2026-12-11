@@ -30,7 +30,7 @@ from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, Tele
 from limnopulse_workers.settings import WorkerSettings
 
 MAX_BATCH_BYTES = 1024 * 1024
-INTEGRATION_TYPE = "https_direct"
+INTEGRATION_TYPE = "mqtt_direct"
 BATCH_KEYS = frozenset({"observations"})
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -172,7 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             device_id=args.device,
             integration_id=None,
             integration_type=INTEGRATION_TYPE,
-            source_type=SourceType.HTTPS,
+            source_type=SourceType.MQTT,
             connector_version=None,
             received_at=received_at,
         )

@@ -26,10 +26,7 @@ from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import AuthError
 from limnopulse_core.domain.entities import TenantAccess
 from limnopulse_core.domain.roles import READ_ROLES, TenantRole
-from limnopulse_core.repositories.ingestion import (
-    IngestCredentialRepository,
-    IntegrationLifecycleRepository,
-)
+from limnopulse_core.repositories.ingestion import IntegrationLifecycleRepository
 from limnopulse_core.services.device_provisioning import (
     DeviceProvisioningService,
     ProvisioningStore,
@@ -83,13 +80,6 @@ def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
     if table_name is None or client is None:
         raise HTTPException(status_code=503, detail="service unavailable")
     return DynamoV1PondDeviceProjection(table_name=table_name, client=client)
-
-
-def get_ingest_credential_repository(request: Request) -> IngestCredentialRepository:
-    repository: IngestCredentialRepository = _get_state_dependency(
-        request, "ingest_credential_repository"
-    )
-    return repository
 
 
 def get_integration_lifecycle_repository(request: Request) -> IntegrationLifecycleRepository:

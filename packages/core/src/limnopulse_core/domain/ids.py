@@ -61,10 +61,6 @@ def new_capability_id() -> str:
     return f"cap_{uuid4().hex}"
 
 
-def new_ingest_credential_id() -> str:
-    return f"ic_{uuid4().hex}"
-
-
 def new_ingress_id() -> str:
     return f"ing_{uuid4().hex}"
 

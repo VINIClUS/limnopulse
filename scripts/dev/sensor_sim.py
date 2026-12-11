@@ -7,18 +7,16 @@ import os
 import random
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Protocol
+
+import boto3
 
 from limnopulse_core.adapters.aws_iot_naming import DEVICE_TOPIC_ROOT, AwsIotThingNaming
-from limnopulse_core.domain.ingestion import epoch_microseconds
 from limnopulse_core.domain.metric_catalog import metric_definition
 from limnopulse_core.domain.provider_ingress import PROVIDER_INGRESS_SCHEMA, ProviderStream
 from limnopulse_core.domain.telemetry_v2 import (
@@ -29,18 +27,16 @@ from limnopulse_core.domain.telemetry_v2 import (
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "testdata" / "metric_catalog.json"
-CONNECTOR_VERSION = "limnopulse-sensor-sim/1"
-TOKEN_ENV = "SENSOR_SIM_INGEST_TOKEN"
 SIM_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
 DEFAULT_METRICS = ("water.temperature", "water.ph", "water.dissolved_oxygen")
-DEFAULT_EXTERNAL_DEVICE_ID = "sensor-sim-01"
 DEFAULT_DEVICE_INTEGRATION_ID = "di_" + "5" * 32
 DEFAULT_ENVIRONMENT = "dev"
 MAX_CLOCK_SKEW_SECONDS = 86_400.0
 TIME_MARGIN = timedelta(days=2)
-TIMEOUT_SECONDS = 20
-INGEST_PATH = "/ingest/v2/observations"
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+SQS_ENDPOINT_ENV = "SQS_ENDPOINT_URL"
+AWS_REGION_ENV = "AWS_REGION"
+DEFAULT_AWS_REGION = "us-east-1"
 HEALTHY_READINGS: Mapping[str, tuple[float, float]] = {
     "water.temperature": (27.0, 0.8),
     "water.ph": (7.2, 0.15),
@@ -62,11 +58,6 @@ class FaultKind(StrEnum):
     OUT_OF_ORDER = "out_of_order"
     CLOCK_SKEW = "clock_skew"
     OUT_OF_RANGE = "out_of_range"
-
-
-class EntryPoint(StrEnum):
-    HTTPS = "https"
-    IOT = "iot"
 
 
 COUNTED_FAULTS = frozenset(
@@ -193,7 +184,6 @@ class Frame:
 
 @dataclass(frozen=True)
 class DeviceIdentity:
-    external_device_id: str = DEFAULT_EXTERNAL_DEVICE_ID
     component_id: str | None = None
     device_integration_id: str = DEFAULT_DEVICE_INTEGRATION_ID
     environment: str = DEFAULT_ENVIRONMENT
@@ -352,17 +342,6 @@ def simulate(
     return tuple(simulation.stream(simulation.frames()))
 
 
-def idempotency_key(config: SimulationConfig, identity: DeviceIdentity, step: int) -> str:
-    request = {
-        "config": config.fingerprint(),
-        "external_device_id": identity.external_device_id,
-        "component_id": identity.component_id,
-        "with_sequence": identity.with_sequence,
-    }
-    encoded = json.dumps(request, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return f"sim-{hashlib.sha256(encoded).hexdigest()[:12]}-{step:06d}"
-
-
 def _observations(frame: Frame, identity: DeviceIdentity) -> list[dict[str, Any]]:
     observations: list[dict[str, Any]] = []
     for reading in frame.readings:
@@ -380,35 +359,12 @@ def _observations(frame: Frame, identity: DeviceIdentity) -> list[dict[str, Any]
     return observations
 
 
-def https_delivery(
-    frame: Frame, config: SimulationConfig, identity: DeviceIdentity
-) -> dict[str, Any]:
-    key = idempotency_key(config, identity, frame.step)
-    return {
-        "entry_point": EntryPoint.HTTPS.value,
-        "index": frame.index,
-        "step": frame.step,
-        "faults": frame.all_faults(),
-        "idempotency_key": key,
-        "headers": {
-            "Content-Type": "application/json",
-            "Idempotency-Key": key,
-            "X-Connector-Version": CONNECTOR_VERSION,
-        },
-        "body": {
-            "external_device_id": identity.external_device_id,
-            "observations": _observations(frame, identity),
-        },
-    }
-
-
 def iot_delivery(frame: Frame, identity: DeviceIdentity) -> dict[str, Any]:
     payload = {"observations": _observations(frame, identity)}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     integration = identity.device_integration_id
     stream = ProviderStream.TELEMETRY.value
     return {
-        "entry_point": EntryPoint.IOT.value,
         "index": frame.index,
         "step": frame.step,
         "faults": frame.all_faults(),
@@ -421,7 +377,7 @@ def iot_delivery(frame: Frame, identity: DeviceIdentity) -> dict[str, Any]:
             "stream": stream,
             "client_id": AwsIotThingNaming(identity.environment).identity_name(integration),
             "principal_id": identity.principal(),
-            "received_at_ms": epoch_microseconds(frame.received_at) // 1000,
+            "received_at_ms": (frame.received_at - EPOCH) // timedelta(milliseconds=1),
         },
     }
 
@@ -429,26 +385,15 @@ def iot_delivery(frame: Frame, identity: DeviceIdentity) -> dict[str, Any]:
 def deliveries(
     config: SimulationConfig,
     identity: DeviceIdentity,
-    entry_point: EntryPoint,
     profiles: Mapping[str, SensorProfile] | None = None,
 ) -> list[dict[str, Any]]:
-    frames = simulate(config, profiles)
-    if entry_point is EntryPoint.IOT:
-        return [iot_delivery(frame, identity) for frame in frames]
-    return [https_delivery(frame, config, identity) for frame in frames]
+    return [iot_delivery(frame, identity) for frame in simulate(config, profiles)]
 
 
 def jsonl(items: Iterable[Mapping[str, Any]]) -> list[str]:
     return [
         json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False) for item in items
     ]
-
-
-Opener = Callable[[urllib.request.Request, float], Any]
-
-
-def _open(request: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.urlopen(request, timeout=timeout)
 
 
 Clock = Callable[[], datetime]
@@ -463,45 +408,37 @@ def send_time(config: SimulationConfig, item: Mapping[str, Any]) -> datetime:
     return config.start + int(item["step"]) * config.interval
 
 
-def post_deliveries(
+class QueueClient(Protocol):
+    def send_message(self, *, QueueUrl: str, MessageBody: str) -> Mapping[str, Any]: ...
+
+
+def queue_client() -> QueueClient:
+    client: QueueClient = boto3.client(
+        "sqs",
+        region_name=os.environ.get(AWS_REGION_ENV, DEFAULT_AWS_REGION),
+        endpoint_url=os.environ.get(SQS_ENDPOINT_ENV) or None,
+    )
+    return client
+
+
+def send_deliveries(
     items: Sequence[Mapping[str, Any]],
-    url: str,
-    token: str,
-    opener: Opener = _open,
+    client: QueueClient,
+    queue_url: str,
     send_at: Callable[[Mapping[str, Any]], datetime] | None = None,
     clock: Clock = _now,
     sleep: Sleeper = time.sleep,
-) -> int:
-    failures = 0
+) -> None:
     for item in items:
         if send_at is not None:
             wait = (send_at(item) - clock()).total_seconds()
             if wait > 0:
                 sleep(wait)
-        body = json.dumps(item["body"], separators=(",", ":"), allow_nan=False).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={**item["headers"], "Authorization": f"Bearer {token}"},
-        )
-        try:
-            with opener(request, TIMEOUT_SECONDS) as response:
-                status = int(response.status)
-                answer = json.loads(response.read() or b"{}")
-        except urllib.error.HTTPError as error:
-            status, answer = error.code, {}
-        except (urllib.error.URLError, TimeoutError) as error:
-            print(f"delivery {item['index']} failed in transport: {type(error).__name__}")
-            failures += 1
-            continue
+        body = json.dumps(item["message"], separators=(",", ":"), allow_nan=False)
+        response = client.send_message(QueueUrl=queue_url, MessageBody=body)
         print(
-            f"delivery {item['index']} step={item['step']} status={status} "
-            f"ingress_id={answer.get('ingress_id')} replayed={answer.get('replayed')}"
+            f"delivery {item['index']} step={item['step']} message_id={response.get('MessageId')}"
         )
-        if status != 202:
-            failures += 1
-    return 1 if failures else 0
 
 
 def parse_fault(text: str) -> Fault:
@@ -532,43 +469,20 @@ def parse_start(text: str) -> datetime:
     return value.astimezone(UTC)
 
 
-def parse_target(value: str) -> str:
-    parts = urlsplit(value)
-    host = parts.hostname or ""
-    if parts.scheme == "https" and host:
-        scheme = "https"
-    elif parts.scheme == "http" and host in LOOPBACK_HOSTS:
-        scheme = "http"
-    else:
-        raise argparse.ArgumentTypeError("--target must be https, or http on a loopback host")
-    if parts.username or parts.password or parts.query or parts.fragment:
-        raise argparse.ArgumentTypeError("--target takes no credentials, query or fragment")
-    if parts.path != INGEST_PATH:
-        raise argparse.ArgumentTypeError(f"--target path must be {INGEST_PATH}")
-    netloc = f"[{host}]" if ":" in host else host
-    if parts.port is not None:
-        netloc = f"{netloc}:{parts.port}"
-    return urlunsplit((scheme, netloc, INGEST_PATH, "", ""))
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sensor_sim.py",
-        description="Deterministic water-quality sensor simulator for the v2 ingest paths.",
+        description="Deterministic water-quality sensor simulator for the AWS IoT ingest path.",
     )
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--emit", choices=["jsonl"])
-    output.add_argument("--target", metavar="URL", type=parse_target)
+    output.add_argument("--queue-url", metavar="URL")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--interval-seconds", type=float, default=60.0)
     parser.add_argument("--start", type=parse_start, default=SIM_EPOCH)
     parser.add_argument("--metrics", default=",".join(DEFAULT_METRICS))
     parser.add_argument("--fault", type=parse_fault, action="append", default=[])
-    parser.add_argument(
-        "--entry-point", choices=[item.value for item in EntryPoint], default="https"
-    )
-    parser.add_argument("--external-device-id", default=DEFAULT_EXTERNAL_DEVICE_ID)
     parser.add_argument("--component-id")
     parser.add_argument("--device-integration-id", default=DEFAULT_DEVICE_INTEGRATION_ID)
     parser.add_argument("--environment", default=DEFAULT_ENVIRONMENT)
@@ -589,13 +503,12 @@ def _write_lines(lines: Sequence[str]) -> None:
 
 def main(
     argv: Sequence[str] | None = None,
-    opener: Opener = _open,
+    client_factory: Callable[[], QueueClient] = queue_client,
     clock: Clock = _now,
     sleep: Sleeper = time.sleep,
 ) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
-    entry_point = EntryPoint(arguments.entry_point)
     try:
         config = SimulationConfig(
             seed=arguments.seed,
@@ -606,33 +519,27 @@ def main(
             faults=tuple(arguments.fault),
         )
         identity = DeviceIdentity(
-            external_device_id=arguments.external_device_id,
             component_id=arguments.component_id,
             device_integration_id=arguments.device_integration_id,
             environment=arguments.environment,
             principal_id=arguments.principal_id,
             with_sequence=not arguments.no_sequence,
         )
-        items = deliveries(config, identity, entry_point)
+        items = deliveries(config, identity)
     except ValueError as error:
         parser.error(str(error))
     if arguments.emit == "jsonl":
         _write_lines(jsonl(items))
         return 0
-    if entry_point is not EntryPoint.HTTPS:
-        parser.error("--target posts to the HTTPS ingress; IoT-direct publishes need AWS IoT")
-    token = os.environ.get(TOKEN_ENV, "").strip()
-    if not token:
-        parser.error(f"{TOKEN_ENV} must hold the connector's ingest token")
-    return post_deliveries(
+    send_deliveries(
         items,
-        arguments.target,
-        token,
-        opener,
+        client_factory(),
+        arguments.queue_url,
         send_at=lambda item: send_time(config, item),
         clock=clock,
         sleep=sleep,
     )
+    return 0
 
 
 if __name__ == "__main__":

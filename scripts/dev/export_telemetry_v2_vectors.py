@@ -194,7 +194,7 @@ def _two_probes_same_metric() -> tuple[str, list[CanonicalObservation]]:
                 component_id=component_id,
                 probe_id=probe_id,
                 deployment_id=deployment_id,
-                source_type=SourceType.HTTPS,
+                source_type=SourceType.VENDOR_WEBHOOK,
                 integration_id="di_" + "d1" * 16,
             )
             for component_id, probe_id, deployment_id, value in probes
