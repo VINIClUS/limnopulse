@@ -10,21 +10,17 @@ from typing import Any
 
 import pytest
 import yaml
-from pydantic import ValidationError
 
 from limnopulse_api.core.config import Settings
-from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers.settings import WorkerSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "compose.yaml"
 ENV_EXAMPLE = ROOT / ".env.example"
 WORKER = "telemetry-ingest-worker"
-INGRESS = "ingress"
 PROVISIONING_WORKER = "aws-iot-provisioning-worker"
 PROFILE = "ingestion"
-INGRESS_DOCKERFILE = "Dockerfile.ingress"
-HEALTH_PROBE = "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+RUNBOOK_LINK = "docs/runbooks/telemetry-ingest.md"
 REMOVED_FLAG = "INGEST_V2_ENABLED"
 REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
@@ -51,11 +47,6 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
 P3_SETTINGS = {
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "sqs_telemetry_ingress_queue_url",
     "SQS_TELEMETRY_INGRESS_DLQ_URL": "sqs_telemetry_ingress_dlq_url",
-    "INGEST_RATE_LIMIT_PER_MINUTE": "ingest_rate_limit_per_minute",
-    "INGEST_RATE_LIMIT_BURST": "ingest_rate_limit_burst",
-    "INGEST_RATE_LIMITER_MAX_KEYS": "ingest_rate_limiter_max_keys",
-    "INGEST_PREAUTH_RATE_LIMIT_PER_MINUTE": "ingest_preauth_rate_limit_per_minute",
-    "INGEST_PREAUTH_GLOBAL_PER_MINUTE": "ingest_preauth_global_per_minute",
     "TELEMETRY_INGEST_PROCESSING_DEADLINE_SECONDS": "telemetry_ingest_processing_deadline_seconds",
     "TELEMETRY_INGEST_WORKER_CONCURRENCY": "telemetry_ingest_worker_concurrency",
     "TELEMETRY_INGEST_WORKER_MAX_MESSAGES": "telemetry_ingest_worker_max_messages",
@@ -99,7 +90,6 @@ def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     names = set(_assignments(ENV_EXAMPLE))
     names |= {field.upper() for field in Settings.model_fields}
     names |= {field.upper() for field in WorkerSettings.model_fields}
-    names |= {field.upper() for field in IngressSettings.model_fields}
     for name in names:
         monkeypatch.delenv(name, raising=False)
 
@@ -122,7 +112,6 @@ def _assignments(path: Path) -> dict[str, str]:
         assert name not in assignments, f"duplicate {path.name} entry: {name}"
         assignments[name] = value
     return assignments
-
 
 
 def _environment(service: dict[str, Any]) -> dict[str, str]:
@@ -166,13 +155,13 @@ def test_local_worker_depends_on_healthy_elasticmq_dynamodb_and_influxdb() -> No
     assert depends["elasticmq"].get("condition") == "service_healthy"
 
 
-def test_local_compose_only_adds_the_worker_and_the_ingress() -> None:
+def test_local_compose_only_adds_the_workers() -> None:
     services = _services(COMPOSE)
 
-    expected = LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, INGRESS, PROVISIONING_WORKER}
+    expected = LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, PROVISIONING_WORKER}
     assert set(services) == expected
     for name, service in services.items():
-        if name not in {WORKER, INGRESS, PROVISIONING_WORKER}:
+        if name not in {WORKER, PROVISIONING_WORKER}:
             assert PROFILE not in (service.get("profiles") or []), name
 
 
@@ -230,73 +219,7 @@ def test_local_compose_config_parses_with_and_without_the_ingestion_profile(
 
     assert WORKER not in default.stdout.split()
     assert WORKER in profiled.stdout.split()
-    assert INGRESS not in default.stdout.split()
-    assert INGRESS in profiled.stdout.split()
-
-
-def _ingress_settings_from(
-    environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> IngressSettings:
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value)
-    return IngressSettings(_env_file=None)
-
-
-def test_local_ingress_is_built_from_its_dockerfile_in_the_ingestion_profile() -> None:
-    ingress = _services(COMPOSE)[INGRESS]
-
-    assert ingress["profiles"] == [PROFILE]
-    assert ingress["build"] == {"context": ".", "dockerfile": INGRESS_DOCKERFILE}
-    assert "image" not in ingress
-    assert "entrypoint" not in ingress
-    assert ingress["ports"] == ["127.0.0.1:8002:8000"]
-    assert ingress["restart"] == "no"
-
-
-def test_local_ingress_depends_on_healthy_elasticmq_and_dynamodb() -> None:
-    depends = _depends_on(_services(COMPOSE)[INGRESS])
-
-    assert set(depends) == {"elasticmq", "dynamodb-local"}
-    assert depends["elasticmq"].get("condition") == "service_healthy"
-
-
-def test_local_ingress_uses_dummy_credentials_and_validates_its_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    environment = _environment(_services(COMPOSE)[INGRESS])
-
-    settings = _ingress_settings_from(environment, monkeypatch)
-
-    assert environment["AWS_ACCESS_KEY_ID"] == "local"
-    assert environment["AWS_SECRET_ACCESS_KEY"] == "local"
-    assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
-    assert settings.app_env == "local"
-    assert settings.sqs_endpoint_url == "http://elasticmq:9324"
-    assert settings.dynamodb_endpoint_url == "http://dynamodb-local:8000"
-    assert (
-        settings.sqs_telemetry_ingress_queue_url
-        == (_environment(_services(COMPOSE)[WORKER])["SQS_TELEMETRY_INGRESS_QUEUE_URL"])
-    )
-
-
-@pytest.mark.parametrize("compose", [COMPOSE], ids=lambda path: path.name)
-def test_the_ingress_probes_its_health_route(compose: Path) -> None:
-    healthcheck = _services(compose)[INGRESS]["healthcheck"]
-
-    assert healthcheck["test"] == ["CMD", "python3", "-c", HEALTH_PROBE]
-    interval, timeout = _seconds(healthcheck["interval"]), _seconds(healthcheck["timeout"])
-    assert 0 < timeout < interval <= 30
-    assert healthcheck["retries"] >= 3
-
-
-@pytest.mark.parametrize("compose", [COMPOSE], ids=lambda path: path.name)
-def test_the_ingress_environment_holds_only_ingress_settings(compose: Path) -> None:
-    environment = _environment(_services(compose)[INGRESS])
-    ingress_names = {field.upper() for field in IngressSettings.model_fields}
-
-    assert set(environment) <= ingress_names | AWS_SDK_VARIABLES
-    assert not {"AUTH_MODE", "REDIS_URL", "INFLUXDB_TOKEN", REMOVED_FLAG} & environment.keys()
-    assert not [name for name in environment if name.startswith("TELEMETRY_INGEST_")]
+    assert "ingress" not in profiled.stdout.split()
 
 
 @pytest.mark.parametrize("path", [COMPOSE, ENV_EXAMPLE], ids=lambda p: p.name)
@@ -353,9 +276,6 @@ def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) ->
 
 def _p3_defaults() -> dict[str, Any]:
     return {
-        **IngressSettings(
-            _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url="unused"
-        ).model_dump(),
         **WorkerSettings(_env_file=None, app_env="test").model_dump(),
     }
 
@@ -410,12 +330,9 @@ def test_env_example_loads_with_ingestion_dark(
 
     Settings(_env_file=ENV_EXAMPLE)
     worker = WorkerSettings(_env_file=ENV_EXAMPLE)
-    ingress = IngressSettings(_env_file=ENV_EXAMPLE, sqs_telemetry_ingress_queue_url="unused")
-    loaded = {**ingress.model_dump(), **worker.model_dump()}
+    loaded = worker.model_dump()
     defaults = _p3_defaults()
 
-    with pytest.raises(ValidationError):
-        IngressSettings(_env_file=ENV_EXAMPLE)
     for field in P3_SETTINGS.values():
         assert loaded[field] == defaults[field], field
 
@@ -425,7 +342,6 @@ def test_env_example_loads_with_ingestion_dark(
 README = ROOT / "README.md"
 ARCHITECTURE = ROOT / "docs/architecture.md"
 P3_HEADING = re.compile(r"^(?P<level>#{2,3}) .*\bV4 P3\b.*$", re.MULTILINE)
-RUNBOOK_LINK = "docs/p3-ingestion-rollout-runbook.md"
 ARCHITECTURE_HEADINGS_BEFORE_P3_10 = (
     "## V4 architecture baseline",
     "## Delivery status",
@@ -455,25 +371,29 @@ def _assert_documents_p3_wiring(section: str) -> None:
     assert REMOVED_FLAG not in section
     for needle in (
         "limnopulse-gitops",
-        "SQS_TELEMETRY_INGRESS_QUEUE_URL",
-        "/ingest/v2/observations",
-        WORKER,
+        "ADR-022",
+        WORKER.replace("-worker", ""),
         "telemetry_ingest",
     ):
         assert needle in section, needle
     lowered = section.lower()
-    assert "ships dark" in lowered
     assert "rollback" in lowered
     assert "exit 78" in lowered or "exits 78" in lowered or "exit code 78" in lowered
     assert "exits 2" not in lowered and "exit 2 " not in lowered
+    assert "/ingest/v2" not in section
 
 
-def test_readme_documents_the_p3_wiring_and_links_the_runbook() -> None:
+def test_readme_documents_the_p3_wiring() -> None:
     section = _p3_section(README.read_text(encoding="utf-8"))
 
     _assert_documents_p3_wiring(section)
+    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" in section
     assert "scripts/dev/seed_ingest_local.py" in section
+    assert "sensor_sim.py" in section
+    assert "--queue-url" in section
     assert RUNBOOK_LINK in section
+    assert (ROOT / RUNBOOK_LINK).is_file()
+    assert "p3-ingestion-rollout-runbook" not in section
 
 
 def test_architecture_documents_the_p3_wiring_and_keeps_its_pins_and_sections() -> None:

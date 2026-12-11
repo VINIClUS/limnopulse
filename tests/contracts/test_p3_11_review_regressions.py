@@ -1,6 +1,3 @@
-"""P3-11 GREEN review regressions (new file, disclosed in the PR; the approved gate tests are
-frozen). Each test pins one finding of the two diff reviews of the runbook and ADR paragraphs."""
-
 import re
 from pathlib import Path
 
@@ -9,7 +6,7 @@ import yaml
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNBOOK = ROOT / "docs/p3-ingestion-rollout-runbook.md"
+RUNBOOK = ROOT / "docs/runbooks/telemetry-ingest.md"
 ADR_006 = ROOT / "docs/adr/ADR-006-telemetry-has-three-timestamps.md"
 
 
@@ -26,17 +23,10 @@ def _section(name: str) -> str:
 
 
 def test_adr_006_does_not_claim_the_observed_mark_ignores_the_device_clock() -> None:
-    """The observed marks come from `observed_at`; only a skewed clock is kept from pinning them."""
     text = _p3_paragraph(ADR_006)
     assert "never by a replay or a device clock" not in text
     assert re.search(r"skewed device clock never pins the observed mark", text)
     assert re.search(r"`received_at`", text)
-
-
-def test_runbook_release_gate_lists_verify_influx() -> None:
-    text = _section("Preconditions")
-    for target in ("verify-python", "verify-go", "verify-influx", "verify-ingestion"):
-        assert f"`make {target}`" in text, target
 
 
 def test_runbook_suspended_device_is_its_own_bullet() -> None:
@@ -53,8 +43,7 @@ def _runbook() -> str:
 
 
 def test_runbook_least_privilege_matches_the_worker_grants() -> None:
-    """The worker's DynamoDB grant is table-wide, and it may read queue attributes."""
-    text = _section("Preconditions")
+    text = _section("Queues and grants")
     assert "its DynamoDB rows" not in text
     assert re.search(r"read the attributes of the source queue", text)
     assert re.search(r"without a leading-key condition", text)
@@ -90,7 +79,6 @@ def test_runbook_deadline_says_one_place_and_the_four_day_source_limit() -> None
 
 
 def test_runbook_does_not_promise_replay_for_terminal_fences() -> None:
-    """Decommissioned and revoked states are terminal, and a replay keeps the original ids."""
     integrations = (ROOT / "packages/core/src/limnopulse_core/domain/integrations.py").read_text(
         encoding="utf-8"
     )
@@ -116,19 +104,18 @@ def _readme_paragraphs(start: str) -> list[str]:
     return [" ".join(p.split()) for p in text.split("\n\n") if p.strip().startswith(start)]
 
 
-def test_readme_rollbacks_scale_the_ingress_down_instead_of_restarting() -> None:
+def test_readme_rollbacks_scale_the_worker_down_instead_of_restarting() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
     assert "INGEST_V2_ENABLED" not in text
     assert "restart the API" not in text
     (p3,) = _readme_paragraphs("**Rollback:**")
-    assert re.search(r"set the `ingress` replicas to 0", p3)
-    assert "](docs/p3-ingestion-rollout-runbook.md#rollback)" in p3
+    assert re.search(r"set the `telemetry-ingest` replicas to 0", p3)
+    assert "](docs/runbooks/telemetry-ingest.md)" in p3
     architecture = " ".join((ROOT / "docs/architecture.md").read_text(encoding="utf-8").split())
     assert "INGEST_V2_ENABLED" not in architecture
     assert "restart the API" not in architecture
-    assert "set the `ingress` replicas to 0" in architecture
+    assert "set the `telemetry-ingest` replicas to 0" in architecture
     assert "defaults and restart." not in architecture
-    # GitHub's `#rollback` anchor needs a heading whose text is exactly "Rollback".
     assert re.search(r"^#+ Rollback\s*$", RUNBOOK.read_text(encoding="utf-8"), re.MULTILINE)
 
 
@@ -144,7 +131,6 @@ def test_the_compose_worker_leaves_drain_and_wait_at_their_defaults() -> None:
 
 
 def test_runbook_says_a_rerun_after_a_partial_mark_gets_a_new_replay_id() -> None:
-    """#116 P3-09: already on main since P3-11; pinned so it cannot regress."""
     text = _section("Quarantine reconciliation drill")
     assert re.search(r"After a partial mark.{0,300}new replay id", text)
 

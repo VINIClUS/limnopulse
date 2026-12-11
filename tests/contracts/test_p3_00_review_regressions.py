@@ -12,9 +12,7 @@ from limnopulse_core.core.errors import IngressQueueError
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
     ComponentMark,
-    IngestCredentialStatus,
     IngestMarks,
-    IngestObservationBatch,
     IngressEnvelope,
     IngressFence,
     IngressFenceReason,
@@ -23,7 +21,6 @@ from limnopulse_core.domain.ingestion import (
     build_quarantine_entries,
     ingest_audit_item,
 )
-from limnopulse_ingress.api.redacted_validation import redacted_validation_detail
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -33,7 +30,6 @@ from tests.support.ingestion_contract_kits import (
     RECEIVED,
     TENANT,
     component,
-    credential,
     device,
     device_integration,
     envelope,
@@ -44,48 +40,16 @@ from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_fakes import (
     FakeIngressQueue,
     Faults,
-    credential_subject,
     quarantine_subject,
     queue_subject,
     trusted_mapping_subject,
 )
 
-SENTINEL = "SENTINELr2"
 _SERIALIZER = TypeSerializer()
 
 
 def _encode(values: dict) -> dict:
     return {key: _SERIALIZER.serialize(value) for key, value in values.items()}
-
-
-def _detail(payload: dict) -> list[dict]:
-    with pytest.raises(ValidationError) as exc_info:
-        IngestObservationBatch.model_validate_json(json.dumps(payload))
-    return redacted_validation_detail(exc_info.value)
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"source_metadata": {SENTINEL: 5}},
-        {"source_metadata": {"firmware_version": 7, SENTINEL: "x"}},
-        {SENTINEL: 1},
-    ],
-    ids=["metadata-key-non-string", "metadata-mixed", "unknown-observation-key"],
-)
-def test_validation_loc_never_echoes_client_keys(payload: dict) -> None:
-    observation = {
-        "metric_key": "t",
-        "value": 1.0,
-        "source_unit": "C",
-        "observed_at": "2026-10-30T11:59:00Z",
-        **payload,
-    }
-
-    detail = _detail({"external_device_id": "s", "observations": [observation], SENTINEL: 2})
-
-    assert SENTINEL not in json.dumps(detail)
-    assert all(item["loc"][:1] == ["body"] for item in detail)
 
 
 @pytest.mark.asyncio
@@ -121,13 +85,6 @@ def test_component_and_device_marks_need_a_device_id() -> None:
 def test_replay_of_needs_replay() -> None:
     with pytest.raises(ValidationError):
         envelope(replay_of="ing_" + "5" * 32)
-
-
-def test_credential_repr_hides_the_digest() -> None:
-    value = credential()
-
-    assert value.secret_sha256 not in repr(value)
-    assert value.fingerprint in repr(value)
 
 
 # Dynamo fake ------------------------------------------------------------------------------------
@@ -231,9 +188,9 @@ def test_quarantine_entry_payload_matches_its_kind_and_status() -> None:
 def test_audit_items_and_replay_ids_refuse_bad_input() -> None:
     with pytest.raises(ValueError):
         ingest_audit_item(
-            action="ingest_credential.issued",
+            action="unknown.action",
             tenant_id=TENANT,
-            resource_id="ic_" + "a" * 32,
+            resource_id="di_" + "a" * 32,
             before_status=None,
             after_status="active",
             context=AUDIT,
@@ -366,49 +323,11 @@ async def test_fake_queue_refuses_heartbeats_after_visibility_lapsed() -> None:
     assert exc_info.value.retryable is False
 
 
-@pytest.mark.asyncio
-async def test_fake_credentials_issue_only_active_credentials() -> None:
-    subject = credential_subject()
-    await subject.seed_account(integration_account())
-    revoked = credential(
-        status=IngestCredentialStatus.REVOKED, revoked_at=RECEIVED, updated_at=RECEIVED
-    )
-
-    with pytest.raises(ValueError):
-        await subject.repository.create_ingest_credential(revoked, AUDIT)
-
-    assert await subject.repository.get_ingest_credential(revoked.ingest_credential_id) is None
-    assert subject.audit_items() == []
-
-
-@pytest.mark.asyncio
-async def test_fake_revoke_frees_only_its_own_slot() -> None:
-    subject = credential_subject()
-    await subject.seed_account(integration_account())
-    # A seeded credential claims slot 1 without owning the slot row (the row is someone else's).
-    stray = credential()
-    await subject.seed_credential(stray)
-    other = "ic_" + "c" * 32
-    subject.store.slots[(TENANT, ACCOUNT, 1)] = other
-
-    await subject.repository.revoke_ingest_credential(
-        TENANT,
-        ACCOUNT,
-        stray.ingest_credential_id,
-        expected_version=1,
-        revoked_at=RECEIVED,
-        audit=AUDIT,
-    )
-
-    assert subject.store.slots[(TENANT, ACCOUNT, 1)] == other
-
-
 def test_fake_faults_reject_unknown_operations() -> None:
-    subject = credential_subject()
+    subject = quarantine_subject()
 
     with pytest.raises(ValueError):
         subject.fail_next("get_credential_typo", RuntimeError("x"))
-    subject.fail_next("get_ingest_credential", RuntimeError("x"))
     subject.fail_next("get_component", RuntimeError("x"))
 
 

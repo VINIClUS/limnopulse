@@ -1,26 +1,24 @@
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
-import threading
-import urllib.error
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 
-from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming, device_topics
-from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
+from limnopulse_core.adapters.aws_iot_naming import (
+    TELEMETRY_RULE_SQL,
+    AwsIotThingNaming,
+    device_topics,
+)
 from limnopulse_core.domain.ids import is_canonical_id
 from limnopulse_core.domain.ingestion import (
-    CONNECTOR_VERSION_PATTERN,
     ComponentIngestState,
-    IngestObservationBatch,
     ProviderObservationBatch,
     SequenceEvent,
     carries_ownership_field,
@@ -28,6 +26,7 @@ from limnopulse_core.domain.ingestion import (
 )
 from limnopulse_core.domain.metric_catalog import metric_definition
 from limnopulse_core.domain.provider_ingress import (
+    PROVIDER_INGRESS_SCHEMA,
     ProviderIngressMessage,
     normalize_principal,
     provider_ingress_id,
@@ -35,22 +34,20 @@ from limnopulse_core.domain.provider_ingress import (
 from limnopulse_core.domain.telemetry_v2 import QualityFlag, QualityState, SourceObservation
 from limnopulse_workers.domain.telemetry_quality import classify_quality
 from limnopulse_workers.domain.telemetry_units import convert_to_canonical
+from scripts.dev import sensor_sim
 from scripts.dev.sensor_sim import (
     SIM_EPOCH,
-    TOKEN_ENV,
     DeviceIdentity,
-    EntryPoint,
     Fault,
     FaultKind,
     Frame,
     SimulationConfig,
     deliveries,
-    https_delivery,
     iot_delivery,
     jsonl,
     load_profiles,
     main,
-    parse_target,
+    send_deliveries,
     simulate,
 )
 from tests.support.sensor_sim_strategies import device_identities, simulation_configs
@@ -59,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "dev" / "sensor_sim.py"
 PROFILES = load_profiles()
 COMPONENT = "cmp_" + "3" * 32
-TOKEN = "lpi_ic_" + "a" * 32 + "_" + "S" * 43
+QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
 EVERY_FAULT = [f"{kind.value}:0.3" for kind in FaultKind]
 
 
@@ -115,9 +112,8 @@ def stream_events(frames: tuple[Frame, ...]) -> list[SequenceEvent]:
     return events
 
 
-@pytest.mark.parametrize("entry_point", ["https", "iot"])
-def test_the_same_seed_writes_byte_identical_jsonl_in_separate_processes(entry_point: str) -> None:
-    arguments = ["--seed", "1", "--emit", "jsonl", "--steps", "25", "--entry-point", entry_point]
+def test_the_same_seed_writes_byte_identical_jsonl_in_separate_processes() -> None:
+    arguments = ["--seed", "1", "--emit", "jsonl", "--steps", "25"]
     for fault in EVERY_FAULT:
         arguments += ["--fault", fault]
 
@@ -138,23 +134,19 @@ def test_every_payload_honours_the_ingress_and_worker_contracts(
 ) -> None:
     frames = simulate(config)
     assert simulate(config) == frames
-    assert jsonl(deliveries(config, identity, EntryPoint.IOT)) == jsonl(
+    assert jsonl(deliveries(config, identity)) == jsonl(
         iot_delivery(frame, identity) for frame in frames
     )
     naming = AwsIotThingNaming(identity.environment)
     integration = identity.device_integration_id
 
     for frame in frames:
-        https = https_delivery(frame, config, identity)
         iot = iot_delivery(frame, identity)
-        batch = IngestObservationBatch.model_validate(https["body"])
         message = ProviderIngressMessage.model_validate(iot["message"])
         document = json.loads(message.payload())
 
-        assert len(batch.observations) == len(config.metrics)
-        assert idempotency_key_hash(https["headers"]["Idempotency-Key"])
-        assert re.fullmatch(CONNECTOR_VERSION_PATTERN, https["headers"]["X-Connector-Version"])
-        assert document == iot["device_payload"] == {"observations": https["body"]["observations"]}
+        assert document == iot["device_payload"]
+        assert len(document["observations"]) == len(config.metrics)
         assert ProviderObservationBatch.model_validate_json(message.payload())
         assert not carries_ownership_field(document)
         assert normalize_principal(message.principal_id) == message.principal_id.lower()
@@ -167,13 +159,74 @@ def test_every_payload_honours_the_ingress_and_worker_contracts(
             "ing",
         )
         if identity.component_id is not None:
-            for item in https["body"]["observations"]:
+            for item in document["observations"]:
                 SourceObservation.model_validate(item)
         for index, reading in enumerate(frame.readings):
             state = classify(frame, index).state
             assert (state is QualityState.OUT_OF_RANGE) == (
                 FaultKind.OUT_OF_RANGE in reading.faults
             )
+
+
+def rule_projection(sql: str) -> dict[str, str]:
+    select = sql.split("SELECT ", 1)[1].split(" FROM ", 1)[0]
+    projection: dict[str, str] = {}
+    for column in re.split(r",\s+(?![^(]*\))", select):
+        expression, alias = column.rsplit(" AS ", 1)
+        projection[alias.strip()] = expression.strip()
+    return projection
+
+
+@settings(max_examples=40)
+@given(simulation_configs(), device_identities())
+def test_the_simulator_message_is_the_projection_of_the_telemetry_rule(
+    config: SimulationConfig, identity: DeviceIdentity
+) -> None:
+    projection = rule_projection(TELEMETRY_RULE_SQL)
+    assert set(projection) == {
+        "payload_b64",
+        "device_integration_id",
+        "stream",
+        "client_id",
+        "principal_id",
+        "received_at_ms",
+        "schema",
+    }
+
+    for item in deliveries(config, identity):
+        message = item["message"]
+        segments = item["topic"].split("/")
+        device_payload = json.dumps(
+            item["device_payload"], sort_keys=True, separators=(",", ":")
+        ).encode()
+
+        assert set(message) == set(projection)
+        assert projection["payload_b64"] == "encode(*, 'base64')"
+        assert base64.b64decode(message["payload_b64"], validate=True) == device_payload
+        assert projection["device_integration_id"] == "topic(3)"
+        assert message["device_integration_id"] == segments[2]
+        assert projection["stream"] == "topic(4)"
+        assert message["stream"] == segments[3]
+        assert f"topic(4) = '{message['stream']}'" in TELEMETRY_RULE_SQL
+        assert projection["client_id"] == "clientid()"
+        assert message["client_id"] == AwsIotThingNaming(identity.environment).identity_name(
+            segments[2]
+        )
+        assert projection["principal_id"] == "principal()"
+        assert message["principal_id"] == identity.principal()
+        assert projection["received_at_ms"] == "timestamp()"
+        assert type(message["received_at_ms"]) is int
+        assert projection["schema"] == f"'{message['schema']}'"
+        assert message["schema"] == PROVIDER_INGRESS_SCHEMA
+
+
+def test_the_rule_projection_parser_catches_a_dropped_or_renamed_column() -> None:
+    dropped = TELEMETRY_RULE_SQL.replace("clientid() AS client_id, ", "")
+    renamed = TELEMETRY_RULE_SQL.replace("AS stream", "AS kind")
+
+    assert "client_id" not in rule_projection(dropped)
+    assert "stream" not in rule_projection(renamed)
+    assert rule_projection(TELEMETRY_RULE_SQL)["stream"] == "topic(4)"
 
 
 @pytest.mark.parametrize("kind", [FaultKind.GAP, FaultKind.DUPLICATE, FaultKind.OUT_OF_ORDER])
@@ -271,14 +324,6 @@ def test_a_duplicate_repeats_the_same_delivery() -> None:
     assert len(frames) == 12
     for original, copy in zip(frames[::2], frames[1::2], strict=True):
         assert FaultKind.DUPLICATE in copy.faults and FaultKind.DUPLICATE not in original.faults
-        first, again = (
-            https_delivery(original, config, identity),
-            https_delivery(copy, config, identity),
-        )
-        assert (first["body"], first["idempotency_key"]) == (
-            again["body"],
-            again["idempotency_key"],
-        )
         first_iot, again_iot = iot_delivery(original, identity), iot_delivery(copy, identity)
         assert first_iot["message"]["payload_b64"] == again_iot["message"]["payload_b64"]
         assert again_iot["message"]["received_at_ms"] > first_iot["message"]["received_at_ms"]
@@ -341,110 +386,107 @@ def test_configs_reject_impossible_settings() -> None:
         simulate(SimulationConfig(seed=1, metrics=("water.unknown",)))
 
 
-class _Recorder(BaseHTTPRequestHandler):
-    server: "_IngestServer"
+class _Queue:
+    def __init__(self, failing_at: int | None = None) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.failing_at = failing_at
 
-    def do_POST(self) -> None:
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        self.server.requests.append((dict(self.headers), json.loads(body)))
-        status = self.server.statuses.pop(0) if self.server.statuses else 202
-        answer = {"ingress_id": "ing_" + "1" * 32, "accepted_observations": 3, "replayed": False}
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(answer).encode())
-
-    def log_message(self, format: str, *args: Any) -> None:
-        return None
+    def send_message(self, *, QueueUrl: str, MessageBody: str) -> dict[str, str]:
+        if self.failing_at is not None and len(self.sent) == self.failing_at:
+            raise RuntimeError("queue unavailable")
+        self.sent.append((QueueUrl, MessageBody))
+        return {"MessageId": f"m-{len(self.sent)}"}
 
 
-class _IngestServer(ThreadingHTTPServer):
-    requests: list[tuple[dict[str, str], Any]]
-    statuses: list[int]
-
-
-@pytest.fixture
-def ingest_server() -> Iterator[_IngestServer]:
-    server = _IngestServer(("127.0.0.1", 0), _Recorder)
-    server.requests, server.statuses = [], []
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def url_of(server: _IngestServer) -> str:
-    return f"http://127.0.0.1:{server.server_address[1]}/ingest/v2/observations"
-
-
-def test_target_posts_each_delivery_with_the_connector_token(
-    ingest_server: _IngestServer,
-    monkeypatch: pytest.MonkeyPatch,
+def test_queue_url_sends_each_message_unchanged_to_the_queue(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    arguments = [
-        "--seed",
-        "3",
-        "--steps",
-        "3",
-        "--fault",
-        "duplicate:1",
-        "--component-id",
-        COMPONENT,
-    ]
+    queue = _Queue()
     config = SimulationConfig(seed=3, steps=3, faults=(Fault(FaultKind.DUPLICATE, 1.0, 1.0),))
-    expected = deliveries(config, DeviceIdentity(component_id=COMPONENT), EntryPoint.HTTPS)
+    expected = deliveries(config, DeviceIdentity(component_id=COMPONENT))
 
-    assert main([*arguments, "--target", url_of(ingest_server)]) == 0
+    assert (
+        main(
+            [
+                "--seed",
+                "3",
+                "--steps",
+                "3",
+                "--fault",
+                "duplicate:1",
+                "--component-id",
+                COMPONENT,
+                "--queue-url",
+                QUEUE_URL,
+            ],
+            client_factory=lambda: queue,
+            sleep=lambda seconds: None,
+            clock=lambda: datetime(2100, 1, 1, tzinfo=UTC),
+        )
+        == 0
+    )
 
-    assert len(ingest_server.requests) == len(expected) == 6
-    for (headers, body), item in zip(ingest_server.requests, expected, strict=True):
-        assert headers["Authorization"] == f"Bearer {TOKEN}"
-        assert headers["Idempotency-Key"] == item["idempotency_key"]
-        assert headers["X-Connector-Version"] == item["headers"]["X-Connector-Version"]
-        assert body == item["body"]
-    output = capsys.readouterr()
-    assert TOKEN not in output.out + output.err
-    assert output.out.count("status=202") == 6
+    assert len(queue.sent) == len(expected) == 6
+    for (url, body), item in zip(queue.sent, expected, strict=True):
+        assert url == QUEUE_URL
+        assert json.loads(body) == item["message"]
+        assert ProviderIngressMessage.model_validate_json(body)
+    assert capsys.readouterr().out.count("message_id=") == 6
 
 
-def test_target_fails_when_a_delivery_is_refused(
-    ingest_server: _IngestServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    ingest_server.statuses.append(409)
+def test_a_queue_failure_stops_the_run_with_the_error() -> None:
+    queue = _Queue(failing_at=1)
+    config = SimulationConfig(seed=3, steps=3)
 
-    assert main(["--seed", "3", "--steps", "2", "--target", url_of(ingest_server)]) == 1
-    assert len(ingest_server.requests) == 2
+    with pytest.raises(RuntimeError, match="queue unavailable"):
+        send_deliveries(deliveries(config, DeviceIdentity()), queue, QUEUE_URL)
+
+    assert len(queue.sent) == 1
 
 
-def test_target_reports_transport_failures(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+def test_a_live_queue_run_paces_deliveries_on_the_simulated_timeline() -> None:
+    queue = _Queue()
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    elapsed: list[float] = []
 
-    def unreachable(request: Any, timeout: float) -> Any:
-        raise urllib.error.URLError("refused")
+    def clock() -> datetime:
+        return start + timedelta(seconds=sum(elapsed))
 
-    target = "http://127.0.0.1:9/ingest/v2/observations"
-    assert main(["--steps", "2", "--target", target], opener=unreachable) == 1
-    assert capsys.readouterr().out.count("failed in transport: URLError") == 2
+    arguments = ["--steps", "3", "--interval-seconds", "60", "--start", "2030-01-01T00:00:00Z"]
+
+    assert (
+        main(
+            [*arguments, "--queue-url", QUEUE_URL],
+            client_factory=lambda: queue,
+            clock=clock,
+            sleep=elapsed.append,
+        )
+        == 0
+    )
+    assert elapsed == [60.0, 60.0]
+    assert len(queue.sent) == 3
+
+
+def test_sending_without_a_schedule_never_sleeps() -> None:
+    queue = _Queue()
+    slept: list[float] = []
+    items = deliveries(SimulationConfig(seed=1, steps=3), DeviceIdentity())
+
+    send_deliveries(items, queue, QUEUE_URL, sleep=slept.append)
+
+    assert slept == []
+    assert len(queue.sent) == 3
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
+        [],
+        ["--emit", "jsonl", "--queue-url", QUEUE_URL],
+        ["--emit", "csv"],
         ["--target", "http://127.0.0.1:9/ingest/v2/observations"],
-        ["--target", "http://127.0.0.1:9/ingest/v2/observations", "--entry-point", "iot"],
-        ["--target", "http://example.com/ingest/v2/observations"],
-        ["--target", "https://ingest.example/other"],
-        ["--target", "https://user:pw@ingest.example/ingest/v2/observations"],
-        ["--target", "https://ingest.example/ingest/v2/observations?x=1"],
-        ["--target", "file:///etc/passwd"],
+        ["--emit", "jsonl", "--entry-point", "iot"],
+        ["--emit", "jsonl", "--external-device-id", "sensor-sim-01"],
         ["--emit", "jsonl", "--fault", "bogus"],
         ["--emit", "jsonl", "--fault", "spike:2"],
         ["--emit", "jsonl", "--fault", "spike:0.1:1:2"],
@@ -454,11 +496,7 @@ def test_target_reports_transport_failures(
         ["--emit", "jsonl", "--steps", "0"],
     ],
 )
-def test_the_cli_refuses_bad_usage(arguments: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(TOKEN_ENV, raising=False)
-    if "iot" in arguments:
-        monkeypatch.setenv(TOKEN_ENV, TOKEN)
-
+def test_the_cli_refuses_bad_usage(arguments: list[str]) -> None:
     with pytest.raises(SystemExit) as raised:
         main(arguments)
     assert raised.value.code == 2
@@ -470,58 +508,25 @@ def test_start_now_is_accepted_for_live_targets(capsys: pytest.CaptureFixture[st
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("https://ingest.example/ingest/v2/observations", "https://ingest.example"),
-        ("https://ingest.example:8443/ingest/v2/observations", "https://ingest.example:8443"),
-        ("HTTP://127.0.0.1:9/ingest/v2/observations", "http://127.0.0.1:9"),
-        ("http://[::1]:9/ingest/v2/observations", "http://[::1]:9"),
-    ],
-)
-def test_targets_are_rebuilt_from_validated_parts(value: str, expected: str) -> None:
-    assert parse_target(value) == expected + "/ingest/v2/observations"
-
-
-@pytest.mark.parametrize(
     "other",
     [
-        DeviceIdentity(external_device_id="sensor-sim-02"),
+        DeviceIdentity(device_integration_id="di_" + "6" * 32),
         DeviceIdentity(component_id=COMPONENT),
         DeviceIdentity(with_sequence=False),
+        DeviceIdentity(principal_id="f" * 64),
     ],
 )
-def test_a_different_request_identity_gets_different_idempotency_keys(
-    other: DeviceIdentity,
-) -> None:
-    config = SimulationConfig(seed=5, steps=3, faults=(Fault(FaultKind.DUPLICATE, 1.0, 1.0),))
-    base = deliveries(config, DeviceIdentity(), EntryPoint.HTTPS)
-    changed = deliveries(config, other, EntryPoint.HTTPS)
+def test_a_different_identity_changes_every_delivery(other: DeviceIdentity) -> None:
+    config = SimulationConfig(seed=5, steps=3)
+    base = jsonl(item["message"] for item in deliveries(config, DeviceIdentity()))
+    changed = jsonl(item["message"] for item in deliveries(config, other))
 
-    assert {item["idempotency_key"] for item in base}.isdisjoint(
-        item["idempotency_key"] for item in changed
-    )
-    for items in (base, changed):
-        by_step: dict[int, set[str]] = {}
-        for item in items:
-            by_step.setdefault(item["step"], set()).add(item["idempotency_key"])
-        assert all(len(keys) == 1 for keys in by_step.values())
+    assert set(base).isdisjoint(changed)
 
 
-def test_a_live_target_paces_deliveries_on_the_simulated_timeline(
-    ingest_server: _IngestServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(TOKEN_ENV, TOKEN)
-    start = datetime(2030, 1, 1, tzinfo=UTC)
-    elapsed: list[float] = []
+def test_the_simulator_has_no_https_surface() -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
 
-    def clock() -> datetime:
-        return start + timedelta(seconds=sum(elapsed))
-
-    arguments = ["--steps", "3", "--interval-seconds", "60", "--start", "2030-01-01T00:00:00Z"]
-
-    assert (
-        main([*arguments, "--target", url_of(ingest_server)], clock=clock, sleep=elapsed.append)
-        == 0
-    )
-    assert elapsed == [60.0, 60.0]
-    assert len(ingest_server.requests) == 3
+    for removed in ("EntryPoint", "https_delivery", "lpi_", "Authorization", "/ingest/v2"):
+        assert removed not in source
+    assert not hasattr(sensor_sim, "TOKEN_ENV")

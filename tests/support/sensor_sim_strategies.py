@@ -13,7 +13,7 @@ from scripts.dev.sensor_sim import (
     SimulationConfig,
     load_profiles,
 )
-from tests.support.property_strategies import HEX_DIGITS, canonical_ids, safe_ids
+from tests.support.property_strategies import HEX_DIGITS, canonical_ids
 
 PROFILE_KEYS = sorted(load_profiles())
 ALL_FAULT_KINDS = tuple(FaultKind)
@@ -57,7 +57,6 @@ def simulation_configs(
 def device_identities() -> st.SearchStrategy[DeviceIdentity]:
     return st.builds(
         DeviceIdentity,
-        external_device_id=safe_ids(),
         component_id=st.none() | canonical_ids("cmp"),
         device_integration_id=canonical_ids("di"),
         environment=st.from_regex(ENVIRONMENT_NAME_PATTERN, fullmatch=True),

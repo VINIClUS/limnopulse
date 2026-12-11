@@ -85,8 +85,6 @@ def test_provider_partitions_never_collide_with_existing_partitions() -> None:
         keys.tenant_partition(TENANT).split("#")[0],
         keys.device_lookup(DEVICE)["PK"].split("#")[0],
         keys.external_identity("mqtt_direct", FINGERPRINT)["PK"].split("#")[0],
-        keys.ingest_credential("ic_1")["PK"].split("#")[0],
-        keys.ingress_receipt("ia_1", FINGERPRINT)["PK"].split("#")[0],
         keys.quarantine_partition(TENANT).split("#")[0],
         keys.component("cmp_1")["PK"].split("#")[0],
         keys.connector_health("ia_1")["PK"].split("#")[0],

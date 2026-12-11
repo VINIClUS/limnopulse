@@ -1,10 +1,9 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from limnopulse_core.domain.ingestion import epoch_microseconds
 from limnopulse_core.domain.metric_catalog import metric_definition
 from limnopulse_core.domain.telemetry_v2 import CanonicalObservation, observation_event_id
 from limnopulse_core.domain.telemetry_v2_schema import (
@@ -20,6 +19,7 @@ from limnopulse_workers.domain.telemetry_quality import delay_ms
 from tests.support.property_strategies import printable_text, utc_instants
 from tests.support.telemetry_v2_vectors import load_vectors, scenario
 
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 FLUX_REJECTED = "".join(chr(code) for code in [*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20)])
 FLUX_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
 SCENARIO_NAMES = sorted(load_vectors()["scenarios"])
@@ -33,6 +33,11 @@ flux_text = st.text(
 never_an_id = st.tuples(printable_text(0, 10), st.sampled_from("# /\n"), printable_text(0, 10)).map(
     "".join
 )
+
+
+def epoch_microseconds(value: datetime) -> int:
+    delta = value - EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
 def decode_flux_literal(literal: str) -> str:

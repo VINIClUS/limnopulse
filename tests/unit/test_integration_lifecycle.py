@@ -40,7 +40,6 @@ from tests.support.ingestion_contract_kits import (
     OTHER_TENANT,
     PROVIDER,
     RECEIVED,
-    SECRET,
     TENANT,
     device_integration,
     integration_account,
@@ -56,6 +55,8 @@ from tests.unit.test_dynamodb_integration_resolver import (
 )
 
 LATER = RECEIVED + timedelta(minutes=5)
+SECRET = "A" * 21 + "_-" + "b" * 20
+VENDOR = "vendor_poll_acme"
 
 
 def _allowed(check: Callable[[Any, Any], None], current: Any, target: Any) -> bool:
@@ -362,7 +363,7 @@ async def test_account_transition_writes_one_audit_item_in_the_same_transaction(
         AUDIT.ip,
         AUDIT.user_agent,
     )
-    assert item["fingerprint"] is None
+    assert "fingerprint" not in item
     assert item["PK"] == f"TENANT#{TENANT}#MONTH#{LATER:%Y-%m}"
     assert subject.audit_items() == [item]
 
@@ -425,7 +426,7 @@ def _service(subject: DynamoIngestionSubject) -> IntegrationLifecycleService:
 async def test_service_stamps_updated_at_from_its_clock() -> None:
     subject = fake_subject()
     await subject.seed_account(integration_account())
-    await subject.seed_device_integration(device_integration())
+    await subject.seed_device_integration(device_integration(provider_key=VENDOR))
 
     account = await _service(subject).transition_integration_account(
         TENANT, ACCOUNT, IntegrationAccountStatus.ERROR, expected_version=1, audit=AUDIT

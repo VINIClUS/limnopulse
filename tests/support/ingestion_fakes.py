@@ -9,7 +9,6 @@ These fakes are frozen with the P3-00 contract kits; waves 1-4 use them without 
 """
 
 import asyncio
-import hmac
 import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping, Sequence
@@ -17,7 +16,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
 from limnopulse_core.core.errors import (
     ConflictError,
     IngressMessageTooLarge,
@@ -26,46 +24,30 @@ from limnopulse_core.core.errors import (
 )
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.device_credentials import CredentialStatus
-from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceV2
-from limnopulse_core.domain.ids import default_component_id_for_legacy_device
+from limnopulse_core.domain.devices_v2 import DeviceComponent, DeviceV2
 from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
-    TRANSPORT_PROVIDER_KEYS,
-    AuthenticatedSource,
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
     DeviceIngestState,
-    IngestCredential,
-    IngestCredentialStatus,
     IngestMarks,
-    IngestObservationBatch,
     IngressAcceptance,
     IngressAcceptanceResult,
-    IngressAdmission,
     IngressDefer,
-    IngressDenial,
     IngressEnvelope,
     IngressFence,
     IngressQueueMessage,
-    IngressReceipt,
-    IngressReceiptState,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
     TrustedIngress,
     build_trusted_context,
-    classify_admission,
     classify_fence,
     ingest_audit_item,
-    ingest_secret_sha256,
-    ingress_message_bytes,
-    is_ingress_receipt_live,
-    parse_ingest_token,
     require_metric_labels,
-    resolve_component_selectors,
 )
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
@@ -75,13 +57,9 @@ from limnopulse_core.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_core.domain.telemetry_v2 import SourceObservation, SourceType
 from limnopulse_core.repositories import ingestion as ingestion_ports
 from limnopulse_core.repositories.device_credentials import CertificateBinding
-from tests.support.ingestion_contract_kits import STORE_READS
-
-_ISSUABLE = frozenset({IntegrationAccountStatus.PENDING, IntegrationAccountStatus.ACTIVE})
-_DUMMY_DIGEST = "0" * 64
+from tests.support.ingestion_contract_kits import STORE_READS, ingress_message_bytes
 
 
 def _now() -> datetime:
@@ -133,10 +111,7 @@ class IngestionStore:
         self.external_ids: dict[tuple[str, str], tuple[str, str]] = {}
         self.devices: dict[tuple[str, str], DeviceV2] = {}
         self.components: dict[tuple[str, str], DeviceComponent] = {}
-        self.credentials: dict[str, IngestCredential] = {}
-        self.slots: dict[tuple[str, str, int], str] = {}
         self.audit: list[dict[str, Any]] = []
-        self.receipts: dict[tuple[str, str], IngressReceipt] = {}
         self.quarantine: dict[tuple[str, str], QuarantineEntry] = {}
         self.component_states: dict[str, dict[str, Any]] = {}
         self.device_states: dict[str, dict[str, Any]] = {}
@@ -144,10 +119,6 @@ class IngestionStore:
         self.resolution_horizons: dict[str, dict[str, Any]] = {}
         self.certificate_bindings: dict[tuple[str, str], CertificateBinding] = {}
         self.completions: dict[str, dict[str, str]] = {}
-
-    def get_ingest_credential(self, ingest_credential_id: str) -> IngestCredential | None:
-        self.faults.check("get_ingest_credential")
-        return self.credentials.get(ingest_credential_id)
 
     def get_integration_account(
         self, tenant_id: str, integration_account_id: str
@@ -181,148 +152,6 @@ class IngestionStore:
 
 
 # Ports ---------------------------------------------------------------------------------------
-
-
-class FakeIngestCredentialRepository:
-    def __init__(self, store: IngestionStore) -> None:
-        self.store = store
-
-    async def get_ingest_credential(self, ingest_credential_id: str) -> IngestCredential | None:
-        self.store.faults.check("get_ingest_credential")
-        return self.store.credentials.get(ingest_credential_id)
-
-    async def list_ingest_credentials(
-        self, tenant_id: str, integration_account_id: str
-    ) -> list[IngestCredential]:
-        self.store.faults.check("list_ingest_credentials")
-        return sorted(
-            (
-                item
-                for item in self.store.credentials.values()
-                if (item.tenant_id, item.integration_account_id)
-                == (tenant_id, integration_account_id)
-            ),
-            key=lambda item: item.ingest_credential_id,
-        )
-
-    async def create_ingest_credential(
-        self, credential: IngestCredential, audit: AuditContext
-    ) -> IngestCredential:
-        self.store.faults.check("create_ingest_credential")
-        # One atomic step: the account check, the slot, the row and the audit item.
-        account = self.store.accounts.get((credential.tenant_id, credential.integration_account_id))
-        if account is None:
-            raise NotFoundError("integration account not found")
-        if (
-            account.status not in _ISSUABLE
-            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
-        ):
-            raise ConflictError("integration account cannot issue ingest credentials")
-        if credential.status != IngestCredentialStatus.ACTIVE or credential.revoked_at is not None:
-            raise ValueError("a new ingest credential must be active")
-        slot = (credential.tenant_id, credential.integration_account_id, credential.slot)
-        if slot in self.store.slots or credential.ingest_credential_id in self.store.credentials:
-            raise ConflictError("ingest credential slot is taken")
-        self.store.credentials[credential.ingest_credential_id] = credential
-        self.store.slots[slot] = credential.ingest_credential_id
-        self.store.audit.append(
-            ingest_audit_item(
-                action="ingest_credential.issued",
-                tenant_id=credential.tenant_id,
-                resource_id=credential.ingest_credential_id,
-                before_status=None,
-                after_status=credential.status.value,
-                context=audit,
-                now=credential.created_at,
-                fingerprint=credential.fingerprint,
-            )
-        )
-        return credential
-
-    async def revoke_ingest_credential(
-        self,
-        tenant_id: str,
-        integration_account_id: str,
-        ingest_credential_id: str,
-        *,
-        expected_version: int,
-        revoked_at: datetime,
-        audit: AuditContext,
-    ) -> IngestCredential:
-        self.store.faults.check("revoke_ingest_credential")
-        current = self.store.credentials.get(ingest_credential_id)
-        if (
-            current is None
-            or (current.tenant_id, current.integration_account_id)
-            != (tenant_id, integration_account_id)
-            or current.status != IngestCredentialStatus.ACTIVE
-        ):
-            raise NotFoundError("ingest credential not found")
-        if current.version != expected_version:
-            raise ConflictError("ingest credential version conflict")
-        revoked = IngestCredential.model_validate(
-            {
-                **current.model_dump(),
-                "status": IngestCredentialStatus.REVOKED,
-                "revoked_at": revoked_at,
-                "updated_at": revoked_at,
-                "version": current.version + 1,
-            }
-        )
-        self.store.credentials[ingest_credential_id] = revoked
-        slot = (tenant_id, integration_account_id, current.slot)
-        # The D2 slot Delete is conditioned on `ingest_credential_id = :ic`.
-        if self.store.slots.get(slot) == ingest_credential_id:
-            del self.store.slots[slot]
-        self.store.audit.append(
-            ingest_audit_item(
-                action="ingest_credential.revoked",
-                tenant_id=tenant_id,
-                resource_id=ingest_credential_id,
-                before_status=current.status.value,
-                after_status=revoked.status.value,
-                context=audit,
-                now=revoked_at,
-                fingerprint=current.fingerprint,
-            )
-        )
-        return revoked
-
-
-class FakeConnectorAuthenticator:
-    def __init__(self, store: IngestionStore) -> None:
-        self.store = store
-
-    async def authenticate(self, token: str) -> AuthenticatedSource | None:
-        self.store.faults.check("authenticate")
-        parsed = parse_ingest_token(token)
-        if parsed is None:
-            return None
-        credential_id, secret = parsed
-        credential = self.store.get_ingest_credential(credential_id)
-        digest = ingest_secret_sha256(secret)
-        if credential is None:
-            hmac.compare_digest(digest, _DUMMY_DIGEST)  # one dummy comparison
-            return None
-        if not hmac.compare_digest(digest, credential.secret_sha256):
-            return None
-        if credential.status != IngestCredentialStatus.ACTIVE:
-            return None
-        account = self.store.get_integration_account(
-            credential.tenant_id, credential.integration_account_id
-        )
-        if (
-            account is None
-            or account.status != IntegrationAccountStatus.ACTIVE
-            or account.provider_key not in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]
-        ):
-            return None
-        return AuthenticatedSource(
-            tenant_id=credential.tenant_id,
-            integration_account_id=credential.integration_account_id,
-            provider_key=account.provider_key,
-            ingest_credential_id=credential.ingest_credential_id,
-        )
 
 
 class FakeExternalIdentityResolver:
@@ -434,62 +263,10 @@ class FakeConsistentDeviceReader:
 
 
 class FakeTrustedMapping:
-    """Admission and fence over the store, through the pure P3-00 classifiers."""
+    """Fence over the store, through the pure P3-00 classifier."""
 
     def __init__(self, store: IngestionStore) -> None:
         self.store = store
-
-    async def admit(
-        self, source: AuthenticatedSource, batch: IngestObservationBatch
-    ) -> IngressAdmission | IngressDenial:
-        self.store.faults.check("admit")
-        identity_hash = account_scoped_identity_hash(
-            source.provider_key, source.integration_account_id, batch.external_device_id
-        )
-        integration = self.store.resolve_external_identity(source.provider_key, identity_hash)
-        account = self.store.get_integration_account(
-            source.tenant_id, source.integration_account_id
-        )
-        device = None
-        if integration is not None:
-            device = self.store.get_device(integration.tenant_id, integration.device_id)
-        denied = classify_admission(source, integration, account, device)
-        if denied is not None:
-            return IngressDenial(reason=denied)
-        default_component_id = default_component_id_for_legacy_device(
-            integration.tenant_id, integration.device_id
-        )
-        wanted = {item.component_id for item in batch.observations} - {None}
-        if any(item.component_id is None for item in batch.observations):
-            wanted.add(default_component_id)
-        active = set()
-        for component_id in sorted(wanted):
-            component = self.store.get_component(integration.tenant_id, component_id)
-            if (
-                component is not None
-                and component.device_id == integration.device_id
-                and component.status == ComponentStatus.ACTIVE
-            ):
-                active.add(component_id)
-        resolved = resolve_component_selectors(
-            batch.observations,
-            default_component_id=default_component_id,
-            active_component_ids=active,
-        )
-        if isinstance(resolved, IngressDenial):
-            return resolved
-        observations = tuple(
-            SourceObservation.model_validate(
-                {**item.model_dump(mode="json"), "component_id": component_id}
-            )
-            for item, component_id in zip(batch.observations, resolved, strict=True)
-        )
-        return IngressAdmission(
-            source=source,
-            device_integration=integration,
-            device=device,
-            observations=observations,
-        )
 
     async def fence(
         self, envelope: IngressEnvelope
@@ -513,43 +290,6 @@ class FakeTrustedMapping:
             context=build_trusted_context(envelope, integration),
             observations=envelope.observations,
         )
-
-
-class FakeIngressReceiptRepository:
-    def __init__(self, store: IngestionStore) -> None:
-        self.store = store
-
-    async def get_ingress_receipt(
-        self, integration_account_id: str, key_sha256: str
-    ) -> IngressReceipt | None:
-        self.store.faults.check("get_ingress_receipt")
-        return self.store.receipts.get((integration_account_id, key_sha256))
-
-    async def claim_ingress_receipt(
-        self, receipt: IngressReceipt, *, now: datetime
-    ) -> IngressReceipt:
-        self.store.faults.check("claim_ingress_receipt")
-        key = (receipt.integration_account_id, receipt.key_sha256)
-        current = self.store.receipts.get(key)
-        if current is not None and is_ingress_receipt_live(current, now):
-            return current
-        self.store.receipts[key] = receipt
-        return receipt
-
-    async def mark_ingress_receipt_enqueued(
-        self, integration_account_id: str, key_sha256: str, ingress_id: str, *, at: datetime
-    ) -> None:
-        self.store.faults.check("mark_ingress_receipt_enqueued")
-        key = (integration_account_id, key_sha256)
-        current = self.store.receipts.get(key)
-        if (
-            current is not None
-            and current.ingress_id == ingress_id
-            and current.state == IngressReceiptState.PENDING
-        ):
-            self.store.receipts[key] = current.model_copy(
-                update={"state": IngressReceiptState.ENQUEUED}
-            )
 
 
 class FakeIngressQueue:
@@ -895,20 +635,6 @@ class InMemoryRateLimiter:
         return (1 - tokens) / self.refill_per_second
 
 
-class FakeEntitlementCheck:
-    """Default allow, like the P3 `AllowDirectIngressEntitlements` hook."""
-
-    def __init__(self, faults: Faults, *, allow: bool = True) -> None:
-        self.faults = faults
-        self.allow = allow
-
-    async def allows(
-        self, tenant_id: str, integration_account_id: str, observation_count: int
-    ) -> bool:
-        self.faults.check("allows")
-        return self.allow
-
-
 class RecordingTelemetryMetrics:
     """Records `{"metric", "value", "labels"}` objects, the structured-log shape."""
 
@@ -948,9 +674,6 @@ class KitSubject:
     async def seed_account(self, account: IntegrationAccount) -> None:
         self.store.accounts[(account.tenant_id, account.integration_account_id)] = account
 
-    async def seed_credential(self, credential: IngestCredential) -> None:
-        self.store.credentials[credential.ingest_credential_id] = credential
-
     async def seed_device_integration(self, integration: DeviceIntegration) -> None:
         key = (integration.tenant_id, integration.device_integration_id)
         self.store.device_integrations[key] = integration
@@ -975,14 +698,6 @@ class KitSubject:
         return list(self.metrics.records)
 
 
-def credential_subject() -> KitSubject:
-    return KitSubject(repository=lambda s: FakeIngestCredentialRepository(s.store))
-
-
-def authenticator_subject() -> KitSubject:
-    return KitSubject(authenticator=lambda s: FakeConnectorAuthenticator(s.store))
-
-
 def resolver_subject() -> KitSubject:
     return KitSubject(resolver=lambda s: FakeExternalIdentityResolver(s.store))
 
@@ -999,10 +714,6 @@ def trusted_mapping_subject() -> KitSubject:
     return KitSubject(mapping=lambda s: FakeTrustedMapping(s.store))
 
 
-def receipt_subject() -> KitSubject:
-    return KitSubject(repository=lambda s: FakeIngressReceiptRepository(s.store))
-
-
 def queue_subject() -> KitSubject:
     subject = KitSubject(producer=lambda s: FakeIngressQueue(s.faults))
     subject.consumer = subject.producer
@@ -1015,10 +726,6 @@ def quarantine_subject() -> KitSubject:
 
 def ingest_state_subject() -> KitSubject:
     return KitSubject(repository=lambda s: FakeIngestStateRepository(s.store))
-
-
-def entitlement_subject() -> KitSubject:
-    return KitSubject(check=lambda s: FakeEntitlementCheck(s.faults))
 
 
 def metrics_subject() -> KitSubject:

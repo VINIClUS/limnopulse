@@ -60,7 +60,7 @@ EXPECTED_INVENTORY_METADATA = {
     "AWS IoT direct adapter": (
         "implemented",
         "Keep AWS identifiers and credentials in integration records behind the adapter; "
-        "default-off until `aws_iot` and `AWS_IOT_PROVISIONING_WORKER_ENABLED` are on.",
+        "the only device ingress (ADR-022), on while `telemetry_ingress` is true.",
         "Phase 5",
     ),
     "Billing/Push/SMS/commands": (
@@ -96,6 +96,7 @@ EXPECTED_ADR_FILES = (
     "ADR-019-redis-valkey-is-optional-acceleration.md",
     "ADR-020-each-worker-role-is-a-supervised-process.md",
     "ADR-021-delivery-is-gitops-on-k3s.md",
+    "ADR-022-iot-core-is-the-only-device-ingress.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -169,6 +170,9 @@ EXPECTED_ADR_TITLES = {
         "# ADR-021 — Delivery is GitOps on a single-node k3s; images are built in the cluster "
         "and promoted by one reviewed pull request."
     ),
+    "ADR-022-iot-core-is-the-only-device-ingress.md": (
+        "# ADR-022 — AWS IoT Core is the only device ingress."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -196,6 +200,7 @@ EXPECTED_ADR_ENTRY_PHASES = {
         "Before any Go worker runs in production"
     ),
     "ADR-021-delivery-is-gitops-on-k3s.md": "Delivery after the Compose production path",
+    "ADR-022-iot-core-is-the-only-device-ingress.md": "After the Phase 5 AWS IoT cutover",
 }
 EXPECTED_ADR_SECTION_HEADINGS = (
     "## Context",
@@ -569,6 +574,7 @@ REQUIRED_ADR_GATE_PATTERNS = {
     "ADR-019-redis-valkey-is-optional-acceleration.md": (),
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
     "ADR-021-delivery-is-gitops-on-k3s.md": (),
+    "ADR-022-iot-core-is-the-only-device-ingress.md": (),
 }
 FORBIDDEN_ADR_GATE_PATTERNS = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -828,6 +834,7 @@ FORBIDDEN_ADR_GATE_PATTERNS = {
     "ADR-019-redis-valkey-is-optional-acceleration.md": (),
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
     "ADR-021-delivery-is-gitops-on-k3s.md": (),
+    "ADR-022-iot-core-is-the-only-device-ingress.md": (),
     "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md": (
         r"\bStripe webhook ingress may return 2xx before durable queue acceptance\b",
         r"\btransient Stripe enqueue failure may return 2xx instead of 5xx\b",
@@ -1999,13 +2006,28 @@ CODEX_REVIEW_GATE_CASES += tuple(
     build_codex_review_gate_case(*case)
     for case in (
         (
-            "AWS IoT adapter ships default-off",
+            "AWS IoT adapter is the only device ingress",
             "ADR-001-aws-iot-is-an-integration-adapter.md",
-            "Phase 5 status: the AWS IoT adapter is implemented and ships default-off; OpenTofu "
-            "creates its rules, device policy, queues and provisioning principal only while "
-            "`aws_iot` is true, and the deploy runs the provisioning worker only while "
-            "`AWS_IOT_PROVISIONING_WORKER_ENABLED` is true.",
-            "Phase 5 may enable the AWS IoT adapter by default.",
+            "Phase 5 status: the AWS IoT adapter is implemented and, since ADR-022, is the only "
+            "device ingress; OpenTofu creates its rules, device policy, queues and provisioning "
+            "principal while `telemetry_ingress` is true, and production runs the "
+            "`aws-iot-provisioning` Deployment.",
+            "A second device ingress may bypass the AWS IoT adapter without its own record.",
+        ),
+        (
+            "Device telemetry only through the IoT rule",
+            "ADR-022-iot-core-is-the-only-device-ingress.md",
+            "Device telemetry and health must reach the telemetry ingress queue only through the "
+            "AWS IoT telemetry rule; no service may accept device telemetry over HTTPS.",
+            "A service may accept device telemetry over HTTPS.",
+        ),
+        (
+            "Internal envelope is replay-only",
+            "ADR-022-iot-core-is-the-only-device-ingress.md",
+            "The telemetry ingest worker must reject a `telemetry-ingress@1` message that is not "
+            "an operator replay.",
+            "The telemetry ingest worker may accept a `telemetry-ingress@1` message that is not "
+            "an operator replay.",
         ),
         (
             "AWS IoT scoped subscription deviation",

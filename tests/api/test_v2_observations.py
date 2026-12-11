@@ -102,7 +102,7 @@ def stored(
             QualityProvenance.REPLAY,
         ),
         sequence=sequence,
-        source_type=SourceType.HTTPS,
+        source_type=SourceType.MQTT,
     )
 
 

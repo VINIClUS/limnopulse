@@ -228,13 +228,13 @@ def test_encode_observation_line_writes_present_optionals() -> None:
             sequence=0,
             integration_id=INTEGRATION,
             source_event_id="evt-7",
-            source_type=SourceType.HTTPS,
+            source_type=SourceType.MQTT,
         )
     )
     assert ",sequence=0i," in line
     assert f',integration_id="{INTEGRATION}",' in line
     assert ',source_event_id="evt-7",' in line
-    assert ',source_type="https",' in line
+    assert ',source_type="mqtt",' in line
 
 
 def test_encode_observation_line_writes_sentinels_for_absent_optionals() -> None:

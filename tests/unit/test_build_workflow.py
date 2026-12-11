@@ -6,20 +6,12 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_APPS = {"api", "frontend", "ingress", "python-workers", "go-workers"}
+IMAGE_APPS = {"api", "frontend", "python-workers", "go-workers"}
 WORKER_SYNCS = [
     "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-workers",
     "RUN uv sync --locked --no-dev --no-editable --package limnopulse-workers",
 ]
 WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.telemetry_ingest"]'
-INGRESS_SYNCS = [
-    "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-ingress",
-    "RUN uv sync --locked --no-dev --no-editable --package limnopulse-ingress",
-]
-INGRESS_ENTRYPOINT = (
-    'ENTRYPOINT ["uvicorn", "--factory", "limnopulse_ingress.main:create_app", '
-    '"--host", "0.0.0.0", "--port", "8000"]'
-)
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 GO_BINARIES = {
     "alert-evaluator",
@@ -43,7 +35,6 @@ def test_the_build_workflow_runs_on_pull_requests_only():
     assert workflow["jobs"]["image"]["strategy"]["matrix"]["app"] == [
         "api",
         "frontend",
-        "ingress",
         "python-workers",
         "go-workers",
     ]
@@ -190,35 +181,9 @@ def test_python_workers_image_installs_only_the_workers_member_as_a_non_root_use
     assert lines[-1] == WORKER_ENTRYPOINT
 
 
-def test_ingress_image_installs_only_the_ingress_member_as_a_non_root_user():
-    lines = [line.strip() for line in (ROOT / "Dockerfile.ingress").read_text().splitlines()]
-    api = [line.strip() for line in (ROOT / "Dockerfile.api").read_text().splitlines()]
-    syncs = [index for index, line in enumerate(lines) if line.startswith("RUN uv sync")]
-
-    assert [lines[index] for index in syncs] == INGRESS_SYNCS
-    copied_before_dependencies = {
-        token for line in lines[: syncs[0]] if line.startswith("COPY ") for token in line.split()
-    }
-    assert "packages/ingress/pyproject.toml" in _member_manifests()
-    for manifest in ("pyproject.toml", "uv.lock", *_member_manifests()):
-        assert manifest in copied_before_dependencies, manifest
-    assert lines[syncs[0] + 1 : syncs[1]] == [
-        "",
-        "COPY packages/core ./packages/core",
-        "COPY packages/ingress ./packages/ingress",
-    ]
-    assert [line for line in lines if line.startswith("FROM ")] == [
-        line for line in api if line.startswith("FROM ")
-    ]
-    assert [line for line in lines if line.startswith("COPY --from=build")] == [
-        "COPY --from=build /app/.venv /app/.venv"
-    ]
-    assert "USER nonroot:nonroot" in lines
-    assert lines.index("USER nonroot:nonroot") < lines.index(INGRESS_ENTRYPOINT)
-    assert "EXPOSE 8000" in lines
-    assert "STOPSIGNAL SIGTERM" in lines
-    assert "HEALTHCHECK NONE" in lines
-    assert lines[-1] == INGRESS_ENTRYPOINT
+def test_there_is_no_ingress_image():
+    assert not (ROOT / "Dockerfile.ingress").exists()
+    assert "packages/ingress/pyproject.toml" not in _member_manifests()
 
 
 def test_sonar_covers_every_python_member():

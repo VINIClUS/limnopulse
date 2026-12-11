@@ -26,25 +26,34 @@ from limnopulse_core.adapters.dynamodb_deployments import (
     DynamoDeploymentRepository,
     deployment_to_item,
 )
+from limnopulse_core.adapters.dynamodb_device_provisioning import certificate_binding_to_item
 from limnopulse_core.adapters.dynamodb_v2 import device_ingest_state_from_item
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.domain.deployments import Deployment
 from limnopulse_core.domain.ingestion import (
+    MQTT_DIRECT_PROVIDER_KEY,
     IngressEnvelope,
     QuarantineEntryKind,
     build_trusted_context,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
+from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 from limnopulse_core.domain.telemetry_v2 import QuarantineReason
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.trusted_mapping import ProviderIngressMapping
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_workers.services.ingest_processor import IngestMessageProcessor, RetryPolicy
+from limnopulse_workers.services.ingest_processor import (
+    IngestMessageProcessor,
+    ProviderIngress,
+    RetryPolicy,
+)
 from limnopulse_workers.services.ingest_state import IngestStateService
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
+from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
 from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import (
@@ -52,14 +61,13 @@ from tests.support.ingestion_contract_kits import (
     COMPONENT,
     CREATED,
     DEVICE,
+    INTEGRATION,
     OBSERVED,
     RECEIVED,
     TENANT,
     component,
     device,
-    device_integration,
     envelope,
-    integration_account,
     source_observation,
 )
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
@@ -69,6 +77,15 @@ from tests.support.ingestion_harness import (
     dynamodb_client,
     sqs_client,
     table_pair,
+)
+from tests.support.provider_ingress_world import (
+    MQTT_IDENTITY_HASH,
+    NAMING,
+    binding,
+    mqtt_account,
+    mqtt_integration,
+    payload_bytes,
+    provider_body,
 )
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 from tests.unit.test_trusted_mapping import with_mapping
@@ -162,6 +179,19 @@ class Stack:
             state=IngestStateService(self.state),
             metrics=self.metrics,
             clock=lambda: datetime.now(UTC),
+            provider=ProviderIngress(
+                mapping=ProviderIngressMapping(
+                    naming=NAMING,
+                    resolver=self.subject.integrations,
+                    integrations=self.subject.integrations,
+                    devices=self.subject.devices,
+                    components=self.subject.devices,
+                    bindings=self.state,
+                ),
+                limiter=DeviceIntegrationRateLimiter(
+                    capacity=1_000, per_minute=60_000, max_keys=100
+                ),
+            ),
             retry=RetryPolicy(),
         )
         return IngestWorkerLoop(
@@ -196,6 +226,10 @@ class Stack:
         for item in envelopes:
             await self.queue.send(item)
 
+    def send_bodies(self, bodies: Sequence[str]) -> None:
+        for body in bodies:
+            sqs_client().send_message(QueueUrl=self.queue_url, MessageBody=body)
+
     def queue_counts(self, url: str | None = None) -> tuple[int, int]:
         attributes = sqs_client().get_queue_attributes(
             QueueUrl=url or self.queue_url,
@@ -226,10 +260,11 @@ class Stack:
 
 
 async def seed(subject: DynamoIngestionSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.seed_device_integration(device_integration())
+    await subject.seed_account(mqtt_account())
+    await subject.seed_device_integration(mqtt_integration())
     await subject.seed_device(device())
     await subject.seed_component(component())
+    subject.put(certificate_binding_to_item(binding(), subject.integrations.keys))
     for form in ("mirror", "history", "current"):
         subject.put(deployment_to_item(DEPLOYMENT, form=form))
 
@@ -294,49 +329,79 @@ def points(bucket: str) -> dict[tuple[Any, ...], dict[str, Any]]:
     return found
 
 
-def first_envelope() -> IngressEnvelope:
-    return envelope(
-        observations=[
-            reading(sequence=1),
-            reading(sequence=1, metric_key="water.unknown"),
-            reading(sequence=2, value=28.25, observed_at=OBSERVED + timedelta(seconds=30)),
-        ]
-    )
+def observation_document(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "component_id": COMPONENT,
+        "metric_key": "water.temperature",
+        "value": 27.5,
+        "source_unit": "degC",
+        "observed_at": OBSERVED.isoformat().replace("+00:00", "Z"),
+    }
+    payload.update(overrides)
+    return payload
 
 
-def numbered_envelopes(count: int) -> list[IngressEnvelope]:
+def at_iso(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def received_ms(value: datetime) -> int:
+    return int(value.timestamp() * 1000)
+
+
+def first_documents() -> list[dict[str, Any]]:
     return [
-        envelope(
-            ingress_id="ing_" + f"{index:x}" * 32,
-            received_at=RECEIVED + timedelta(seconds=index),
-            observations=[
-                reading(
-                    sequence=10 + index,
-                    value=20.0 + index,
-                    observed_at=OBSERVED + timedelta(minutes=index),
-                ),
-                *(
-                    [reading(metric_key="water.unknown", observed_at=OBSERVED)]
-                    if index == 2
-                    else []
-                ),
-            ],
+        observation_document(sequence=1),
+        observation_document(sequence=1, metric_key="water.unknown"),
+        observation_document(
+            sequence=2, value=28.25, observed_at=at_iso(OBSERVED + timedelta(seconds=30))
+        ),
+    ]
+
+
+def first_body() -> str:
+    return provider_body({"observations": first_documents()}, received_at_ms=received_ms(RECEIVED))
+
+
+def numbered_bodies(count: int) -> list[str]:
+    return [
+        provider_body(
+            {
+                "observations": [
+                    observation_document(
+                        sequence=10 + index,
+                        value=20.0 + index,
+                        observed_at=at_iso(OBSERVED + timedelta(minutes=index)),
+                    ),
+                    *([observation_document(metric_key="water.unknown")] if index == 2 else []),
+                ]
+            },
+            received_at_ms=received_ms(RECEIVED + timedelta(seconds=index)),
         )
         for index in range(1, count + 1)
     ]
 
 
-async def test_an_envelope_on_a_real_queue_is_written_quarantined_marked_and_deleted(
+async def test_a_provider_message_on_a_real_queue_is_written_quarantined_marked_and_deleted(
     ingestion_tables: IngestionTables,
     ingestion_queue_pair: Any,
     influx_bucket: str,
     control_bucket: str,
 ) -> None:
     queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    item = first_envelope()
+    body = first_body()
+    item = envelope(
+        external_identity_hash=MQTT_IDENTITY_HASH,
+        received_at=RECEIVED,
+        observations=[
+            reading(sequence=1),
+            reading(sequence=1, metric_key="water.unknown"),
+            reading(sequence=2, value=28.25, observed_at=OBSERVED + timedelta(seconds=30)),
+        ],
+    )
     with stack(ingestion_tables, queues, influx_bucket) as worker:
         await seed(worker.subject)
-        await worker.send([item])
+        worker.send_bodies([body])
 
         await worker.run_until_handled(1)
 
@@ -348,7 +413,7 @@ async def test_an_envelope_on_a_real_queue_is_written_quarantined_marked_and_del
     # The P2 pipeline baseline: the same observations, the same context, directly.
     with stack(ingestion_tables, queues, control_bucket) as baseline:
         outcome = await baseline.pipeline().ingest(
-            build_trusted_context(item, device_integration()), item.observations
+            build_trusted_context(item, mqtt_integration()), item.observations
         )
     expected = points(control_bucket)
     assert outcome.written.v2_points == 2
@@ -358,7 +423,15 @@ async def test_an_envelope_on_a_real_queue_is_written_quarantined_marked_and_del
     (row,) = rows
     assert row.kind == QuarantineEntryKind.OBSERVATION
     assert row.reason == QuarantineReason.METRIC_UNKNOWN.value
-    assert (row.ingress_id, row.mapping_versions) == (item.ingress_id, item.mapping_versions)
+    assert (row.ingress_id, row.mapping_versions) == (
+        provider_ingress_id(
+            MQTT_DIRECT_PROVIDER_KEY,
+            INTEGRATION,
+            ProviderStream.TELEMETRY,
+            payload_bytes({"observations": first_documents()}),
+        ),
+        item.mapping_versions,
+    )
     assert row.replayable is True
 
     assert state["component"]["last_received_at"] == RECEIVED
@@ -377,13 +450,18 @@ async def test_a_decommissioned_integration_fences_the_queued_message(
     ingestion_tables: IngestionTables, ingestion_queue_pair: Any, influx_bucket: str
 ) -> None:
     queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    item = envelope(observations=[reading(sequence=1), reading(sequence=2, value=1.5)])
+    item = envelope(
+        external_identity_hash=MQTT_IDENTITY_HASH,
+        replay=True,
+        replay_of="ing_" + "9" * 32,
+        observations=[reading(sequence=1), reading(sequence=2, value=1.5)],
+    )
     with stack(ingestion_tables, queues, influx_bucket) as worker:
         await seed(worker.subject)
         await worker.send([item])
         # Decommissioned after the 202 and before consumption (ADR-001).
         await worker.subject.seed_device_integration(
-            device_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
+            mqtt_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
         )
 
         await worker.run_until_handled(1)
@@ -397,8 +475,7 @@ async def test_a_decommissioned_integration_fences_the_queued_message(
     assert kinds == ["fenced_message", "fenced_observation", "fenced_observation"]
     assert {row.reason for row in rows} == {"fenced_integration_decommissioned"}
     assert all(row.replayable for row in rows if row.kind == QuarantineEntryKind.FENCED_OBSERVATION)
-    assert state["component"] is None and state["device"] is None
-    assert state["connector"]["last_fence_reason"] == "integration_decommissioned"
+    assert state == {"component": None, "device": None, "connector": None}
 
 
 async def test_duplicate_and_shuffled_delivery_converge(
@@ -407,26 +484,26 @@ async def test_duplicate_and_shuffled_delivery_converge(
     influx_bucket: str,
     control_bucket: str,
 ) -> None:
-    envelopes = numbered_envelopes(4)
+    bodies = numbered_bodies(4)
     ordered_queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
     shuffled_queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
 
     with stack(ingestion_tables, ordered_queues, influx_bucket) as ordered:
         await seed(ordered.subject)
-        await ordered.send(envelopes)
-        await ordered.run_until_handled(len(envelopes))
+        ordered.send_bodies(bodies)
+        await ordered.run_until_handled(len(bodies))
         assert ordered.queue_counts() == (0, 0)
         ordered_state = await ordered.state_rows()
         ordered_rows = {(r.entry_key, r.reason) for r in await ordered.quarantine_rows()}
 
-    deliveries = [*envelopes, *envelopes]
+    deliveries = [*bodies, *bodies]
     random.Random(8).shuffle(deliveries)
     with (
         table_pair(dynamodb_client()) as other_tables,
         stack(other_tables, shuffled_queues, control_bucket) as shuffled,
     ):
         await seed(shuffled.subject)
-        await shuffled.send(deliveries)
+        shuffled.send_bodies(deliveries)
         await shuffled.run_until_handled(len(deliveries))
         assert shuffled.queue_counts() == (0, 0)
         shuffled_state = await shuffled.state_rows()

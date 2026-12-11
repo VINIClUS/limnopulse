@@ -6,7 +6,6 @@ are listed in the PR body.
 """
 
 import asyncio
-import copy
 import io
 import json
 import logging
@@ -17,10 +16,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
-import boto3
 import pytest
 from botocore.exceptions import ClientError
-from fastapi.testclient import TestClient
 
 from limnopulse_api.core.config import Settings
 from limnopulse_api.services.device_credentials import DeviceCredentialService
@@ -28,7 +25,6 @@ from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleSe
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
 )
-from limnopulse_core.adapters.dynamodb_ingest_credentials import DynamoIngestCredentialRepository
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
@@ -44,13 +40,10 @@ from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MAX_VISIBILITY_SECONDS,
-    IngressReceiptState,
     QuarantineEntryStatus,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
-from limnopulse_ingress.main import create_app as create_ingress_app
-from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
 from limnopulse_workers.services.ingress_redrive import redrive_dlq
@@ -60,11 +53,9 @@ from tests.support.ingestion_contract_kits import (
     AUDIT,
     DEVICE,
     INTEGRATION,
-    OTHER_CREDENTIAL,
     OTHER_DEVICE,
     RECEIVED,
     TENANT,
-    credential,
     device_integration,
     fenced_entries,
     integration_account,
@@ -77,32 +68,8 @@ from tests.support.ingestion_fakes import (
     RecordingTelemetryMetrics,
     lifecycle_subject,
 )
-from tests.unit.test_dynamodb_ingest_credentials import (
-    AUDIT_TABLE as CREDENTIAL_AUDIT_TABLE,
-)
-from tests.unit.test_dynamodb_ingest_credentials import (
-    TABLE as CREDENTIAL_TABLE,
-)
-from tests.unit.test_dynamodb_ingest_credentials import (
-    TransactionConflictOnce,
-)
-from tests.unit.test_dynamodb_ingest_credentials import (
-    fake_subject as credential_subject,
-)
 from tests.unit.test_dynamodb_integration_resolver import fake_subject as dynamo_lifecycle_subject
 from tests.unit.test_dynamodb_quarantine import DynamoQuarantineSubject
-from tests.unit.test_ingress_service import (
-    IDEMPOTENCY_KEY,
-    OTHER_KEY,
-    SECRET,
-    TOKEN,
-    UNAVAILABLE,
-    IngestRejected,
-    assert_rejected,
-    make_batch,
-    racing,
-    stored_receipt,
-)
 from tests.unit.test_telemetry_dlq_cli import Harness as DlqHarness
 from tests.unit.test_telemetry_quarantine_cli import Harness as QuarantineHarness
 from tests.unit.test_telemetry_quarantine_cli import _fenced, _keys
@@ -115,33 +82,6 @@ QUEUE_URL = "http://127.0.0.1:9/000000000000/limnopulse-telemetry-ingress"
 
 
 # P3-03: the issue path drops the exception chain ------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_issue_failures_carry_no_exception_chain() -> None:
-    """#116 P3-03: a cancelled issue transaction holds the META Put (the digest) in its frames,
-    so neither a 404, a 409 nor a TransactionConflict 409 may chain or carry the cause."""
-    subject = credential_subject()
-    with pytest.raises(NotFoundError) as missing:  # the account row does not exist
-        await subject.repository.create_ingest_credential(credential(), AUDIT)
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
-    with pytest.raises(ConflictError) as duplicate:  # the slot, listing and META Puts collide
-        await subject.repository.create_ingest_credential(credential(), AUDIT)
-    racing_repository = DynamoIngestCredentialRepository(
-        CREDENTIAL_TABLE,
-        TransactionConflictOnce(subject.raw),
-        clock=lambda: RECEIVED,
-        audit_table_name=CREDENTIAL_AUDIT_TABLE,
-    )
-    with pytest.raises(ConflictError) as raced:
-        await racing_repository.create_ingest_credential(
-            credential(ingest_credential_id=OTHER_CREDENTIAL, slot=2), AUDIT
-        )
-
-    for failure in (missing.value, duplicate.value, raced.value):
-        assert failure.__cause__ is None, failure
-        assert failure.__context__ is None, failure
 
 
 # P3-04: lifecycle same-status no-op and ownership on the pre-read -------------------------------
@@ -273,7 +213,7 @@ async def test_the_repository_404s_another_devices_integration_before_the_versio
 async def test_the_service_checks_ownership_without_a_tenant_wide_query() -> None:
     """#116 P3-04: the service no longer lists the tenant's DeviceIntegrations."""
     subject = dynamo_lifecycle_subject()
-    await subject.seed_device_integration(device_integration())
+    await subject.seed_device_integration(device_integration(provider_key="vendor_poll_acme"))
     provisioning = DynamoDeviceProvisioningRepository(
         subject.domain_table, subject.client, audit_table_name=subject.audit_table
     )
@@ -623,7 +563,7 @@ async def test_a_filtered_page_whose_remaining_rows_are_filtered_out_ends_the_li
     so the page of 3 is the last one; no cursor to an empty page."""
     subject = DynamoQuarantineSubject()
     await subject.repository.put_quarantine_entries(fenced_entries(5))
-    ordered = (await subject.repository.list_quarantine_entries(TENANT, after_sk=None, limit=10))
+    ordered = await subject.repository.list_quarantine_entries(TENANT, after_sk=None, limit=10)
     for index in (2, 3, 5):
         await subject.repository.transition_quarantine_entry(
             TENANT,
@@ -646,42 +586,6 @@ async def test_a_filtered_page_whose_remaining_rows_are_filtered_out_ends_the_li
 
 
 # P3-07: the "claim lost twice" warning is redacted ----------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_the_claim_lost_twice_warning_never_carries_the_raw_key_or_a_secret(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """#116 P3-07: the second-claim path (reachable only when the adapter and the service
-    disagree on liveness) logs a warning; a mutant that adds the Idempotency-Key must fail."""
-    caplog.set_level(logging.DEBUG)
-    batch = make_batch()
-    stale = stored_receipt(
-        batch, state=IngressReceiptState.PENDING, created_at=RECEIVED.replace(year=2025)
-    )
-    ingress = racing(stale, stale, stale)
-    await ingress.seed()
-
-    with pytest.raises(IngestRejected) as exc_info:
-        await ingress.admit(batch)
-
-    assert_rejected(exc_info, UNAVAILABLE)
-    warnings = [
-        record
-        for record in caplog.records
-        if record.levelno == logging.WARNING
-        and record.name == "limnopulse_ingress.services.ingestion"
-        and "claim lost twice" in record.getMessage()
-    ]
-    (warning,) = warnings
-    # The static text only: no key, hash, account, tenant or credential id can ride along.
-    assert (warning.getMessage(), warning.args, warning.exc_info) == (
-        "ingest receipt claim lost twice",
-        (),
-        None,
-    )
-    for secret in (IDEMPOTENCY_KEY, OTHER_KEY, TOKEN, SECRET, stale.key_sha256):
-        assert secret not in caplog.text
 
 
 # P3-09: operator CLIs --------------------------------------------------------------------------
@@ -1045,17 +949,6 @@ def metrics_logger(monkeypatch: pytest.MonkeyPatch) -> logging.Logger:
     return logger
 
 
-def _ingest_app(monkeypatch: pytest.MonkeyPatch, clients: dict[str, dict[str, Any]]) -> Any:
-    def client(service_name: str, **kwargs: Any) -> object:
-        clients[service_name] = kwargs
-        return object()
-
-    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", client)
-    return create_ingress_app(
-        IngressSettings(_env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL)
-    )
-
-
 class _Counting(logging.Handler):
     def __init__(self) -> None:
         super().__init__(logging.DEBUG)
@@ -1066,26 +959,6 @@ class _Counting(logging.Handler):
             self.lines.append(record.getMessage())
 
 
-def test_ingress_metric_lines_are_emitted_once_even_with_a_root_handler(
-    monkeypatch: pytest.MonkeyPatch, metrics_logger: logging.Logger
-) -> None:
-    root = _Counting()
-    logging.getLogger().addHandler(root)
-    try:
-        with TestClient(_ingest_app(monkeypatch, {})) as client:
-            own = _Counting()
-            metrics_logger.addHandler(own)
-            client.app.state.telemetry_metrics.increment(
-                "ingest_requests_total", outcome="accepted"
-            )
-    finally:
-        logging.getLogger().removeHandler(root)
-
-    assert metrics_logger.propagate is False
-    assert len(own.lines) == 1
-    assert root.lines == []
-
-
 def test_the_worker_metric_lines_still_reach_the_root_handler(
     metrics_logger: logging.Logger,
 ) -> None:
@@ -1093,7 +966,7 @@ def test_the_worker_metric_lines_still_reach_the_root_handler(
     logging.getLogger().addHandler(root)
     metrics_logger.setLevel(logging.INFO)
     try:
-        StructuredLogTelemetryMetrics().increment("ingest_requests_total", outcome="accepted")
+        StructuredLogTelemetryMetrics().increment("ingress_write_failures_total", retryable="true")
     finally:
         logging.getLogger().removeHandler(root)
 
@@ -1101,37 +974,14 @@ def test_the_worker_metric_lines_still_reach_the_root_handler(
     assert len(root.lines) == 1
 
 
-def test_ingress_sqs_admission_worst_case_is_two_attempts_within_30_seconds(
-    monkeypatch: pytest.MonkeyPatch, metrics_logger: logging.Logger
-) -> None:
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
-    clients: dict[str, dict[str, Any]] = {}
-    with TestClient(_ingest_app(monkeypatch, clients)):
-        pass
-    config = clients["sqs"]["config"]
-    # `boto3.client` is patched above, so a fresh session builds the real client; from a copy,
-    # because botocore rewrites the `retries` dict of the shared module-level config in place.
-    real = boto3.session.Session().client(
-        "sqs", region_name="us-east-2", config=copy.deepcopy(config)
-    )
-
-    attempts = real.meta.config.retries["total_max_attempts"]
-
-    assert attempts == 2
-    assert attempts * (config.connect_timeout + config.read_timeout) <= 30
-
-
 def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
     from limnopulse_api import main
     from limnopulse_api.core import config
-    from limnopulse_ingress import main as ingress_main
-    from limnopulse_ingress import settings as ingress_settings
     from limnopulse_workers import settings as worker_settings
 
     assert not hasattr(main, "_dynamodb_client_kwargs")
     for owner, services in (
         (config, ("dynamodb", "sqs")),
-        (ingress_settings, ("dynamodb", "sqs")),
         (worker_settings, ("dynamodb", "sqs")),
     ):
         for service in services:
@@ -1140,8 +990,6 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
             assert "aws_client_kwargs" in helper.__code__.co_names
     assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
     assert main.sqs_client_kwargs is config.sqs_client_kwargs
-    assert ingress_main.dynamodb_client_kwargs is ingress_settings.dynamodb_client_kwargs
-    assert ingress_main.sqs_client_kwargs is ingress_settings.sqs_client_kwargs
     assert telemetry_ingest.dynamodb_client_kwargs is worker_settings.dynamodb_client_kwargs
     assert telemetry_ingest.sqs_client_kwargs is worker_settings.sqs_client_kwargs
 
@@ -1165,8 +1013,6 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
     ("runtime", "service"),
     [
         ("api", "dynamodb"),
-        ("ingress", "dynamodb"),
-        ("ingress", "sqs"),
         ("workers", "dynamodb"),
         ("workers", "sqs"),
     ],
@@ -1176,12 +1022,10 @@ def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
 ) -> None:
     from limnopulse_api.core import config
     from limnopulse_core.adapters.aws_clients import aws_client_kwargs
-    from limnopulse_ingress import settings as ingress_settings
     from limnopulse_workers import settings as worker_settings
 
     owner, model = {
         "api": (config, Settings),
-        "ingress": (ingress_settings, IngressSettings),
         "workers": (worker_settings, WorkerSettings),
     }[runtime]
     settings = model.model_construct(

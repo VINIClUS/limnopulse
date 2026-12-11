@@ -13,7 +13,7 @@ import inspect
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -51,14 +51,17 @@ from limnopulse_core.domain.telemetry_v2 import (
     TrustedSourceContext,
 )
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from limnopulse_core.services.trusted_mapping import ProviderIngressMapping
 from limnopulse_workers.services.ingest_processor import (
     IngestMessageProcessor,
     ProcessDecision,
+    ProviderIngress,
     RetryPolicy,
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome, TelemetryPipeline
+from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
 from tests.contracts.m1_fakes import InMemoryM1Repositories
 from tests.contracts.test_p2_acceptance_gate import seed_legacy_device
 from tests.support.ingestion_contract_kits import (
@@ -74,19 +77,30 @@ from tests.support.ingestion_contract_kits import (
     RECEIVED,
     TENANT,
     device_integration,
-    envelope,
     integration_account,
     source_observation,
     store_errors,
 )
 from tests.support.ingestion_contract_kits import device as kit_device
+from tests.support.ingestion_contract_kits import envelope as kit_envelope
 from tests.support.ingestion_fakes import (
+    FakeConsistentDeviceReader,
+    FakeExternalIdentityResolver,
     FakeIngestStateRepository,
     FakeQuarantineRepository,
     FakeTrustedMapping,
     KitSubject,
     RecordingTelemetryMetrics,
 )
+from tests.support.provider_ingress_world import (
+    NAMING,
+    SteppingClock,
+    StoreAccounts,
+    make_provider_world,
+    provider_body,
+    queue_message,
+)
+from tests.support.provider_ingress_world import reading as provider_reading
 
 pytestmark = pytest.mark.asyncio
 
@@ -144,6 +158,10 @@ TEMPORARY_FENCES = [
 
 
 # World ---------------------------------------------------------------------------------------
+
+
+def envelope(**overrides: Any) -> IngressEnvelope:
+    return kit_envelope(**{"replay": True, **overrides})
 
 
 def reading(**overrides: Any) -> Any:
@@ -294,6 +312,18 @@ async def make_world(
         state=IngestStateService(Spy(subject.state, events, "state"), clock=lambda: NOW),
         metrics=metrics,
         clock=lambda: NOW,
+        provider=ProviderIngress(
+            mapping=ProviderIngressMapping(
+                naming=NAMING,
+                resolver=FakeExternalIdentityResolver(subject.store),
+                integrations=StoreAccounts(subject.store),
+                devices=FakeConsistentDeviceReader(subject.store),
+                components=repos,
+                bindings=subject.state,
+            ),
+            limiter=DeviceIntegrationRateLimiter(capacity=1_000, per_minute=60_000, max_keys=100),
+            monotonic=SteppingClock(),
+        ),
         retry=RetryPolicy(base=BASE, cap=CAP, permanent_visibility=PERMANENT, random=random),
     )
     return World(subject, repos, writer, pipeline, metrics, processor, events)
@@ -456,7 +486,7 @@ async def test_a_verified_terminal_fence_persists_replayable_rows_then_deletes(
     assert "pipeline.ingest" not in world.events
     store = world.subject.store
     assert store.component_states == {} and store.device_states == {}
-    assert store.connector_health[ACCOUNT]["last_fence_reason"] == reason.value
+    assert store.connector_health == {}
     assert world.count("ingress_fenced_total", reason=reason.value) == 1
 
 
@@ -537,9 +567,7 @@ async def test_an_unverified_fence_writes_nothing_and_is_permanent(
 
 
 @pytest.mark.parametrize("error", store_errors(), ids=["client-error", "endpoint-error"])
-@pytest.mark.parametrize(
-    "operation", ["fence", "put_quarantine_entries", "accept_ingress", "get_component_states"]
-)
+@pytest.mark.parametrize("operation", ["fence", "put_quarantine_entries", "accept_ingress"])
 async def test_a_store_failure_retries_with_backoff_and_never_deletes(
     operation: str, error: BaseException
 ) -> None:
@@ -562,7 +590,6 @@ _OWNER = {
     "fence": "mapping",
     "put_quarantine_entries": "quarantine",
     "accept_ingress": "state",
-    "get_component_states": "state",
 }
 
 
@@ -708,7 +735,6 @@ async def test_the_d8_order_is_fence_ingest_quarantine_then_state() -> None:
         "state.advance_resolution_horizons",
         "pipeline.ingest",
         "quarantine.put_quarantine_entries",
-        "state.get_component_states",
         "state.accept_ingress",
     ]
 
@@ -737,12 +763,10 @@ def assert_no_processed_metrics(world: World) -> None:
         assert world.metric(name) == []
 
 
-@pytest.mark.parametrize("operation", ["accept_ingress", "get_component_states"])
-async def test_a_state_failure_emits_no_processed_metrics(operation: str) -> None:
+async def test_a_state_failure_emits_no_processed_metrics() -> None:
     world = await make_world()
-    world.fail_next(operation, store_errors()[0])
+    world.fail_next("accept_ingress", store_errors()[0])
     item = envelope(
-        replay=False,
         observations=[reading(sequence=1), reading(component_id=FOREIGN_COMPONENT)],
     )
 
@@ -865,7 +889,7 @@ async def test_the_context_is_rebuilt_from_the_re_resolved_integration() -> None
     )
     assert context.integration_type == resolved.provider_key
     assert context.received_at == item.received_at
-    assert context.replay is False
+    assert context.replay is True
     assert context.mapping_versions == item.mapping_versions
     assert context.connector_version == "fw-2.1"
 
@@ -1021,23 +1045,70 @@ async def test_quality_flags_are_counted_per_accepted_observation() -> None:
 
 
 async def test_sequence_events_are_emitted_on_the_first_delivery_only() -> None:
-    world = await make_world()
-    first = envelope(observations=[reading(sequence=1)])
-    second = envelope(
-        ingress_id="ing_" + "5" * 32,
-        observations=[reading(sequence=3, observed_at=OBSERVED + timedelta(seconds=5))],
-    )
+    world = await make_provider_world()
 
-    await world.processor.process(message_for(first, receive_count=1))
-    await world.processor.process(message_for(second, receive_count=2, message_id="msg-2"))
-    third = envelope(
-        ingress_id="ing_" + "6" * 32,
-        observations=[reading(sequence=5, observed_at=OBSERVED + timedelta(seconds=9))],
-    )
-    await world.processor.process(message_for(third, receive_count=1, message_id="msg-3"))
+    def delivery(sequence: int, offset: int, *, receive_count: int, message_id: str) -> Any:
+        observed_at = (datetime(2026, 10, 30, 11, 59, offset, tzinfo=UTC)).isoformat()
+        document = {"observations": [provider_reading(sequence=sequence, observed_at=observed_at)]}
+        return queue_message(
+            provider_body(document), receive_count=receive_count, message_id=message_id
+        )
 
-    events = [record["labels"]["event"] for record in world.metric("ingress_sequence_events_total")]
+    await world.processor.process(delivery(1, 0, receive_count=1, message_id="msg-1"))
+    await world.processor.process(delivery(3, 5, receive_count=2, message_id="msg-2"))
+    await world.processor.process(delivery(5, 9, receive_count=1, message_id="msg-3"))
+
+    events = [
+        record["labels"]["event"]
+        for record in world.metrics.records
+        if record["metric"] == "ingress_sequence_events_total"
+    ]
     assert events == ["first", "gap"]
+
+
+@pytest.mark.parametrize("operation", ["accept_ingress", "get_component_states"])
+async def test_a_provider_state_failure_retries_and_emits_no_processed_metrics(
+    operation: str,
+) -> None:
+    world = await make_provider_world()
+    world.subject.fail_next(operation, store_errors()[0])
+
+    document = {"observations": [provider_reading(sequence=1)]}
+
+    decision = await world.processor.process(queue_message(provider_body(document)))
+
+    assert decision.category == IngressFailureCategory.STORE_UNAVAILABLE
+    assert decision.action == "visibility"
+    assert world.store.component_states == {}
+    for name in (
+        "ingress_observations_total",
+        "ingress_quarantined_total",
+        "ingress_quality_flags_total",
+        "ingress_sequence_events_total",
+    ):
+        assert not [record for record in world.metrics.records if record["metric"] == name]
+
+
+async def test_a_non_replay_envelope_is_invalid_and_the_same_replay_envelope_is_processed() -> None:
+    world = await make_world()
+    live = envelope(replay=False, observations=[reading(sequence=1)])
+    replayed = envelope(replay=True, replay_of=REPLAY_OF, observations=[reading(sequence=1)])
+
+    refused = await world.processor.process(message_for(live))
+
+    assert_decision(
+        refused,
+        action="visibility",
+        category=IngressFailureCategory.ENVELOPE_INVALID,
+        seconds=PERMANENT,
+    )
+    assert world.events == []
+    assert_nothing_written(world)
+
+    accepted = await world.processor.process(message_for(replayed, message_id="msg-2"))
+
+    assert_decision(accepted, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert [point.observation.metric_key for point in world.writer.points] == ["water.temperature"]
 
 
 async def test_a_replay_emits_no_sequence_event() -> None:

@@ -702,8 +702,7 @@ async def test_the_loop_emits_only_closed_metric_names() -> None:
 
 
 async def test_rows_and_marks_are_written_before_the_delete() -> None:
-    from tests.support.ingestion_contract_kits import envelope
-    from tests.unit.test_ingest_processor import FOREIGN_COMPONENT, make_world, reading
+    from tests.unit.test_ingest_processor import FOREIGN_COMPONENT, envelope, make_world, reading
 
     world = await make_world()
     item = envelope(observations=[reading(sequence=1), reading(component_id=FOREIGN_COMPONENT)])
@@ -746,8 +745,8 @@ async def test_rows_and_marks_are_written_before_the_delete() -> None:
 
 
 async def test_a_quarantine_failure_behind_the_loop_never_deletes() -> None:
-    from tests.support.ingestion_contract_kits import envelope, store_errors
-    from tests.unit.test_ingest_processor import FOREIGN_COMPONENT, make_world, reading
+    from tests.support.ingestion_contract_kits import store_errors
+    from tests.unit.test_ingest_processor import FOREIGN_COMPONENT, envelope, make_world, reading
 
     world = await make_world()
     world.fail_next("put_quarantine_entries", store_errors()[0])

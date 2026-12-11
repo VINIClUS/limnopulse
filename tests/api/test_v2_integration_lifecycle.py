@@ -1,10 +1,3 @@
-"""P3-04: the unmounted IntegrationAccount / DeviceIntegration status routes.
-
-`POST .../integration-accounts/{ia}/status` and `POST .../devices/{d}/integrations/{di}/status`,
-both owner/admin only, with body `{status, expected_version}`, over the real Dynamo adapter on the
-in-memory Dynamo fake. P3-10 mounts the router under `/v2`.
-"""
-
 from typing import Any
 
 import pytest
@@ -33,7 +26,6 @@ from tests.support.ingestion_contract_kits import (
     INTEGRATION,
     OTHER_DEVICE,
     OTHER_TENANT,
-    PROVIDER,
     TENANT,
     device_integration,
     integration_account,
@@ -49,6 +41,7 @@ AUTH = {"X-Dev-User-Sub": SUB, "User-Agent": "lifecycle-test"}
 ACCOUNT_PATH = f"/tenants/{TENANT}/integration-accounts/{ACCOUNT}/status"
 INTEGRATION_PATH = f"/tenants/{TENANT}/devices/{DEVICE}/integrations/{INTEGRATION}/status"
 SENTINEL = "SENTINEL-raw-value-7f3a"
+MANUAL_PROVIDER = "vendor_cloud"
 
 
 class FakeMembershipService:
@@ -74,9 +67,13 @@ async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
 
 async def _seeded() -> DynamoIngestionSubject:
     subject = fake_subject()
-    await subject.seed_account(integration_account(status=IntegrationAccountStatus.PENDING))
+    await subject.seed_account(
+        integration_account(status=IntegrationAccountStatus.PENDING, provider_key=MANUAL_PROVIDER)
+    )
     await subject.seed_device_integration(
-        device_integration(status=DeviceIntegrationStatus.PROVISIONING)
+        device_integration(
+            status=DeviceIntegrationStatus.PROVISIONING, provider_key=MANUAL_PROVIDER
+        )
     )
     return subject
 
@@ -180,7 +177,9 @@ async def test_writers_transition_a_device_integration(role: str) -> None:
         2,
     )
     assert body["external_identity_hash"] == IDENTITY_HASH
-    lookup = subject.item(subject.integrations.keys.external_identity(PROVIDER, IDENTITY_HASH))
+    lookup = subject.item(
+        subject.integrations.keys.external_identity(MANUAL_PROVIDER, IDENTITY_HASH)
+    )
     assert lookup["status"] == "active"
     (audit,) = subject.audit_items()
     assert audit["action"] == "device_integration.status_changed"

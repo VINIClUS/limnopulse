@@ -1,20 +1,16 @@
 """P3-10 GREEN diff-review regressions (new file; the approved tests at f2e682e are unchanged).
 
 - A failure while composing the worker exits non-zero and logs a category only.
-- Bounded botocore retries on the worker clients and fail-fast timeouts on the ingress SQS
-  client, so neither the drain (A47) nor an admission request can hang on SQS.
+- Bounded botocore retries on the worker clients, so the drain (A47) cannot hang on SQS.
 - Outside local/test the worker refuses (exit 78 since ADR-020) when its own AWS keys or
-  InfluxDB write token are empty, instead of polling with no credentials while the ingress keeps
-  answering 202.
+  InfluxDB write token are empty, instead of polling with no credentials.
 - The production worker passes its tuning knobs through (except drain and wait, which A47 binds
   to the stop grace) and disables the instance-metadata credential lookup.
 - Codex review on #120: the shutdown budget (poll grace + drain + the longest in-flight boto3
-  call, retries included) fits the compose stop grace, and the ingress emits its INFO ingest
-  metrics under uvicorn.
+  call, retries included) fits the compose stop grace.
 """
 
 import asyncio
-import logging
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -22,11 +18,7 @@ from typing import Any
 
 import pytest
 import yaml
-from botocore.config import Config
-from fastapi.testclient import TestClient
 
-from limnopulse_ingress.main import create_app as create_ingress_app
-from limnopulse_ingress.settings import IngressSettings
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest import build_worker, main
@@ -54,12 +46,6 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     for name in ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     yield
-
-
-def _ingress_settings() -> IngressSettings:
-    return IngressSettings(
-        _env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL
-    )
 
 
 class _Clients:
@@ -92,26 +78,6 @@ def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
     config = clients.calls[service_name]["config"]
     assert config.retries["mode"] == "standard"
     assert 1 <= config.retries["total_max_attempts"] <= 3
-
-
-def test_ingress_sqs_client_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: dict[str, dict[str, Any]] = {}
-
-    def client(service_name: str, **kwargs: Any) -> object:
-        calls[service_name] = kwargs
-        return object()
-
-    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", client)
-    app = create_ingress_app(_ingress_settings())
-    with TestClient(app):
-        pass
-
-    config = calls["sqs"]["config"]
-    assert isinstance(config, Config)
-    assert 0 < config.connect_timeout <= 10
-    assert 0 < config.read_timeout <= 15
-    assert config.retries["mode"] == "standard"
-    assert 1 <= config.retries["max_attempts"] <= 3
 
 
 def test_composition_failure_exits_non_zero_with_a_category_only(
@@ -216,21 +182,6 @@ def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> No
     config = clients.calls[service_name]["config"]
     worst = config.retries["total_max_attempts"] * (config.connect_timeout + config.read_timeout)
     assert worst <= telemetry_ingest.shutdown_call_budget_seconds(settings)
-
-
-def test_ingress_emits_info_ingest_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("limnopulse_ingress.main.boto3.client", lambda name, **kwargs: object())
-    metrics_logger = logging.getLogger("limnopulse.telemetry.metrics")
-    monkeypatch.setattr(metrics_logger, "level", logging.NOTSET)
-    monkeypatch.setattr(metrics_logger, "handlers", [])
-    monkeypatch.setattr(metrics_logger, "propagate", True)
-    app = create_ingress_app(_ingress_settings())
-    with TestClient(app):
-        pass
-
-    assert metrics_logger.isEnabledFor(logging.INFO)
-    assert metrics_logger.handlers, "uvicorn configures no handler for this logger"
-    assert metrics_logger.propagate is False, "a root handler would print every line twice"
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:

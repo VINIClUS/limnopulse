@@ -22,14 +22,12 @@ from limnopulse_core.domain.certificate_requests import verify_certificate_reque
 from limnopulse_core.domain.ids import new_device_integration_id
 from limnopulse_core.domain.ingestion import (
     AUDIT_ACTIONS,
-    HTTPS_DIRECT_PROVIDER_KEY,
     MAX_INGEST_BODY_BYTES,
     MQTT_DIRECT_PROVIDER_KEY,
     TRANSPORT_PROVIDER_KEYS,
     IngressAdmissionDenied,
     IngressFence,
     IngressFenceReason,
-    classify_admission,
     classify_fence,
     ingest_audit_item,
     provider_keys_for,
@@ -69,7 +67,6 @@ from tests.support import provider_identifiers as ids
 from tests.support.ingestion_contract_kits import (
     AUDIT,
     INTEGRATION,
-    SOURCE,
     TENANT,
     device,
     device_integration,
@@ -175,10 +172,8 @@ def test_provider_details_are_bounded(details: dict[str, Any], accepted: bool) -
 
 def test_each_transport_names_its_provider_keys() -> None:
     assert dict(TRANSPORT_PROVIDER_KEYS) == {
-        SourceType.HTTPS: frozenset({"https_direct"}),
         SourceType.MQTT: frozenset({"mqtt_direct"}),
     }
-    assert HTTPS_DIRECT_PROVIDER_KEY == "https_direct"
     assert MQTT_DIRECT_PROVIDER_KEY == "mqtt_direct"
     assert isinstance(TRANSPORT_PROVIDER_KEYS, MappingProxyType)
     assert all(isinstance(keys, frozenset) for keys in TRANSPORT_PROVIDER_KEYS.values())
@@ -193,7 +188,7 @@ def test_a_provider_key_belongs_to_exactly_one_transport() -> None:
             assert transport_for_provider(key) is transport
             assert re.fullmatch(PROVIDER_KEY_PATTERN, key)
             assert not {part for part in re.split(r"[._]", key)} & PROVIDER_TOKENS
-    assert transport_for_provider("https_legacy") is None
+    assert transport_for_provider("https_direct") is None
     assert transport_for_provider("vendor.cloud") is None
 
 
@@ -222,32 +217,12 @@ def test_an_mqtt_envelope_is_trusted_against_an_mqtt_account() -> None:
     assert classify_fence(mqtt, rows["integration"], rows["account"], rows["device"]) is None
 
 
-def test_an_https_envelope_never_lands_on_an_mqtt_account() -> None:
+def test_a_non_mqtt_envelope_never_lands_on_an_mqtt_account() -> None:
     rows = _mqtt_rows()
-    https = envelope(source_type="https", provider_key=MQTT_DIRECT_PROVIDER_KEY)
+    edge = envelope(source_type="edge", provider_key=MQTT_DIRECT_PROVIDER_KEY)
 
-    assert classify_fence(https, rows["integration"], rows["account"], rows["device"]) == (
+    assert classify_fence(edge, rows["integration"], rows["account"], rows["device"]) == (
         IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
-    )
-
-
-def test_an_mqtt_envelope_never_lands_on_an_https_account() -> None:
-    mqtt = envelope(source_type="mqtt")
-
-    assert classify_fence(mqtt, device_integration(), integration_account(), device()) == (
-        IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
-    )
-
-
-def test_bearer_token_admission_refuses_an_mqtt_account() -> None:
-    source = SOURCE.model_copy(update={"provider_key": MQTT_DIRECT_PROVIDER_KEY})
-    rows = _mqtt_rows()
-
-    assert classify_admission(source, rows["integration"], rows["account"], rows["device"]) is (
-        IngressAdmissionDenied.ACCOUNT_INACTIVE
-    )
-    assert classify_admission(SOURCE, device_integration(), integration_account(), device()) is (
-        None
     )
 
 
@@ -261,14 +236,10 @@ def test_the_audit_action_set_includes_every_provider_action() -> None:
 
     assert provider <= AUDIT_ACTIONS
     assert {
-        "ingest_credential.issued",
-        "ingest_credential.revoked",
         "integration_account.status_changed",
         "device_integration.status_changed",
     } <= AUDIT_ACTIONS
     assert AUDIT_ACTIONS == provider | {
-        "ingest_credential.issued",
-        "ingest_credential.revoked",
         "integration_account.status_changed",
         "device_integration.status_changed",
     }
@@ -627,7 +598,7 @@ def test_the_ingress_id_is_deterministic_and_separates_inputs() -> None:
         len(
             {
                 first,
-                provider_ingress_id(HTTPS_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD),
+                provider_ingress_id("vendor_cloud", DI, TELEMETRY, PAYLOAD),
                 provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, other_di, TELEMETRY, PAYLOAD),
                 provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, HEALTH, PAYLOAD),
                 provider_ingress_id(MQTT_DIRECT_PROVIDER_KEY, DI, TELEMETRY, PAYLOAD + b" "),
@@ -789,7 +760,7 @@ def test_the_w3_identifiers_are_frozen() -> None:
     assert ids.PROVISIONING_WORKER_MODULE == "limnopulse_workers.aws_iot_provisioning"
     assert ids.PROVISIONING_COMPOSE_SERVICE == "aws-iot-provisioning-worker"
     assert ids.PROVISIONING_IAM_PRINCIPAL == "aws_iot_provisioning"
-    assert ids.PROVIDER_ENABLE_VARIABLE == "aws_iot"
+    assert ids.PROVIDER_ENABLE_VARIABLE == "telemetry_ingress"
     assert ids.PROVISIONING_QUEUES == ("provisioning_commands", "device_connection_events")
     assert ids.IOT_RULE_ERRORS_QUEUE == "iot_rule_errors"
 

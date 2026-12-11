@@ -42,7 +42,6 @@ M1_REPOSITORY_TYPES = {
 }
 P2_STATE_NAMES = ("observation_reader", "observation_writer", "observation_write_service")
 CONTROL_PLANE_STATE_NAMES = (
-    "ingest_credential_repository",
     "integration_lifecycle_repository",
     "device_provisioning_repository",
     "provider_identity_naming",
@@ -279,9 +278,7 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(
-        "limnopulse_api.main.boto3.client", lambda service_name, **kwargs: object()
-    )
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda service_name, **kwargs: object())
     monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: fake_redis)
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", FakeInfluxClient)
 
@@ -289,6 +286,7 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
         app_env="prod",
         auth_mode="cognito",
         environment_name="cloud",
+        provisioning_commands_queue_url="http://sqs.example/000000000000/provisioning",
         aws_region="us-east-1",
         cognito_user_pool_id="pool_1",
         cognito_client_id="client_1",

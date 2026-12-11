@@ -260,7 +260,6 @@ def test_versions_and_limits_are_frozen() -> None:
 def test_frozen_telemetry_enum_values() -> None:
     assert [item.value for item in MetricValueType] == ["float", "integer"]
     assert [item.value for item in SourceType] == [
-        "https",
         "mqtt",
         "vendor_webhook",
         "vendor_poll",
@@ -971,14 +970,14 @@ def test_stored_observation_shape() -> None:
         quality_state="out_of_range",
         quality_flags=["delayed", "replay"],
         quality_provenance=["schema_validation", "unit_mapping", "timeliness", "replay"],
-        source_type="https",
+        source_type="mqtt",
         value=7,
     )
     assert typed.quality_state is QualityState.OUT_OF_RANGE
     assert typed.quality_flags == (QualityFlag.DELAYED, QualityFlag.REPLAY)
     assert all(isinstance(flag, QualityFlag) for flag in typed.quality_flags)
     assert all(isinstance(item, QualityProvenance) for item in typed.quality_provenance)
-    assert typed.source_type is SourceType.HTTPS
+    assert typed.source_type is SourceType.MQTT
     assert type(typed.value) is float
 
 

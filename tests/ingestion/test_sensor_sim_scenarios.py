@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import signal
@@ -15,7 +14,6 @@ from limnopulse_core.domain.telemetry_v2 import QualityState
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from scripts.dev.sensor_sim import (
     DeviceIdentity,
-    EntryPoint,
     Fault,
     FaultKind,
     Frame,
@@ -23,25 +21,10 @@ from scripts.dev.sensor_sim import (
     deliveries,
     simulate,
 )
-from tests.ingestion.test_p3_acceptance_ingestion import (
-    INGEST_PATH,
-    TOKEN,
-    MetricLines,
-    composed_api,
-    drain_bodies,
-    gate_settings,
-    kit_world,
-    points,
-    quarantine_rows,
-    queue_counts,
-    recent,
-    resend,
-    running_worker,
-    state_rows,
-)
 from tests.ingestion.test_provider_ingress_local import InfluxClients, ProviderLocal
-from tests.support.ingestion_contract_kits import COMPONENT, EXTERNAL_DEVICE, INTEGRATION
+from tests.support.ingestion_contract_kits import COMPONENT, INTEGRATION
 from tests.support.ingestion_harness import IngestionQueuePair, IngestionTables, dynamodb_client
+from tests.support.ingestion_probes import MetricLines, points, quarantine_rows, recent, state_rows
 from tests.support.provider_ingress_world import ENVIRONMENT, FINGERPRINT
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 
@@ -50,13 +33,12 @@ pytestmark = pytest.mark.asyncio
 GUARD_SECONDS = 300
 SEED = 20261209
 INTERVAL = timedelta(seconds=30)
-IOT_DEVICE = DeviceIdentity(
+DEVICE = DeviceIdentity(
     component_id=COMPONENT,
     device_integration_id=INTEGRATION,
     environment=ENVIRONMENT,
     principal_id=FINGERPRINT,
 )
-HTTPS_DEVICE = DeviceIdentity(external_device_id=EXTERNAL_DEVICE, component_id=COMPONENT)
 
 
 @pytest.fixture(autouse=True)
@@ -127,7 +109,7 @@ def scenario(kind: FaultKind, rate: float, magnitude: float, steps: int) -> Simu
 async def stream_through_the_worker(
     world: ProviderLocal, config: SimulationConfig
 ) -> tuple[Frame, ...]:
-    items = deliveries(config, IOT_DEVICE, EntryPoint.IOT)
+    items = deliveries(config, DEVICE)
     async with world.worker() as wait_handled:
         for handled, item in enumerate(items, start=1):
             world.send(json.dumps(item["message"]))
@@ -235,53 +217,33 @@ async def test_a_reporting_gap_keeps_the_pipeline_flowing(device_world: Provider
     assert device_world.drained()
 
 
-async def test_https_duplicates_are_replayed_by_the_ingress_and_skipped_by_the_worker(
-    ingestion_tables: IngestionTables,
-    ingestion_queue_pair: Callable[..., IngestionQueuePair],
-    influx_bucket: str,
+async def test_an_iot_rule_that_redelivers_every_message_changes_nothing(
+    device_world: ProviderLocal,
 ) -> None:
-    queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    settings = gate_settings(ingestion_tables, queues, influx_bucket)
-    await kit_world(ingestion_tables)
-    config = scenario(FaultKind.DUPLICATE, 0.5, 1.0, steps=8)
-    items = deliveries(config, HTTPS_DEVICE, EntryPoint.HTTPS)
-    first_answers: dict[str, dict[str, Any]] = {}
+    config = scenario(FaultKind.DUPLICATE, 1.0, 2.0, steps=6)
+    items = deliveries(config, DEVICE)
+    originals = [item for item in items if FaultKind.DUPLICATE.value not in item["faults"]]
+    copies = len(items) - len(originals)
+    metrics_per_frame = len(config.metrics)
+    assert len(originals) == 6 and copies == 2 * len(originals)
 
-    async with composed_api(settings) as (_runtimes, http):
-        for item in items:
-            duplicate = FaultKind.DUPLICATE.value in item["faults"]
-            if duplicate:
-                await asyncio.sleep(0.05)
-            response = await http.post(
-                INGEST_PATH,
-                content=json.dumps(item["body"]),
-                headers={**item["headers"], "Authorization": f"Bearer {TOKEN}"},
-            )
-            assert response.status_code == 202, response.text
-            answer = response.json()
-            assert answer["replayed"] is duplicate
-            if duplicate:
-                assert answer == {**first_answers[item["idempotency_key"]], "replayed": True}
-            else:
-                first_answers[item["idempotency_key"]] = answer
+    async with device_world.worker() as wait_handled:
+        for handled, item in enumerate(items, start=1):
+            device_world.send(json.dumps(item["message"]))
+            await wait_handled(handled)
+        before = written(device_world.bucket)
+        for handled, item in enumerate(items, start=len(items) + 1):
+            device_world.send(json.dumps(item["message"]))
+            await wait_handled(handled)
 
-    originals = len(first_answers)
-    assert originals == 8 and len(items) > originals
-    bodies = drain_bodies(queues.source_url, expected=originals)
-    assert len(bodies) == originals
-    with captured_metrics() as metrics:
-        resend(queues.source_url, bodies)
-        async with running_worker(settings, metrics) as worker:
-            await worker.wait_handled(originals)
-            before = written(influx_bucket)
-            resend(queues.source_url, bodies)
-            await worker.wait_handled(2 * originals)
-
-    assert written(influx_bucket) == before
-    assert len(before) == originals * len(config.metrics)
-    assert metrics.total("ingress_messages_total", category="duplicate") == originals
-    newest = simulate(config)[-1]
-    state = await state_rows(ingestion_tables)
-    assert state["component"]["last_observed_sequence"] == newest.sequence
-    assert queue_counts(queues.source_url) == (0, 0)
-    assert queue_counts(queues.dlq_url) == (0, 0)
+    assert written(device_world.bucket) == before
+    assert len(before) == len(originals) * metrics_per_frame
+    assert device_world.handled(category="processed") == len(originals)
+    assert device_world.handled(category="duplicate") == 2 * len(items) - len(originals)
+    assert device_world.metrics.total("ingress_observations_total", result="accepted") == (
+        len(originals) * metrics_per_frame
+    )
+    state = await state_rows(device_world.tables)
+    assert state["component"]["last_observed_sequence"] == simulate(config)[-1].sequence
+    assert await quarantine_rows(device_world.tables) == []
+    assert device_world.drained()

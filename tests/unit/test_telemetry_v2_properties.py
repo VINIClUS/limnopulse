@@ -9,7 +9,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 from pydantic import TypeAdapter, ValidationError
 
-from limnopulse_core.domain.ingestion import IngressEnvelope, epoch_microseconds
+from limnopulse_core.domain.ingestion import IngressEnvelope
 from limnopulse_core.domain.metric_catalog import metric_catalog
 from limnopulse_core.domain.telemetry_v2 import (
     MAX_SEQUENCE,
@@ -25,7 +25,7 @@ from limnopulse_core.domain.telemetry_v2 import (
 )
 from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN, format_utc_timestamp
 from limnopulse_workers.domain.telemetry_quality import QUALITY_POLICIES, classify_quality, delay_ms
-from scripts.dev.sensor_sim import EntryPoint, deliveries
+from scripts.dev.sensor_sim import deliveries
 from tests.support.property_strategies import (
     HEX_DIGITS,
     WINDOW_FIRST,
@@ -44,8 +44,14 @@ POLICY = QUALITY_POLICIES["quality-policy@1"]
 CATALOG = metric_catalog()
 FORMATTED = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 MICROSECOND = timedelta(microseconds=1)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SKEW_FLAGS = {QualityFlag.CLOCK_SKEW_FUTURE, QualityFlag.CLOCK_SKEW_PAST_EXTREME}
 NON_PRINTABLE = ["\n", "\x00", "\u2028", "\x7f"]
+
+
+def epoch_microseconds(value: datetime) -> int:
+    return (value - EPOCH) // MICROSECOND
+
 
 source_values = st.integers(-(2**53) + 1, 2**53 - 1) | st.floats(
     allow_nan=False, allow_infinity=False
@@ -57,10 +63,12 @@ metadata = st.just({}) | st.builds(lambda value: {"firmware_version": value}, pr
 def observation_payloads(draw: st.DrawFn) -> dict[str, Any]:
     config = draw(simulation_configs())
     identity = replace(draw(device_identities()), component_id=draw(canonical_ids("cmp")))
-    items = deliveries(config, identity, EntryPoint.HTTPS)
+    items = deliveries(config, identity)
     assume(items)
     simulated = draw(
-        st.sampled_from([item for delivery in items for item in delivery["body"]["observations"]])
+        st.sampled_from(
+            [item for delivery in items for item in delivery["device_payload"]["observations"]]
+        )
     )
     observed_at = datetime.fromisoformat(simulated["observed_at"]).astimezone(draw(fixed_offsets()))
     boundary = draw(

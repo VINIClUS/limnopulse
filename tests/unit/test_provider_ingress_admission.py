@@ -1,4 +1,5 @@
 import base64
+import inspect
 import json
 from datetime import timedelta
 from typing import Any
@@ -48,6 +49,7 @@ from limnopulse_core.services.trusted_mapping import (
     ProviderIngressMapping,
     provider_identity_hash,
 )
+from limnopulse_workers.services.ingest_processor import IngestMessageProcessor
 from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
 from tests.support.ingestion_contract_kits import (
     DEFAULT_COMPONENT,
@@ -929,14 +931,13 @@ async def test_the_production_trusted_mapping_fences_an_mqtt_envelope_by_its_tra
     assert (revoked.reason, revoked.account_verified) == (IngressFenceReason.ACCOUNT_REVOKED, True)
 
 
-async def test_a_processor_without_provider_ingress_refuses_provider_messages() -> None:
-    world = await make_provider_world()
-    world.processor.provider = None
+async def test_a_processor_cannot_be_built_without_provider_ingress() -> None:
+    parameter = inspect.signature(IngestMessageProcessor).parameters["provider"]
 
-    decision = await world.processor.process(queue_message(provider_body()))
-
-    assert decision.category == IngressFailureCategory.ENVELOPE_INVALID
-    assert_nothing_stored(world)
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is inspect.Parameter.empty
+    with pytest.raises(TypeError, match="provider"):
+        IngestMessageProcessor()  # type: ignore[call-arg]
 
 
 async def test_an_invalid_provider_wire_message_is_an_invalid_envelope() -> None:
