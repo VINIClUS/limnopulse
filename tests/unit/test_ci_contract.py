@@ -389,7 +389,6 @@ def test_verification_docs_define_the_non_production_boundary() -> None:
 
     assert "tests/integration/test_notifications_local.py" in text
     assert "RUN_NOTIFICATION_INTEGRATION=1" in text
-    assert "backend" in lowered and "disabled" in lowered
     assert "compose" in lowered and "parse" in lowered
     assert "does not start" in lowered
     assert "aws credentials" in lowered

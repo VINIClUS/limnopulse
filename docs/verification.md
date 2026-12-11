@@ -19,7 +19,7 @@ OpenTofu is verified in `limnopulse-infra`, not here.
   `go.mod` and `go.sum`.
 - `make verify-compose` parses and validates `compose.yaml` quietly. It does
   not start, build, pull, or create services.
-- `make verify` runs these four boundaries plus `make lint` and `make formal`.
+- `make verify` runs these three boundaries plus `make lint` and `make formal`.
   Frontend checks remain separate: run `npm ci`, `npm test`, `npm run typecheck`
   and `npm run build` inside `frontend/` with Node 22, matching CI.
 
@@ -286,8 +286,7 @@ removes them afterwards.
 
 ## Safety and readiness boundary
 
-These gates use no AWS credentials. No OpenTofu backend is configured here:
-the module, its disabled-backend validation and every `tofu plan` live in
+These gates use no AWS credentials. OpenTofu and every `tofu plan` live in
 `limnopulse-infra`. Compose is parsed only and does not start services. Public package registries may still be contacted to install locked
 dependencies, so credential-free does not mean offline.
 
