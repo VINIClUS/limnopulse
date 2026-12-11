@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from limnopulse_core.domain.ingestion import IngressAdmissionDenied
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,19 @@ def test_runbook_suspended_device_is_its_own_bullet() -> None:
     assert "suspended" not in account
     (device,) = [b for b in bullets if b.startswith("**Suspended Device.**")]
     assert re.search(r"temporary fence", device) and re.search(r"DLQ", device)
+
+
+def test_runbook_says_device_publishes_are_dropped_while_the_device_is_suspended() -> None:
+    raw = markdown_section(RUNBOOK.read_text(encoding="utf-8"), "Decommissioning")
+    bullets = [" ".join(b.split()) for b in re.split(r"^- ", raw, flags=re.MULTILINE)[1:]]
+    (device,) = [b for b in bullets if b.startswith("**Suspended Device.**")]
+    assert re.search(r"dropped as `device_inactive`", device)
+    assert re.search(r"not processed after reactivation", device)
+    assert re.search(r"Only a replay envelope .* temporary fence", device)
+    (publishes,) = [b for b in bullets if b.startswith("**Device publishes.**")]
+    for reason in IngressAdmissionDenied:
+        if reason.value.endswith("_inactive"):
+            assert f"`{reason.value}`" in publishes, reason
 
 
 def _runbook() -> str:

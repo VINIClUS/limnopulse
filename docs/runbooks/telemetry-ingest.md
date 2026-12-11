@@ -50,7 +50,8 @@ lines (`kubectl logs`), not a scrape endpoint.
 - **Reconciliation deadline: 14 days.** Data that already reached the queue and then failed ends up in
   one of two places, each kept for 14 days: a message that kept failing (an outage, an invalid or
   forged body) in the DLQ (14 days minus the time spent in the source queue), and a quarantined or
-  fenced observation in the quarantine rows (TTL 14 days). A message waiting for a stopped worker
+  fenced observation in the quarantine rows (TTL 14 days). A device publish rejected at admission
+  (see Decommissioning) is deleted and kept nowhere. A message waiting for a stopped worker
   stays only 4 days in the source queue. Reconcile (redrive, replay or dismiss) within 14 days of the original
   publish; after that the data is gone for good.
 
@@ -163,15 +164,31 @@ uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine dismiss 
 
 ## Decommissioning
 
-- **DeviceIntegration.** Decommissioning a DeviceIntegration fences queued messages: they are
-  persisted as `fenced_integration_decommissioned` rows (replayable in form, D9, but a replay is
-  fenced again, so they are dismissed) plus a summary row, then deleted. The provisioning worker
-  retires its AWS IoT certificate, so the device can no longer connect.
-- **IntegrationAccount.** Revoking the account fences its queued messages
-  (`fenced_account_revoked`).
-- **Suspended Device.** A Device that is `suspended` or `provisioning` (or a DeviceIntegration or
-  account in `error` or `pending`) is a temporary fence: its messages are retried with backoff and
-  processed once it is active again, or reach the DLQ after `maxReceiveCount`.
+Device publishes (`provider-ingress@1`) and operator replays (`telemetry-ingress@1` with
+`replay=true`) take different paths when a lifecycle state changes.
+
+- **Device publishes.** Admission checks the DeviceIntegration, its account, the Device and the
+  bound certificate before anything is written. A publish whose DeviceIntegration is decommissioned
+  or whose account, Device or certificate is not active is rejected and deleted: no quarantine row,
+  no DLQ copy, only `ingest_admission_denied_total` with the reason (`integration_inactive`,
+  `account_inactive`, `device_inactive`, `credential_inactive`). The exception is activation: while
+  a newly enrolled certificate is still `issued`, the publish is retried at least 60 s apart for up
+  to 15 minutes or 7 receives, then rejected as `credential_inactive`. A publish admitted just before
+  its DeviceIntegration stops being active is caught by the acceptance write and fenced like a
+  replay.
+- **DeviceIntegration.** Decommissioning a DeviceIntegration drops the device's queued and later
+  publishes, and the provisioning worker retires its AWS IoT certificate, so the device can no
+  longer connect. A replay envelope for it is fenced: it is persisted as
+  `fenced_integration_decommissioned` rows (replayable in form, D9, but a replay is fenced again,
+  so they are dismissed) plus a summary row, then deleted.
+- **IntegrationAccount.** Revoking the account drops its devices' publishes; a replay envelope is
+  fenced (`fenced_account_revoked`).
+- **Suspended Device.** Suspension does not keep a backlog: publishes queued or sent while the
+  Device is `suspended` or `provisioning` are dropped as `device_inactive` and are not processed
+  after reactivation. Stop the device publishing, or accept the gap, before suspending it. Only a
+  replay envelope treats a `suspended` or `provisioning` Device (or a DeviceIntegration or account
+  in `error` or `pending`) as a temporary fence: it is retried with backoff and processed once the
+  state is active again, or reaches the DLQ after `maxReceiveCount`.
 
 ## Rollback
 
