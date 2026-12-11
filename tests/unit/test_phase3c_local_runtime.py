@@ -14,7 +14,7 @@ from tests.support.local_workers import local_env
 ROOT = Path(__file__).resolve().parents[2]
 
 
-ELASTICMQ_CONF = ROOT / "infra" / "elasticmq" / "elasticmq.conf"
+ELASTICMQ_CONF = ROOT / "compose" / "elasticmq" / "elasticmq.conf"
 QUEUE_DEFAULTS = (
     "defaultVisibilityTimeout = 60 seconds",
     "delay = 0 seconds",
@@ -78,12 +78,12 @@ class FakeSQS:
 def test_elasticmq_defines_notification_queues_and_redrive_deterministically() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     service = compose["services"]["elasticmq"]
-    config = (ROOT / "infra" / "elasticmq" / "elasticmq.conf").read_text(encoding="utf-8")
+    config = (ROOT / "compose" / "elasticmq" / "elasticmq.conf").read_text(encoding="utf-8")
 
     assert service["image"].startswith("softwaremill/elasticmq-native:")
     assert not service["image"].endswith(":latest")
     assert service["ports"] == ["127.0.0.1:9324:9324"]
-    assert "./infra/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro" in service["volumes"]
+    assert "./compose/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro" in service["volumes"]
     assert "healthcheck" in service
     assert "Action=ListQueues" in " ".join(service["healthcheck"]["test"])
     for queue in (

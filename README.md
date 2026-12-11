@@ -4,7 +4,7 @@ FastAPI and one-shot Go evaluation runtime for Limnopulse telemetry and alerts.
 
 ## Local Setup
 
-Docker Compose is the development runtime for local dependencies. Cloud infrastructure is managed separately with OpenTofu under `infra/opentofu`.
+Docker Compose is the development runtime for local dependencies. Cloud infrastructure lives in the private `limnopulse-infra` repository; this repository exports the contract it checks to `testdata/infra/`.
 
 ```bash
 cp .env.example .env
@@ -267,25 +267,13 @@ The API never calls AWS IoT: it records each enrollment, rotation or decommissio
 
 ## Cloud Infrastructure
 
-OpenTofu is the cloud infrastructure path for Limnopulse:
-
-```bash
-cd infra/opentofu
-tofu init -backend=false
-tofu fmt -check
-tofu validate
-```
-
-The scaffold covers DynamoDB on-demand tables and alert/notification indexes,
-Cognito User Pool/client, encrypted email, Telegram and SES-feedback queues with
-their DLQs, an SESv2 configuration set, EventBridge feedback routing, Telegram
-secret containers and least-privilege runtime policies.
-`backend.example.hcl` is a placeholder for a future real remote-state setup; do
-not use it for local validation. SES identities and production sending access
-are account operations outside this generic stack. Redis cloud, InfluxDB managed
-provisioning and scheduler deployment remain
-environment-specific slices. Do not commit real backend config, `.tfvars`, state
-files, plans, account IDs, domains or secrets.
+The OpenTofu module lives in `limnopulse-infra/opentofu`. It reads nothing from
+this repository at plan time. Its CI checks the grants, queues, SES routing, IoT
+rules and device policy against the vectors in `testdata/infra/`, which
+`uv run python -m scripts.dev.export_infra_contract` regenerates and
+`--check` verifies. A change that adds a DynamoDB write, a queue setting or a
+provisioning call regenerates the vectors here; the matching grant lands in
+`limnopulse-infra`.
 
 ## Tests
 

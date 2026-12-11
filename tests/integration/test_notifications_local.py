@@ -170,7 +170,7 @@ def notification_binaries(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="session")
 def telegram_fake() -> None:
     """Load the Compose WireMock mapping into the fake, which may run without the mount."""
-    mapping = (ROOT / "infra/telegram/wiremock/send-message.json").read_bytes()
+    mapping = (ROOT / "compose/wiremock/telegram/send-message.json").read_bytes()
     request = urllib.request.Request(
         f"{TELEGRAM_FAKE_ENDPOINT}/__admin/mappings",
         data=mapping,

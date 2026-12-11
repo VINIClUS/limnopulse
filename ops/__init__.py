@@ -1,1 +1,0 @@
-"""Product-owned operational adapters."""

@@ -9,7 +9,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLES_PATH = ROOT / "ops/workers/roles.yaml"
-OPENTOFU_DIR = ROOT / "infra/opentofu"
 
 ADR_ROLES = (
     "alert-evaluator",
@@ -118,14 +117,7 @@ def roles_by_name(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {role["name"]: role for role in table["roles"]}
 
 
-def opentofu_names(directory: Path = OPENTOFU_DIR) -> tuple[set[str], set[str]]:
-    source = "\n".join(path.read_text(encoding="utf-8") for path in directory.glob("*.tf"))
-    queues = set(re.findall(r'^resource "aws_sqs_queue" "(\w+)"', source, flags=re.MULTILINE))
-    variables = set(re.findall(r'^variable "(\w+)"', source, flags=re.MULTILINE))
-    return queues, variables
-
-
-def validate_roles(table: dict[str, Any], opentofu_dir: Path = OPENTOFU_DIR) -> list[str]:
+def validate_roles(table: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     problems += _validate_top_level(table)
     if not isinstance(table.get("roles"), list):
@@ -136,7 +128,7 @@ def validate_roles(table: dict[str, Any], opentofu_dir: Path = OPENTOFU_DIR) -> 
     for role in table["roles"]:
         problems += _validate_role(role)
     problems += _validate_uniqueness(table["roles"])
-    problems += _validate_queues(table, opentofu_dir)
+    problems += _validate_queues(table)
     return problems
 
 
@@ -331,34 +323,17 @@ def _validate_uniqueness(roles: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
-def _validate_queues(table: dict[str, Any], opentofu_dir: Path) -> list[str]:
+def _validate_queues(table: dict[str, Any]) -> list[str]:
     problems: list[str] = []
-    queues, variables = opentofu_names(opentofu_dir)
     consumers: dict[str, set[str]] = {}
     for role in table["roles"]:
         name = role.get("name")
         for queue in role.get("queues", []):
-            if queue.get("queue") not in queues:
-                problems.append(f"{name}: queue {queue.get('queue')} is not an OpenTofu SQS queue")
             if queue.get("queue") == SES_ROUTING_ALARM["queue"]:
                 problems.append(f"{name}: no role reads the SES routing DLQ")
             if queue.get("access") == "consume":
                 consumers.setdefault(queue.get("queue"), set()).add(name)
-        if "enable_variable" in role and role["enable_variable"] not in variables:
-            problems.append(
-                f"{name}: enable_variable {role.get('enable_variable')} is not an OpenTofu variable"
-            )
     for queue, members in consumers.items():
         if len(members) > 1:
             problems.append(f"queue {queue} has more than one consumer role: {sorted(members)}")
-    for alarm in table.get("standalone_alarms", []):
-        if alarm.get("queue") not in queues:
-            problems.append(
-                f"{alarm.get('name')}: queue {alarm.get('queue')} is not an OpenTofu SQS queue"
-            )
-        if alarm.get("gate_variable") not in variables:
-            problems.append(
-                f"{alarm.get('name')}: gate_variable {alarm.get('gate_variable')} "
-                "is not an OpenTofu variable"
-            )
     return problems
