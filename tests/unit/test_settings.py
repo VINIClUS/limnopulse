@@ -3,6 +3,8 @@ from pydantic import ValidationError
 
 from limnopulse_api.core.config import Settings
 
+PROVISIONING_QUEUE = "https://sqs.us-east-2.amazonaws.com/000000000000/provisioning"
+
 
 def test_dev_auth_is_allowed_in_local() -> None:
     settings = Settings(app_env="local", auth_mode="dev")
@@ -51,12 +53,18 @@ def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
     app_env: str,
 ) -> None:
     with pytest.raises(ValidationError):
-        Settings(app_env=app_env, auth_mode="cognito", environment_name="cloud")
+        Settings(
+            app_env=app_env,
+            auth_mode="cognito",
+            environment_name="cloud",
+            provisioning_commands_queue_url=PROVISIONING_QUEUE,
+        )
     with pytest.raises(ValidationError):
         Settings(
             app_env=app_env,
             auth_mode="cognito",
             environment_name="cloud",
+            provisioning_commands_queue_url=PROVISIONING_QUEUE,
             telegram_webhook_secret="must-not-be-direct",
             telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
         )
@@ -65,6 +73,7 @@ def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
             app_env=app_env,
             auth_mode="cognito",
             environment_name="cloud",
+            provisioning_commands_queue_url=PROVISIONING_QUEUE,
             telegram_webhook_secret_arn=("arn:aws:secretsmanager:region:account:secret:webhook"),
         )
 
@@ -72,6 +81,7 @@ def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
         app_env=app_env,
         auth_mode="cognito",
         environment_name="cloud",
+        provisioning_commands_queue_url=PROVISIONING_QUEUE,
         telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
         telegram_bot_username="limnopulse_staging_bot",
     )
@@ -86,6 +96,7 @@ def test_disabled_telegram_webhook_skips_secret_and_username_requirements(
         app_env=app_env,
         auth_mode="cognito",
         environment_name="cloud",
+        provisioning_commands_queue_url=PROVISIONING_QUEUE,
         telegram_webhook_enabled=False,
     )
 

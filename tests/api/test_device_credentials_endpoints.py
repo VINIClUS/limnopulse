@@ -91,7 +91,7 @@ SUB = "sub_1"
 DEVICE = "dev_" + "3" * 32
 OTHER_DEVICE = "dev_" + "4" * 32
 ACCOUNT = "ia_" + "1" * 32
-HTTPS_ACCOUNT = "ia_" + "6" * 32
+MANUAL_ACCOUNT = "ia_" + "6" * 32
 OTHER_ACCOUNT = "ia_" + "8" * 32
 INTEGRATION = "di_" + "2" * 32
 SECOND_INTEGRATION = "di_" + "9" * 32
@@ -231,7 +231,7 @@ class World:
         self.put(integration_account_to_item(_account(), self.integrations.keys))
         self.put(
             integration_account_to_item(
-                _account(integration_account_id=HTTPS_ACCOUNT, provider_key="https_direct"),
+                _account(integration_account_id=MANUAL_ACCOUNT, provider_key="vendor_cloud"),
                 self.integrations.keys,
             )
         )
@@ -249,8 +249,8 @@ class World:
         self.seed(
             _integration(
                 device_integration_id=HTTPS_INTEGRATION,
-                integration_account_id=HTTPS_ACCOUNT,
-                provider_key="https_direct",
+                integration_account_id=MANUAL_ACCOUNT,
+                provider_key="vendor_cloud",
                 external_identity_hash="b" * 64,
             )
         )
@@ -1106,7 +1106,9 @@ def test_a_direct_integration_still_needs_its_identity() -> None:
     world = World()
     client = app_for(world)
 
-    response = _create_integration(client, {"integration_account_id": HTTPS_ACCOUNT}, "create-0003")
+    response = _create_integration(
+        client, {"integration_account_id": MANUAL_ACCOUNT}, "create-0003"
+    )
 
     assert response.status_code == 422
     assert world.writes() == []
@@ -1222,6 +1224,7 @@ def test_the_api_settings_require_an_environment_name_in_prod() -> None:
         "app_env": "prod",
         "auth_mode": "cognito",
         "telegram_webhook_enabled": False,
+        "provisioning_commands_queue_url": "https://sqs.invalid/provisioning-commands",
     }
 
     with pytest.raises(ValidationError) as raised:

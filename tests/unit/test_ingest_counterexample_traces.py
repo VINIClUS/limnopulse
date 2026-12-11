@@ -38,11 +38,11 @@ from tests.support.ingestion_contract_kits import (
     RECEIVED,
     TENANT,
     device_integration,
-    envelope,
     integration_account,
     source_observation,
 )
 from tests.support.ingestion_contract_kits import device as kit_device
+from tests.support.ingestion_contract_kits import envelope as kit_envelope
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_fakes import (
     FakeIngestStateRepository,
@@ -51,7 +51,14 @@ from tests.support.ingestion_fakes import (
     KitSubject,
     RecordingTelemetryMetrics,
 )
-from tests.support.provider_ingress_world import RecordingWriter
+from tests.support.provider_ingress_world import (
+    RecordingWriter,
+    build_provider_ingress,
+    make_provider_world,
+    provider_body,
+    queue_message,
+)
+from tests.support.provider_ingress_world import reading as provider_reading
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,6 +87,10 @@ def reading(**overrides: Any) -> Any:
     }
     payload.update(overrides)
     return source_observation(**payload)
+
+
+def envelope(**overrides: Any) -> IngressEnvelope:
+    return kit_envelope(**{"replay": True, **overrides})
 
 
 def message_for(item: IngressEnvelope, *, receive_count: int = 1) -> IngressQueueMessage:
@@ -137,6 +148,7 @@ async def fake_world() -> TraceWorld:
     await seed_legacy_device(repos, tenant_id=TENANT, device_id=DEVICE, pond_id=POND)
     writer = RecordingWriter()
     processor = IngestMessageProcessor(
+        provider=build_provider_ingress(subject, repos),
         mapping=subject.mapping,
         pipeline=TelemetryPipeline(
             normalizer=TelemetryNormalizer(components=repos, deployments=repos, clock=lambda: NOW),
@@ -187,6 +199,7 @@ async def dynamo_world() -> TraceWorld:
     deployments = DynamoDeploymentRepository(TABLE, client, clock=lambda: NOW)
     writer = RecordingWriter()
     processor = IngestMessageProcessor(
+        provider=build_provider_ingress(subject, repos),
         mapping=subject.mapping,
         pipeline=TelemetryPipeline(
             normalizer=TelemetryNormalizer(
@@ -297,11 +310,15 @@ async def test_replay_noop_trace_a_completed_fence_redelivered_writes_nothing() 
 
 
 async def test_r3_trace_a_point_written_before_the_decommission_commit_is_never_accepted() -> None:
-    world = await fake_world()
-    item = envelope(observations=[reading(sequence=1)])
-    world.writer.before_write = world.decommission
+    world = await make_provider_world()
+    document = {"observations": [provider_reading(sequence=1)]}
 
-    decision = await world.processor.process(message_for(item))
+    def decommission() -> None:
+        world.set_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
+
+    world.writer.before_write = decommission
+
+    decision = await world.processor.process(queue_message(provider_body(document)))
 
     assert decision.action == "delete"
     assert decision.category == IngressFailureCategory.FENCED
@@ -359,6 +376,4 @@ async def test_r3_trace_on_dynamodb_the_acceptance_conditions_on_the_integration
     connector = world.client.items.get(
         (KEYS.connector_health(ACCOUNT)["PK"], KEYS.connector_health(ACCOUNT)["SK"])
     )
-    assert connector is not None
-    assert "last_accepted_at" not in connector
-    assert connector["last_fence_reason"] == "integration_decommissioned"
+    assert connector is None

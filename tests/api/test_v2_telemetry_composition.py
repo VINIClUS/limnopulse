@@ -65,9 +65,6 @@ TELEMETRY_SCHEMAS = {
     "V2ObservationSummaryPointResponse",
 }
 CONTROL_PLANE_V2_PATHS = {
-    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
-    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
-    "/{ingest_credential_id}/revoke",
     "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status",
     "/v2/tenants/{tenant_id}/devices/{device_id}/integrations/{device_integration_id}/status",
     "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/credentials",
@@ -77,7 +74,7 @@ CONTROL_PLANE_V2_PATHS = {
     "/provisioning-commands/{command_id}",
     "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events",
 }
-TENANT_ROUTE_COUNT = 63
+TENANT_ROUTE_COUNT = 60
 INGRESS_ENVIRONMENT = {
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
     "SQS_ENDPOINT_URL": "http://localhost:9324",

@@ -64,7 +64,7 @@ DEVICE = "dev-1"
 OTHER_DEVICE = "dev-2"
 ACCOUNT = "ia_" + "1" * 32
 PROVIDER_KEY = "mqtt_direct"
-OTHER_PROVIDER_KEY = "https_direct"
+OTHER_PROVIDER_KEY = "vendor_cloud"
 CREATED = datetime(2026, 12, 1, tzinfo=UTC)
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 USER = ProviderAuditActor(kind=ProviderAuditActorKind.USER, id="user-1")
@@ -73,7 +73,6 @@ ALL_INTEGRATION_STATUSES = frozenset(DeviceIntegrationStatus)
 ISSUABLE = frozenset({DI.PROVISIONING, DI.ACTIVE, DI.ERROR})
 ENROLLABLE = frozenset({DI.PROVISIONING, DI.ERROR})
 ROTATABLE = frozenset({DI.ACTIVE})
-LIVE = frozenset({S.REQUESTED, S.ISSUED, S.ENABLED})
 
 
 @cache
@@ -1299,13 +1298,13 @@ async def reconcile_cursor_needs_its_predecessor(subject: ProvisioningKitSubject
 async def reconcile_cursors_are_scoped_by_provider(subject: ProvisioningKitSubject) -> None:
     repository = subject.repository
     mine = reconcile_cursor(INTEGRATION, 1)
-    theirs = reconcile_cursor(OTHER_INTEGRATION, 1, provider_key="https_direct")
+    theirs = reconcile_cursor(OTHER_INTEGRATION, 1, provider_key=OTHER_PROVIDER_KEY)
 
     await repository.advance_reconcile_cursor(mine)
     await repository.advance_reconcile_cursor(theirs)
 
     assert await repository.get_reconcile_cursor(PROVIDER_KEY) == mine
-    assert await repository.get_reconcile_cursor("https_direct") == theirs
+    assert await repository.get_reconcile_cursor(OTHER_PROVIDER_KEY) == theirs
 
 
 RECONCILE_CURSOR_SCENARIOS = (

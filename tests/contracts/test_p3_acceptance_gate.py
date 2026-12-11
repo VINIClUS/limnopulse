@@ -1,16 +1,5 @@
-"""P3-11 acceptance gate: the service-free gates, the runbook and the ADR phase split (D19).
-
-- **Gates here:** G11 (limits), G12 (closed metric sets; the storage and log scan is the
-  real-service variant), G13 (switch matrix) and G14 (storage rules, optional cache).
-- **Real-service gates:** G1-G10 and G12 run on ElasticMQ, DynamoDB Local and InfluxDB in
-  `tests/ingestion/test_p3_acceptance_ingestion.py` (`make verify-ingestion`).
-  `test_every_gate_has_a_named_test` keeps the G1-G14 -> test id mapping complete.
-- **Documents:** `docs/p3-ingestion-rollout-runbook.md` (every topic the plan and the #103
-  plan-sync list), the `**Phase split (P3).**` paragraphs of ADR-006, ADR-007 and ADR-016 and the
-  README link line.
-"""
-
 import ast
+import base64
 import hashlib
 import json
 import logging
@@ -24,7 +13,7 @@ from typing import Any
 
 import pytest
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 from limnopulse_api.api.openapi_contract import (
     iter_effective_api_routes,
@@ -32,7 +21,7 @@ from limnopulse_api.api.openapi_contract import (
 )
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
-from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, idempotency_key_hash
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
 from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
@@ -44,33 +33,31 @@ from limnopulse_core.domain.ingestion import (
     MAX_INGEST_BODY_BYTES,
     MAX_INGEST_OBSERVATIONS,
     MAX_INGRESS_MESSAGE_BYTES,
+    IngressFenceReason,
 )
-from limnopulse_ingress.main import create_app as create_ingress_app
-from limnopulse_ingress.settings import IngressSettings
+from limnopulse_core.domain.provider_ingress import ProviderIngressMessage
 from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
-from tests.api.test_ingest_v2_route import (
-    Route,
-    encode,
-    headers,
-    payload,
-    post,
-    reading,
-)
+from limnopulse_workers.services.ingest_processor import ProviderPayloadRejection
 from tests.contracts.test_p2_acceptance_gate import fenced_blocks, markdown_section
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
-    CREDENTIAL,
     TENANT,
     envelope_of_message_bytes,
     oversized_envelope,
 )
-from tests.support.ingress_rate_limits import settings_rate_limiters
+from tests.support.provider_ingress_world import (
+    CREDENTIAL_ID,
+    make_provider_world,
+    payload_bytes,
+    provider_body,
+    reading,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNBOOK = ROOT / "docs/p3-ingestion-rollout-runbook.md"
-RUNBOOK_LINK = "docs/p3-ingestion-rollout-runbook.md"
+RUNBOOK = ROOT / "docs/runbooks/telemetry-ingest.md"
+RUNBOOK_LINK = "docs/runbooks/telemetry-ingest.md"
 README = ROOT / "README.md"
 GOLDEN = ROOT / "tests/contracts/openapi/v1.json"
 INGESTION_GATE = ROOT / "tests/ingestion/test_p3_acceptance_ingestion.py"
@@ -78,7 +65,7 @@ ADR_DIR = ROOT / "docs/adr"
 ADR_006 = ADR_DIR / "ADR-006-telemetry-has-three-timestamps.md"
 ADR_007 = ADR_DIR / "ADR-007-influx-v2-dual-write-migration.md"
 ADR_016 = ADR_DIR / "ADR-016-eventbridge-is-selective-sqs-is-durable.md"
-GATES = range(1, 15)
+GATES = range(2, 15)
 
 
 # --- Gate map completeness ----------------------------------------------------------------------
@@ -102,80 +89,48 @@ def test_every_gate_has_a_named_test() -> None:
     for gate in GATES:
         names = here.get(gate, []) + there.get(gate, [])
         assert names, f"G{gate} has no test_gate{gate}_ test"
-    # The service-free gates are proven here, the others against real services.
     assert set(here) == {11, 12, 13, 14}
-    assert set(there) == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}
+    assert set(there) == {2, 3, 4, 5, 6, 7, 8, 9, 10, 12}
 
 
 # --- G11: limits ---------------------------------------------------------------------------------
 
 
+def _message(document: object) -> ProviderIngressMessage:
+    return ProviderIngressMessage.model_validate_json(provider_body(document))
+
+
+def test_gate11_the_provider_payload_is_bounded_before_any_mapping() -> None:
+    at_limit = b" " * (MAX_INGEST_BODY_BYTES - 2) + b"{}"
+    assert len(at_limit) == MAX_INGEST_BODY_BYTES
+    assert _message(at_limit).payload() == at_limit
+
+    for body in (
+        payload_bytes(b" " * MAX_INGEST_BODY_BYTES + b"{}"),
+        b"",
+    ):
+        with pytest.raises(ValidationError):
+            _message(body)
+
+    raw = json.loads(provider_body())
+    for payload_b64 in ("", "!!!!", base64.b64encode(b"{}").decode().rstrip("=")):
+        with pytest.raises(ValidationError):
+            ProviderIngressMessage.model_validate({**raw, "payload_b64": payload_b64})
+
+
 @pytest.mark.asyncio
-async def test_gate11_limits_reject_before_any_queue_admission() -> None:
-    route = Route()
-    await route.seed()
-
-    declared = await post(route.app, b"{}", content_length=str(MAX_INGEST_BODY_BYTES + 1))
-    assert (declared.status, declared.json()) == (413, {"detail": "request body too large"})
-    assert declared.bytes_read == 0
-
-    chunk = b" " * 65_536
-    streamed = await post(route.app, chunks=[chunk] * 4, content_length=None)
-    assert streamed.status == 413
-    assert MAX_INGEST_BODY_BYTES < streamed.bytes_read <= MAX_INGEST_BODY_BYTES + len(chunk)
-
-    unsupported = await post(
-        route.app, encode(payload()), header_map=headers(content_type="text/plain")
-    )
-    assert (unsupported.status, unsupported.json()) == (415, {"detail": "unsupported media type"})
-    assert unsupported.bytes_read == 0
-
-    compact = reading(0, component_id=None)
-    raw = json.dumps(
-        {
-            "external_device_id": "sensor-01",
-            "observations": [compact] * (MAX_INGEST_OBSERVATIONS + 1),
-        },
-        separators=(",", ":"),
-    ).encode()
+async def test_gate11_too_many_observations_are_fenced_as_an_invalid_payload() -> None:
+    world = await make_provider_world()
+    compact = reading()
+    document = {"observations": [compact] * (MAX_INGEST_OBSERVATIONS + 1)}
+    raw = payload_bytes(document)
     assert len(raw) <= MAX_INGEST_BODY_BYTES
-    too_many = await post(route.app, raw)
-    assert (too_many.status, too_many.json()["detail"][0]["type"]) == (422, "too_long")
-    short_key = await post(
-        route.app, encode(payload()), header_map=headers(idempotency_key="short")
-    )
-    assert short_key.status == 422
-    assert short_key.json()["detail"][0]["loc"] == ["header", "idempotency-key"]
 
-    # 429 with Retry-After from the real per-account limiter, before the receipt and the queue.
-    limiters = settings_rate_limiters(
-        IngressSettings(
-            _env_file=None,
-            app_env="test",
-            sqs_telemetry_ingress_queue_url=QUEUE_URL,
-            ingest_rate_limit_per_minute=1,
-            ingest_rate_limit_burst=1,
-        )
-    )
-    route.app.state.ingress_rate_limiter = limiters.account
-    first = await post(
-        route.app, encode(payload()), header_map=headers(idempotency_key="g11-first-0001")
-    )
-    assert first.status == 202
-    limited = await post(
-        route.app, encode(payload()), header_map=headers(idempotency_key="g11-limited-0001")
-    )
-    assert (limited.status, limited.json()) == (429, {"detail": "rate limited"})
-    assert int(limited.headers["retry-after"]) >= 1
-    assert limited.bytes_read == 0
-    assert len(route.bodies()) == 1, "only the first request reached the queue"
-    assert (
-        await route.subject.receipts.get_ingress_receipt(
-            ACCOUNT, idempotency_key_hash("g11-limited-0001")
-        )
-        is None
-    ), "no receipt is claimed for a rate-limited request"
-    assert route.outcomes().count("rate_limited") == 1
+    admission = await world.mapping.admit(_message(raw))
+
+    assert isinstance(admission, ProviderPayloadRejection)
+    assert admission.reason == IngressFenceReason.PAYLOAD_INVALID
+    assert world.writer.points == []
 
 
 class _RecordingSqs:
@@ -202,24 +157,7 @@ async def test_gate11_envelope_size_guard_never_sends_an_oversized_message() -> 
 
 # --- G12: closed metric names and labels ---------------------------------------------------------
 
-# The plan's Metrics table, with every closed enum written out (never derived from production).
 PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
-    "ingest_requests_total": {
-        "outcome": frozenset(
-            {
-                "accepted",
-                "replayed",
-                "unauthorized",
-                "rate_limited",
-                "unsupported_media",
-                "too_large",
-                "invalid",
-                "conflict",
-                "forbidden",
-                "unavailable",
-            }
-        )
-    },
     "ingest_admission_denied_total": {
         "reason": frozenset(
             {
@@ -230,16 +168,13 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
                 "device_inactive",
                 "component_required",
                 "component_invalid",
-                "entitlement_denied",
                 "credential_inactive",
                 "credential_mismatch",
             }
         )
     },
-    "ingest_observations_admitted_total": {},
     "ingress_messages_total": {
         "outcome": frozenset({"processed", "fenced", "retry", "permanent", "dropped"}),
-        # The worker failure table's categories.
         "category": frozenset(
             {
                 "envelope_invalid",
@@ -327,7 +262,6 @@ def test_gate12_metrics_use_the_closed_name_and_label_sets(
         for name, labels in PLAN_METRICS.items()
     }
     caplog.set_level(logging.INFO, logger=METRICS_LOGGER)
-    # #116: the API sets `propagate=False` on the metrics logger; capture on it directly.
     metrics_logger = logging.getLogger(METRICS_LOGGER)
     monkeypatch.setattr(metrics_logger, "propagate", False)
     monkeypatch.setattr(metrics_logger, "handlers", [caplog.handler])
@@ -337,7 +271,7 @@ def test_gate12_metrics_use_the_closed_name_and_label_sets(
         ("ingress_fenced_total", {"reason": TENANT}),  # an open value
         ("ingress_fenced_total", {"reason": "account_revoked", "tenant": TENANT}),  # open label
         ("ingress_tenant_total", {}),  # an unknown name
-        ("ingest_requests_total", {"outcome": CREDENTIAL}),
+        ("ingress_messages_total", {"outcome": CREDENTIAL_ID, "category": "processed"}),
     ):
         with pytest.raises(ValueError):
             metrics.increment(name, **labels)
@@ -345,22 +279,14 @@ def test_gate12_metrics_use_the_closed_name_and_label_sets(
     assert lines == [
         {"metric": "ingress_fenced_total", "value": 1, "labels": {"reason": "account_revoked"}}
     ]
-    for value in (TENANT, CREDENTIAL, ACCOUNT, COMPONENT):
+    for value in (TENANT, CREDENTIAL_ID, ACCOUNT, COMPONENT):
         assert value not in caplog.text
 
 
 # --- G13: switch matrix --------------------------------------------------------------------------
 
-QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
-CREDENTIALS_PATH = (
-    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
-)
-INGEST_OPERATION = ("/ingest/v2/observations", "post")
 CONTROL_PLANE_OPERATIONS = frozenset(
     {
-        (CREDENTIALS_PATH, "post"),
-        (CREDENTIALS_PATH, "get"),
-        (CREDENTIALS_PATH + "/{ingest_credential_id}/revoke", "post"),
         ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status", "post"),
         (
             (
@@ -385,24 +311,17 @@ def _api_app() -> FastAPI:
     return create_app(Settings(_env_file=None, app_env="test", auth_mode="dev"))
 
 
-def _ingress_app() -> FastAPI:
-    return create_ingress_app(
-        IngressSettings(_env_file=None, app_env="test", sqs_telemetry_ingress_queue_url=QUEUE_URL)
-    )
-
-
 def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_ingest_route() -> None:
     golden = GOLDEN.read_text(encoding="utf-8")
     api = _operations(_api_app())
+    tenant_operations = [op for op in api if "{tenant_id}" in op[0]]
 
-    assert len([op for op in api if "{tenant_id}" in op[0]]) == 53 + 5 + 5
+    assert len(tenant_operations) == 24 + 36
+    assert len([op for op in tenant_operations if op[0].startswith("/v1/")]) == 24
+    assert len([op for op in tenant_operations if op[0].startswith("/v2/")]) == 36
     assert CONTROL_PLANE_OPERATIONS <= api
     assert not any(path.startswith("/ingest") for path, _ in api)
     assert render_v1_openapi_contract(_api_app()) == golden
-
-
-def test_gate13_the_ingress_mounts_only_the_ingest_route_and_health() -> None:
-    assert _operations(_ingress_app()) == {INGEST_OPERATION, ("/health", "get")}
 
 
 @pytest.mark.parametrize(
@@ -442,55 +361,33 @@ def test_gate13_worker_exits_78_unless_it_can_write(
 
 SRC = ROOT / "packages/api/src/limnopulse_api"
 CORE_SRC = ROOT / "packages/core/src/limnopulse_core"
-INGRESS_SRC = ROOT / "packages/ingress/src/limnopulse_ingress"
 WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
-LISTING_PREFIXES = (
-    "SITE#",
-    "ASSET#",
-    "DEVICE#",
-    "COMPONENT#",
-    "CAPABILITY#",
-    "INTEGRATION_ACCOUNT#",
-    "DEVICE_INTEGRATION#",
-    "DEPLOYMENT#",
-    "POND#",
-    "IDEMPOTENCY#",
-)
 P3_MODULES = (
-    "adapters/dynamodb_ingest_credentials.py",
-    "adapters/dynamodb_ingress_receipts.py",
     "adapters/dynamodb_quarantine.py",
     "adapters/dynamodb_ingest_state.py",
     "adapters/sqs_ingestion.py",
     "adapters/telemetry_metrics_log.py",
-    "api/ingest_v2.py",
-    "api/ingestion_dependencies.py",
-    "api/v2/routers/ingest_credentials.py",
     "api/v2/routers/integration_lifecycle.py",
-    "services/connector_auth.py",
-    "services/ingest_credentials.py",
     "services/ingest_processor.py",
     "services/ingest_state.py",
-    "services/ingestion.py",
-    "services/ingress_entitlements.py",
-    "services/ingress_rate_limit.py",
     "services/ingress_redrive.py",
     "services/integration_lifecycle.py",
     "services/trusted_mapping.py",
     "telemetry_ingest.py",
     "telemetry_ingest_loop.py",
+    "telemetry_ingest_limits.py",
 )
 
 
 def _source_module(relative: str) -> Path:
-    roots = (SRC, CORE_SRC, INGRESS_SRC, WORKERS_SRC)
+    roots = (SRC, CORE_SRC, WORKERS_SRC)
     found = [root / relative for root in roots if (root / relative).is_file()]
     assert len(found) == 1, (relative, found)
     return found[0]
 
 
 def _python_sources() -> dict[Path, str]:
-    roots = [SRC, CORE_SRC, INGRESS_SRC, WORKERS_SRC, ROOT / "scripts/admin"]
+    roots = [SRC, CORE_SRC, WORKERS_SRC, ROOT / "scripts/admin"]
     return {
         path: path.read_text(encoding="utf-8")
         for root in roots
@@ -520,30 +417,11 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
         }
     )
 
-    # No prefix collision in the tenant partition; every other P3 row has its own partition.
     keys = DynamoV2KeyBuilder()
-    tenant_sks = [
-        keys.ingest_credential_listing(TENANT, ACCOUNT, CREDENTIAL)["SK"],
-        keys.ingest_credential_listing_prefix(ACCOUNT),
-        keys.ingest_credential_slot(TENANT, ACCOUNT, 1)["SK"],
-        keys.ingest_credential_slot(TENANT, ACCOUNT, 2)["SK"],
-    ]
-    for sk in tenant_sks:
-        for prefix in LISTING_PREFIXES:
-            assert not sk.startswith(prefix) and not prefix.startswith(sk.split("#")[0] + "#"), (
-                sk,
-                prefix,
-            )
-    own_partitions = {
-        keys.ingest_credential(CREDENTIAL)["PK"].split("#")[0],
-        keys.ingress_receipt(ACCOUNT, "a" * 64)["PK"].split("#")[0],
-        keys.quarantine_partition(TENANT).split("#")[0],
-    }
-    assert own_partitions == {"INGEST_CREDENTIAL", "INGRESS_RECEIPT", "QUARANTINE"}
+    assert keys.quarantine_partition(TENANT).split("#")[0] == "QUARANTINE"
     assert keys.component_ingest_state(COMPONENT)["SK"] == "INGEST_STATE#CURRENT"
     assert keys.connector_health(ACCOUNT)["SK"] == "CONNECTOR_HEALTH#CURRENT"
 
-    # No correctness dependency on the optional cache: no P3 module touches it ...
     for module in P3_MODULES:
         text = _source_module(module).read_text(encoding="utf-8")
         assert not re.search(
@@ -551,39 +429,15 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
         ), module
 
 
-def test_gate14_the_composed_ingest_route_has_no_cache_dependency() -> None:
-    app = _ingress_app()
-    routes = [
-        getattr(route, "original_route", route)
-        for route in iter_effective_api_routes(app)
-        if route.path_format == "/ingest/v2/observations"
-    ]
-    assert len(routes) == 1 and isinstance(routes[0], APIRoute)
-
-    def calls(dependant: Any) -> list[Any]:
-        found = [dependant.call]
-        for dependency in dependant.dependencies:
-            found.extend(calls(dependency))
-        return found
-
-    names = {getattr(call, "__qualname__", repr(call)) for call in calls(routes[0].dependant)}
-    assert not {name for name in names if re.search(r"cache|redis|membership", name, re.IGNORECASE)}
-
-
 # --- Runbook -------------------------------------------------------------------------------------
 
 RUNBOOK_SECTIONS = (
-    "Preconditions",
-    "Enablement order",
+    "Queues and grants",
     "Alarms and deadlines",
     "DLQ drill",
     "Quarantine reconciliation drill",
-    "Credentials",
     "Decommissioning",
     "Rollback",
-    "Owner actions",
-    "ADR gate map",
-    "Acceptance matrix",
 )
 
 
@@ -604,44 +458,23 @@ def numbered_items(text: str) -> list[str]:
 def test_runbook_has_the_sections_in_order() -> None:
     headings = re.findall(r"^## (.+?)\s*$", runbook(), flags=re.MULTILINE)
     assert headings == list(RUNBOOK_SECTIONS)
-    assert runbook().startswith("# P3 Ingestion Rollout Runbook\n")
+    assert runbook().startswith("# Telemetry Ingest Runbook\n")
 
 
-def test_runbook_preconditions() -> None:
-    text = section("Preconditions")
-    for pattern in (r"G1.{0,8}G14", r"#103", r"`?telemetry_ingress`?", r"dark", r"D16"):
-        assert re.search(pattern, text), pattern
-
-
-def test_runbook_records_the_section_21_2_queue_properties() -> None:
-    """Final Acceptance Matrix row §21.2: the runbook states the queue properties of P3-02."""
-    text = section("Preconditions")
+def test_runbook_records_the_queue_properties() -> None:
+    text = section("Queues and grants")
     for pattern in (
         r"SSE",
         r"4 days",
         r"14 days",
+        r"`provider-ingress@1`",
         r"`telemetry-ingress@1`",
-        r"opaque",
+        r"`replay`",
         r"least privilege",
         r"limnopulse-telemetry-ingress-dlq",
+        r"aws:SecureTransport",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
-
-
-ENABLEMENT_STEPS = (
-    ("infrastructure flag", (r"`telemetry_ingress`", r"tofu|OpenTofu")),
-    ("worker", (r"`telemetry-ingest`", r"telemetry_ingest", r"principal|IAM user")),
-    ("endpoint", (r"`ingress`", r"limnopulse-gitops")),
-    ("pilot onboarding", (r"account.*credential.*DeviceIntegration.*activ", r"pilot")),
-)
-
-
-def test_runbook_enablement_order_is_the_plan_order() -> None:
-    items = numbered_items(markdown_section(runbook(), "Enablement order"))
-    assert len(items) == len(ENABLEMENT_STEPS)
-    for item, (step, patterns) in zip(items, ENABLEMENT_STEPS, strict=True):
-        for pattern in patterns:
-            assert re.search(pattern, item), (step, pattern)
 
 
 def test_runbook_alarms_and_deadlines() -> None:
@@ -698,7 +531,6 @@ def test_runbook_dlq_drill_commands_parse_and_dry_run_is_the_default() -> None:
         r"dry run",
         r"diagnos",
         r"`--apply`",
-        r"G7",
         r"test_gate7_\w+",
         r"byte",
         r"ran|rehears",
@@ -723,83 +555,33 @@ def test_runbook_quarantine_drill_commands_parse_and_cover_reruns() -> None:
         r"new replay id|new replay `ingress_id`",
         r"#116",
         r"14 days",
-        r"G8",
         r"test_gate8_\w+",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
 
-def test_runbook_credentials_rotation_revocation_and_lost_issuance() -> None:
-    text = section("Credentials")
-    for pattern in (
-        r"rotat",
-        r"two (active )?(credentials|slots)",
-        r"revok",
-        r"next request",
-        r"lost",
-        r"slot",
-        r"fingerprint",
-        r"once",
-        r"`Cache-Control: no-store`",
-        r"does not fence|never fences|not fence",
-    ):
-        assert re.search(pattern, text, re.IGNORECASE), pattern
-
-
-def test_runbook_decommissioning_and_d22() -> None:
+def test_runbook_decommissioning_fences_queued_messages() -> None:
     text = section("Decommissioning")
     for pattern in (
         r"decommission",
-        r"D22",
-        r"before P3-04",
-        r"re-?create",
-        r"403",
-        r"fenced",
-        r"stays claimed|remains claimed|never released",
+        r"`fenced_integration_decommissioned`",
+        r"`fenced_account_revoked`",
+        r"temporary fence",
+        r"`maxReceiveCount`",
+        r"certificate",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
 
-def test_runbook_rollback_order_keeps_the_queued_messages() -> None:
+def test_runbook_rollback_stops_the_worker_and_keeps_the_queued_messages() -> None:
     raw = markdown_section(runbook(), "Rollback")
     items = numbered_items(raw)
-    assert items, "the rollback order must be a numbered list"
-
-    def first(pattern: str) -> int:
-        matches = [i for i, item in enumerate(items) if re.search(pattern, item)]
-        assert matches, pattern
-        return matches[0]
-
-    pilots = first(r"pilot")
-    endpoint = first(r"`ingress` replicas to 0")
-    worker = first(r"`telemetry-ingest` replicas to 0")
-    assert pilots < endpoint < worker
+    assert len(items) == 2
+    assert re.search(r"`telemetry-ingest` replicas to 0", items[0])
+    assert re.search(r"never purge", items[1], re.IGNORECASE)
     text = " ".join(raw.split())
-    for pattern in (r"§24", r"retain", r"never purge|do not purge", r"DLQ"):
+    for pattern in (r"§24", r"retain", r"DLQ", r"`telemetry_ingress = true`", r"14 days"):
         assert re.search(pattern, text, re.IGNORECASE), pattern
-
-
-def required_checks() -> list[str]:
-    """The status-check contexts the owner can require: the `verify.yml` job keys plus `sonar`."""
-    verify = (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8")
-    jobs = verify[verify.index("\njobs:") :]
-    names = re.findall(r"^  ([a-z][a-z0-9_-]*):\s*$", jobs, flags=re.MULTILINE)
-    assert {"python", "go", "ingestion"} <= set(names)
-    return [*names, "sonar"]
-
-
-def test_runbook_owner_actions() -> None:
-    text = section("Owner actions")
-    for pattern in (
-        r"owner",
-        r"production switch",
-        r"#15",
-        r"required status checks",
-        r"ruleset",
-    ):
-        assert re.search(pattern, text, re.IGNORECASE), pattern
-    for check in required_checks():
-        assert f"`{check}`" in text, check
 
 
 AWS_ACCESS_KEY_ID = re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])")
@@ -812,11 +594,7 @@ AWS_SECRET_ACCESS_KEY = re.compile(
 
 def test_runbook_never_carries_a_secret() -> None:
     text = runbook()
-    assert not re.search(r"lpi_ic_[0-9a-f]{32}_[A-Za-z0-9_-]{43}", text)
     assert not re.search(r"Bearer [A-Za-z0-9_-]{20,}", text)
-    assert "local-dev-token" not in text
-    # #116: AWS access key ids and 40-character secret access keys, with positive controls built
-    # at runtime so neither pattern can silently stop matching.
     assert AWS_ACCESS_KEY_ID.search("id " + "AKIA" + "Q7" * 8 + " end")
     secret_control = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "Ab3/xY9+Zq"
     assert AWS_SECRET_ACCESS_KEY.search(f"key {secret_control}.")
@@ -825,10 +603,9 @@ def test_runbook_never_carries_a_secret() -> None:
     assert not AWS_SECRET_ACCESS_KEY.search(text)
 
 
-def test_readme_links_the_p3_runbook_without_the_placeholder() -> None:
+def test_readme_links_the_telemetry_ingest_runbook() -> None:
     text = README.read_text(encoding="utf-8")
-    assert f"[P3 ingestion rollout runbook]({RUNBOOK_LINK})" in text
-    assert "(added by P3-11)" not in text
+    assert f"[telemetry ingest runbook]({RUNBOOK_LINK})" in text
     assert (ROOT / RUNBOOK_LINK).is_file()
 
 
@@ -874,7 +651,7 @@ def test_adr_implementation_gate_ends_with_the_p3_phase_split(adr: Path) -> None
     phase_split = " ".join(paragraphs[-1].split())
     for reference in ADR_REFERENCES[adr]:
         assert re.search(reference, phase_split), reference
-    assert "](../p3-ingestion-rollout-runbook.md)" in phase_split
+    assert "](ADR-022-iot-core-is-the-only-device-ingress.md)" in phase_split
 
 
 def test_adr_016_records_the_entitlement_deferral_and_the_pre_enqueue_hook() -> None:

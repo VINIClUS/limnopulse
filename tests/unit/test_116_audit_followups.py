@@ -3,10 +3,9 @@ file, so no frozen test changes). Each test pins a mutant the audit found surviv
 
 - Finding 1: the quarantine lookahead keeps the cursor when a short last read still shows a row.
 - Finding 2: an InfluxDB `close()` that raises never changes the worker's exit code.
-- Finding 3: an exception's text never reaches the ingress `_unavailable` warning or the worker's
-  crash and composition logs; only its category does.
-- Finding 4: the EXTERNAL_ID lookup row is fenced on the exact version, and a second ingest-on
-  `create_app` adds no second metrics handler.
+- Finding 3: an exception's text never reaches the worker's crash and composition logs; only its
+  category does.
+- Finding 4: the EXTERNAL_ID lookup row is fenced on the exact version.
 - Docs: the P2 rollback recreates instead of restarting, and P3 DLQ step 5 covers a dry run that
   exits 3 with an `error` category.
 """
@@ -20,15 +19,11 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from botocore.exceptions import ClientError
-from fastapi.testclient import TestClient
 
 from limnopulse_core.adapters.dynamodb_integrations import external_identity_lookup_to_item
-from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_core.core.errors import ConflictError, IngressQueueError
+from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.ingestion import QuarantineEntryStatus
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
-from limnopulse_ingress.main import _MetricsLineHandler
 from limnopulse_workers import telemetry_ingest
 from tests.contracts.test_p2_acceptance_gate import markdown_section
 from tests.support.ingestion_contract_kits import (
@@ -38,17 +33,12 @@ from tests.support.ingestion_contract_kits import (
     device_integration,
     fenced_entries,
 )
-from tests.unit.test_116_review_regressions import QUEUE_URL, _ingest_app
+from tests.unit.test_116_review_regressions import QUEUE_URL
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject, fake_subject
 from tests.unit.test_dynamodb_quarantine import DynamoQuarantineSubject
-from tests.unit.test_ingress_service import BEARER, IngestRejected, Ingress
 
 ROOT = Path(__file__).resolve().parents[2]
 SENTINEL = "SENTINEL-116-audit-must-not-leak"
-
-
-def _sentinel_store_error(operation: str = "GetItem") -> ClientError:
-    return ClientError({"Error": {"Code": "InternalServerError", "Message": SENTINEL}}, operation)
 
 
 # Finding 1: the quarantine lookahead -------------------------------------------------------------
@@ -202,79 +192,7 @@ def test_the_worker_logs_a_crash_or_composition_error_by_category_only(
     assert SENTINEL not in caplog.text
 
 
-# Finding 3 (ingress): `_unavailable` logs the category only ------------------------------------
-
-
-def _assert_unchained(rejected: IngestRejected) -> None:
-    """`raise ... from None`: a traceback of the 503 cannot render the store error's text."""
-    assert rejected.__cause__ is None
-    assert rejected.__suppress_context__ is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("operation", "step", "error"),
-    [
-        ("get_ingress_receipt", "receipt lookup", _sentinel_store_error()),
-        ("admit", "admission", _sentinel_store_error()),
-        ("allows", "entitlement check", RuntimeError(SENTINEL)),
-        ("claim_ingress_receipt", "receipt claim", _sentinel_store_error("PutItem")),
-        ("send", "queue send", IngressQueueError(SENTINEL, retryable=True)),
-    ],
-    ids=["receipt_lookup", "admission", "entitlement", "claim", "send"],
-)
-async def test_the_unavailable_warning_carries_the_category_never_the_text(
-    caplog: pytest.LogCaptureFixture, operation: str, step: str, error: BaseException
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    ingress = Ingress()
-    await ingress.seed()
-    ingress.subject.fail_next(operation, error)
-
-    with pytest.raises(IngestRejected) as rejected:
-        await ingress.admit()
-
-    assert f"ingest {step} failed: {type(error).__name__}" in caplog.text
-    assert SENTINEL not in caplog.text
-    _assert_unchained(rejected.value)
-
-
-@pytest.mark.asyncio
-async def test_a_receipt_mark_failure_after_the_send_is_logged_by_category_only(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The sibling of `_unavailable`: the message is durable, so the request is still accepted,
-    and the warning names the error's type only."""
-    caplog.set_level(logging.DEBUG)
-    ingress = Ingress()
-    await ingress.seed()
-    ingress.subject.fail_next("mark_ingress_receipt_enqueued", _sentinel_store_error("UpdateItem"))
-
-    accepted = await ingress.admit()
-
-    assert accepted.replayed is False
-    assert "ingest receipt mark failed after the send: ClientError" in caplog.text
-    assert SENTINEL not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_an_authentication_store_error_is_logged_by_category_only(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    ingress = Ingress()
-    await ingress.seed()
-    ingress.subject.fail_next("authenticate", _sentinel_store_error())
-
-    with pytest.raises(IngestRejected) as rejected:
-        await ingress.service.authenticate(BEARER)
-
-    assert "ingest authentication failed: ClientError" in caplog.text
-    assert SENTINEL not in caplog.text
-    _assert_unchained(rejected.value)
-
-
-# Finding 4: the lookup-row fence and the metrics-handler dedupe ----------------------------------
+# Finding 4: the lookup-row fence ----------------------------------------------------------------
 
 
 @pytest.fixture
@@ -312,20 +230,6 @@ async def test_a_drifted_lookup_row_version_fails_the_transition(
     assert dynamo_lifecycle.audit_items() == []
 
 
-def test_a_second_ingest_on_app_adds_no_second_metrics_handler(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger = logging.getLogger(METRICS_LOGGER)
-    monkeypatch.setattr(logger, "handlers", [])
-
-    for _ in range(2):
-        with TestClient(_ingest_app(monkeypatch, {})):
-            pass
-
-    owned = [h for h in logger.handlers if isinstance(h, _MetricsLineHandler)]
-    assert len(owned) == 1
-
-
 # Docs ------------------------------------------------------------------------------------------
 
 
@@ -335,7 +239,7 @@ def _section(path: str, name: str) -> str:
 
 def test_the_dlq_drill_says_a_dry_run_can_exit_3_with_an_error_category() -> None:
     """#116 audit finding 5: since #128 a redrive that stops midway exits 3 in both modes."""
-    text = _section("docs/p3-ingestion-rollout-runbook.md", "DLQ drill")
+    text = _section("docs/runbooks/telemetry-ingest.md", "DLQ drill")
     step5 = text.split("**Verify.**", 1)[1]  # the last step of the section
     assert re.search(r"\bA dry run also exits 3 when it stops midway\b", step5)
     assert not re.search(r"dry run (?:never|does not|doesn't|cannot) exit", step5, re.IGNORECASE)

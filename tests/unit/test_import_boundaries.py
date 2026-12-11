@@ -10,7 +10,6 @@ FORBIDDEN_IMPORTS = {
     "limnopulse_core": frozenset(
         {
             "limnopulse_api",
-            "limnopulse_ingress",
             "limnopulse_workers",
             "fastapi",
             "starlette",
@@ -19,11 +18,8 @@ FORBIDDEN_IMPORTS = {
             "pydantic_settings",
         }
     ),
-    "limnopulse_workers": frozenset(
-        {"limnopulse_api", "limnopulse_ingress", "fastapi", "starlette", "uvicorn", "redis"}
-    ),
-    "limnopulse_ingress": frozenset({"limnopulse_api", "limnopulse_workers", "redis"}),
-    "limnopulse_api": frozenset({"limnopulse_workers", "limnopulse_ingress"}),
+    "limnopulse_workers": frozenset({"limnopulse_api", "fastapi", "starlette", "uvicorn", "redis"}),
+    "limnopulse_api": frozenset({"limnopulse_workers"}),
 }
 HTTP_CLIENT_MODULES = ("httpx", "requests", "aiohttp", "urllib3", "http.client", "urllib.request")
 SOURCES = package_sources()

@@ -56,7 +56,6 @@ from tests.support.iam_scan import (
     AWS_IOT_PROVISIONING_ENTRY,
     GO_ROLE_NAMES,
     GO_ROLE_UNRUN_FILES,
-    INGRESS_PACKAGE,
     IOT_ACTION_RESOURCES,
     ROOT,
     SETTING_RESOURCE,
@@ -76,10 +75,6 @@ from tests.support.iam_scan import (
     _go_template_methods,
     _go_writes,
     _go_writes_in,
-    _ingress_modules,
-    _ingress_reached,
-    _ingress_sources,
-    _ingress_writes,
     _name_of,
     _python_principal_required,
     _PythonSources,
@@ -126,14 +121,6 @@ AUDIT_PUT_SITES = {
     (
         "packages/api/src/limnopulse_api/adapters/notification_preferences.py",
         "DynamoNotificationPreferenceRepository.save",
-    ),
-    (
-        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
-        "DynamoIngestCredentialRepository.create_ingest_credential",
-    ),
-    (
-        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
-        "DynamoIngestCredentialRepository.revoke_ingest_credential",
     ),
     (
         "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
@@ -561,57 +548,6 @@ def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> 
     )
 
 
-INGRESS_FLOOR = {("dynamodb:PutItem", "domain"), ("dynamodb:UpdateItem", "domain")}
-INGRESS_RECEIPTS = "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py"
-INGRESS_WRITE_SITES = {
-    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.claim_ingress_receipt"),
-    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued"),
-}
-INGRESS_REACHED = {
-    ("packages/ingress/src/limnopulse_ingress/main.py", "create_app"),
-    ("packages/ingress/src/limnopulse_ingress/main.py", "_wire_ingestion"),
-    (INGRESS_RECEIPTS, "DynamoIngressReceiptRepository.get_ingress_receipt"),
-    (
-        "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py",
-        "DynamoIngestCredentialRepository.get_ingest_credential",
-    ),
-    (
-        "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
-        "DynamoIntegrationRepository.resolve_external_identity",
-    ),
-}
-INGRESS_DYNAMIC_ATTRIBUTE_SITES = {
-    *DYNAMIC_ATTRIBUTE_SITES,
-    "packages/ingress/src/limnopulse_ingress/api/ingestion_dependencies.py::_state",
-}
-
-
-def test_ingress_derivation_reaches_the_known_reads_and_writes() -> None:
-    reached = {(function.module, function.qualname) for function in _ingress_reached()}
-    writes = _ingress_writes()
-
-    assert reached >= INGRESS_REACHED
-    assert _required(writes) == INGRESS_FLOOR
-    assert {tuple(write.site.split("::")) for write in writes} == INGRESS_WRITE_SITES
-
-
-def test_ingress_scan_covers_every_ingress_module_and_fails_closed() -> None:
-    modules = dict(_ingress_modules())
-    sources = _ingress_sources()
-
-    ingress = {path.relative_to(ROOT).as_posix() for path in INGRESS_PACKAGE.rglob("*.py")}
-    assert ingress <= set(modules)
-    assert not [
-        module
-        for module in modules
-        if not module.startswith(("packages/ingress/src/", "packages/core/src/"))
-    ]
-    assert sources.stray_operations == []
-    assert sources.unclassified_access == []
-    assert sources.table_mutations == []
-    assert _dynamic_sites(modules.items()) == INGRESS_DYNAMIC_ATTRIBUTE_SITES
-
-
 _WORKER_MODULE = "packages/workers/src/limnopulse_workers/telemetry_ingest.py"
 
 
@@ -651,15 +587,6 @@ _WORKER_ANCHOR = "    metrics = StructuredLogTelemetryMetrics()\n"
             "DynamoDeploymentRepository.end_deployment Delete -> dynamodb:DeleteItem on domain",
             "",
             id="deployments",
-        ),
-        pytest.param(
-            "DynamoIngestCredentialRepository(table, dynamodb).revoke_ingest_credential",
-            "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::"
-            "DynamoIngestCredentialRepository.revoke_ingest_credential Delete"
-            " -> dynamodb:DeleteItem on domain",
-            "from limnopulse_core.adapters.dynamodb_ingest_credentials import"
-            " DynamoIngestCredentialRepository\n",
-            id="ingest-credentials",
         ),
     ],
 )

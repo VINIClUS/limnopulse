@@ -16,6 +16,7 @@ from limnopulse_core.domain.ingestion import (
     IngressQueueMessage,
     require_metric_labels,
 )
+from limnopulse_core.domain.provider_ingress import ProviderIngressMessage
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 from limnopulse_core.repositories.ingestion import (
     IngressQueueConsumer,
@@ -185,6 +186,17 @@ def _diagnose(message: IngressQueueMessage) -> dict[str, Any]:
         json.loads(message.body)
     except (ValueError, RecursionError):  # a deeply nested body is still just "not json"
         return {**line, "diagnosis": "not_json"}
+    try:
+        provider = ProviderIngressMessage.model_validate_json(message.body)
+    except ValidationError:
+        pass
+    else:
+        return {
+            **line,
+            "diagnosis": "valid_provider_message",
+            "device_integration_id": provider.device_integration_id,
+            "stream": provider.stream.value,
+        }
     try:
         envelope = IngressEnvelope.model_validate_json(message.body)
     except ValidationError:

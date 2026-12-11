@@ -19,22 +19,16 @@ from limnopulse_core.domain import ingestion as domain
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.devices_v2 import DeviceV2
 from limnopulse_core.domain.ingestion import (
-    AuthenticatedSource,
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
-    IngestCredential,
     IngestMarks,
-    IngestObservationBatch,
     IngressAcceptance,
     IngressAcceptanceResult,
-    IngressAdmission,
     IngressDefer,
-    IngressDenial,
     IngressEnvelope,
     IngressFence,
     IngressQueueMessage,
-    IngressReceipt,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
@@ -47,7 +41,6 @@ from limnopulse_core.domain.integrations import (
     IntegrationAccountStatus,
 )
 from limnopulse_core.repositories import ingestion as ports
-from limnopulse_ingress.api import ingestion_dependencies
 
 P = Parameter.POSITIONAL_OR_KEYWORD
 K = Parameter.KEYWORD_ONLY
@@ -56,34 +49,6 @@ IA = ("integration_account_id", P, str)
 
 # protocol -> {method: ([(name, kind, annotation), ...], return annotation, is_async)}
 PROTOCOLS: dict[str, dict[str, tuple[list[tuple[str, Any, Any]], Any, bool]]] = {
-    "IngestCredentialRepository": {
-        "get_ingest_credential": (
-            [("ingest_credential_id", P, str)],
-            IngestCredential | None,
-            True,
-        ),
-        "list_ingest_credentials": ([T, IA], list[IngestCredential], True),
-        "create_ingest_credential": (
-            [("credential", P, IngestCredential), ("audit", P, AuditContext)],
-            IngestCredential,
-            True,
-        ),
-        "revoke_ingest_credential": (
-            [
-                T,
-                IA,
-                ("ingest_credential_id", P, str),
-                ("expected_version", K, int),
-                ("revoked_at", K, datetime),
-                ("audit", K, AuditContext),
-            ],
-            IngestCredential,
-            True,
-        ),
-    },
-    "ConnectorAuthenticator": {
-        "authenticate": ([("token", P, str)], AuthenticatedSource | None, True),
-    },
     "ExternalIdentityResolver": {
         "resolve_external_identity": (
             [("provider_key", P, str), ("external_identity_hash", P, str)],
@@ -126,27 +91,9 @@ PROTOCOLS: dict[str, dict[str, tuple[list[tuple[str, Any, Any]], Any, bool]]] = 
         ),
     },
     "TrustedMapping": {
-        "admit": (
-            [("source", P, AuthenticatedSource), ("batch", P, IngestObservationBatch)],
-            IngressAdmission | IngressDenial,
-            True,
-        ),
         "fence": (
             [("envelope", P, IngressEnvelope)],
             TrustedIngress | IngressFence | IngressDefer,
-            True,
-        ),
-    },
-    "IngressReceiptRepository": {
-        "get_ingress_receipt": ([IA, ("key_sha256", P, str)], IngressReceipt | None, True),
-        "claim_ingress_receipt": (
-            [("receipt", P, IngressReceipt), ("now", K, datetime)],
-            IngressReceipt,
-            True,
-        ),
-        "mark_ingress_receipt_enqueued": (
-            [IA, ("key_sha256", P, str), ("ingress_id", P, str), ("at", K, datetime)],
-            None,
             True,
         ),
     },
@@ -223,13 +170,6 @@ PROTOCOLS: dict[str, dict[str, tuple[list[tuple[str, Any, Any]], Any, bool]]] = 
     },
     "IngressRateLimiter": {
         "try_acquire": ([("key", P, str), ("now", K, float)], float | None, False),
-    },
-    "IngressEntitlementCheck": {
-        "allows": (
-            [T, IA, ("observation_count", P, int)],
-            bool,
-            True,
-        ),
     },
     "TelemetryMetrics": {
         "increment": (
@@ -308,7 +248,6 @@ def test_ports_module_defines_exactly_the_p3_protocols() -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "IngressAdmission",
         "IngressDenial",
         "TrustedIngress",
         "IngressFence",
@@ -324,26 +263,8 @@ def test_port_value_types_are_the_domain_types(name: str) -> None:
 
 # FastAPI dependencies --------------------------------------------------------------------------
 
-STATE_NAMES = (
-    "connector_authenticator",
-    "trusted_mapping",
-    "ingress_receipt_repository",
-    "ingress_queue_producer",
-    "ingress_preauth_global_rate_limiter",
-    "ingress_preauth_rate_limiter",
-    "ingress_rate_limiter",
-    "ingress_entitlement_check",
-    "telemetry_metrics",
-)
-API_STATE_NAMES = ("ingest_credential_repository", "integration_lifecycle_repository")
-GETTERS = [
-    *((ingestion_dependencies, name) for name in STATE_NAMES),
-    *((api_dependencies, name) for name in API_STATE_NAMES),
-]
-
-
-def test_app_state_names_are_frozen() -> None:
-    assert ingestion_dependencies.INGESTION_STATE_NAMES == STATE_NAMES
+API_STATE_NAMES = ("integration_lifecycle_repository",)
+GETTERS = [(api_dependencies, name) for name in API_STATE_NAMES]
 
 
 def _client(module: Any, name: str, *, present: bool) -> TestClient:

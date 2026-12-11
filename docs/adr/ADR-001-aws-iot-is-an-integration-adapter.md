@@ -12,7 +12,7 @@ The core Device and Integration models are provider-neutral. AWS IoT implements 
 
 ## Consequences
 
-Customers can use non-AWS paths without synthetic AWS resources, and provider replacement does not rename devices. The adapter must maintain explicit mapping, lifecycle, certificate revocation, and reconciliation behavior.
+Customers can use non-AWS paths without synthetic AWS resources, and provider replacement does not rename devices. The adapter must maintain explicit mapping, lifecycle, certificate revocation, and reconciliation behavior. Since ADR-022, AWS IoT is the only device ingress, so a non-AWS path returns only as a new adapter under its own record; the neutral models keep that possible without renaming devices.
 
 ## V4 traceability
 
@@ -28,7 +28,7 @@ Phase 5 must emit immutable audit events for every DeviceIntegration credential 
 
 Phase 5 AWS IoT policy fixtures must positively allow only the mapped client ID, device telemetry/health/reported publication paths, and required command/shadow subscriptions, and must negatively reject other device IDs, wildcard actions/topics, and command/system publication paths.
 
-Phase 5 status: the AWS IoT adapter is implemented and ships default-off; OpenTofu creates its rules, device policy, queues and provisioning principal only while `aws_iot` is true, and the deploy runs the provisioning worker only while `AWS_IOT_PROVISIONING_WORKER_ENABLED` is true. Cross-device policy denial is proven by `tests/formal/test_device_policy_smt.py` (z3); the tenant and ownership chain from the mapping alone by `tests/unit/test_provider_ingress_admission.py`; replay and out-of-order delivery by `tests/unit/test_provider_ingress_replay.py` and TLC on `formal/tla/IngestIdempotency.tla`; rotation by `tests/unit/test_aws_iot_rotation.py` and TLC on `formal/tla/CredentialLifecycle.tla`; the decommission fence by `tests/unit/test_aws_iot_decommission_fence.py` and TLC on `formal/tla/DecommissionFence.tla`; immutable audit by `tests/unit/test_provider_audit_immutability.py`; and CSR-only enrollment, in which LimnoPulse never generates or stores a device private key, by `tests/unit/test_aws_iot_adapter_csr_only.py`.
+Phase 5 status: the AWS IoT adapter is implemented and, since ADR-022, is the only device ingress; OpenTofu creates its rules, device policy, queues and provisioning principal while `telemetry_ingress` is true, and production runs the `aws-iot-provisioning` Deployment. Cross-device policy denial is proven by `tests/formal/test_device_policy_smt.py` (z3); the tenant and ownership chain from the mapping alone by `tests/unit/test_provider_ingress_admission.py`; replay and out-of-order delivery by `tests/unit/test_provider_ingress_replay.py` and TLC on `formal/tla/IngestIdempotency.tla`; rotation by `tests/unit/test_aws_iot_rotation.py` and TLC on `formal/tla/CredentialLifecycle.tla`; the decommission fence by `tests/unit/test_aws_iot_decommission_fence.py` and TLC on `formal/tla/DecommissionFence.tla`; immutable audit by `tests/unit/test_provider_audit_immutability.py`; and CSR-only enrollment, in which LimnoPulse never generates or stores a device private key, by `tests/unit/test_aws_iot_adapter_csr_only.py`.
 
 Scoped deviation: the Phase 5 device policy grants no Subscribe or Receive, so Phase 5 allows no command or shadow subscriptions; #25 (Phase 8) adds them and closes this deviation.
 

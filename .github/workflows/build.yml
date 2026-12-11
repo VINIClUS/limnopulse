@@ -18,7 +18,6 @@ jobs:
         app:
           - api
           - frontend
-          - ingress
           - python-workers
           - go-workers
     steps:

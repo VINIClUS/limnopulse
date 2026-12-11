@@ -1,20 +1,10 @@
-"""P3 ingestion contract spine: versions, limits, models and the frozen pure builders.
-
-Everything here is shared vocabulary for the HTTPS ingress, the ingest worker, the quarantine
-and state stores and the operator CLIs. A payload never carries tenant, site, asset or
-deployment authority: tenant and account come from the ingest credential, the Device from the
-trusted DeviceIntegration mapping.
-"""
-
 import json
 import math
 import random as _random
-import re
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
-from hashlib import sha256
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Protocol
 from uuid import uuid4
@@ -54,9 +44,6 @@ from limnopulse_core.domain.telemetry_v2 import (
     canonical_id_validator,
 )
 from limnopulse_core.domain.v2_common import (
-    EXTERNAL_IDENTITY_MAX_LENGTH,
-    EXTERNAL_IDENTITY_PATTERN,
-    SHA256_HEX_PATTERN,
     DeviceId,
     ProviderKey,
     SafeId,
@@ -69,11 +56,9 @@ from limnopulse_core.domain.v2_common import (
 # Versions and limits ---------------------------------------------------------------------------
 
 INGRESS_ENVELOPE_SCHEMA = "telemetry-ingress@1"
-HTTPS_DIRECT_PROVIDER_KEY = "https_direct"
 MQTT_DIRECT_PROVIDER_KEY = "mqtt_direct"
 TRANSPORT_PROVIDER_KEYS: Mapping[SourceType, frozenset[str]] = MappingProxyType(
     {
-        SourceType.HTTPS: frozenset({HTTPS_DIRECT_PROVIDER_KEY}),
         SourceType.MQTT: frozenset({MQTT_DIRECT_PROVIDER_KEY}),
     }
 )
@@ -82,13 +67,8 @@ MAX_INGEST_OBSERVATIONS = 1_000  # == MAX_OBSERVATIONS_PER_BATCH (P2)
 MAX_INGEST_DISTINCT_COMPONENTS = 32  # bounded GetItem reads at admission
 MAX_INGRESS_MESSAGE_BYTES = 262_144  # UTF-8 body + attribute bytes; stricter than SQS's 1 MiB
 INGRESS_SCHEMA_ATTRIBUTE_BYTES = 31  # len("schema") + len("String") + len("telemetry-ingress@1")
-MAX_VALIDATION_ERRORS = 20  # 422 detail entries
 MAX_ENVELOPE_EXCERPT_BYTES = 2_048  # fenced-message quarantine excerpt
-INGRESS_RECEIPT_TTL = timedelta(hours=24)
 QUARANTINE_TTL = timedelta(days=14)
-MAX_ACTIVE_INGEST_CREDENTIALS = 2  # slot numbers 1 and 2
-INGEST_TOKEN_PATTERN = r"^lpi_(ic_[0-9a-f]{32})_([A-Za-z0-9_-]{43})$"
-INGEST_SECRET_DIGEST_PREFIX = b"limnopulse.ingest-credential.v1\0"
 CONNECTOR_VERSION_PATTERN = r"^[\x21-\x7e]{1,64}$"
 PERMANENT_VISIBILITY_SECONDS = 60
 MAX_VISIBILITY_SECONDS = 43_200
@@ -102,14 +82,9 @@ OWNERSHIP_FIELD_NAMES = frozenset(
     {"tenantid", "siteid", "assetid", "deploymentid", "deviceid", "deviceintegrationid"}
 )
 
-_TOKEN = re.compile(INGEST_TOKEN_PATTERN)
-_FINGERPRINT_PATTERN = r"^[0-9a-f]{8}$"
-_RECEIPT_TTL_US = 86_400_000_000
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SKEW_FLAGS = frozenset({QualityFlag.CLOCK_SKEW_FUTURE, QualityFlag.CLOCK_SKEW_PAST_EXTREME})
 
 
-IngestCredentialId = Annotated[str, canonical_id_validator("ic")]
 IngressId = Annotated[str, canonical_id_validator("ing")]
 QuarantineId = Annotated[str, canonical_id_validator("qtn")]
 ConnectorVersion = Annotated[str, Field(pattern=CONNECTOR_VERSION_PATTERN)]
@@ -119,48 +94,7 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-# Tokens and digests ---------------------------------------------------------------------------
-
-
-def parse_ingest_token(token: str) -> tuple[str, str] | None:
-    """`(ingest_credential_id, secret)`; never split on "_", which base64url also uses."""
-    if not isinstance(token, str):
-        return None
-    match = _TOKEN.fullmatch(token)
-    return None if match is None else (match.group(1), match.group(2))
-
-
-def ingest_token(ingest_credential_id: str, secret: str) -> str:
-    token = f"lpi_{ingest_credential_id}_{secret}"
-    if parse_ingest_token(token) != (ingest_credential_id, secret):
-        raise ValueError("ingest token does not match the token grammar")
-    return token
-
-
-def ingest_secret_sha256(secret: str) -> str:
-    return sha256(INGEST_SECRET_DIGEST_PREFIX + secret.encode("ascii")).hexdigest()
-
-
-def ingest_credential_fingerprint(secret_sha256: str) -> str:
-    if (
-        not isinstance(secret_sha256, str)
-        or re.fullmatch(SHA256_HEX_PATTERN, secret_sha256) is None
-    ):
-        raise ValueError("secret_sha256 must be 64 lowercase hex characters")
-    return secret_sha256[:8]
-
-
 # Enums -----------------------------------------------------------------------------------------
-
-
-class IngestCredentialStatus(StrEnum):
-    ACTIVE = "active"
-    REVOKED = "revoked"
-
-
-class IngressReceiptState(StrEnum):
-    PENDING = "pending"
-    ENQUEUED = "enqueued"
 
 
 class IngressFenceReason(StrEnum):
@@ -189,7 +123,6 @@ class IngressAdmissionDenied(StrEnum):
     DEVICE_INACTIVE = "device_inactive"
     COMPONENT_REQUIRED = "component_required"
     COMPONENT_INVALID = "component_invalid"
-    ENTITLEMENT_DENIED = "entitlement_denied"
     CREDENTIAL_INACTIVE = "credential_inactive"
     CREDENTIAL_MISMATCH = "credential_mismatch"
 
@@ -213,15 +146,6 @@ class SequenceEvent(StrEnum):
     REGRESSION = "regression"
     DUPLICATE = "duplicate"
     LATE = "late"
-
-
-class IngressReceiptAction(StrEnum):
-    """Receipt replay table (route steps 8 and 13)."""
-
-    ADMIT = "admit"  # none or expired: continue to step 9, then claim
-    REPLAY = "replay"  # enqueued, same request: 202 replayed, nothing sent
-    RESUME = "resume"  # pending, same request: re-enqueue with the stored values
-    CONFLICT = "conflict"  # live receipt for a different request: 409
 
 
 class IngressFailureCategory(StrEnum):
@@ -266,49 +190,6 @@ class IngressAcceptanceResult(StrEnum):
     CONTENDED = "contended"
 
 
-class IngestErrorDetail(StrEnum):
-    """Fixed `/ingest` error bodies (`{"detail": <value>}`); they never echo input."""
-
-    UNAUTHORIZED = "unauthorized"
-    RATE_LIMITED = "rate limited"
-    UNSUPPORTED_MEDIA_TYPE = "unsupported media type"
-    TOO_LARGE = "request body too large"
-    IDEMPOTENCY_CONFLICT = "idempotency key reused with a different request"
-    FORBIDDEN = "forbidden"
-    UNAVAILABLE = "service unavailable"
-
-
-# Credentials and request models ---------------------------------------------------------------
-
-
-class IngestCredential(V2VersionedEntity):
-    tenant_id: SafeId
-    ingest_credential_id: IngestCredentialId
-    integration_account_id: SafeId
-    slot: Literal[1, 2]
-    secret_sha256: Sha256Hex = Field(repr=False)  # never in reprs, tracebacks or logs
-    fingerprint: Annotated[str, Field(pattern=_FINGERPRINT_PATTERN)]
-    status: IngestCredentialStatus
-    revoked_at: datetime | None = None
-
-    @model_validator(mode="after")
-    def validate_credential(self) -> "IngestCredential":
-        if self.fingerprint != self.secret_sha256[:8]:
-            raise ValueError("fingerprint must be the first 8 characters of secret_sha256")
-        if (self.status == IngestCredentialStatus.REVOKED) != (self.revoked_at is not None):
-            raise ValueError("revoked_at is set exactly when the credential is revoked")
-        if self.revoked_at is not None:
-            require_utc(self.revoked_at, "revoked_at")
-        return self
-
-
-class AuthenticatedSource(_Frozen):
-    tenant_id: SafeId
-    integration_account_id: SafeId
-    provider_key: ProviderKey
-    ingest_credential_id: IngestCredentialId
-
-
 class IngestSourceObservation(BaseModel):
     """Public ingest observation: `SourceObservation` with an optional `component_id`."""
 
@@ -330,22 +211,6 @@ def _require_distinct_components(observations: Sequence[IngestSourceObservation]
         raise ValueError(
             f"at most {MAX_INGEST_DISTINCT_COMPONENTS} distinct component_id values per request"
         )
-
-
-class IngestObservationBatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    external_device_id: str = Field(
-        min_length=1, max_length=EXTERNAL_IDENTITY_MAX_LENGTH, pattern=EXTERNAL_IDENTITY_PATTERN
-    )
-    observations: list[IngestSourceObservation] = Field(
-        min_length=1, max_length=MAX_INGEST_OBSERVATIONS
-    )
-
-    @model_validator(mode="after")
-    def validate_distinct_components(self) -> "IngestObservationBatch":
-        _require_distinct_components(self.observations)
-        return self
 
 
 class ProviderObservationBatch(BaseModel):
@@ -450,11 +315,6 @@ class IngressEnvelope(_Frozen):
         return _json(payload)
 
 
-def ingress_message_bytes(envelope: IngressEnvelope) -> int:
-    """The size the D6 guard checks: UTF-8 body bytes plus the schema attribute bytes."""
-    return len(envelope.to_json().encode("utf-8")) + INGRESS_SCHEMA_ATTRIBUTE_BYTES
-
-
 def build_trusted_context(
     envelope: IngressEnvelope, integration: DeviceIntegration
 ) -> TrustedSourceContext:
@@ -470,92 +330,6 @@ def build_trusted_context(
         replay=envelope.replay,
         mapping_versions=envelope.mapping_versions,
     )
-
-
-# Receipts ----------------------------------------------------------------------------------------
-
-
-def epoch_microseconds(value: datetime) -> int:
-    """Exact integer microseconds since the epoch; float timestamps lose precision."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("timestamp must be timezone-aware")
-    delta = value - _EPOCH
-    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
-
-
-def _receipt_expires_at(created_at_us: int) -> int:
-    return -(-(created_at_us + _RECEIPT_TTL_US) // 1_000_000)  # epoch seconds, rounded up
-
-
-class IngressReceipt(_Frozen):
-    integration_account_id: SafeId
-    tenant_id: SafeId
-    key_sha256: Sha256Hex
-    request_sha256: Sha256Hex
-    ingress_id: IngressId
-    received_at: TelemetryDatetime
-    mapping_versions: NormalizationVersions  # pinned at the first claim; reused on retries
-    state: IngressReceiptState
-    created_at: datetime
-    created_at_us: int
-    expires_at: int  # TTL attribute only; liveness is decided on created_at_us
-
-    @model_validator(mode="after")
-    def validate_receipt(self) -> "IngressReceipt":
-        require_utc(self.created_at, "created_at")
-        if self.created_at_us != epoch_microseconds(self.created_at):
-            raise ValueError("created_at_us must be the exact epoch microseconds of created_at")
-        if self.expires_at != _receipt_expires_at(self.created_at_us):
-            raise ValueError("expires_at must be created_at + 24 h in epoch seconds, rounded up")
-        return self
-
-
-def new_ingress_receipt(
-    *,
-    integration_account_id: str,
-    tenant_id: str,
-    key_sha256: str,
-    request_sha256: str,
-    ingress_id: str,
-    received_at: datetime,
-    mapping_versions: NormalizationVersions,
-    created_at: datetime,
-) -> IngressReceipt:
-    created_at_us = epoch_microseconds(created_at)
-    return IngressReceipt(
-        integration_account_id=integration_account_id,
-        tenant_id=tenant_id,
-        key_sha256=key_sha256,
-        request_sha256=request_sha256,
-        ingress_id=ingress_id,
-        received_at=received_at,
-        mapping_versions=mapping_versions,
-        state=IngressReceiptState.PENDING,
-        created_at=created_at,
-        created_at_us=created_at_us,
-        expires_at=_receipt_expires_at(created_at_us),
-    )
-
-
-def ingress_receipt_cutoff_us(now: datetime) -> int:
-    """A receipt is live iff `created_at_us > cutoff`; the claim condition uses the same value."""
-    return epoch_microseconds(now) - _RECEIPT_TTL_US
-
-
-def is_ingress_receipt_live(receipt: IngressReceipt, now: datetime) -> bool:
-    return receipt.created_at_us > ingress_receipt_cutoff_us(now)
-
-
-def decide_receipt_replay(
-    receipt: IngressReceipt | None, *, request_sha256: str, now: datetime
-) -> IngressReceiptAction:
-    if receipt is None or not is_ingress_receipt_live(receipt, now):
-        return IngressReceiptAction.ADMIT
-    if receipt.request_sha256 != request_sha256:
-        return IngressReceiptAction.CONFLICT
-    if receipt.state == IngressReceiptState.ENQUEUED:
-        return IngressReceiptAction.REPLAY
-    return IngressReceiptAction.RESUME
 
 
 # Admission and fence results -------------------------------------------------------------------
@@ -574,14 +348,6 @@ class IngressDefer(_Frozen):
 
 class IngressDenial(_Frozen):
     reason: IngressAdmissionDenied
-    observation_index: int | None = None  # set for COMPONENT_REQUIRED / COMPONENT_INVALID
-
-
-class IngressAdmission(_Frozen):
-    source: AuthenticatedSource
-    device_integration: DeviceIntegration
-    device: DeviceV2
-    observations: tuple[SourceObservation, ...]
 
 
 class TrustedIngress(_Frozen):
@@ -662,13 +428,6 @@ def transport_for_provider(provider_key: str) -> SourceType | None:
     return None
 
 
-def _account_is_active_for(account: IntegrationAccount, transport: SourceType) -> bool:
-    return (
-        account.status == IntegrationAccountStatus.ACTIVE
-        and account.provider_key in provider_keys_for(transport)
-    )
-
-
 def _device_matches(device: DeviceV2, integration: DeviceIntegration) -> bool:
     return device.tenant_id == integration.tenant_id and device.device_id == integration.device_id
 
@@ -683,48 +442,6 @@ def _verified_account(
     ):
         return account
     return None
-
-
-def admitted_device(
-    source: AuthenticatedSource,
-    integration: DeviceIntegration | None,
-    account: IntegrationAccount | None,
-    device: DeviceV2 | None,
-) -> DeviceV2 | IngressAdmissionDenied:
-    if integration is None:
-        return IngressAdmissionDenied.IDENTITY_UNRESOLVED
-    if (integration.tenant_id, integration.integration_account_id, integration.provider_key) != (
-        source.tenant_id,
-        source.integration_account_id,
-        source.provider_key,
-    ):
-        return IngressAdmissionDenied.INTEGRATION_MISMATCH
-    if integration.status != DeviceIntegrationStatus.ACTIVE:
-        return IngressAdmissionDenied.INTEGRATION_INACTIVE
-    if (
-        account is None
-        or (account.tenant_id, account.integration_account_id)
-        != (source.tenant_id, source.integration_account_id)
-        or not _account_is_active_for(account, SourceType.HTTPS)
-    ):
-        return IngressAdmissionDenied.ACCOUNT_INACTIVE
-    if (
-        device is None
-        or not _device_matches(device, integration)
-        or device.status != DeviceStatus.ACTIVE
-    ):
-        return IngressAdmissionDenied.DEVICE_INACTIVE
-    return device
-
-
-def classify_admission(
-    source: AuthenticatedSource,
-    integration: DeviceIntegration | None,
-    account: IntegrationAccount | None,
-    device: DeviceV2 | None,
-) -> IngressAdmissionDenied | None:
-    verdict = admitted_device(source, integration, account, device)
-    return verdict if isinstance(verdict, IngressAdmissionDenied) else None
 
 
 def trusted_integration(
@@ -871,46 +588,16 @@ def resolve_component_selectors(
 ) -> tuple[str, ...] | IngressDenial:
     """Fill the legacy default and check each selector against the Device's active Components."""
     resolved: list[str] = []
-    for index, observation in enumerate(observations):
+    for observation in observations:
         if observation.component_id is None:
             if default_component_id not in active_component_ids:
-                return IngressDenial(
-                    reason=IngressAdmissionDenied.COMPONENT_REQUIRED, observation_index=index
-                )
+                return IngressDenial(reason=IngressAdmissionDenied.COMPONENT_REQUIRED)
             resolved.append(default_component_id)
         elif observation.component_id not in active_component_ids:
-            return IngressDenial(
-                reason=IngressAdmissionDenied.COMPONENT_INVALID, observation_index=index
-            )
+            return IngressDenial(reason=IngressAdmissionDenied.COMPONENT_INVALID)
         else:
             resolved.append(observation.component_id)
     return tuple(resolved)
-
-
-_COMPONENT_DENIALS = {
-    IngressAdmissionDenied.COMPONENT_REQUIRED: (
-        "component_id is required for this device",
-        "missing",
-    ),
-    IngressAdmissionDenied.COMPONENT_INVALID: (
-        "component_id is not valid for this device",
-        "value_error",
-    ),
-}
-
-
-def component_denial_detail(denial: IngressDenial) -> list[dict[str, Any]]:
-    """Route step 10 body: fixed message, no echo."""
-    if denial.reason not in _COMPONENT_DENIALS or denial.observation_index is None:
-        raise ValueError("only component denials with an observation index have a 422 body")
-    message, error_type = _COMPONENT_DENIALS[denial.reason]
-    return [
-        {
-            "loc": ["body", "observations", denial.observation_index, "component_id"],
-            "msg": message,
-            "type": error_type,
-        }
-    ]
 
 
 # Quarantine ------------------------------------------------------------------------------------
@@ -1235,8 +922,6 @@ def provider_rejection_quarantine_entry(
 # Audit items (D23) -----------------------------------------------------------------------------
 
 _AUDIT_RESOURCE_TYPES = {
-    "ingest_credential.issued": "ingest_credential",
-    "ingest_credential.revoked": "ingest_credential",
     "integration_account.status_changed": "integration_account",
     "device_integration.status_changed": "device_integration",
     ProviderAuditAction.CREDENTIAL_LINKED.value: "device_credential",
@@ -1258,15 +943,12 @@ def ingest_audit_item(
     after_status: str,
     context: AuditContext,
     now: datetime,
-    fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """The single `LimnopulseAudit` item layout (mirrors `adapters/alert_rules.py`): actor,
     tenant, resource, statuses and the credential fingerprint only; never a token or digest."""
     if action not in _AUDIT_RESOURCE_TYPES:
         raise ValueError("unknown ingest audit action")
     require_utc(now, "now")
-    if fingerprint is not None and re.fullmatch(_FINGERPRINT_PATTERN, fingerprint) is None:
-        raise ValueError("fingerprint must be 8 lowercase hex characters")
     event_id = f"audit_{uuid4().hex}"
     return {
         "PK": f"TENANT#{tenant_id}#MONTH#{now:%Y-%m}",
@@ -1281,7 +963,6 @@ def ingest_audit_item(
         "resource_id": resource_id,
         "before_status": before_status,
         "after_status": after_status,
-        "fingerprint": fingerprint,
         "ip": context.ip,
         "user_agent": context.user_agent,
         "created_at": now.isoformat(),
@@ -1520,10 +1201,6 @@ class IngressAcceptance(_Frozen):
 # Rate limits, failure table and metrics --------------------------------------------------------
 
 
-def preauth_bucket_capacity(per_minute: int) -> int:
-    return max(1, per_minute // 10)
-
-
 def bucket_refill_per_second(per_minute: int) -> float:
     return per_minute / 60
 
@@ -1589,24 +1266,7 @@ def _values(enum: type[StrEnum]) -> frozenset[str]:
 
 
 INGEST_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
-    "ingest_requests_total": {
-        "outcome": frozenset(
-            {
-                "accepted",
-                "replayed",
-                "unauthorized",
-                "rate_limited",
-                "unsupported_media",
-                "too_large",
-                "invalid",
-                "conflict",
-                "forbidden",
-                "unavailable",
-            }
-        )
-    },
     "ingest_admission_denied_total": {"reason": _values(IngressAdmissionDenied)},
-    "ingest_observations_admitted_total": {},
     "ingress_messages_total": {
         "outcome": _values(IngressMessageOutcome),
         "category": _values(IngressFailureCategory),

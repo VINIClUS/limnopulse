@@ -12,7 +12,6 @@ from limnopulse_core.adapters.aws_iot_naming import (
 from limnopulse_core.domain.ingestion import (
     INGRESS_COMPLETION_TTL,
     PROVIDER_PENDING_MAX_RECEIVES,
-    IngestObservationBatch,
 )
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 from tests.support import iam_scan
@@ -115,7 +114,6 @@ def render() -> dict[str, str]:
         "aws_iot.json": _json(_aws_iot()),
         "device_policy.json": _json(_device_policy()),
         "iam_required.json": _json(iam_scan.contract()),
-        "ingest_observation_batch.schema.json": _json(IngestObservationBatch.model_json_schema()),
         "queues.json": _json(_queues()),
         "ses_feedback_templates.json": _json(_ses_feedback_templates()),
     }

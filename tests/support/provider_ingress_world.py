@@ -226,6 +226,31 @@ class ProviderWorld:
         )
 
 
+def build_provider_ingress(
+    subject: KitSubject,
+    repos: InMemoryM1Repositories,
+    *,
+    capacity: int = 1_000,
+    per_minute: int = 60_000,
+    monotonic: Callable[[], float] | None = None,
+    bindings: Any = None,
+) -> ProviderIngress:
+    return ProviderIngress(
+        mapping=ProviderIngressMapping(
+            naming=NAMING,
+            resolver=FakeExternalIdentityResolver(subject.store),
+            integrations=StoreAccounts(subject.store),
+            devices=FakeConsistentDeviceReader(subject.store),
+            components=repos,
+            bindings=FakeIngestStateRepository(subject.store) if bindings is None else bindings,
+        ),
+        limiter=DeviceIntegrationRateLimiter(
+            capacity=capacity, per_minute=per_minute, max_keys=100
+        ),
+        monotonic=SteppingClock() if monotonic is None else monotonic,
+    )
+
+
 async def make_provider_world(
     *,
     random: Callable[[], float] = lambda: HALF,
@@ -264,7 +289,6 @@ async def make_provider_world(
             resolver=FakeExternalIdentityResolver(subject.store),
             integrations=StoreAccounts(subject.store),
             devices=FakeConsistentDeviceReader(subject.store),
-            components=repos,
         )
         if production_fence
         else subject.mapping
@@ -281,7 +305,6 @@ async def make_provider_world(
         state=IngestStateService(subject.state, clock=lambda: clock[0]),
         metrics=metrics,
         clock=lambda: clock[0],
-        retry=RetryPolicy(base=30, cap=900, permanent_visibility=60, random=random),
         provider=ProviderIngress(
             mapping=mapping,
             limiter=DeviceIntegrationRateLimiter(
@@ -289,6 +312,7 @@ async def make_provider_world(
             ),
             monotonic=monotonic,
         ),
+        retry=RetryPolicy(base=30, cap=900, permanent_visibility=60, random=random),
     )
     world = ProviderWorld(subject, repos, writer, metrics, mapping, processor, monotonic, clock)
     if with_binding:
@@ -316,6 +340,7 @@ __all__ = [
     "THING",
     "ProviderWorld",
     "binding",
+    "build_provider_ingress",
     "make_provider_world",
     "mqtt_account",
     "mqtt_integration",

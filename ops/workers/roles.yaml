@@ -217,7 +217,7 @@ roles:
       strategy: Recreate
     liveness_file: /tmp/limnopulse-aws-iot-provisioning.liveness
     iam_principal: aws_iot_provisioning
-    enable_variable: aws_iot
+    enable_variable: telemetry_ingress
     unit_health: none
     unit_health_reason: the Deployment probe and the provisioning-commands and device-connection-events queue age, depth and DLQ alarms observe this role
     queues:
@@ -232,4 +232,4 @@ standalone_alarms:
     gate_variable: email_delivery
   - name: iot-rule-errors
     queue: iot_rule_errors
-    gate_variable: aws_iot
+    gate_variable: telemetry_ingress

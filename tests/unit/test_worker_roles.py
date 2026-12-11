@@ -52,7 +52,7 @@ def test_the_ses_consumers_are_separate_workloads_principals_and_alarms(table):
         {
             "name": "iot-rule-errors",
             "queue": "iot_rule_errors",
-            "gate_variable": "aws_iot",
+            "gate_variable": "telemetry_ingress",
         },
     ]
 

@@ -1,9 +1,7 @@
-import json
 import re
 from datetime import datetime, timedelta, tzinfo
 from random import Random
 from types import MappingProxyType
-from typing import Any
 
 import pytest
 from hypothesis import assume, given
@@ -12,33 +10,23 @@ from hypothesis import strategies as st
 from limnopulse_core.adapters.dynamodb_v2 import idempotency_key_hash
 from limnopulse_core.domain.ids import is_canonical_id
 from limnopulse_core.domain.ingestion import (
-    INGRESS_RECEIPT_TTL,
     ComponentIngestState,
     ConnectorMark,
-    IngestObservationBatch,
-    IngressReceipt,
-    IngressReceiptAction,
-    IngressReceiptState,
     SequenceEvent,
     build_ingest_marks,
     classify_component_sequence,
-    decide_receipt_replay,
-    new_ingress_receipt,
 )
 from limnopulse_core.domain.metric_catalog import metric_catalog
 from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 from limnopulse_core.domain.telemetry_v2 import (
-    NormalizationVersions,
     QualityFlag,
     observation_event_id,
 )
 from limnopulse_core.domain.v2_common import PROVIDER_KEY_PATTERN
-from limnopulse_ingress.services.ingestion import ingest_request_sha256
 from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
-from scripts.dev.sensor_sim import EntryPoint, deliveries
-from tests.formal.test_tla_conformance_ingest import spec_receipt_transitions, spec_sequence_table
+from scripts.dev.sensor_sim import deliveries
+from tests.formal.test_tla_conformance_ingest import spec_sequence_table
 from tests.support.ingestion_contract_kits import (
-    ACCOUNT,
     COMPONENT,
     DEVICE,
     RECEIVED,
@@ -47,7 +35,6 @@ from tests.support.ingestion_contract_kits import (
     envelope,
 )
 from tests.support.property_strategies import (
-    HEX_DIGITS,
     canonical_ids,
     fixed_offsets,
     safe_ids,
@@ -56,20 +43,14 @@ from tests.support.property_strategies import (
 from tests.support.sensor_sim_strategies import device_identities, simulation_configs
 
 MICROSECOND = timedelta(microseconds=1)
-TTL_US = INGRESS_RECEIPT_TTL // MICROSECOND
 SEQUENCE_TABLE = {(time, sequence): event for time, sequence, event in spec_sequence_table()}
-RECEIPT_TRANSITIONS = spec_receipt_transitions()
 SKEW_FLAGS = frozenset({QualityFlag.CLOCK_SKEW_FUTURE, QualityFlag.CLOCK_SKEW_PAST_EXTREME})
 KEYS = [definition.metric_key for definition in metric_catalog()]
 INGESTED = RECEIVED + timedelta(seconds=5)
 
-sha256_hex = st.text(alphabet=HEX_DIGITS, min_size=64, max_size=64)
 idempotency_keys = st.text(min_size=8, max_size=128)
 source_values = st.integers(-(2**53) + 1, 2**53 - 1) | st.floats(
     allow_nan=False, allow_infinity=False
-)
-receipt_ages = st.integers(-3 * TTL_US, 3 * TTL_US) | st.sampled_from(
-    [TTL_US - 1, TTL_US, TTL_US + 1, 0, -1]
 )
 
 
@@ -142,47 +123,6 @@ def delivered_pairs(draw: st.DrawFn) -> list[tuple[datetime, int | None]]:
     )
 
 
-@st.composite
-def request_bodies(draw: st.DrawFn) -> dict[str, Any]:
-    config = draw(simulation_configs())
-    identity = draw(device_identities())
-    items = deliveries(config, identity, EntryPoint.HTTPS)
-    assume(items)
-    body = draw(st.sampled_from(items))["body"]
-    observations = [
-        {**item, "observed_at": datetime.fromisoformat(item["observed_at"])}
-        for item in body["observations"]
-    ]
-    return {**body, "observations": observations}
-
-
-def render(body: dict[str, Any], zone: tzinfo, rng: Random) -> str:
-    def shuffled(item: dict[str, Any]) -> dict[str, Any]:
-        keys = list(item)
-        rng.shuffle(keys)
-        return {key: item[key] for key in keys}
-
-    observations = [
-        shuffled({**item, "observed_at": item["observed_at"].astimezone(zone).isoformat()})
-        for item in body["observations"]
-    ]
-    return json.dumps(shuffled({**body, "observations": observations}))
-
-
-def receipt(created: datetime, request: str, state: IngressReceiptState) -> IngressReceipt:
-    claimed = new_ingress_receipt(
-        integration_account_id=ACCOUNT,
-        tenant_id=TENANT,
-        key_sha256="a" * 64,
-        request_sha256=request,
-        ingress_id="ing_" + "4" * 32,
-        received_at=created,
-        mapping_versions=NormalizationVersions(),
-        created_at=created,
-    )
-    return claimed.model_copy(update={"state": state})
-
-
 @given(idempotency_keys, idempotency_keys)
 def test_idempotency_key_hashes_are_deterministic_and_injective(first: str, second: str) -> None:
     digest = idempotency_key_hash(first)
@@ -196,71 +136,6 @@ def test_idempotency_key_hashes_are_deterministic_and_injective(first: str, seco
 def test_idempotency_keys_outside_8_to_128_characters_are_refused(key: str) -> None:
     with pytest.raises(ValueError, match="8 to 128"):
         idempotency_key_hash(key)
-
-
-@given(
-    request_bodies(),
-    fixed_offsets(),
-    fixed_offsets(),
-    st.randoms(use_true_random=False),
-    st.none() | st.text(min_size=1, max_size=8),
-)
-def test_a_retried_request_hashes_the_same_however_it_is_serialized(
-    body: dict[str, Any], zone: tzinfo, other_zone: tzinfo, rng: Random, connector: str | None
-) -> None:
-    first = IngestObservationBatch.model_validate_json(render(body, zone, rng))
-    retried = IngestObservationBatch.model_validate_json(render(body, other_zone, rng))
-    reparsed = IngestObservationBatch.model_validate(first.model_dump(mode="json"))
-
-    digest = ingest_request_sha256(first, connector)
-
-    assert ingest_request_sha256(retried, connector) == digest
-    assert ingest_request_sha256(reparsed, connector) == digest
-    assert ingest_request_sha256(first, (connector or "") + "+") != digest
-
-
-@given(request_bodies(), source_values)
-def test_a_changed_value_is_a_different_request(body: dict[str, Any], value: float) -> None:
-    original = body["observations"][0]["value"]
-    changed = {
-        **body,
-        "observations": [{**body["observations"][0], "value": value}, *body["observations"][1:]],
-    }
-
-    first = IngestObservationBatch.model_validate(body)
-    second = IngestObservationBatch.model_validate(changed)
-
-    same = json.dumps(original) == json.dumps(value)
-    assert (ingest_request_sha256(first, None) == ingest_request_sha256(second, None)) == same
-
-
-@given(
-    utc_instants(datetime(2000, 1, 1), datetime(2200, 1, 1)),
-    receipt_ages,
-    st.sampled_from([IngressReceiptState.PENDING, IngressReceiptState.ENQUEUED]),
-    sha256_hex,
-    sha256_hex | st.just("b" * 64),
-)
-def test_receipt_replay_follows_the_tla_receipt_transitions(
-    created: datetime, age_us: int, state: IngressReceiptState, stored: str, request: str
-) -> None:
-    now = created + age_us * MICROSECOND
-    action = decide_receipt_replay(receipt(created, stored, state), request_sha256=request, now=now)
-
-    if now - created >= INGRESS_RECEIPT_TTL:
-        assert action == IngressReceiptAction.ADMIT
-        assert (state.value, "pending") in RECEIPT_TRANSITIONS
-    elif request != stored:
-        assert action == IngressReceiptAction.CONFLICT
-    elif state == IngressReceiptState.ENQUEUED:
-        assert action == IngressReceiptAction.REPLAY
-    else:
-        assert action == IngressReceiptAction.RESUME
-        assert {("pending", "pending"), ("pending", "enqueued")} <= RECEIPT_TRANSITIONS
-    assert decide_receipt_replay(None, request_sha256=request, now=now) == (
-        IngressReceiptAction.ADMIT
-    )
-    assert ("absent", "pending") in RECEIPT_TRANSITIONS
 
 
 @given(
@@ -373,8 +248,8 @@ def readings(draw: st.DrawFn) -> list[tuple[datetime, int | None, tuple[QualityF
     metric = config.metrics[0]
     simulated = [
         item
-        for delivery in deliveries(config, identity, EntryPoint.HTTPS)
-        for item in delivery["body"]["observations"]
+        for delivery in deliveries(config, identity)
+        for item in delivery["device_payload"]["observations"]
         if item["metric_key"] == metric
     ][:6]
     assume(simulated)

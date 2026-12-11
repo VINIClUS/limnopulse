@@ -208,7 +208,6 @@ def build_worker(
             resolver=integrations,
             integrations=integrations,
             devices=devices,
-            components=devices,
         ),
         pipeline=pipeline,
         quarantine=DynamoQuarantineRepository(table, dynamodb),

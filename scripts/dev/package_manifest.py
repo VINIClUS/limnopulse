@@ -6,7 +6,6 @@ from types import MappingProxyType
 class Package(StrEnum):
     CORE = "core"
     API = "api"
-    INGRESS = "ingress"
     WORKERS = "workers"
 
 
@@ -64,7 +63,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_api.api.v2.routers.deployments": Package.API,
         "limnopulse_api.api.v2.routers.device_credentials": Package.API,
         "limnopulse_api.api.v2.routers.devices": Package.API,
-        "limnopulse_api.api.v2.routers.ingest_credentials": Package.API,
         "limnopulse_api.api.v2.routers.integration_lifecycle": Package.API,
         "limnopulse_api.api.v2.routers.integrations": Package.API,
         "limnopulse_api.api.v2.routers.metric_definitions": Package.API,
@@ -78,7 +76,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_api.api.v2.schemas.deployments": Package.API,
         "limnopulse_api.api.v2.schemas.device_credentials": Package.API,
         "limnopulse_api.api.v2.schemas.devices": Package.API,
-        "limnopulse_api.api.v2.schemas.ingest_credentials": Package.API,
         "limnopulse_api.api.v2.schemas.integration_lifecycle": Package.API,
         "limnopulse_api.api.v2.schemas.integrations": Package.API,
         "limnopulse_api.api.v2.schemas.metric_definitions": Package.API,
@@ -118,7 +115,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_api.services.device_credentials": Package.API,
         "limnopulse_api.services.devices": Package.API,
         "limnopulse_api.services.devices_v2": Package.API,
-        "limnopulse_api.services.ingest_credentials": Package.API,
         "limnopulse_api.services.integration_lifecycle": Package.API,
         "limnopulse_api.services.integrations": Package.API,
         "limnopulse_api.services.memberships": Package.API,
@@ -136,7 +132,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.adapters.dynamodb_deployments": Package.CORE,
         "limnopulse_core.adapters.dynamodb_device_provisioning": Package.CORE,
         "limnopulse_core.adapters.dynamodb_devices_v2": Package.CORE,
-        "limnopulse_core.adapters.dynamodb_ingest_credentials": Package.CORE,
         "limnopulse_core.adapters.dynamodb_integrations": Package.CORE,
         "limnopulse_core.adapters.dynamodb_v2": Package.CORE,
         "limnopulse_core.adapters.influxdb_v2_writer": Package.CORE,
@@ -178,19 +173,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.services.provider_identity_naming": Package.CORE,
         "limnopulse_core.services.telemetry_v2_writes": Package.CORE,
         "limnopulse_core.services.trusted_mapping": Package.CORE,
-        "limnopulse_ingress.adapters": Package.INGRESS,
-        "limnopulse_ingress.adapters.dynamodb_ingress_receipts": Package.INGRESS,
-        "limnopulse_ingress.api": Package.INGRESS,
-        "limnopulse_ingress.api.health": Package.INGRESS,
-        "limnopulse_ingress.api.ingest_v2": Package.INGRESS,
-        "limnopulse_ingress.api.ingestion_dependencies": Package.INGRESS,
-        "limnopulse_ingress.api.redacted_validation": Package.INGRESS,
-        "limnopulse_ingress.main": Package.INGRESS,
-        "limnopulse_ingress.services.connector_auth": Package.INGRESS,
-        "limnopulse_ingress.services.ingestion": Package.INGRESS,
-        "limnopulse_ingress.services.ingress_entitlements": Package.INGRESS,
-        "limnopulse_ingress.services.ingress_rate_limit": Package.INGRESS,
-        "limnopulse_ingress.settings": Package.INGRESS,
         "limnopulse_workers.adapters": Package.WORKERS,
         "limnopulse_workers.adapters.dynamodb_ingest_state": Package.WORKERS,
         "limnopulse_workers.adapters.dynamodb_quarantine": Package.WORKERS,

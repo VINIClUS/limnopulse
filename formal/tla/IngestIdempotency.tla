@@ -5,19 +5,14 @@ CONSTANTS
     Workers,
     Requests,
     MaxReceive,
-    FirstRequestClaims,
+    RuleCopies,
     CompletionLedger,
     ResolutionHorizon,
     ConditionalMarks,
     DeleteAfterDurable,
     DeadLetterQueue,
+    DeterministicIngressId,
     MaxFaults
-
-ReceiptTransitions ==
-    { <<"absent", "pending">>,
-      <<"pending", "pending">>,
-      <<"enqueued", "pending">>,
-      <<"pending", "enqueued">> }
 
 SequenceTruthTable ==
     { <<"none", "none", "first">>,
@@ -41,17 +36,17 @@ ObservedAt == [o1 |-> 1, o2 |-> 2, o3 |-> 1]
 SequenceOf == [o1 |-> 1, o2 |-> 2, o3 |-> 1]
 Body == [rA |-> {"o2", "o3"}, rB |-> {"o1"}]
 FirstReceivedAt == [rA |-> 2, rB |-> 1]
-MaxClaims == [rA |-> FirstRequestClaims, rB |-> 1]
+MaxCopies == [rA |-> RuleCopies, rB |-> 1]
 Redeployed == "c1"
 RedeployAt == 2
 
-Ingresses == UNION {{r} \X (1..MaxClaims[r]) : r \in Requests}
-Slots == Ingresses
+Slots == UNION {{r} \X (1..MaxCopies[r]) : r \in Requests}
+Ingresses == Slots
+IngressOf(s) == IF DeterministicIngressId THEN <<s[1], 1>> ELSE s
 NoSlot == <<"none", 0>>
 NoPair == <<0, 0>>
 Pair(o) == <<ObservedAt[o], SequenceOf[o]>>
 ReceivedAt(i) == FirstReceivedAt[i[1]] + i[2] - 1
-ReceiptStates == {t[2] : t \in ReceiptTransitions}
 SequenceEvents == {row[3] : row \in SequenceTruthTable}
 SlotStates == {"unsent", "visible", "inflight", "deleted", "dead"}
 WorkerStates == {"idle", "resolving", "written", "deleting"}
@@ -62,10 +57,10 @@ ASSUME
     /\ Requests \subseteq {"rA", "rB"}
     /\ Requests # {}
     /\ MaxReceive \in Nat \ {0}
-    /\ FirstRequestClaims \in Nat \ {0}
+    /\ RuleCopies \in Nat \ {0}
     /\ MaxFaults \in Nat
     /\ {CompletionLedger, ResolutionHorizon, ConditionalMarks, DeleteAfterDurable,
-        DeadLetterQueue} \subseteq BOOLEAN
+        DeadLetterQueue, DeterministicIngressId} \subseteq BOOLEAN
     /\ \A r \in Requests : \A p, q \in Body[r] : Component[p] = Component[q] => p = q
 
 LexLess(a, b) == a[1] < b[1] \/ (a[1] = b[1] /\ a[2] < b[2])
@@ -107,8 +102,6 @@ Resolve(o, d) ==
            [] d = "d2Open" -> "d2"
 
 VARIABLES
-    receipt,
-    client,
     sqs,
     wpc,
     wslot,
@@ -129,17 +122,13 @@ VARIABLES
     deployment,
     faults
 
-http == <<receipt, client>>
 worker == <<wpc, wslot, whandle, wreprocess, woutcome, wquar, wevents>>
 marks == <<componentObserved, deviceReceived, connectorFenced, horizon>>
 durable == <<influx, quarantineRows, fencedRows, marks>>
 world == <<integrationStatus, deployment, faults>>
-vars == <<http, sqs, worker, durable, completed, world>>
+vars == <<sqs, worker, durable, completed, world>>
 
 TypeOK ==
-    /\ receipt \in [Requests -> [state : {"absent"} \cup ReceiptStates,
-                                 gen : 0..FirstRequestClaims, live : BOOLEAN]]
-    /\ client \in [Requests -> {"idle", "admitted"}]
     /\ sqs \in [Slots -> [st : SlotStates, rc : 0..MaxReceive]]
     /\ wpc \in [Workers -> WorkerStates]
     /\ wslot \in [Workers -> Slots \cup {NoSlot}]
@@ -161,8 +150,6 @@ TypeOK ==
     /\ faults \in 0..MaxFaults
 
 Init ==
-    /\ receipt = [r \in Requests |-> [state |-> "absent", gen |-> 0, live |-> TRUE]]
-    /\ client = [r \in Requests |-> "idle"]
     /\ sqs = [s \in Slots |-> [st |-> "unsent", rc |-> 0]]
     /\ wpc = [w \in Workers |-> "idle"]
     /\ wslot = [w \in Workers |-> NoSlot]
@@ -183,48 +170,16 @@ Init ==
     /\ deployment = "d1Open"
     /\ faults = 0
 
-Claimable(r) == receipt[r].state = "absent" \/ ~receipt[r].live
-
-Current(r) == <<r, receipt[r].gen>>
-
-HttpAdmit(r) ==
-    /\ client[r] = "idle"
-    /\ integrationStatus = "active"
-    /\ \/ /\ Claimable(r)
-          /\ receipt[r].gen < MaxClaims[r]
-          /\ <<receipt[r].state, "pending">> \in ReceiptTransitions
-          /\ receipt' = [receipt EXCEPT
-                ![r] = [state |-> "pending", gen |-> @.gen + 1, live |-> TRUE]]
-       \/ /\ receipt[r].state = "pending"
-          /\ receipt[r].live
-          /\ sqs[Current(r)].st = "unsent"
-          /\ UNCHANGED receipt
-    /\ client' = [client EXCEPT ![r] = "admitted"]
-    /\ UNCHANGED <<sqs, worker, durable, completed, world>>
-
-MarkEnqueued(r) ==
-    IF receipt[r].state = "pending" /\ <<"pending", "enqueued">> \in ReceiptTransitions
-    THEN [receipt EXCEPT ![r].state = "enqueued"]
-    ELSE receipt
-
-HttpSend(r) ==
-    /\ client[r] = "admitted"
-    /\ client' = [client EXCEPT ![r] = "idle"]
-    /\ \/ /\ sqs' = [sqs EXCEPT ![Current(r)].st = "visible"]
-          /\ receipt' \in {MarkEnqueued(r), receipt}
-       \/ UNCHANGED <<sqs, receipt>>
+Deliver(s) ==
+    /\ sqs[s].st = "unsent"
+    /\ IF s[2] = 1 THEN TRUE ELSE sqs[<<s[1], s[2] - 1>>].st # "unsent"
+    /\ sqs' = [sqs EXCEPT ![s].st = "visible"]
     /\ UNCHANGED <<worker, durable, completed, world>>
-
-ReceiptExpires(r) ==
-    /\ receipt[r].state # "absent"
-    /\ receipt[r].live
-    /\ receipt[r].gen < MaxClaims[r]
-    /\ receipt' = [receipt EXCEPT ![r].live = FALSE]
-    /\ UNCHANGED <<client, sqs, worker, durable, completed, world>>
 
 Working(w) == wslot[w]
 Latest(w) == sqs[wslot[w]].rc = whandle[w]
 Holds(w, s) == wpc[w] # "idle" /\ wslot[w] = s /\ whandle[w] = sqs[s].rc
+Ingress(w) == IngressOf(Working(w))
 Accepted(w) == Body[Working(w)[1]] \ wquar[w]
 BodyComponents(i) == {Component[o] : o \in Body[i[1]]}
 LatestObserved(i, c) == ObservedAt[CHOOSE o \in Body[i[1]] : Component[o] = c]
@@ -256,7 +211,7 @@ Receive(w, s) ==
        THEN /\ sqs' = [sqs EXCEPT ![s].st = "dead"]
             /\ UNCHANGED <<worker, horizon>>
        ELSE LET handle == IF sqs[s].rc = MaxReceive THEN MaxReceive ELSE sqs[s].rc + 1
-                i == s
+                i == IngressOf(s)
                 reprocess == i \in completed
                 taken == [sqs EXCEPT ![s].st = "inflight", ![s].rc = handle]
                 Take(state, outcome) ==
@@ -281,7 +236,7 @@ Receive(w, s) ==
                \/ /\ ~(CompletionLedger /\ reprocess)
                   /\ sqs' = [sqs EXCEPT ![s].rc = handle]
                   /\ UNCHANGED <<worker, horizon>>
-    /\ UNCHANGED <<http, influx, quarantineRows, fencedRows, componentObserved,
+    /\ UNCHANGED <<influx, quarantineRows, fencedRows, componentObserved,
                    deviceReceived, connectorFenced, completed, world>>
 
 Written(value, part) ==
@@ -289,7 +244,7 @@ Written(value, part) ==
 
 Pipeline(w) ==
     /\ wpc[w] = "resolving"
-    /\ LET i == Working(w)
+    /\ LET i == Ingress(w)
            value == [o \in Body[i[1]] |-> Resolve(o, deployment)]
            resolved == {o \in Body[i[1]] : value[o] # "none"}
        IN \/ /\ influx' = Written(value, resolved)
@@ -302,11 +257,11 @@ Pipeline(w) ==
              /\ UNCHANGED <<sqs, wslot, whandle, wreprocess, woutcome, wevents>>
           \/ /\ BackOff(w)
              /\ UNCHANGED <<influx, completed>>
-    /\ UNCHANGED <<http, quarantineRows, fencedRows, marks, world>>
+    /\ UNCHANGED <<quarantineRows, fencedRows, marks, world>>
 
 Persist(w) ==
     /\ wpc[w] = "written"
-    /\ LET i == Working(w)
+    /\ LET i == Ingress(w)
            accepted == Accepted(w)
            touched == {Component[o] : o \in accepted}
            pairOf(c) == Pair(CHOOSE o \in accepted : Component[o] = c)
@@ -341,7 +296,7 @@ Persist(w) ==
                    /\ UNCHANGED quarantineRows
              /\ BackOff(w)
              /\ UNCHANGED <<componentObserved, deviceReceived, connectorFenced, completed>>
-    /\ UNCHANGED <<http, influx, horizon, world>>
+    /\ UNCHANGED <<influx, horizon, world>>
 
 Fault == faults < MaxFaults /\ faults' = faults + 1
 
@@ -355,13 +310,13 @@ Delete(w) ==
                /\ UNCHANGED sqs
        ELSE UNCHANGED <<sqs, faults>>
     /\ Release(w)
-    /\ UNCHANGED <<http, durable, completed, integrationStatus, deployment>>
+    /\ UNCHANGED <<durable, completed, integrationStatus, deployment>>
 
 Crash(w) ==
     /\ wpc[w] # "idle"
     /\ Fault
     /\ Release(w)
-    /\ UNCHANGED <<http, sqs, durable, completed, integrationStatus, deployment>>
+    /\ UNCHANGED <<sqs, durable, completed, integrationStatus, deployment>>
 
 Held(s) == \E w \in Workers : Holds(w, s)
 
@@ -369,7 +324,7 @@ VisibilityLapse(s) ==
     /\ sqs[s].st = "inflight"
     /\ IF Held(s) THEN Fault ELSE UNCHANGED faults
     /\ sqs' = [sqs EXCEPT ![s].st = "visible"]
-    /\ UNCHANGED <<http, worker, durable, completed, integrationStatus, deployment>>
+    /\ UNCHANGED <<worker, durable, completed, integrationStatus, deployment>>
 
 Redeliver(s) ==
     /\ ~Held(s)
@@ -378,25 +333,24 @@ Redeliver(s) ==
 Decommission ==
     /\ integrationStatus = "active"
     /\ integrationStatus' = "decommissioned"
-    /\ UNCHANGED <<http, sqs, worker, durable, completed, deployment, faults>>
+    /\ UNCHANGED <<sqs, worker, durable, completed, deployment, faults>>
 
 EndDeployment ==
     /\ deployment = "d1Open"
     /\ ~ResolutionHorizon \/ horizon < RedeployAt
     /\ deployment' = "d1Ended"
-    /\ UNCHANGED <<http, sqs, worker, durable, completed, integrationStatus, faults>>
+    /\ UNCHANGED <<sqs, worker, durable, completed, integrationStatus, faults>>
 
 StartDeployment ==
     /\ deployment = "d1Ended"
     /\ deployment' = "d2Open"
-    /\ UNCHANGED <<http, sqs, worker, durable, completed, integrationStatus, faults>>
+    /\ UNCHANGED <<sqs, worker, durable, completed, integrationStatus, faults>>
 
 Settled(s) == sqs[s].st \in {"deleted", "dead"}
 Enqueued(s) == sqs[s].st \in {"visible", "inflight"}
 
 Quiescent ==
     /\ \A w \in Workers : wpc[w] = "idle"
-    /\ \A r \in Requests : client[r] = "idle"
     /\ \A s \in Slots : ~Enqueued(s)
     /\ UNCHANGED vars
 
@@ -407,7 +361,7 @@ Process(w) ==
     \/ Delete(w)
 
 Next ==
-    \/ \E r \in Requests : HttpAdmit(r) \/ HttpSend(r) \/ ReceiptExpires(r)
+    \/ \E s \in Slots : Deliver(s)
     \/ \E w \in Workers : Process(w) \/ Crash(w)
     \/ \E s \in Slots : VisibilityLapse(s)
     \/ Decommission
@@ -422,6 +376,8 @@ Fairness ==
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 AtMostOnceEffect == \A o \in Observations : Cardinality(influx[o]) <= 1
+
+SingleIngressPerPublish == \A i, j \in completed : i[1] = j[1] => i = j
 
 MonotoneIngestState ==
     [][/\ \A c \in Components : ~LexLess(componentObserved'[c], componentObserved[c])
@@ -440,7 +396,7 @@ MarkStep(w) == wpc[w] = "written" /\ wpc'[w] = "deleting" /\ woutcome[w] = "trus
 OlderObservation(w, c) ==
     \E o \in Accepted(w) : Component[o] = c /\ ~LexLess(componentObserved[c], Pair(o))
 
-OlderReceipt(w) == ReceivedAt(Working(w)) <= deviceReceived
+OlderReceipt(w) == ReceivedAt(Ingress(w)) <= deviceReceived
 
 OutOfOrderNoRegression ==
     [][\A w \in Workers :
@@ -459,7 +415,7 @@ FencedDurably(i) == i \in fencedRows /\ ReceivedAt(i) <= connectorFenced
 NoDeleteBeforeDurable ==
     [][\A s \in Slots :
         (sqs[s].st # "deleted" /\ sqs'[s].st = "deleted")
-            => (ProcessedDurably(s) \/ FencedDurably(s))]_vars
+            => (ProcessedDurably(IngressOf(s)) \/ FencedDurably(IngressOf(s)))]_vars
 
 EveryAcceptedMessageSettles == \A s \in Slots : Enqueued(s) ~> Settled(s)
 
@@ -477,7 +433,7 @@ NeverDeadLettered == \A s \in Slots : sqs[s].st # "dead"
 NeverFenced == fencedRows = {}
 NeverQuarantined == quarantineRows = {}
 NeverLate == \A w \in Workers : "late" \notin wevents[w]
-NeverReclaimed == \A s \in Slots : s[2] > 1 => sqs[s].st = "unsent"
+NeverDuplicated == \A s \in Slots : s[2] > 1 => sqs[s].st = "unsent"
 NeverReprocessed == \A w \in Workers : ~wreprocess[w]
 NeverRedeployedWrite == "d2" \notin influx["o2"]
 
@@ -495,5 +451,5 @@ NeverStaleDelete ==
 
 NeverStrandedAfterWrites ==
     \A s \in Slots :
-        (s \in completed /\ sqs[s].st = "inflight") => \E w \in Workers : Holds(w, s)
+        (IngressOf(s) \in completed /\ sqs[s].st = "inflight") => \E w \in Workers : Holds(w, s)
 ====

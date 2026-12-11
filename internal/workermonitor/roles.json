@@ -319,7 +319,7 @@
         "queue-depth",
         "queue-dlq"
       ],
-      "enable_variable": "aws_iot",
+      "enable_variable": "telemetry_ingress",
       "entrypoint": "python -m limnopulse_workers.aws_iot_provisioning",
       "iam_principal": "aws_iot_provisioning",
       "lifecycle": "python",
@@ -365,7 +365,7 @@
       "queue": "ses_events_routing_dlq"
     },
     {
-      "gate_variable": "aws_iot",
+      "gate_variable": "telemetry_ingress",
       "name": "iot-rule-errors",
       "queue": "iot_rule_errors"
     }

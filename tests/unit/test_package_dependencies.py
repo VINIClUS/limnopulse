@@ -13,13 +13,12 @@ from packaging.utils import canonicalize_name
 from tests.support.package_imports import ROOT, package_imports, package_sources
 
 SOURCES = package_sources()
-SERVERS = {"limnopulse_api": "uvicorn", "limnopulse_ingress": "uvicorn"}
-IMAGES = {"limnopulse_api": "Dockerfile.api", "limnopulse_ingress": "Dockerfile.ingress"}
+SERVERS = {"limnopulse_api": "uvicorn"}
+IMAGES = {"limnopulse_api": "Dockerfile.api"}
 WEB_RUNTIME = frozenset({"fastapi", "starlette", "uvicorn", "redis"})
 FORBIDDEN_DISTRIBUTIONS = {
     "limnopulse_core": WEB_RUNTIME | {"pydantic-settings"},
     "limnopulse_workers": WEB_RUNTIME,
-    "limnopulse_ingress": frozenset({"redis"}),
 }
 LOCKED_PACKAGES = {
     package["name"]: package
@@ -96,7 +95,6 @@ def test_every_package_is_a_workspace_member_with_a_pyproject() -> None:
     assert sorted(SOURCES) == [
         "limnopulse_api",
         "limnopulse_core",
-        "limnopulse_ingress",
         "limnopulse_workers",
     ]
     for root in SOURCES:

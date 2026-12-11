@@ -28,11 +28,8 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 
 ```mermaid
 flowchart LR
-    Connector[Connector] -->|HTTPS ingest credential| HttpsIngress[HTTPS Ingress]
-    HttpsIngress --> Ingress[SQS Telemetry Ingress]
-    HttpsIngress --> Dynamo
     IotDevice[AWS IoT device] -->|X.509 certificate| IotCore[AWS IoT Core]
-    IotCore -->|telemetry Rule| Ingress
+    IotCore -->|telemetry Rule| Ingress[SQS Telemetry Ingress]
     IotCore -->|presence Rule| ConnectionEvents[SQS Device Connection Events]
     Ingress --> IngestWorker[Telemetry Ingest Worker]
     IngestWorker --> Influx[(InfluxDB)]
@@ -72,7 +69,9 @@ flowchart LR
 
 All shown edges are present repository responsibilities or local/cloud
 scaffolds. Webhook registration remains environment-specific deployment work.
-The AWS IoT edges exist only while the OpenTofu variable `aws_iot` is on.
+AWS IoT Core is the only device ingress
+([ADR-022](adr/ADR-022-iot-core-is-the-only-device-ingress.md)); its edges exist
+while the OpenTofu variable `telemetry_ingress` is on.
 
 ## Worker runtime
 
@@ -87,7 +86,7 @@ configuration, IAM principal and alarms
   `limnopulse-admin` is an operator CLI with no workload.
 - **The telemetry ingest worker** and **the AWS IoT provisioning worker** are Deployments
   from the `python-workers` image, observed through their `healthcheck` exec probe.
-- **One release tag** moves all five images together, promoted by a pull request in
+- **One release tag** moves all four images together, promoted by a pull request in
   `limnopulse-gitops` (epic #180).
 - **worker-monitor** reads the Kubernetes API and publishes `Limnopulse/Workers`
   `UnitHealthy` for each enabled workload.
@@ -208,21 +207,17 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 `/v1` serves no telemetry route. The dev CLI `scripts/dev/ingest_reading_v2.py` writes one batch from `--file` through the pipeline; it builds the trusted source context from its arguments, never from the payload, and uses the DynamoDB-backed M1 repositories and the configured InfluxDB.
 
-## V4 P3 ingestion wiring (behind a disabled rollout switch)
+## V4 P3 telemetry ingest worker
 
-P3 composes the generic HTTPS ingress and the telemetry ingest worker. It ships dark (D16): the ingress service's existence is the switch. The ingress is its own process, `limnopulse_ingress` (`packages/ingress`, image `ghcr.io/viniclus/limnopulse/ingress`), and production runs it only while its replica count in `limnopulse-gitops` is above zero, probed on its `GET /health`. `IngressSettings` refuses to start without a non-empty `SQS_TELEMETRY_INGRESS_QUEUE_URL`. In production the ingress runs as the dedicated `ingress` IAM user, with its credentials from its own Secret; it may send to the ingress queue and get, put and update items of the domain table, and the API holds no ingress grant.
-
-Composition (`limnopulse_ingress.main:create_app`, run by `uvicorn --factory`; its lifespan): one boto3 SQS client (`sqs_client_kwargs`, mirroring the DynamoDB kwargs) backs `SqsIngressQueue` as `app.state.ingress_queue_producer`; its own DynamoDB client backs the connector authenticator (over the ingest-credential and integration repositories), the receipts repository and `TrustedMappingService`. The three in-process token buckets (process-global pre-auth keyed `"*"`, per-credential pre-auth, per-account), `AllowDirectIngressEntitlements` and `StructuredLogTelemetryMetrics` complete the frozen `app.state` names of `limnopulse_ingress/api/ingestion_dependencies.py`, which are also part of the lifespan's pre-wired guard. The ingress serves no OpenAPI document. The API lifespan always wires the ingest-credential and integration-lifecycle repositories (both with the audit table for the D23 audit items) and never an SQS client for the telemetry ingress queue; its only SQS client is the P5 provisioning-commands producer.
-
-Routes (D15): the ingress serves exactly `POST /ingest/v2/observations` (not tenant-scoped; the ingest credential is its only authority) and `GET /health`, and the edge Ingress sends `api.limnopulse.com/ingest/*` to it. The API never mounts `/ingest` and always mounts the 5 owner/admin tenant routes: issue, list and revoke ingest credentials, and the IntegrationAccount and DeviceIntegration status transitions. With the five P5 device credential routes it has 63 tenant routes (24 `/v1`, 39 `/v2`); `/v1` and its OpenAPI golden are unchanged.
+Device telemetry reaches the telemetry ingress queue only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below); the HTTPS ingress service of the original P3 rollout is removed. The queue carries `provider-ingress@1` messages from the Rule and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the worker rejects any other `telemetry-ingress@1` message as an invalid envelope. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never an SQS client for the telemetry ingress queue; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, has 60 tenant routes (24 `/v1`, 36 `/v2`); `/v1` and its OpenAPI golden are unchanged.
 
 Worker (D7; ADR-020): `python -m limnopulse_workers.telemetry_ingest` runs from its own image, not the API image (`limnopulse_workers` in `packages/workers`, `Dockerfile.python-workers`, `ghcr.io/viniclus/limnopulse/python-workers`), as the `telemetry-ingest-worker` compose service in profile `ingestion` locally and as the `telemetry-ingest` Deployment in production. `build_worker(settings)` composes the DynamoDB and SQS clients (finite botocore timeouts; the SQS read timeout outlasts the long poll), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories, `IngestMessageProcessor` and `IngestWorkerLoop`; it never calls `create_app`, so no optional cache client exists. `main()` exits 78 (a configuration error) unless the queue URL is set, and SIGTERM/SIGINT set the loop's stop for a bounded drain; it exits 0 only after that stop and 1 on a crash or a stall. The loop marks a liveness stamp every turn, a watchdog thread exits 1 when the marks stop for the stall threshold (the worst message lifetime, 111 s at the defaults), and the `healthcheck` subcommand answers from the stamp alone. In production an exit 78 crash-loops the pod, and it runs as the dedicated `telemetry_ingest` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
-**Rollback:** set the `ingress` replicas to 0, then the `telemetry-ingest` replicas, in `limnopulse-gitops`, in the rollback order of `docs/p3-ingestion-rollout-runbook.md` (P3-11). Queued messages are kept in the queue and the DLQ.
+**Rollback:** set the `telemetry-ingest` replicas to 0 in `limnopulse-gitops`, as in the [telemetry ingest runbook](runbooks/telemetry-ingest.md#rollback). Queued messages are kept in the queue and the DLQ.
 
-## V4 P5 AWS IoT direct adapter (default-off)
+## V4 P5 AWS IoT direct adapter
 
-AWS IoT is an integration adapter, not the Device domain (ADR-001). AWS names appear only in `limnopulse_core.adapters.aws_iot*`, the `aws-iot-provisioning` worker and OpenTofu; the domain stores them as the opaque, bounded `provider_details` of a DeviceIntegration and its credentials, under the neutral provider key `mqtt_direct`. Every AWS IoT resource in `limnopulse-infra`'s `opentofu/iot.tf` exists only while `aws_iot` is true (default `false`), and the deploy runs the worker only while `AWS_IOT_PROVISIONING_WORKER_ENABLED` is on.
+AWS IoT is an integration adapter, not the Device domain (ADR-001). AWS names appear only in `limnopulse_core.adapters.aws_iot*`, the `aws-iot-provisioning` worker and OpenTofu; the domain stores them as the opaque, bounded `provider_details` of a DeviceIntegration and its credentials, under the neutral provider key `mqtt_direct`. It is the only device ingress (ADR-022). Every AWS IoT resource in `limnopulse-infra`'s `opentofu/iot.tf` exists while `telemetry_ingress` is true, and production runs the worker as the `aws-iot-provisioning` Deployment.
 
 Provisioning (CSR only; LimnoPulse never sees a private key): the API validates the CSR, records the intent as a `COMMAND#` item idempotent by command id, and sends `provisioning-command@1` to the `provisioning_commands` queue. It holds no `iot:*` grant; its only P5 grant is `sqs:SendMessage` on that queue. The worker, as the `aws_iot_provisioning` IAM user, creates the thing `lp-<environment>-<device_integration_id>`, creates the certificate from the CSR, attaches the device policy and the thing principal (`EXCLUSIVE_THING`), and activates the certificate, persisting each provider result before the next step. Before every provider call it rechecks the DeviceIntegration and the command, so a decommission fences queued commands, and a scheduled reconcile retires orphan certificates. A second IoT Rule sends presence events as `connection-event@1` to `device_connection_events`; a matching client id and certificate moves an `issued` credential to `enabled`, and a rotation disables the old credential only after that.
 

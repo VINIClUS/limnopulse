@@ -101,8 +101,8 @@ CONTEXT = TrustedSourceContext(
     tenant_id=TENANT,
     device_id=DEVICE,
     integration_id="di_" + "5" * 32,
-    integration_type="https_direct",
-    source_type=SourceType.HTTPS,
+    integration_type="mqtt_direct",
+    source_type=SourceType.MQTT,
     connector_version=None,
     received_at=RECEIVED,
 )

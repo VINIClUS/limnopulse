@@ -28,16 +28,15 @@ UV_SYNC = "uv sync --locked --extra dev"
 TLA_RECIPE = ["scripts/dev/tlc.sh formal/tla"]
 GO_DEADCODE_SCRIPT = ROOT / "scripts/dev/go_deadcode.sh"
 GO_DEADCODE = "golang.org/x/tools/cmd/deadcode@v0.53.0"
-WORKSPACE_MEMBERS = ("core", "api", "ingress", "workers")
+WORKSPACE_MEMBERS = ("core", "api", "workers")
 VULTURE_PATHS = [
     "packages/api/src",
     "packages/core/src",
-    "packages/ingress/src",
     "packages/workers/src",
     "scripts",
     "tests",
 ]
-DEPTRY_RUNTIME_ENTRYPOINTS = {"api": ["uvicorn"], "ingress": ["uvicorn"]}
+DEPTRY_RUNTIME_ENTRYPOINTS = {"api": ["uvicorn"]}
 QUALITY_RECIPES = {
     "lint": [UV_SYNC, "uv run --locked --no-sync ruff check"],
     "typecheck": [UV_SYNC, "uv run --locked --no-sync mypy"],
@@ -409,14 +408,10 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     assert mypy["files"] == [
         "packages/api/src",
         "packages/core/src",
-        "packages/ingress/src",
         "packages/workers/src",
         "scripts",
     ]
-    assert (
-        mypy["mypy_path"]
-        == "packages/api/src:packages/core/src:packages/ingress/src:packages/workers/src"
-    )
+    assert mypy["mypy_path"] == "packages/api/src:packages/core/src:packages/workers/src"
     assert mypy["explicit_package_bases"] is True
     assert mypy["overrides"] == [
         {"module": ["influxdb_client.*"], "ignore_missing_imports": True},
@@ -432,14 +427,12 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
         ".",
         "packages/api/src",
         "packages/core/src",
-        "packages/ingress/src",
         "packages/workers/src",
     ]
     assert pyproject["tool"]["pytest"]["ini_options"]["pythonpath"] == [
         ".",
         "packages/api/src",
         "packages/core/src",
-        "packages/ingress/src",
         "packages/workers/src",
     ]
     assert pyproject["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]

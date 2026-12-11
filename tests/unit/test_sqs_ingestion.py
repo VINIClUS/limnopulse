@@ -20,12 +20,12 @@ from limnopulse_core.domain.ingestion import (
     INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     IngressQueueMessage,
-    ingress_message_bytes,
 )
 from limnopulse_core.repositories.ingestion import IngressQueueConsumer, IngressQueueProducer
 from tests.support.ingestion_contract_kits import (
     envelope,
     envelope_of_message_bytes,
+    ingress_message_bytes,
     multibyte_envelope,
     oversized_envelope,
 )

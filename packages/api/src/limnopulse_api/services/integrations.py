@@ -10,7 +10,6 @@ from limnopulse_api.api.v2.schemas.integrations import (
     IntegrationAccountResponse,
 )
 from limnopulse_core.adapters.dynamodb_v2 import (
-    account_scoped_identity_hash,
     canonical_request_hash,
     external_identity_hash,
     idempotency_key_hash,
@@ -70,10 +69,6 @@ def _identity_hash(
     if external_identity is None:
         raise IntegrationInputError("external identity is required")
     try:
-        if account.provider_key in TRANSPORT_PROVIDER_KEYS[SourceType.HTTPS]:
-            return account_scoped_identity_hash(
-                account.provider_key, account.integration_account_id, external_identity
-            )
         return external_identity_hash(account.provider_key, external_identity)
     except ValueError as exc:
         raise IntegrationInputError("invalid external identity") from exc

@@ -886,60 +886,6 @@
         "standalone": false
       },
       {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "audit"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.create_ingest_credential",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
-        "operation": "Delete",
-        "action": "dynamodb:DeleteItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "audit"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_ingest_credentials.py::DynamoIngestCredentialRepository.revoke_ingest_credential",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.create_device_integration",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",
@@ -1262,26 +1208,6 @@
         "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py::DynamoQuarantineRepository.put_quarantine_entries",
         "operation": "put_item",
         "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": true
-      }
-    ],
-    "ingress": [
-      {
-        "site": "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py::DynamoIngressReceiptRepository.claim_ingress_receipt",
-        "operation": "put_item",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": true
-      },
-      {
-        "site": "packages/ingress/src/limnopulse_ingress/adapters/dynamodb_ingress_receipts.py::DynamoIngressReceiptRepository.mark_ingress_receipt_enqueued",
-        "operation": "update_item",
-        "action": "dynamodb:UpdateItem",
         "tables": [
           "domain"
         ],

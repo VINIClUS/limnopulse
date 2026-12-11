@@ -35,13 +35,6 @@ from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
 from limnopulse_workers.settings import WorkerSettings
 from limnopulse_workers.telemetry_ingest import build_worker
-from tests.ingestion.test_p3_acceptance_ingestion import (
-    MetricLines,
-    points,
-    quarantine_rows,
-    queue_counts,
-    state_rows,
-)
 from tests.support.influx_harness import influx_settings
 from tests.support.ingestion_contract_kits import (
     COMPONENT,
@@ -60,6 +53,15 @@ from tests.support.ingestion_harness import (
     IngestionTables,
     dynamodb_client,
     sqs_client,
+)
+from tests.support.ingestion_probes import (
+    MetricLines,
+    iso,
+    points,
+    quarantine_rows,
+    queue_counts,
+    recent,
+    state_rows,
 )
 from tests.support.provider_ingress_world import (
     ENVIRONMENT,
@@ -174,14 +176,6 @@ class InfluxClients:
             client.close()
 
 
-def recent() -> datetime:
-    return datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=10)
-
-
-def iso(value: datetime) -> str:
-    return value.isoformat().replace("+00:00", "Z")
-
-
 def message(
     *,
     observed_at: datetime,
@@ -259,9 +253,9 @@ class ProviderLocal:
         self.subject.put(device_integration_to_item(integration, keys))
         self.subject.put(external_identity_lookup_to_item(integration, keys))
 
-    def settings(self) -> WorkerSettings:
+    def settings(self, **overrides: Any) -> WorkerSettings:
         influx = influx_settings()
-        return WorkerSettings(
+        values: dict[str, Any] = dict(
             _env_file=None,
             app_env="test",
             environment_name=ENVIRONMENT,
@@ -283,6 +277,8 @@ class ProviderLocal:
             telemetry_ingest_drain_seconds=5,
             telemetry_ingest_processing_deadline_seconds=20,
         )
+        values.update(overrides)
+        return WorkerSettings(**values)
 
     def send(self, body: str) -> None:
         sqs_client().send_message(QueueUrl=self.queues.source_url, MessageBody=body)
@@ -294,8 +290,8 @@ class ProviderLocal:
         return self.metrics.total("ingest_admission_denied_total", reason=reason)
 
     @asynccontextmanager
-    async def worker(self) -> AsyncIterator[WaitHandled]:
-        loop = build_worker(self.settings(), influx_client_factory=self.influx.open)
+    async def worker(self, **overrides: Any) -> AsyncIterator[WaitHandled]:
+        loop = build_worker(self.settings(**overrides), influx_client_factory=self.influx.open)
         stop = asyncio.Event()
         task = asyncio.create_task(loop.run(stop))
 

@@ -7,39 +7,31 @@ Skipped unless `RUN_INGESTION_INTEGRATION=1` (`make verify-ingestion`).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from limnopulse_api.api.v2.schemas.integrations import DeviceIntegrationCreate
-from limnopulse_api.services.integrations import IntegrationService
-from limnopulse_core.adapters.dynamodb_v2 import account_scoped_identity_hash
 from limnopulse_core.core.errors import ConflictError, NotFoundError
-from limnopulse_core.domain.ingestion import IngressAdmission
+from limnopulse_core.domain.ingestion import TrustedIngress
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
     CONSISTENT_DEVICE_READER_CONTRACT,
-    DEVICE,
     EXTERNAL_IDENTITY_RESOLVER_CONTRACT,
     IDENTITY_HASH,
     INTEGRATION,
     INTEGRATION_LIFECYCLE_CONTRACT,
-    OTHER_ACCOUNT,
-    OTHER_DEVICE,
     OTHER_TENANT,
     PROVIDER,
     RECEIVED,
-    SOURCE,
     TENANT,
     TRUSTED_MAPPING_CONTRACT,
-    batch,
     component,
     device,
     device_integration,
+    envelope,
     integration_account,
     kit_ids,
     store_errors,
@@ -179,47 +171,8 @@ async def test_account_transition_keeps_unknown_attributes(
     assert audit["resource_id"] == ACCOUNT
 
 
-async def test_https_namespace_on_dynamodb_local(subject: DynamoIngestionSubject) -> None:
-    for tenant_id, account_id, device_id in (
-        (TENANT, ACCOUNT, DEVICE),
-        (OTHER_TENANT, OTHER_ACCOUNT, OTHER_DEVICE),
-    ):
-        await subject.seed_account(
-            integration_account(tenant_id=tenant_id, integration_account_id=account_id)
-        )
-        await subject.seed_device(device(tenant_id=tenant_id, device_id=device_id))
-    ids = iter(["di_" + "a" * 32, "di_" + "b" * 32, "di_" + "c" * 32])
-    service = IntegrationService(
-        subject.integrations,
-        subject.devices,
-        clock=lambda: RECEIVED,
-        device_integration_id_factory=lambda: next(ids),
-    )
-
-    async def create(tenant_id: str, device_id: str, account_id: str, key: str) -> dict:
-        result = await service.create_device_integration(
-            tenant_id,
-            device_id,
-            DeviceIntegrationCreate(integration_account_id=account_id, external_identity="pond-1"),
-            key,
-        )
-        return json.loads(result.snapshot_json)
-
-    mine = await create(TENANT, DEVICE, ACCOUNT, "namespace-key-01")
-    theirs = await create(OTHER_TENANT, OTHER_DEVICE, OTHER_ACCOUNT, "namespace-key-02")
-    with pytest.raises(ConflictError, match="external identity already claimed"):
-        await create(TENANT, DEVICE, ACCOUNT, "namespace-key-03")
-
-    assert mine["external_identity_hash"] == account_scoped_identity_hash(
-        PROVIDER, ACCOUNT, "pond-1"
-    )
-    assert theirs["external_identity_hash"] == account_scoped_identity_hash(
-        PROVIDER, OTHER_ACCOUNT, "pond-1"
-    )
-
-
 @pytest.mark.parametrize("error", store_errors(), ids=lambda error: type(error).__name__)
-async def test_admit_propagates_an_account_read_failure_on_dynamodb_local(
+async def test_fence_propagates_an_account_read_failure_on_dynamodb_local(
     subject: DynamoIngestionSubject, error: BaseException
 ) -> None:
     await subject.seed_account(integration_account())
@@ -229,10 +182,10 @@ async def test_admit_propagates_an_account_read_failure_on_dynamodb_local(
     subject.fail_next("get_integration_account", error)
 
     with pytest.raises(type(error)) as caught:
-        await subject.mapping.admit(SOURCE, batch())
+        await subject.mapping.fence(envelope())
 
     assert caught.value is error
-    assert isinstance(await subject.mapping.admit(SOURCE, batch()), IngressAdmission)
+    assert isinstance(await subject.mapping.fence(envelope()), TrustedIngress)
 
 
 @pytest.mark.parametrize("kind", ["account", "integration"])

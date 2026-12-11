@@ -952,7 +952,7 @@
     "two_probes_same_metric": {
       "description": "two probe Components of one native Device measure the same metric on a legacy pond",
       "tenant_id": "tnt_local_001",
-      "source_type": "https",
+      "source_type": "vendor_webhook",
       "devices": [
         "dev_22222222222222222222222222222222"
       ],
@@ -971,7 +971,7 @@
           "source": {
             "integration_id": "di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
             "integration_type": "vendor.example",
-            "source_type": "https",
+            "source_type": "vendor_webhook",
             "connector_version": null,
             "received_at": "2026-07-09T12:00:02Z"
           },
@@ -1021,7 +1021,7 @@
           "source": {
             "integration_id": "di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
             "integration_type": "vendor.example",
-            "source_type": "https",
+            "source_type": "vendor_webhook",
             "connector_version": null,
             "received_at": "2026-07-09T12:00:02Z"
           },
@@ -1066,8 +1066,8 @@
         }
       ],
       "v2_lines": [
-        "observation_numeric,asset_id=ast_751707aef3455ab2ba60733d238b594f,component_id=cmp_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,deployment_id=dep_c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1,device_id=dev_22222222222222222222222222222222,metric_key=water.dissolved_oxygen,probe_id=prb_b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1,schema_version=2,site_id=site_293ccec4d8405a9e980851d03af283db,tenant_id=tnt_local_001 catalog_version=\"metric-catalog@1\",delay_ms=2000i,event_id=\"obs_d8a24c996a375bcaa61186a838e6616d\",ingested_at_ns=1783598403000000000i,integration_id=\"di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",quality_flags_json=\"[]\",quality_policy_version=\"quality-policy@1\",quality_provenance_json=\"[\\\"schema_validation\\\",\\\"unit_mapping\\\"]\",quality_state=\"valid\",received_at_ns=1783598402000000000i,sequence=-1i,source_event_id=\"\",source_type=\"https\",source_unit=\"mg/L\",unit_mapping_version=\"unit-mapping@1\",value=6.4 1783598400000000000",
-        "observation_numeric,asset_id=ast_751707aef3455ab2ba60733d238b594f,component_id=cmp_a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2,deployment_id=dep_c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2,device_id=dev_22222222222222222222222222222222,metric_key=water.dissolved_oxygen,probe_id=prb_b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2,schema_version=2,site_id=site_293ccec4d8405a9e980851d03af283db,tenant_id=tnt_local_001 catalog_version=\"metric-catalog@1\",delay_ms=2000i,event_id=\"obs_4cecd415b7005c9d95e6dc9ab732ea9f\",ingested_at_ns=1783598403000000000i,integration_id=\"di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",quality_flags_json=\"[]\",quality_policy_version=\"quality-policy@1\",quality_provenance_json=\"[\\\"schema_validation\\\",\\\"unit_mapping\\\"]\",quality_state=\"valid\",received_at_ns=1783598402000000000i,sequence=-1i,source_event_id=\"\",source_type=\"https\",source_unit=\"mg/L\",unit_mapping_version=\"unit-mapping@1\",value=6.6 1783598400000000000"
+        "observation_numeric,asset_id=ast_751707aef3455ab2ba60733d238b594f,component_id=cmp_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1,deployment_id=dep_c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1,device_id=dev_22222222222222222222222222222222,metric_key=water.dissolved_oxygen,probe_id=prb_b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1,schema_version=2,site_id=site_293ccec4d8405a9e980851d03af283db,tenant_id=tnt_local_001 catalog_version=\"metric-catalog@1\",delay_ms=2000i,event_id=\"obs_d8a24c996a375bcaa61186a838e6616d\",ingested_at_ns=1783598403000000000i,integration_id=\"di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",quality_flags_json=\"[]\",quality_policy_version=\"quality-policy@1\",quality_provenance_json=\"[\\\"schema_validation\\\",\\\"unit_mapping\\\"]\",quality_state=\"valid\",received_at_ns=1783598402000000000i,sequence=-1i,source_event_id=\"\",source_type=\"vendor_webhook\",source_unit=\"mg/L\",unit_mapping_version=\"unit-mapping@1\",value=6.4 1783598400000000000",
+        "observation_numeric,asset_id=ast_751707aef3455ab2ba60733d238b594f,component_id=cmp_a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2,deployment_id=dep_c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2,device_id=dev_22222222222222222222222222222222,metric_key=water.dissolved_oxygen,probe_id=prb_b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2,schema_version=2,site_id=site_293ccec4d8405a9e980851d03af283db,tenant_id=tnt_local_001 catalog_version=\"metric-catalog@1\",delay_ms=2000i,event_id=\"obs_4cecd415b7005c9d95e6dc9ab732ea9f\",ingested_at_ns=1783598403000000000i,integration_id=\"di_d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",quality_flags_json=\"[]\",quality_policy_version=\"quality-policy@1\",quality_provenance_json=\"[\\\"schema_validation\\\",\\\"unit_mapping\\\"]\",quality_state=\"valid\",received_at_ns=1783598402000000000i,sequence=-1i,source_event_id=\"\",source_type=\"vendor_webhook\",source_unit=\"mg/L\",unit_mapping_version=\"unit-mapping@1\",value=6.6 1783598400000000000"
       ]
     },
     "out_of_range": {

@@ -8,8 +8,9 @@ Seams:
   `SQS_TELEMETRY_INGRESS_QUEUE_URL`; a JSON-lines stderr metrics sink unless `metrics` is given.
 
 `sample [--limit 10]` prints one metadata line per DLQ message (`message_id`, `receive_count`,
-`sent_at`, `body_bytes`, `diagnosis` in {`valid_envelope`, `not_json`, `invalid_envelope`}, and for
-a valid envelope its `ingress_id`, `replay` and `observations` count), never the body or the
+`sent_at`, `body_bytes`, `diagnosis` in {`valid_envelope`, `valid_provider_message`, `not_json`,
+`invalid_envelope`}, and for a valid envelope its `ingress_id`, `replay` and `observations`
+count, for a provider message its `device_integration_id` and `stream`), never the body or the
 receipt handle. It counts each message once and releases every message it saw (visibility 0).
 `redrive [--max 100] [--apply]` delegates to the P3-05 `redrive_dlq` core; dry run is the default.
 Exit codes: 0 ok (a dry run included), 1 error, 3 partial (an applied redrive with failures).
@@ -32,8 +33,14 @@ from limnopulse_core.domain.ingestion import IngressQueueMessage
 from limnopulse_workers.admin import telemetry_dlq
 from limnopulse_workers.services.ingress_redrive import RedriveReport
 from limnopulse_workers.settings import WorkerSettings
-from tests.support.ingestion_contract_kits import INGRESS, envelope, source_observation
+from tests.support.ingestion_contract_kits import (
+    INGRESS,
+    INTEGRATION,
+    envelope,
+    source_observation,
+)
 from tests.support.ingestion_fakes import FakeIngressQueue, Faults, RecordingTelemetryMetrics
+from tests.support.provider_ingress_world import provider_body
 
 SENTINEL = "SENTINEL-p3-09-dlq-must-not-leak"
 REDRIVEN_METRIC = "ingress_dlq_redriven_total"
@@ -279,6 +286,22 @@ async def test_sample_prints_metadata_only_and_releases_every_message(harness) -
     assert harness.dlq.count("delete") == 0 and harness.source.calls == []
     assert await harness.all_visible() == sorted(BODIES)
     assert harness.metrics.records == []
+
+
+@pytest.mark.asyncio
+async def test_sample_diagnoses_a_provider_message_without_its_payload(harness) -> None:
+    body = provider_body()
+    await harness.fill([body])
+
+    assert await harness.run("sample") == 0
+
+    (line,) = [line for line in harness.lines() if "command" not in line]
+    assert line["diagnosis"] == "valid_provider_message"
+    assert line["device_integration_id"] == INTEGRATION
+    assert line["stream"] == "telemetry"
+    assert line["body_bytes"] == len(body.encode("utf-8"))
+    assert "payload_b64" not in line and "principal_id" not in line
+    assert json.loads(body)["payload_b64"] not in harness.out.getvalue()
 
 
 @pytest.mark.asyncio

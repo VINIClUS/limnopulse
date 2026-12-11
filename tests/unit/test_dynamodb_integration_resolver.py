@@ -23,7 +23,6 @@ from limnopulse_core.adapters.dynamodb_integrations import (
     external_identity_lookup_to_item,
     integration_account_to_item,
 )
-from limnopulse_core.adapters.dynamodb_v2 import external_identity_hash
 from limnopulse_core.domain.devices_v2 import DeviceComponent, DeviceV2
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
@@ -34,7 +33,6 @@ from limnopulse_core.repositories import ingestion as ports
 from tests.support.ingestion_contract_kits import (
     CONSISTENT_DEVICE_READER_CONTRACT,
     DEVICE,
-    EXTERNAL_DEVICE,
     EXTERNAL_IDENTITY_RESOLVER_CONTRACT,
     IDENTITY_HASH,
     INTEGRATION,
@@ -357,17 +355,6 @@ async def test_resolve_ignores_a_row_of_another_entity_type_at_the_integration_k
     keys = subject.integrations.keys
     subject.put({**device_integration_to_item(integration, keys), "entity_type": "device"})
     subject.put(_lookup(integration))
-
-    assert await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH) is None
-
-
-@pytest.mark.asyncio
-async def test_a_pre_p3_04_global_hash_row_is_not_the_account_scoped_identity() -> None:
-    # D22: a DeviceIntegration stored under the M1 global hash never answers the scoped hash.
-    subject = fake_subject()
-    await subject.seed_device_integration(
-        device_integration(external_identity_hash=external_identity_hash(PROVIDER, EXTERNAL_DEVICE))
-    )
 
     assert await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH) is None
 

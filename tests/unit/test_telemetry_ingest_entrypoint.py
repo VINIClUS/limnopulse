@@ -295,7 +295,6 @@ def test_build_worker_composes_the_processor_from_the_dynamo_client() -> None:
     assert isinstance(mapping.resolver, DynamoIntegrationRepository)
     assert isinstance(mapping.integrations, DynamoIntegrationRepository)
     assert isinstance(mapping.devices, DynamoDeviceComponentRepository)
-    assert isinstance(mapping.components, DynamoDeviceComponentRepository)
 
     assert isinstance(processor.quarantine, DynamoQuarantineRepository)
     assert isinstance(processor.state, IngestStateService)
@@ -305,7 +304,6 @@ def test_build_worker_composes_the_processor_from_the_dynamo_client() -> None:
         mapping.resolver,
         mapping.integrations,
         mapping.devices,
-        mapping.components,
         processor.quarantine,
         processor.state.repository,
     )
@@ -620,9 +618,7 @@ def test_module_healthcheck_reads_only_the_stamp_without_the_worker_imports(
         "limnopulse_workers.telemetry_ingest",
         "healthcheck",
     ]
-    environment = _worker_subprocess_environment(
-        tmp_path, TELEMETRY_INGEST_WORKER_CONCURRENCY="0"
-    )
+    environment = _worker_subprocess_environment(tmp_path, TELEMETRY_INGEST_WORKER_CONCURRENCY="0")
 
     def probe() -> subprocess.CompletedProcess[str]:
         return subprocess.run(

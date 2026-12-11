@@ -19,10 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
 CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
 WORKERS_PACKAGE = ROOT / "packages" / "workers" / "src" / "limnopulse_workers"
-INGRESS_PACKAGE = ROOT / "packages" / "ingress" / "src" / "limnopulse_ingress"
 PACKAGE_SOURCES = {
-    package.name: package.parent
-    for package in (API_PACKAGE, CORE_PACKAGE, INGRESS_PACKAGE, WORKERS_PACKAGE)
+    package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE, WORKERS_PACKAGE)
 }
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
@@ -939,28 +937,6 @@ def _telemetry_ingest_writes() -> tuple[_Write, ...]:
     return tuple(sources.writes(_reached(sources, _telemetry_ingest_modules())))
 
 
-INGRESS_ENTRY = "limnopulse_ingress.main"
-INGRESS_FACTORY = ("<uvicorn --factory>", "create_app()")
-
-
-def _ingress_modules() -> tuple[tuple[str, str], ...]:
-    return _closure_modules(INGRESS_ENTRY)
-
-
-@functools.cache
-def _ingress_sources() -> _PythonSources:
-    return _PythonSources(list(_ingress_modules()))
-
-
-def _ingress_reached() -> set[_Function]:
-    return _reached(_ingress_sources(), (*_ingress_modules(), INGRESS_FACTORY))
-
-
-@functools.cache
-def _ingress_writes() -> tuple[_Write, ...]:
-    return tuple(_ingress_sources().writes(_ingress_reached()))
-
-
 # --- ADR-020: one IAM principal per Go worker role ---------------------------------------------
 #
 # The derivation reads every non-test file of every module package `cmd/<role>` links
@@ -1681,7 +1657,6 @@ def contract() -> dict[str, object]:
             "api": _write_entries(_api_writes()),
             "workers": _write_entries(_go_writes()),
             "telemetry_ingest": _write_entries(_telemetry_ingest_writes()),
-            "ingress": _write_entries(_ingress_writes()),
         },
         "go_roles": {
             name: {

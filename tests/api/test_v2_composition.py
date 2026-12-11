@@ -67,19 +67,6 @@ TELEMETRY_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/observations/summary", "get"),
 }
 CONTROL_PLANE_OPERATIONS = {
-    (
-        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
-        "get",
-    ),
-    (
-        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials",
-        "post",
-    ),
-    (
-        "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/ingest-credentials"
-        "/{ingest_credential_id}/revoke",
-        "post",
-    ),
     ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/status", "post"),
     (
         "/v2/tenants/{tenant_id}/devices/{device_id}/integrations/{device_integration_id}/status",
@@ -349,8 +336,6 @@ def test_the_v1_projection_dependency_is_unavailable_without_its_state(missing: 
         state["site_asset_repository"] = _ProjectionTable()
 
     with pytest.raises(HTTPException) as exc_info:
-        get_v1_pond_device_projection(
-            _projection_request(domain_repository=object(), **state)
-        )
+        get_v1_pond_device_projection(_projection_request(domain_repository=object(), **state))
 
     assert exc_info.value.status_code == 503

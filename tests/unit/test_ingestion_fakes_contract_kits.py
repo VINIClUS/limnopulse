@@ -11,15 +11,11 @@ from tests.contracts import m1_fakes
 from tests.contracts.m1_fakes import ConditionalDynamoClient
 from tests.support import ingestion_fakes as fakes
 from tests.support.ingestion_contract_kits import (
-    CONNECTOR_AUTHENTICATOR_CONTRACT,
     CONSISTENT_DEVICE_READER_CONTRACT,
-    CREDENTIAL_REPOSITORY_CONTRACT,
     DYNAMO_EXPRESSION_VECTORS,
-    ENTITLEMENT_CHECK_CONTRACT,
     EXTERNAL_IDENTITY_RESOLVER_CONTRACT,
     INGEST_STATE_CONTRACT,
     INGRESS_QUEUE_CONTRACT,
-    INGRESS_RECEIPT_CONTRACT,
     INTEGRATION_LIFECYCLE_CONTRACT,
     QUARANTINE_REPOSITORY_CONTRACT,
     RATE_LIMITER_CONTRACT,
@@ -34,16 +30,6 @@ from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 KITS: dict[
     str, tuple[Sequence[Callable[..., Any]], Callable[[], Any], tuple[tuple[str, type], ...]]
 ] = {
-    "credentials": (
-        CREDENTIAL_REPOSITORY_CONTRACT,
-        fakes.credential_subject,
-        (("repository", ports.IngestCredentialRepository),),
-    ),
-    "authenticator": (
-        CONNECTOR_AUTHENTICATOR_CONTRACT,
-        fakes.authenticator_subject,
-        (("authenticator", ports.ConnectorAuthenticator),),
-    ),
     "resolver": (
         EXTERNAL_IDENTITY_RESOLVER_CONTRACT,
         fakes.resolver_subject,
@@ -64,11 +50,6 @@ KITS: dict[
         fakes.trusted_mapping_subject,
         (("mapping", ports.TrustedMapping),),
     ),
-    "receipts": (
-        INGRESS_RECEIPT_CONTRACT,
-        fakes.receipt_subject,
-        (("repository", ports.IngressReceiptRepository),),
-    ),
     "queue": (
         INGRESS_QUEUE_CONTRACT,
         fakes.queue_subject,
@@ -86,11 +67,6 @@ KITS: dict[
             ("repository", ports.IngestStateRepository),
             ("repository", ports.ProviderCredentialReader),
         ),
-    ),
-    "entitlement": (
-        ENTITLEMENT_CHECK_CONTRACT,
-        fakes.entitlement_subject,
-        (("check", ports.IngressEntitlementCheck),),
     ),
     "metrics": (
         TELEMETRY_METRICS_CONTRACT,
@@ -157,14 +133,11 @@ def test_dynamo_fake_reuses_the_m1_evaluator(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(m1_fakes, "_Condition", _Spy)
     paired = next(v for v in DYNAMO_EXPRESSION_VECTORS if v.name == "paired_mark_tie_lower_breaker")
-    status_in = next(v for v in DYNAMO_EXPRESSION_VECTORS if v.name == "issuance_check_active")
 
     run_dynamo_vector(IngestionDynamoClient(), "LimnopulseDomain", paired)
-    run_dynamo_vector(IngestionDynamoClient(), "LimnopulseDomain", status_in)
 
     assert issubclass(IngestionDynamoClient, ConditionalDynamoClient)
     assert paired.request["ConditionExpression"] in calls
-    assert any("IN (:pending, :active)" in text for text in calls)
 
 
 @pytest.mark.parametrize("vector", DYNAMO_EXPRESSION_VECTORS, ids=lambda vector: vector.name)
@@ -179,8 +152,6 @@ def test_vectors_cover_every_frozen_expression() -> None:
     assert len(names) == len(DYNAMO_EXPRESSION_VECTORS)
     for fragment in (
         "attribute_not_exists(PK)",
-        "attribute_not_exists(PK) OR #created_at_us <= :cutoff_us",
-        "attribute_exists(PK) AND #status IN (:pending, :active) AND provider_key = :https",
         "#version = :v",
         "tenant_id = :t AND integration_account_id = :ia AND #status = :active AND #version = :v",
         "attribute_not_exists(#m) OR #m < :t",
@@ -194,7 +165,6 @@ def test_vectors_cover_every_frozen_expression() -> None:
         "SK BETWEEN :sk_lower AND :sk_upper",
         "SK > :sk_lower",
         "ScanIndexForward",
-        "'ConditionCheck'",
         "'Delete'",
     ):
         assert fragment in expressions, fragment

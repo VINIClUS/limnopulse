@@ -10,7 +10,6 @@ is documented by the `*KitSubject` protocols below. The kits never assert the er
 the same item appearing twice in one transaction (DynamoDB Local and AWS differ there).
 """
 
-import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -22,7 +21,6 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError, EndpointConnectionError
 
 from limnopulse_core.adapters.dynamodb_v2 import (
-    account_scoped_identity_hash,
     external_identity_hash,
 )
 from limnopulse_core.core.errors import (
@@ -43,10 +41,10 @@ from limnopulse_core.domain.devices_v2 import (
 )
 from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 from limnopulse_core.domain.ingestion import (
+    INGRESS_SCHEMA_ATTRIBUTE_BYTES,
     MAX_INGRESS_MESSAGE_BYTES,
     MQTT_DIRECT_PROVIDER_KEY,
     QUARANTINE_TTL,
-    AuthenticatedSource,
     BoundCredential,
     CertificateGuard,
     ComponentIngestState,
@@ -55,33 +53,20 @@ from limnopulse_core.domain.ingestion import (
     ConnectorMark,
     DeviceIngestState,
     DeviceMark,
-    IngestCredential,
-    IngestCredentialStatus,
     IngestMarks,
-    IngestObservationBatch,
     IngressAcceptance,
     IngressAcceptanceResult,
-    IngressAdmission,
-    IngressAdmissionDenied,
     IngressCompletionOutcome,
     IngressDefer,
     IngressDeferReason,
-    IngressDenial,
     IngressEnvelope,
     IngressFence,
     IngressFenceReason,
-    IngressReceipt,
-    IngressReceiptState,
     QuarantineEntry,
     QuarantineEntryStatus,
     TrustedIngress,
     build_quarantine_entries,
     build_trusted_context,
-    ingest_credential_fingerprint,
-    ingest_secret_sha256,
-    ingest_token,
-    ingress_message_bytes,
-    new_ingress_receipt,
 )
 from limnopulse_core.domain.integrations import (
     DeviceIntegration,
@@ -113,8 +98,6 @@ TENANT = "tenant-a"
 OTHER_TENANT = "tenant-b"
 ACCOUNT = "ia_" + "1" * 32
 OTHER_ACCOUNT = "ia_" + "6" * 32
-CREDENTIAL = "ic_" + "a" * 32
-OTHER_CREDENTIAL = "ic_" + "b" * 32
 INTEGRATION = "di_" + "2" * 32
 OTHER_INTEGRATION = "di_" + "7" * 32
 DEVICE = "dev-1"
@@ -123,16 +106,13 @@ COMPONENT = "cmp_" + "3" * 32
 OTHER_COMPONENT = "cmp_" + "8" * 32
 DEFAULT_COMPONENT = default_component_id_for_legacy_device(TENANT, DEVICE)
 INGRESS = "ing_" + "4" * 32
-PROVIDER = "https_direct"
+PROVIDER = MQTT_DIRECT_PROVIDER_KEY
 EXTERNAL_DEVICE = "sensor-01"
-IDENTITY_HASH = account_scoped_identity_hash(PROVIDER, ACCOUNT, EXTERNAL_DEVICE)
-SECRET = "A" * 21 + "_-" + "b" * 20  # 43 base64url characters, including "_" and "-"
+IDENTITY_HASH = external_identity_hash(PROVIDER, EXTERNAL_DEVICE)
 CREATED = datetime(2026, 1, 1, tzinfo=UTC)
 RECEIVED = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
 OBSERVED = datetime(2026, 10, 30, 11, 59, tzinfo=UTC)
 AUDIT = AuditContext(actor_id="user-1", ip="203.0.113.7", user_agent="kit")
-KEY_SHA = "c" * 64
-REQUEST_SHA = "d" * 64
 EMOJI = "\U0001f600"
 PROVIDER_DETAILS = {"identity_name": f"lp-cloud-{INTEGRATION}", "region": "sa-east-1"}
 
@@ -159,7 +139,7 @@ def envelope(**overrides: Any) -> IngressEnvelope:
         "external_identity_hash": IDENTITY_HASH,
         "device_integration_id": INTEGRATION,
         "device_id": DEVICE,
-        "source_type": "https",
+        "source_type": "mqtt",
         "received_at": RECEIVED,
         "mapping_versions": NormalizationVersions(),
         "observations": [source_observation()],
@@ -173,7 +153,7 @@ def integration_account(**overrides: Any) -> IntegrationAccount:
         "tenant_id": TENANT,
         "integration_account_id": ACCOUNT,
         "provider_key": PROVIDER,
-        "display_name": "Direct HTTPS",
+        "display_name": "Direct MQTT",
         "status": IntegrationAccountStatus.ACTIVE,
         "created_at": CREATED,
         "updated_at": CREATED,
@@ -232,44 +212,6 @@ def component(
         created_at=CREATED,
         updated_at=CREATED,
         version=1,
-    )
-
-
-def credential(**overrides: Any) -> IngestCredential:
-    digest = ingest_secret_sha256(SECRET)
-    payload: dict[str, Any] = {
-        "tenant_id": TENANT,
-        "ingest_credential_id": CREDENTIAL,
-        "integration_account_id": ACCOUNT,
-        "slot": 1,
-        "secret_sha256": digest,
-        "fingerprint": ingest_credential_fingerprint(digest),
-        "status": IngestCredentialStatus.ACTIVE,
-        "revoked_at": None,
-        "created_at": CREATED,
-        "updated_at": CREATED,
-        "version": 1,
-    }
-    payload.update(overrides)
-    return IngestCredential.model_validate(payload)
-
-
-def receipt(
-    *,
-    ingress_id: str = INGRESS,
-    integration_account_id: str = ACCOUNT,
-    key_sha256: str = KEY_SHA,
-    created_at: datetime = RECEIVED,
-) -> IngressReceipt:
-    return new_ingress_receipt(
-        integration_account_id=integration_account_id,
-        tenant_id=TENANT,
-        key_sha256=key_sha256,
-        request_sha256=REQUEST_SHA,
-        ingress_id=ingress_id,
-        received_at=created_at,
-        mapping_versions=NormalizationVersions(),
-        created_at=created_at,
     )
 
 
@@ -341,7 +283,7 @@ def canonical_observation(
         source=ObservationSource(
             integration_id=INTEGRATION,
             integration_type=PROVIDER,
-            source_type=SourceType.HTTPS,
+            source_type=SourceType.MQTT,
             connector_version=None,
             received_at=RECEIVED,
         ),
@@ -376,11 +318,15 @@ def canonical_observation(
     )
 
 
+def ingress_message_bytes(message: IngressEnvelope) -> int:
+    return len(message.to_json().encode("utf-8")) + INGRESS_SCHEMA_ATTRIBUTE_BYTES
+
+
 def kit_ids(scenarios: Sequence[Callable[..., Any]]) -> list[str]:
     return [scenario.__name__ for scenario in scenarios]
 
 
-# Ingest credentials --------------------------------------------------------------------------
+# Fault injection --------------------------------------------------------------------------
 
 
 # Named store reads that a multi-read port performs below its boundary. The authenticator and
@@ -439,273 +385,7 @@ def _fault_scenario(
     return scenario
 
 
-class CredentialKitSubject(FaultInjectable, Protocol):
-    repository: Any  # IngestCredentialRepository
-
-    async def seed_account(self, account: IntegrationAccount) -> None: ...
-
-    def audit_items(self) -> list[dict[str, Any]]: ...
-
-
-async def credential_create_get_list(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    first = credential()
-
-    assert await subject.repository.create_ingest_credential(first, AUDIT) == first
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) == first
-    assert await subject.repository.get_ingest_credential(OTHER_CREDENTIAL) is None
-    assert await subject.repository.list_ingest_credentials(TENANT, ACCOUNT) == [first]
-    assert await subject.repository.list_ingest_credentials(OTHER_TENANT, ACCOUNT) == []
-    assert await subject.repository.list_ingest_credentials(TENANT, OTHER_ACCOUNT) == []
-
-
-async def credential_slot_taken_is_conflict(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
-
-    with pytest.raises(ConflictError):
-        await subject.repository.create_ingest_credential(
-            credential(ingest_credential_id=OTHER_CREDENTIAL), AUDIT
-        )
-    assert await subject.repository.get_ingest_credential(OTHER_CREDENTIAL) is None
-    assert [item["action"] for item in subject.audit_items()] == ["ingest_credential.issued"]
-
-    second = credential(ingest_credential_id=OTHER_CREDENTIAL, slot=2)
-    assert await subject.repository.create_ingest_credential(second, AUDIT) == second
-    listed = await subject.repository.list_ingest_credentials(TENANT, ACCOUNT)
-    assert sorted(item.ingest_credential_id for item in listed) == [CREDENTIAL, OTHER_CREDENTIAL]
-
-
-async def credential_requires_an_eligible_account(subject: CredentialKitSubject) -> None:
-    # No IntegrationAccount row at all.
-    with pytest.raises((ConflictError, NotFoundError)):
-        await subject.repository.create_ingest_credential(credential(), AUDIT)
-    for status in (IntegrationAccountStatus.REVOKED, IntegrationAccountStatus.ERROR):
-        await subject.seed_account(integration_account(status=status))
-        with pytest.raises((ConflictError, NotFoundError)):
-            await subject.repository.create_ingest_credential(credential(), AUDIT)
-    await subject.seed_account(
-        integration_account(integration_account_id=OTHER_ACCOUNT, provider_key="vendor_cloud")
-    )
-    with pytest.raises((ConflictError, NotFoundError)):
-        await subject.repository.create_ingest_credential(
-            credential(integration_account_id=OTHER_ACCOUNT), AUDIT
-        )
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) is None
-    assert subject.audit_items() == []
-
-
-async def credential_cannot_target_another_tenants_account(
-    subject: CredentialKitSubject,
-) -> None:
-    await subject.seed_account(integration_account())
-
-    with pytest.raises((ConflictError, NotFoundError)):
-        await subject.repository.create_ingest_credential(credential(tenant_id=OTHER_TENANT), AUDIT)
-
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) is None
-    assert await subject.repository.list_ingest_credentials(OTHER_TENANT, ACCOUNT) == []
-    assert await subject.repository.list_ingest_credentials(TENANT, ACCOUNT) == []
-    assert subject.audit_items() == []
-    # The slot stays free for the account's own tenant.
-    assert await subject.repository.create_ingest_credential(credential(), AUDIT) == credential()
-
-
-async def credential_pending_account_may_issue(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account(status=IntegrationAccountStatus.PENDING))
-
-    assert await subject.repository.create_ingest_credential(credential(), AUDIT) == credential()
-
-
-async def credential_revoke_frees_the_slot(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
-    revoked_at = CREATED + timedelta(days=1)
-
-    revoked = await subject.repository.revoke_ingest_credential(
-        TENANT, ACCOUNT, CREDENTIAL, expected_version=1, revoked_at=revoked_at, audit=AUDIT
-    )
-
-    expected = credential(
-        status=IngestCredentialStatus.REVOKED,
-        revoked_at=revoked_at,
-        updated_at=revoked_at,
-        version=2,
-    )
-    assert revoked == expected
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) == expected
-    replacement = credential(ingest_credential_id=OTHER_CREDENTIAL, slot=1)
-    assert await subject.repository.create_ingest_credential(replacement, AUDIT) == replacement
-
-
-async def credential_revoke_stale_version_is_conflict(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
-
-    before = subject.audit_items()
-    with pytest.raises(ConflictError) as exc_info:
-        await subject.repository.revoke_ingest_credential(
-            TENANT, ACCOUNT, CREDENTIAL, expected_version=7, revoked_at=RECEIVED, audit=AUDIT
-        )
-
-    assert not isinstance(exc_info.value, NotFoundError)
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) == credential()
-    assert subject.audit_items() == before
-
-
-async def credential_revoke_never_reveals_foreign_rows(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
-    attempts = [
-        (OTHER_TENANT, ACCOUNT, CREDENTIAL),
-        (TENANT, OTHER_ACCOUNT, CREDENTIAL),
-        (TENANT, ACCOUNT, OTHER_CREDENTIAL),
-    ]
-
-    before = subject.audit_items()
-    for tenant_id, account_id, credential_id in attempts:
-        with pytest.raises(NotFoundError):
-            await subject.repository.revoke_ingest_credential(
-                tenant_id,
-                account_id,
-                credential_id,
-                expected_version=1,
-                revoked_at=RECEIVED,
-                audit=AUDIT,
-            )
-    assert await subject.repository.get_ingest_credential(CREDENTIAL) == credential()
-    assert subject.audit_items() == before
-
-    await subject.repository.revoke_ingest_credential(
-        TENANT, ACCOUNT, CREDENTIAL, expected_version=1, revoked_at=RECEIVED, audit=AUDIT
-    )
-    after_revoke = subject.audit_items()
-    with pytest.raises(NotFoundError):  # already revoked: the `#status = :active` condition
-        await subject.repository.revoke_ingest_credential(
-            TENANT, ACCOUNT, CREDENTIAL, expected_version=2, revoked_at=RECEIVED, audit=AUDIT
-        )
-    assert subject.audit_items() == after_revoke
-
-
-async def credential_writes_one_audit_item_per_change(subject: CredentialKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    issued = await subject.repository.create_ingest_credential(credential(), AUDIT)
-    await subject.repository.revoke_ingest_credential(
-        TENANT, ACCOUNT, CREDENTIAL, expected_version=1, revoked_at=RECEIVED, audit=AUDIT
-    )
-
-    items = subject.audit_items()
-
-    assert [item["action"] for item in items] == [
-        "ingest_credential.issued",
-        "ingest_credential.revoked",
-    ]
-    assert [(item["before_status"], item["after_status"]) for item in items] == [
-        (None, "active"),
-        ("active", "revoked"),
-    ]
-    assert {item["fingerprint"] for item in items} == {issued.fingerprint}
-    assert {item["actor_id"] for item in items} == {AUDIT.actor_id}
-    assert {item["resource_id"] for item in items} == {CREDENTIAL}
-    rendered = json.dumps(items, default=str)
-    assert issued.secret_sha256 not in rendered
-    assert SECRET not in rendered
-
-
-CREDENTIAL_REPOSITORY_CONTRACT = (
-    credential_create_get_list,
-    credential_slot_taken_is_conflict,
-    credential_requires_an_eligible_account,
-    credential_cannot_target_another_tenants_account,
-    credential_pending_account_may_issue,
-    credential_revoke_frees_the_slot,
-    credential_revoke_stale_version_is_conflict,
-    credential_revoke_never_reveals_foreign_rows,
-    credential_writes_one_audit_item_per_change,
-)
-
-
 # Connector authentication -------------------------------------------------------------------
-
-
-class AuthenticatorKitSubject(FaultInjectable, Protocol):
-    authenticator: Any  # ConnectorAuthenticator
-
-    async def seed_account(self, account: IntegrationAccount) -> None: ...
-
-    async def seed_credential(self, credential: IngestCredential) -> None: ...
-
-
-async def _seed_authenticable(subject: AuthenticatorKitSubject, **account: Any) -> None:
-    await subject.seed_account(integration_account(**account))
-    await subject.seed_credential(credential())
-
-
-async def authenticate_valid_token(subject: AuthenticatorKitSubject) -> None:
-    await _seed_authenticable(subject)
-
-    source = await subject.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET))
-
-    assert source == AuthenticatedSource(
-        tenant_id=TENANT,
-        integration_account_id=ACCOUNT,
-        provider_key=PROVIDER,
-        ingest_credential_id=CREDENTIAL,
-    )
-
-
-async def authenticate_rejects_wrong_or_malformed_tokens(subject: AuthenticatorKitSubject) -> None:
-    await _seed_authenticable(subject)
-    rejected = [
-        ingest_token(CREDENTIAL, "B" * 43),
-        ingest_token(OTHER_CREDENTIAL, SECRET),
-        "lpi_" + CREDENTIAL + "_" + SECRET[:-1],
-        "Bearer " + ingest_token(CREDENTIAL, SECRET),
-        "",
-    ]
-
-    for token in rejected:
-        assert await subject.authenticator.authenticate(token) is None, token
-
-
-async def authenticate_rejects_revoked_credentials(subject: AuthenticatorKitSubject) -> None:
-    await subject.seed_account(integration_account())
-    await subject.seed_credential(
-        credential(
-            status=IngestCredentialStatus.REVOKED,
-            revoked_at=RECEIVED,
-            updated_at=RECEIVED,
-            version=2,
-        )
-    )
-
-    assert await subject.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET)) is None
-
-
-async def authenticate_requires_an_active_https_account(subject: AuthenticatorKitSubject) -> None:
-    for account in (
-        {"status": IntegrationAccountStatus.PENDING},
-        {"status": IntegrationAccountStatus.ERROR},
-        {"status": IntegrationAccountStatus.REVOKED},
-        {"provider_key": "vendor_cloud"},
-    ):
-        await _seed_authenticable(subject, **account)
-        assert await subject.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET)) is None
-
-
-async def authenticate_requires_the_account_row(subject: AuthenticatorKitSubject) -> None:
-    await subject.seed_credential(credential())
-
-    assert await subject.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET)) is None
-
-
-CONNECTOR_AUTHENTICATOR_CONTRACT = (
-    authenticate_valid_token,
-    authenticate_rejects_wrong_or_malformed_tokens,
-    authenticate_rejects_revoked_credentials,
-    authenticate_requires_an_active_https_account,
-    authenticate_requires_the_account_row,
-)
 
 
 # External identity resolution ----------------------------------------------------------------
@@ -724,21 +404,6 @@ async def resolve_known_identity(subject: ResolverKitSubject) -> None:
     assert await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH) == integration
     assert await subject.resolver.resolve_external_identity(PROVIDER, "e" * 64) is None
     assert await subject.resolver.resolve_external_identity("vendor_cloud", IDENTITY_HASH) is None
-
-
-async def resolve_is_account_scoped(subject: ResolverKitSubject) -> None:
-    foreign_hash = account_scoped_identity_hash(PROVIDER, OTHER_ACCOUNT, EXTERNAL_DEVICE)
-    foreign = device_integration(
-        tenant_id=OTHER_TENANT,
-        integration_account_id=OTHER_ACCOUNT,
-        external_identity_hash=foreign_hash,
-    )
-    await subject.seed_device_integration(foreign)
-
-    assert await subject.resolver.resolve_external_identity(PROVIDER, foreign_hash) == foreign
-    assert await subject.resolver.resolve_external_identity(PROVIDER, IDENTITY_HASH) is None
-    global_hash = external_identity_hash(PROVIDER, EXTERNAL_DEVICE)
-    assert await subject.resolver.resolve_external_identity(PROVIDER, global_hash) is None
 
 
 async def resolve_returns_decommissioned_integrations(subject: ResolverKitSubject) -> None:
@@ -761,7 +426,6 @@ async def resolve_round_trips_provider_details(subject: ResolverKitSubject) -> N
 
 EXTERNAL_IDENTITY_RESOLVER_CONTRACT = (
     resolve_known_identity,
-    resolve_is_account_scoped,
     resolve_round_trips_provider_details,
     resolve_returns_decommissioned_integrations,
 )
@@ -949,31 +613,6 @@ class TrustedMappingKitSubject(FaultInjectable, Protocol):
     async def seed_component(self, component: DeviceComponent) -> None: ...
 
 
-SOURCE = AuthenticatedSource(
-    tenant_id=TENANT,
-    integration_account_id=ACCOUNT,
-    provider_key=PROVIDER,
-    ingest_credential_id=CREDENTIAL,
-)
-
-
-def batch(*component_ids: str | None) -> IngestObservationBatch:
-    observations = []
-    for index, component_id in enumerate(component_ids or (COMPONENT,)):
-        item: dict[str, Any] = {
-            "metric_key": "temperature",
-            "value": 27.5 + index,
-            "source_unit": "C",
-            "observed_at": OBSERVED.isoformat(),
-        }
-        if component_id is not None:
-            item["component_id"] = component_id
-        observations.append(item)
-    return IngestObservationBatch.model_validate(
-        {"external_device_id": EXTERNAL_DEVICE, "observations": observations}
-    )
-
-
 async def _seed_mapping(
     subject: TrustedMappingKitSubject,
     *,
@@ -991,155 +630,6 @@ async def _seed_mapping(
         await subject.seed_device(device(**(device_state or {})))
     for item in components:
         await subject.seed_component(item)
-
-
-async def admit_fills_the_default_component(subject: TrustedMappingKitSubject) -> None:
-    await _seed_mapping(subject, components=(component(), component(DEFAULT_COMPONENT)))
-    request = batch(COMPONENT, None)
-
-    admission = await subject.mapping.admit(SOURCE, request)
-
-    assert isinstance(admission, IngressAdmission)
-    assert admission.source == SOURCE
-    assert admission.device_integration == device_integration()
-    assert admission.device == device()
-    assert [item.component_id for item in admission.observations] == [COMPONENT, DEFAULT_COMPONENT]
-    assert [item.value for item in admission.observations] == [27.5, 28.5]
-    assert all(isinstance(item, SourceObservation) for item in admission.observations)
-
-
-ADMIT_DENIAL_CASES: tuple[tuple[str, dict[str, Any], IngressDenial], ...] = (
-    (
-        "unknown identity",
-        {"integration": {"external_identity_hash": "e" * 64}},
-        IngressDenial(reason=IngressAdmissionDenied.IDENTITY_UNRESOLVED, observation_index=None),
-    ),
-    (
-        "foreign account identity",
-        {
-            "integration": {
-                "integration_account_id": OTHER_ACCOUNT,
-                "external_identity_hash": account_scoped_identity_hash(
-                    PROVIDER, OTHER_ACCOUNT, EXTERNAL_DEVICE
-                ),
-            }
-        },
-        IngressDenial(reason=IngressAdmissionDenied.IDENTITY_UNRESOLVED, observation_index=None),
-    ),
-    (
-        "integration decommissioned",
-        {"integration": {"status": DeviceIntegrationStatus.DECOMMISSIONED}},
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_INACTIVE, observation_index=None),
-    ),
-    (
-        "integration provisioning",
-        {"integration": {"status": DeviceIntegrationStatus.PROVISIONING}},
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_INACTIVE, observation_index=None),
-    ),
-    (
-        "account revoked",
-        {"account": {"status": IntegrationAccountStatus.REVOKED}},
-        IngressDenial(reason=IngressAdmissionDenied.ACCOUNT_INACTIVE, observation_index=None),
-    ),
-    (
-        "device suspended",
-        {"device_state": {"status": DeviceStatus.SUSPENDED}},
-        IngressDenial(reason=IngressAdmissionDenied.DEVICE_INACTIVE, observation_index=None),
-    ),
-    (
-        "device missing",
-        {"with_device": False},
-        IngressDenial(reason=IngressAdmissionDenied.DEVICE_INACTIVE, observation_index=None),
-    ),
-    (
-        "integration error",
-        {"integration": {"status": DeviceIntegrationStatus.ERROR}},
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_INACTIVE, observation_index=None),
-    ),
-    (
-        "account pending",
-        {"account": {"status": IntegrationAccountStatus.PENDING}},
-        IngressDenial(reason=IngressAdmissionDenied.ACCOUNT_INACTIVE, observation_index=None),
-    ),
-    (
-        "account error",
-        {"account": {"status": IntegrationAccountStatus.ERROR}},
-        IngressDenial(reason=IngressAdmissionDenied.ACCOUNT_INACTIVE, observation_index=None),
-    ),
-    (
-        "account not https",
-        {"account": {"provider_key": "vendor_cloud"}},
-        IngressDenial(reason=IngressAdmissionDenied.ACCOUNT_INACTIVE, observation_index=None),
-    ),
-    (
-        "device provisioning",
-        {"device_state": {"status": DeviceStatus.PROVISIONING}},
-        IngressDenial(reason=IngressAdmissionDenied.DEVICE_INACTIVE, observation_index=None),
-    ),
-    (
-        "device decommissioned",
-        {"device_state": {"status": DeviceStatus.DECOMMISSIONED}},
-        IngressDenial(reason=IngressAdmissionDenied.DEVICE_INACTIVE, observation_index=None),
-    ),
-    (
-        "device of another tenant",
-        {"device_state": {"tenant_id": OTHER_TENANT}},
-        IngressDenial(reason=IngressAdmissionDenied.DEVICE_INACTIVE, observation_index=None),
-    ),
-    (
-        "integration of another tenant",
-        {"integration": {"tenant_id": OTHER_TENANT}},
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_MISMATCH, observation_index=None),
-    ),
-    (
-        "integration of another account",
-        {"integration": {"integration_account_id": OTHER_ACCOUNT}},
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_MISMATCH, observation_index=None),
-    ),
-    (
-        "first failure wins",
-        {
-            "integration": {"status": DeviceIntegrationStatus.DECOMMISSIONED},
-            "device_state": {"status": DeviceStatus.SUSPENDED},
-        },
-        IngressDenial(reason=IngressAdmissionDenied.INTEGRATION_INACTIVE, observation_index=None),
-    ),
-)
-
-
-def _admit_denial_scenario(
-    name: str, seed: dict[str, Any], expected: IngressDenial
-) -> Callable[[TrustedMappingKitSubject], Awaitable[None]]:
-    async def scenario(subject: TrustedMappingKitSubject) -> None:
-        await _seed_mapping(subject, components=(component(),), **seed)
-        assert await subject.mapping.admit(SOURCE, batch(COMPONENT)) == expected
-
-    scenario.__name__ = "admit_denied_" + name.replace(" ", "_")
-    return scenario
-
-
-async def admit_rejects_foreign_or_inactive_components(
-    subject: TrustedMappingKitSubject,
-) -> None:
-    await _seed_mapping(
-        subject,
-        components=(
-            component(),
-            component(OTHER_COMPONENT, device_id=OTHER_DEVICE),
-            component(DEFAULT_COMPONENT, status=ComponentStatus.DECOMMISSIONED),
-        ),
-    )
-
-    assert await subject.mapping.admit(SOURCE, batch(COMPONENT, OTHER_COMPONENT)) == IngressDenial(
-        reason=IngressAdmissionDenied.COMPONENT_INVALID, observation_index=1
-    )
-    assert await subject.mapping.admit(SOURCE, batch(COMPONENT, DEFAULT_COMPONENT)) == (
-        IngressDenial(reason=IngressAdmissionDenied.COMPONENT_INVALID, observation_index=1)
-    )
-    # Omitted, and the legacy default is not an active Component of the Device.
-    assert await subject.mapping.admit(SOURCE, batch(COMPONENT, COMPONENT, None)) == (
-        IngressDenial(reason=IngressAdmissionDenied.COMPONENT_REQUIRED, observation_index=2)
-    )
 
 
 async def fence_accepts_a_trusted_envelope(subject: TrustedMappingKitSubject) -> None:
@@ -1223,7 +713,7 @@ FENCE_CASES: tuple[tuple[str, dict[str, Any], dict[str, Any], object], ...] = (
     (
         "forged provider key",
         {},
-        {"provider_key": "https_other"},
+        {"provider_key": "mqtt_other"},
         IngressFence(reason=IngressFenceReason.IDENTITY_UNRESOLVED, account_verified=True),
     ),
     (
@@ -1239,7 +729,7 @@ FENCE_CASES: tuple[tuple[str, dict[str, Any], dict[str, Any], object], ...] = (
         IngressFence(reason=IngressFenceReason.IDENTITY_UNRESOLVED, account_verified=False),
     ),
     (
-        "account not https",
+        "account not mqtt",
         {"account": {"provider_key": "vendor_cloud"}},
         {},
         IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True),
@@ -1283,116 +773,12 @@ def _fence_scenario(
 
 
 TRUSTED_MAPPING_CONTRACT = (
-    admit_fills_the_default_component,
-    *(_admit_denial_scenario(*case) for case in ADMIT_DENIAL_CASES),
-    admit_rejects_foreign_or_inactive_components,
     fence_accepts_a_trusted_envelope,
     *(_fence_scenario(*case) for case in FENCE_CASES),
 )
 
 
 # Ingress receipts ----------------------------------------------------------------------------
-
-
-class ReceiptKitSubject(FaultInjectable, Protocol):
-    repository: Any  # IngressReceiptRepository
-
-
-async def receipt_claim_fresh(subject: ReceiptKitSubject) -> None:
-    first = receipt()
-
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) is None
-    assert await subject.repository.claim_ingress_receipt(first, now=RECEIVED) == first
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == first
-    assert await subject.repository.get_ingress_receipt(OTHER_ACCOUNT, KEY_SHA) is None
-
-
-async def receipt_claim_race_returns_the_winner(subject: ReceiptKitSubject) -> None:
-    first = receipt()
-    loser = receipt(ingress_id="ing_" + "5" * 32, created_at=RECEIVED + timedelta(seconds=1))
-    await subject.repository.claim_ingress_receipt(first, now=RECEIVED)
-
-    winner = await subject.repository.claim_ingress_receipt(loser, now=loser.created_at)
-
-    assert winner == first
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == first
-
-
-async def receipt_claim_after_logical_expiry(subject: ReceiptKitSubject) -> None:
-    first = receipt()
-    await subject.repository.claim_ingress_receipt(first, now=RECEIVED)
-    almost = RECEIVED + timedelta(hours=24) - timedelta(microseconds=1)
-    later = receipt(ingress_id="ing_" + "5" * 32, created_at=almost)
-
-    assert await subject.repository.claim_ingress_receipt(later, now=almost) == first
-
-    expired_at = RECEIVED + timedelta(hours=24)
-    replacement = receipt(ingress_id="ing_" + "6" * 32, created_at=expired_at)
-    assert await subject.repository.claim_ingress_receipt(replacement, now=expired_at) == (
-        replacement
-    )
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == replacement
-
-
-async def receipt_claim_cutoff_comes_from_now(subject: ReceiptKitSubject) -> None:
-    first = receipt()
-    await subject.repository.claim_ingress_receipt(first, now=RECEIVED)
-    # A receipt built long after the first, but claimed while the first is still live.
-    early_now = RECEIVED + timedelta(hours=1)
-    future = receipt(ingress_id="ing_" + "5" * 32, created_at=RECEIVED + timedelta(hours=25))
-
-    assert await subject.repository.claim_ingress_receipt(future, now=early_now) == first
-
-    # A receipt built early, but claimed once the first has expired by `now`.
-    late_now = RECEIVED + timedelta(hours=24)
-    stale = receipt(ingress_id="ing_" + "6" * 32, created_at=RECEIVED + timedelta(seconds=1))
-    assert await subject.repository.claim_ingress_receipt(stale, now=late_now) == stale
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == stale
-
-
-async def receipt_mark_enqueued_is_conditioned(subject: ReceiptKitSubject) -> None:
-    first = receipt()
-    await subject.repository.claim_ingress_receipt(first, now=RECEIVED)
-
-    await subject.repository.mark_ingress_receipt_enqueued(
-        ACCOUNT, KEY_SHA, "ing_" + "5" * 32, at=RECEIVED
-    )
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == first
-
-    await subject.repository.mark_ingress_receipt_enqueued(ACCOUNT, KEY_SHA, INGRESS, at=RECEIVED)
-    enqueued = await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA)
-    assert enqueued == first.model_copy(update={"state": IngressReceiptState.ENQUEUED})
-
-    await subject.repository.mark_ingress_receipt_enqueued(ACCOUNT, KEY_SHA, INGRESS, at=RECEIVED)
-    await subject.repository.mark_ingress_receipt_enqueued(ACCOUNT, "f" * 64, INGRESS, at=RECEIVED)
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, KEY_SHA) == enqueued
-    assert await subject.repository.get_ingress_receipt(ACCOUNT, "f" * 64) is None
-
-
-INGRESS_RECEIPT_CONTRACT = (
-    receipt_claim_fresh,
-    receipt_claim_race_returns_the_winner,
-    receipt_claim_after_logical_expiry,
-    receipt_claim_cutoff_comes_from_now,
-    receipt_mark_enqueued_is_conditioned,
-    _fault_scenario(
-        "receipt_get",
-        "get_ingress_receipt",
-        lambda s: s.repository.get_ingress_receipt(ACCOUNT, KEY_SHA),
-    ),
-    _fault_scenario(
-        "receipt_claim",
-        "claim_ingress_receipt",
-        lambda s: s.repository.claim_ingress_receipt(receipt(), now=RECEIVED),
-    ),
-    _fault_scenario(
-        "receipt_mark",
-        "mark_ingress_receipt_enqueued",
-        lambda s: s.repository.mark_ingress_receipt_enqueued(
-            ACCOUNT, KEY_SHA, INGRESS, at=RECEIVED
-        ),
-    ),
-)
 
 
 # Ingress queue -------------------------------------------------------------------------------
@@ -2088,7 +1474,7 @@ async def state_bound_credential_reads_the_binding(subject: IngestStateKitSubjec
     assert (
         await subject.repository.get_bound_credential(MQTT_DIRECT_PROVIDER_KEY, "cd" * 32) is None
     )
-    assert await subject.repository.get_bound_credential(PROVIDER, KIT_FINGERPRINT) is None
+    assert await subject.repository.get_bound_credential("vendor_cloud", KIT_FINGERPRINT) is None
 
 
 async def _seed_active_integration(subject: IngestStateKitSubject) -> None:
@@ -2146,7 +1532,7 @@ INGEST_STATE_CONTRACT = (
 )
 
 
-# Rate limiter, entitlement and metrics ------------------------------------------------------
+# Rate limiter ------------------------------------------------------------------------
 
 RateLimiterFactory = Callable[..., Any]  # (capacity=, refill_per_second=, max_keys=) -> limiter
 
@@ -2179,16 +1565,7 @@ RATE_LIMITER_CONTRACT = (
 )
 
 
-class EntitlementKitSubject(FaultInjectable, Protocol):
-    check: Any  # IngressEntitlementCheck
-
-
-async def entitlement_default_allows(subject: EntitlementKitSubject) -> None:
-    assert await subject.check.allows(TENANT, ACCOUNT, 1) is True
-    assert await subject.check.allows(TENANT, ACCOUNT, 1_000) is True
-
-
-ENTITLEMENT_CHECK_CONTRACT = (entitlement_default_allows,)
+# Metrics -------------------------------------------------------------------------------------
 
 
 class MetricsKitSubject(Protocol):
@@ -2198,12 +1575,16 @@ class MetricsKitSubject(Protocol):
 
 
 async def metrics_records_one_object_per_call(subject: MetricsKitSubject) -> None:
-    subject.metrics.increment("ingest_requests_total", outcome="accepted")
+    subject.metrics.increment("ingress_fenced_total", reason="device_decommissioned")
     subject.metrics.increment("ingress_observations_total", 3, result="quarantined")
     subject.metrics.observe("ingress_queue_age_seconds", 1.5)
 
     assert subject.recorded() == [
-        {"metric": "ingest_requests_total", "value": 1, "labels": {"outcome": "accepted"}},
+        {
+            "metric": "ingress_fenced_total",
+            "value": 1,
+            "labels": {"reason": "device_decommissioned"},
+        },
         {"metric": "ingress_observations_total", "value": 3, "labels": {"result": "quarantined"}},
         {"metric": "ingress_queue_age_seconds", "value": 1.5, "labels": {}},
     ]
@@ -2212,9 +1593,9 @@ async def metrics_records_one_object_per_call(subject: MetricsKitSubject) -> Non
 async def metrics_refuse_open_names_and_labels(subject: MetricsKitSubject) -> None:
     for call in (
         lambda: subject.metrics.increment(
-            "ingest_requests_total", outcome="accepted", tenant_id=TENANT
+            "ingress_fenced_total", reason="device_decommissioned", tenant_id=TENANT
         ),
-        lambda: subject.metrics.increment("ingest_requests_total", outcome="bogus"),
+        lambda: subject.metrics.increment("ingress_fenced_total", reason="bogus"),
         lambda: subject.metrics.increment("ingest_unknown_total"),
         lambda: subject.metrics.observe("ingress_queue_age_seconds", 1.0, device_id=DEVICE),
     ):
@@ -2236,13 +1617,8 @@ TELEMETRY_METRICS_CONTRACT = (
 # a mapping must not deny or fence, and a repository must not report "missing".
 
 
-async def _seed_credential_account(subject: Any) -> None:
+async def _seed_account(subject: Any) -> None:
     await subject.seed_account(integration_account())
-
-
-async def _seed_issued_credential(subject: Any) -> None:
-    await subject.seed_account(integration_account())
-    await subject.repository.create_ingest_credential(credential(), AUDIT)
 
 
 async def _seed_full_mapping(subject: Any) -> None:
@@ -2267,46 +1643,6 @@ def queue_errors() -> tuple[BaseException, ...]:
     )
 
 
-CREDENTIAL_REPOSITORY_CONTRACT += (
-    _fault_scenario(
-        "credential_get",
-        "get_ingest_credential",
-        lambda s: s.repository.get_ingest_credential(CREDENTIAL),
-    ),
-    _fault_scenario(
-        "credential_list",
-        "list_ingest_credentials",
-        lambda s: s.repository.list_ingest_credentials(TENANT, ACCOUNT),
-    ),
-    _fault_scenario(
-        "credential_create",
-        "create_ingest_credential",
-        lambda s: s.repository.create_ingest_credential(credential(), AUDIT),
-        prepare=_seed_credential_account,
-    ),
-    _fault_scenario(
-        "credential_revoke",
-        "revoke_ingest_credential",
-        lambda s: s.repository.revoke_ingest_credential(
-            TENANT, ACCOUNT, CREDENTIAL, expected_version=1, revoked_at=RECEIVED, audit=AUDIT
-        ),
-        prepare=_seed_issued_credential,
-    ),
-)
-CONNECTOR_AUTHENTICATOR_CONTRACT += (
-    _fault_scenario(
-        "authenticate",
-        "authenticate",
-        lambda s: s.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET)),
-        prepare=_seed_authenticable,
-    ),
-    _fault_scenario(
-        "authenticate_account_read",
-        "get_integration_account",
-        lambda s: s.authenticator.authenticate(ingest_token(CREDENTIAL, SECRET)),
-        prepare=_seed_authenticable,
-    ),
-)
 EXTERNAL_IDENTITY_RESOLVER_CONTRACT += (
     _fault_scenario(
         "resolve",
@@ -2326,7 +1662,7 @@ INTEGRATION_LIFECYCLE_CONTRACT += (
             updated_at=RECEIVED,
             audit=AUDIT,
         ),
-        prepare=_seed_credential_account,
+        prepare=_seed_account,
     ),
     _fault_scenario(
         "lifecycle_device_integration",
@@ -2352,26 +1688,7 @@ CONSISTENT_DEVICE_READER_CONTRACT += (
 )
 TRUSTED_MAPPING_CONTRACT += (
     _fault_scenario(
-        "admit",
-        "admit",
-        lambda s: s.mapping.admit(SOURCE, batch(COMPONENT)),
-        prepare=_seed_full_mapping,
-    ),
-    _fault_scenario(
         "fence", "fence", lambda s: s.mapping.fence(envelope()), prepare=_seed_full_mapping
-    ),
-    # The last reads: a component-read failure must be a 503, never COMPONENT_INVALID.
-    _fault_scenario(
-        "admit_device_read",
-        "get_device",
-        lambda s: s.mapping.admit(SOURCE, batch(COMPONENT)),
-        prepare=_seed_full_mapping,
-    ),
-    _fault_scenario(
-        "admit_component_read",
-        "get_component",
-        lambda s: s.mapping.admit(SOURCE, batch(COMPONENT)),
-        prepare=_seed_full_mapping,
     ),
     _fault_scenario(
         "fence_account_read",
@@ -2440,9 +1757,6 @@ QUARANTINE_REPOSITORY_CONTRACT += (
         ),
         prepare=_seed_quarantine,
     ),
-)
-ENTITLEMENT_CHECK_CONTRACT += (
-    _fault_scenario("entitlement", "allows", lambda s: s.check.allows(TENANT, ACCOUNT, 1)),
 )
 
 
@@ -2521,78 +1835,6 @@ def _vectors_put_new() -> list[DynamoVector]:
             old_item=_row(old=1),
         ),
     ]
-
-
-def _vectors_receipt_claim() -> list[DynamoVector]:
-    condition = "attribute_not_exists(PK) OR #created_at_us <= :cutoff_us"
-    names = {"#created_at_us": "created_at_us"}
-    cases = [("expired_equal", 100, True), ("expired_older", 99, True), ("live", 101, False)]
-    vectors = [
-        DynamoVector(
-            "receipt_claim_absent",
-            "put_item",
-            _put(condition, names=names, cutoff_us=100),
-            after={(PK, SK): _row(written=1)},
-        )
-    ]
-    for name, created_at_us, succeeds in cases:
-        seeded = _row(created_at_us=created_at_us)
-        vectors.append(
-            DynamoVector(
-                f"receipt_claim_{name}",
-                "put_item",
-                _put(condition, names=names, cutoff_us=100),
-                seed=(seeded,),
-                succeeds=succeeds,
-                after={(PK, SK): _row(written=1) if succeeds else seeded},
-            )
-        )
-    return vectors
-
-
-def _vectors_issuance_check() -> list[DynamoVector]:
-    condition = "attribute_exists(PK) AND #status IN (:pending, :active) AND provider_key = :https"
-    check = {
-        "ConditionCheck": {
-            "Key": {"PK": PK, "SK": SK},
-            "ConditionExpression": condition,
-            "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": {
-                ":pending": "pending",
-                ":active": "active",
-                ":https": "https_direct",
-            },
-            "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
-        }
-    }
-    slot = {
-        "Put": {
-            "Item": {"PK": PK, "SK": "SLOT#1"},
-            "ConditionExpression": "attribute_not_exists(PK)",
-        }
-    }
-    cases = [
-        ("active", _row(status="active", provider_key="https_direct"), True),
-        ("pending", _row(status="pending", provider_key="https_direct"), True),
-        ("revoked", _row(status="revoked", provider_key="https_direct"), False),
-        ("vendor", _row(status="active", provider_key="vendor_cloud"), False),
-        ("missing", None, False),
-    ]
-    vectors = []
-    for name, account, succeeds in cases:
-        vectors.append(
-            DynamoVector(
-                f"issuance_check_{name}",
-                "transact_write_items",
-                {"TransactItems": [check, slot]},
-                seed=() if account is None else (account,),
-                succeeds=succeeds,
-                after={(PK, "SLOT#1"): {"PK": PK, "SK": "SLOT#1"} if succeeds else None},
-                cancellation_codes=() if succeeds else ("ConditionalCheckFailed", "None"),
-                cancellation_items={} if succeeds or account is None else {0: account},
-            )
-        )
-    return vectors
 
 
 def _vectors_versions_and_conjunctions() -> list[DynamoVector]:
@@ -3067,8 +2309,6 @@ def _vectors_m1() -> list[DynamoVector]:
 DYNAMO_EXPRESSION_VECTORS: tuple[DynamoVector, ...] = (
     *_vectors_m1(),
     *_vectors_put_new(),
-    *_vectors_receipt_claim(),
-    *_vectors_issuance_check(),
     *_vectors_versions_and_conjunctions(),
     *_vectors_marks(),
     *_vectors_remove_delete_transactions(),

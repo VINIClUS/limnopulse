@@ -381,8 +381,8 @@ def test_the_context_comes_only_from_cli_arguments(cli) -> None:
     context, observations = _only_call()
     assert context.tenant_id == TENANT
     assert context.device_id == DEVICE
-    assert context.source_type is SourceType.HTTPS
-    assert context.integration_type == "https_direct"
+    assert context.source_type is SourceType.MQTT
+    assert context.integration_type == "mqtt_direct"
     assert context.integration_id is None
     assert context.replay is False
     assert context.mapping_versions is None
