@@ -10,7 +10,7 @@ verify-python:
 	$(UV) lock --check
 	$(UV) lock --check --project packages/stream
 	$(UV) sync --locked --extra dev
-	TELEMETRY_STREAM_CONNECTOR_JAR="$$(scripts/dev/fetch_flink_connector.sh)" $(UV) run --locked --no-sync python -m pytest -q
+	jar="$$(scripts/dev/fetch_flink_connector.sh)" && TELEMETRY_STREAM_CONNECTOR_JAR="$$jar" $(UV) run --locked --no-sync python -m pytest -q
 
 verify-go:
 	go test -race ./...
@@ -69,4 +69,4 @@ verify-ingestion:
 verify-stream:
 	$(UV) lock --check --project packages/stream
 	$(UV) sync --locked --project packages/stream --extra dev
-	TELEMETRY_STREAM_CONNECTOR_JAR="$$(scripts/dev/fetch_flink_connector.sh)" RUN_STREAM_INTEGRATION=1 RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 $(UV) run --locked --no-sync --project packages/stream python -m pytest -q --confcutdir=tests/stream tests/stream
+	jar="$$(scripts/dev/fetch_flink_connector.sh)" && TELEMETRY_STREAM_CONNECTOR_JAR="$$jar" RUN_STREAM_INTEGRATION=1 RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 $(UV) run --locked --no-sync --project packages/stream python -m pytest -q --confcutdir=tests/stream tests/stream

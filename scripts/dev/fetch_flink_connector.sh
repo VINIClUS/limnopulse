@@ -16,7 +16,7 @@ trap cleanup EXIT
 mkdir -p "${CACHE_DIR}"
 if [[ ! -f "${JAR_PATH}" ]] || ! echo "${JAR_SHA256}  ${JAR_PATH}" | sha256sum -c --status; then
   WORK_DIR="$(mktemp -d "${CACHE_DIR}/.tmp.XXXXXX")"
-  curl --proto "=https" --tlsv1.2 -fsSL -o "${WORK_DIR}/${JAR}" "${DOWNLOAD_URL}"
+  curl --proto "=https" --tlsv1.2 -fsSL --retry 6 --retry-all-errors --retry-delay 10 -o "${WORK_DIR}/${JAR}" "${DOWNLOAD_URL}"
   if ! echo "${JAR_SHA256}  ${WORK_DIR}/${JAR}" | sha256sum -c --status; then
     echo "sha256 checksum mismatch for ${JAR}; refusing to install it" >&2
     exit 1

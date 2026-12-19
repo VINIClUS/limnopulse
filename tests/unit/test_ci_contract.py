@@ -65,7 +65,7 @@ INGESTION_RECIPE = [
 STREAM_RECIPE = [
     "uv lock --check --project packages/stream",
     "uv sync --locked --project packages/stream --extra dev",
-    'TELEMETRY_STREAM_CONNECTOR_JAR="$(scripts/dev/fetch_flink_connector.sh)" '
+    'jar="$(scripts/dev/fetch_flink_connector.sh)" && TELEMETRY_STREAM_CONNECTOR_JAR="$jar" '
     "RUN_STREAM_INTEGRATION=1 RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 "
     "uv run --locked --no-sync --project packages/stream python -m pytest -q "
     "--confcutdir=tests/stream tests/stream",
@@ -141,7 +141,7 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
     }
     expected_jobs = {
         "python": (
-            ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
+            ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv", "actions/cache"],
             "verify-python",
         ),
         "go": (["actions/checkout", "actions/setup-go"], "verify-go"),
@@ -161,6 +161,7 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
                 "actions/setup-python",
                 "astral-sh/setup-uv",
                 "actions/setup-java",
+                "actions/cache",
             ],
             "verify-ingestion",
         ),
@@ -364,7 +365,8 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
             "uv lock --check",
             "uv lock --check --project packages/stream",
             "uv sync --locked --extra dev",
-            'TELEMETRY_STREAM_CONNECTOR_JAR="$(scripts/dev/fetch_flink_connector.sh)" '
+            'jar="$(scripts/dev/fetch_flink_connector.sh)" && '
+            'TELEMETRY_STREAM_CONNECTOR_JAR="$jar" '
             "uv run --locked --no-sync python -m pytest -q",
         ],
         "verify-go": ["go test -race ./..."],
@@ -507,6 +509,7 @@ def test_stream_emulator_runners_and_the_connector_fetch_pin_their_artifacts() -
     fetch_text = fetch.read_text(encoding="utf-8")
     assert FLINK_CONNECTOR_SHA256 in fetch_text and "sha256sum -c" in fetch_text
     assert "XDG_CACHE_HOME" in fetch_text
+    assert "--retry-all-errors" in fetch_text
     dockerfile = (ROOT / "Dockerfile.telemetry-stream").read_text(encoding="utf-8")
     assert f"--checksum=sha256:{FLINK_CONNECTOR_SHA256}" in dockerfile
 

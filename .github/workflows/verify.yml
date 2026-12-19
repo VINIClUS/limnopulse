@@ -24,6 +24,10 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/limnopulse/flink
+          key: flink-connector-204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515
       - run: make verify-python
   go:
     runs-on: ubuntu-latest
@@ -145,6 +149,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/limnopulse/flink
+          key: flink-connector-204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515
       - run: make verify-ingestion
       - run: make verify-stream
   notifications:
