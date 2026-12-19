@@ -40,6 +40,10 @@ class WorkQueueError(LimnopulseError):
         self.retryable = retryable
 
 
+class DeadLetterUnavailable(LimnopulseError):
+    pass
+
+
 class IngressStreamError(LimnopulseError):
     def __init__(self, message: str, *, retryable: bool) -> None:
         super().__init__(message)

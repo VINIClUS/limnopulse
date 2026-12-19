@@ -46,9 +46,15 @@ are JSON log lines (`kubectl logs`), not a scrape endpoint.
   admission) keeps the record at the head of its device's queue and retries it with full jitter:
   `backoff(n) = ceil(random() * min(cap, base * 2^(n-1)))`, base 30 s and cap 900 s. Later records of
   the same device wait behind it; other devices are not delayed. After
-  `TELEMETRY_INGEST_RETRY_ATTEMPTS` (default 8) attempts, roughly 20–45 minutes, the record is dead-lettered and the device's queue moves on. A
+  `TELEMETRY_INGEST_RETRY_ATTEMPTS` (default 8) attempts, roughly 20–45 minutes, the record is
+  dead-lettered and the device's queue moves on. A
   rate-limited record waits without using an attempt. A permanent failure (an invalid or forged body,
   a contract violation, `write_permanent`) is dead-lettered at once.
+- **Dead letters that cannot be written.** When the job cannot write a dead letter to S3, it keeps the
+  record at the head of its device's queue, counts `ingress_dead_letter_write_failures_total` and
+  tries again with backoff. After `TELEMETRY_INGEST_RETRY_ATTEMPTS` failed writes for one record the
+  Flink job fails and restarts from its last checkpoint, so the pod stops reporting healthy and the
+  iterator-age alarm follows. Check the bucket and the `telemetry_stream` grants.
 - **Reconciliation deadlines.** The stream keeps records for 24 h; a job stopped for longer resumes
   at the oldest record still in the stream, and the gap comes back from the archive with
   `telemetry_replay archive`. The archive keeps records for 365 days, dead letters stay until they

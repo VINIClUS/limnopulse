@@ -268,6 +268,24 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
             }
         )
     },
+    "ingress_dead_letter_write_failures_total": {
+        "category": frozenset(
+            {
+                "envelope_invalid",
+                "fenced",
+                "fenced_unverified",
+                "deferred",
+                "unexpected",
+                "store_unavailable",
+                "write_retryable",
+                "write_permanent",
+                "contract_violation",
+                "processed",
+                "rejected",
+                "duplicate",
+            }
+        )
+    },
     "ingress_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
     "ingress_quarantine_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
 }

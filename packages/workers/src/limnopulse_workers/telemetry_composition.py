@@ -64,6 +64,7 @@ def build_ingest_queue(
             retries={"mode": "standard", "total_max_attempts": DYNAMODB_TOTAL_ATTEMPTS},
         ),
     )
+    _own(resources, dynamodb)
     s3 = client_factory(
         "s3",
         **s3_client_kwargs(settings),
@@ -73,15 +74,14 @@ def build_ingest_queue(
             retries={"mode": "standard", "total_max_attempts": S3_TOTAL_ATTEMPTS},
         ),
     )
+    _own(resources, s3)
     influxdb = influx_client_factory(
         url=settings.influxdb_url,
         token=settings.influxdb_token,
         org=settings.influxdb_org,
         timeout=INFLUX_TIMEOUT_SECONDS * 1000,
     )
-    if resources is not None:
-        for client in (influxdb, s3, dynamodb):
-            resources.callback(client.close)
+    _own(resources, influxdb)
     writer = InfluxObservationWriter(
         write_api=influxdb.write_api(write_options=SYNCHRONOUS),
         bucket=settings.influxdb_bucket_raw,
@@ -140,3 +140,8 @@ def build_ingest_queue(
         clock=utc_now,
         deadline_seconds=settings.telemetry_ingest_processing_deadline_seconds,
     )
+
+
+def _own(resources: ExitStack | None, client: Any) -> None:
+    if resources is not None:
+        resources.callback(client.close)

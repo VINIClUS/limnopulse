@@ -1359,6 +1359,9 @@ EXPECTED_METRICS = {
     "ingress_write_failures_total": {"retryable": {"true", "false"}},
     "ingress_normalization_duration_seconds": {},
     "ingress_dead_lettered_total": {"category": {item.value for item in IngressFailureCategory}},
+    "ingress_dead_letter_write_failures_total": {
+        "category": {item.value for item in IngressFailureCategory}
+    },
     "ingress_replayed_total": {"result": {"replayed", "skipped", "failed"}},
     "ingress_quarantine_replayed_total": {"result": {"replayed", "skipped", "failed"}},
 }

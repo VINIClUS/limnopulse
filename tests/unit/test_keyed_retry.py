@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from limnopulse_core.core.errors import DeadLetterUnavailable
 from limnopulse_core.domain.ingestion import (
     DeadLetter,
     IngressFailureCategory,
@@ -368,11 +369,12 @@ async def test_a_dead_letter_sink_failure_holds_the_head_without_spending_an_att
         step = await rig.queue.on_timer(queued)
 
     assert [item.body for item in step.pending] == ["bad", "after"]
-    assert step.pending[0].attempt == 1
+    assert (step.pending[0].attempt, step.pending[0].holds) == (1, 1)
     assert step.timer_at == rig.clock.now + timedelta(seconds=5)
     assert rig.processor.bodies() == ["bad"]
     assert rig.counted("ingress_dead_lettered_total", category="envelope_invalid") == 0
-    assert rig.counted("ingress_messages_total", outcome="retry", category="envelope_invalid") == 1
+    assert rig.counted("ingress_dead_letter_write_failures_total", category="envelope_invalid") == 1
+    assert rig.counted("ingress_messages_total", outcome="retry", category="envelope_invalid") == 0
     assert SENTINEL not in caplog.text
 
     rig.sink.failure = None
@@ -382,6 +384,27 @@ async def test_a_dead_letter_sink_failure_holds_the_head_without_spending_an_att
     assert step.pending == () and step.timer_at is None
     assert [letter.body for letter in rig.sink.letters] == ["bad", "after"]
     assert rig.processor.bodies() == ["bad", "bad", "after"]
+
+
+async def test_a_dead_letter_sink_down_for_the_whole_budget_fails_the_job() -> None:
+    rig = Rig(policy_decision_for(Category.ENVELOPE_INVALID))
+    rig.sink.failure = OSError("s3 down")
+    step = await rig.queue.on_record((), "bad")
+    for holds in range(1, MAX_ATTEMPTS):
+        assert step.pending[0].holds == holds
+        rig.clock.advance(5)
+        if holds == MAX_ATTEMPTS - 1:
+            break
+        step = await rig.queue.on_timer(step.pending)
+
+    with pytest.raises(DeadLetterUnavailable):
+        await rig.queue.on_timer(step.pending)
+
+    assert rig.sink.letters == []
+    assert (
+        rig.counted("ingress_dead_letter_write_failures_total", category="envelope_invalid")
+        == MAX_ATTEMPTS
+    )
 
 
 async def test_a_failing_metrics_sink_never_changes_the_outcome() -> None:

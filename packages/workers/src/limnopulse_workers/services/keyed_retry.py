@@ -7,6 +7,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from limnopulse_core.core.errors import DeadLetterUnavailable
 from limnopulse_core.domain.ingestion import (
     INGRESS_FAILURE_TABLE,
     DeadLetter,
@@ -28,6 +29,7 @@ class PendingRecord(BaseModel):
     attempt: int = Field(ge=1)
     received_at: datetime
     due_at: datetime
+    holds: int = Field(default=0, ge=0)
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,7 @@ class KeyedRetryQueue:
             if decision.action is IngressRecordAction.DEAD_LETTER and not await self._dead_letter(
                 head, decision.category
             ):
-                held = self._retried(head, self._held(head, decision))
+                held = self._held(head, decision.category)
                 return KeyedStep((held, *queue[1:]), held.due_at)
             self._count(decision)
             queue = queue[1:]
@@ -115,13 +117,13 @@ class KeyedRetryQueue:
         )
         return head.model_copy(update={"attempt": attempt, "due_at": self.clock() + delay})
 
-    def _held(self, head: PendingRecord, decision: RecordDecision) -> RecordDecision:
-        return RecordDecision(
-            IngressRecordAction.RETRY,
-            self.processor.retry.backoff(head.attempt),
-            decision.category,
-            counts_attempt=False,
-        )
+    def _held(self, head: PendingRecord, category: IngressFailureCategory) -> PendingRecord:
+        self._increment("ingress_dead_letter_write_failures_total", category=category.value)
+        holds = head.holds + 1
+        if holds >= self.processor.retry.max_attempts:
+            raise DeadLetterUnavailable("dead letters cannot be written")
+        delay = timedelta(seconds=self.processor.retry.backoff(holds))
+        return head.model_copy(update={"holds": holds, "due_at": self.clock() + delay})
 
     async def _dead_letter(self, head: PendingRecord, category: IngressFailureCategory) -> bool:
         try:

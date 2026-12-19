@@ -26,9 +26,12 @@ def prune_other_jobs(root: Path, current_job: str) -> list[Path]:
 def _is_job_directory(path: Path) -> bool:
     if not path.is_dir() or path.is_symlink():
         return False
+    try:
+        children = list(path.iterdir())
+    except OSError:
+        return False
     return any(
-        child.name in JOB_DIRECTORY_MEMBERS or child.name.startswith("chk-")
-        for child in path.iterdir()
+        child.name in JOB_DIRECTORY_MEMBERS or child.name.startswith("chk-") for child in children
     )
 
 

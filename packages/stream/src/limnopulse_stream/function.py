@@ -21,6 +21,7 @@ class IngestRecordFunction(KeyedProcessFunction):  # type: ignore[misc]
     def open(self, runtime_context: RuntimeContext) -> None:
         self._resources = ExitStack()
         self._loop = asyncio.new_event_loop()
+        self._resources.callback(self._loop.close)
         self._queue: KeyedRetryQueue = build_ingest_queue(
             WorkerSettings(), resources=self._resources
         )
@@ -29,12 +30,9 @@ class IngestRecordFunction(KeyedProcessFunction):  # type: ignore[misc]
         )
 
     def close(self) -> None:
-        if self._resources is not None:
-            self._resources.close()
-            self._resources = None
-        if self._loop is not None:
-            self._loop.close()
-            self._loop = None
+        resources, self._resources, self._loop = self._resources, None, None
+        if resources is not None:
+            resources.close()
 
     def process_element(self, value: str, ctx: Any) -> Iterable[str]:
         step = self._run(self._queue.on_record(self._read(), value))
