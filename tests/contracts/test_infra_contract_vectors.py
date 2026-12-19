@@ -6,9 +6,23 @@ from pathlib import Path
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
+from limnopulse_core.domain.ingestion import (
+    INGRESS_COMPLETION_TTL,
+    INGRESS_RETRY_ATTEMPTS,
+    PROVIDER_PENDING_MAX_ATTEMPTS,
+)
+from limnopulse_stream.settings import StreamSettings
+from limnopulse_workers.settings import WorkerSettings
 from scripts.dev import export_infra_contract as exporter
-from tests.support.iam_scan import _grant_entry, _Write, _write_entries
+from tests.support.iam_scan import (
+    KINESIS_CONSUMER_ACTIONS,
+    KINESIS_RESOURCE,
+    _grant_entry,
+    _Write,
+    _write_entries,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMITTED = ROOT / "testdata" / "infra"
@@ -57,7 +71,7 @@ def test_the_committed_vectors_are_current(monkeypatch: pytest.MonkeyPatch) -> N
 def test_check_fails_when_a_vector_drifts(
     monkeypatch: pytest.MonkeyPatch, committed_copy: Path
 ) -> None:
-    (committed_copy / "queues.json").write_text("{}\n", encoding="utf-8")
+    (committed_copy / "streams.json").write_text("{}\n", encoding="utf-8")
 
     assert _run(monkeypatch, "--check") == 1
 
@@ -77,6 +91,63 @@ def test_writing_then_checking_passes(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     assert _run(monkeypatch) == 0
     assert _run(monkeypatch, "--check") == 0
+
+
+def _vector(name: str) -> dict:
+    return json.loads((COMMITTED / name).read_text(encoding="utf-8"))
+
+
+def test_the_queue_vector_is_gone_and_the_stream_vector_replaces_it() -> None:
+    assert not (COMMITTED / "queues.json").exists()
+    assert set(_vector("streams.json")) == {"telemetry"}
+
+
+def test_the_telemetry_stream_vector_reads_the_code_constants() -> None:
+    telemetry = _vector("streams.json")["telemetry"]
+
+    assert telemetry["shard_count"] == 1
+    assert telemetry["retention_hours"] == 24
+    assert telemetry["completion_ttl_seconds"] == int(INGRESS_COMPLETION_TTL.total_seconds())
+    assert telemetry["retry_attempts"] == INGRESS_RETRY_ATTEMPTS
+    assert telemetry["pending_max_attempts"] == PROVIDER_PENDING_MAX_ATTEMPTS
+    assert telemetry["archive"]["prefix"] == WorkerSettings().telemetry_archive_prefix
+    assert (
+        telemetry["archive"]["dead_letter_prefix"] == WorkerSettings().telemetry_dead_letter_prefix
+    )
+    assert telemetry["archive"]["delimiter"] == "\n"
+    assert telemetry["archive"]["compression"] == "GZIP"
+    assert telemetry["archive"]["buffer_interval_seconds"] == 900
+    assert telemetry["archive"]["buffer_size_mb"] == 128
+    assert telemetry["archive"]["expiration_days"] == 365
+    assert StreamSettings(telemetry_stream_empty_fetch_interval_ms=1_000)
+    with pytest.raises(ValidationError):
+        StreamSettings(
+            telemetry_stream_empty_fetch_interval_ms=telemetry["consumer"][
+                "empty_fetch_interval_ms_min"
+            ]
+            - 1
+        )
+
+
+def test_the_rule_action_partitions_the_stream_by_the_device_integration() -> None:
+    iot = _vector("aws_iot.json")
+    partition_key = _vector("streams.json")["telemetry"]["partition_key"]
+
+    assert iot["telemetry_rule_action"] == {"kind": "kinesis", "partition_key": partition_key}
+    assert partition_key == "${topic(3)}"
+    assert "topic(3) AS device_integration_id" in iot["telemetry_rule_sql"]
+
+
+def test_the_stream_principal_contract_declares_the_connector_calls() -> None:
+    grants = {
+        (action, resource)
+        for action, resource, _ in _vector("iam_required.json")["telemetry_stream"]
+    }
+
+    assert {(action, KINESIS_RESOURCE) for action in KINESIS_CONSUMER_ACTIONS} <= grants
+    assert ("s3:PutObject", "s3/dead_letter_objects") in grants
+    assert "telemetry_ingest" not in _vector("iam_required.json")["dynamodb_writes"]
+    assert "telemetry_stream" in _vector("iam_required.json")["dynamodb_writes"]
 
 
 def test_the_deployed_policy_shape_is_what_the_proof_reads() -> None:

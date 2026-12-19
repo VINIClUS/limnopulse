@@ -13,14 +13,15 @@ import botocore.session
 
 from tests.support import go_sources
 from tests.support.worker_roles import load_roles, roles_by_name
-from tests.unit.test_ingestion_compose import ENTRYPOINT
 
 ROOT = Path(__file__).resolve().parents[2]
 API_PACKAGE = ROOT / "packages" / "api" / "src" / "limnopulse_api"
 CORE_PACKAGE = ROOT / "packages" / "core" / "src" / "limnopulse_core"
 WORKERS_PACKAGE = ROOT / "packages" / "workers" / "src" / "limnopulse_workers"
+STREAM_PACKAGE = ROOT / "packages" / "stream" / "src" / "limnopulse_stream"
 PACKAGE_SOURCES = {
-    package.name: package.parent for package in (API_PACKAGE, CORE_PACKAGE, WORKERS_PACKAGE)
+    package.name: package.parent
+    for package in (API_PACKAGE, CORE_PACKAGE, WORKERS_PACKAGE, STREAM_PACKAGE)
 }
 API_SETTINGS = API_PACKAGE / "core" / "config.py"
 
@@ -718,8 +719,18 @@ def _required(writes: tuple[_Write, ...] | list[_Write]) -> set[tuple[str, str]]
     return {(write.action, table) for write in writes for table in write.tables}
 
 
-# The module the compose services run (`python -m limnopulse_workers.telemetry_ingest`).
-TELEMETRY_INGEST_ENTRY = ENTRYPOINT[-1]
+TELEMETRY_STREAM_ENTRY = "limnopulse_stream.__main__"
+FLINK_CALLBACKS = frozenset({"open", "close", "process_element", "on_timer"})
+STREAM_MODULE_MARKER = "/limnopulse_stream/"
+STREAM_UNRUN_FUNCTIONS = frozenset(
+    {
+        "S3TelemetryArchive.archived_bodies",
+        "S3TelemetryArchive.dead_letters",
+        "S3TelemetryArchive.delete_dead_letter",
+        "S3TelemetryArchive._keys",
+        "S3TelemetryArchive._read",
+    }
+)
 # Calls that name an attribute or a module at run time. A constant name counts as a mention.
 # Anything else must be reviewed here by hand, because the walk cannot follow it.
 _DYNAMIC_ATTRIBUTE_CALLS = {"getattr", "attrgetter", "methodcaller"}
@@ -748,13 +759,13 @@ def _imported_names(name: str, path: Path, tree: ast.Module) -> Iterator[str]:
 
 
 @functools.cache
-def _telemetry_ingest_modules() -> tuple[tuple[str, str], ...]:
+def _telemetry_stream_modules() -> tuple[tuple[str, str], ...]:
     """(path, text) of every package module the worker entry imports, transitively.
 
     Imports inside functions count as well. A package module outside this set never runs in the
     worker process, unless it is imported dynamically, which `_dynamic_sites` rejects.
     """
-    return _closure_modules(TELEMETRY_INGEST_ENTRY)
+    return _closure_modules(TELEMETRY_STREAM_ENTRY)
 
 
 @functools.cache
@@ -817,7 +828,11 @@ def _import_time_mentions(tree: ast.Module) -> set[str]:
     return names
 
 
-def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set[_Function]:
+def _reached(
+    sources: _PythonSources,
+    modules: Iterable[tuple[str, str]],
+    unrun: frozenset[str] = frozenset(),
+) -> set[_Function]:
     aliases: dict[str, set[str]] = {}
     names: set[str] = set()
     for _, text in modules:
@@ -828,7 +843,12 @@ def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set
                 for alias in node.names:
                     if alias.asname:
                         aliases.setdefault(alias.asname, set()).add(alias.name.rsplit(".")[-1])
-    functions = [function for candidates in sources.functions.values() for function in candidates]
+    functions = [
+        function
+        for candidates in sources.functions.values()
+        for function in candidates
+        if function.qualname not in unrun
+    ]
     nested: dict[_Function, list[_Function]] = {}
     for function in functions:
         if function.parent is not None:
@@ -842,13 +862,18 @@ def _reached(sources: _PythonSources, modules: Iterable[tuple[str, str]]) -> set
                 targets.add(target)
                 pending.append(target)
         for target in targets:
-            yield from sources.functions.get(target, [])
+            yield from (
+                function
+                for function in sources.functions.get(target, [])
+                if function.qualname not in unrun
+            )
 
     pending = [
         function
         for function in functions
         if function.node.decorator_list
         or (function.node.name.startswith("__") and function.node.name.endswith("__"))
+        or (function.node.name in FLINK_CALLBACKS and STREAM_MODULE_MARKER in function.module)
     ]
     pending.extend(named(names))
     reached: set[_Function] = set()
@@ -927,14 +952,15 @@ def _worker_writes(modules: tuple[tuple[str, str], ...]) -> tuple[_Write, ...]:
 
 
 @functools.cache
-def _telemetry_ingest_sources() -> _PythonSources:
-    return _PythonSources(list(_telemetry_ingest_modules()))
+def _telemetry_stream_sources() -> _PythonSources:
+    return _PythonSources(list(_telemetry_stream_modules()))
 
 
 @functools.cache
-def _telemetry_ingest_writes() -> tuple[_Write, ...]:
-    sources = _telemetry_ingest_sources()
-    return tuple(sources.writes(_reached(sources, _telemetry_ingest_modules())))
+def _telemetry_stream_writes() -> tuple[_Write, ...]:
+    sources = _telemetry_stream_sources()
+    reached = _reached(sources, _telemetry_stream_modules(), STREAM_UNRUN_FUNCTIONS)
+    return tuple(sources.writes(reached))
 
 
 # --- ADR-020: one IAM principal per Go worker role ---------------------------------------------
@@ -1409,7 +1435,21 @@ def _go_role(name: str) -> _GoRole:
 
 
 AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
-AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs")
+AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs", "s3", "kinesis")
+KINESIS_RESOURCE = "kinesis/stream"
+KINESIS_CONSUMER_ACTIONS = (
+    "kinesis:DescribeStreamSummary",
+    "kinesis:GetRecords",
+    "kinesis:GetShardIterator",
+    "kinesis:ListShards",
+)
+KINESIS_CONSUMER_JAVA_CALLS = {
+    "describeStreamSummary": "kinesis:DescribeStreamSummary",
+    "getRecords": "kinesis:GetRecords",
+    "getShardIterator": "kinesis:GetShardIterator",
+    "listShards": "kinesis:ListShards",
+}
+S3_ACTION_RESOURCES = {"s3:PutObject": ("s3/dead_letter_objects", ())}
 CLIENT_RECEIVERS = frozenset({"client", "_client", "self.client", "self._client"})
 CLIENT_ATTRIBUTES = frozenset({"meta"})
 DYNAMODB_TABLE_KINDS = {"domain": "table", "audit": "audit"}
@@ -1482,6 +1522,8 @@ def _client_references(
     references: list[tuple[_Function, ast.Attribute, ast.Call, str]] = []
     problems: list[str] = []
     for module, function, root in roots:
+        if STREAM_MODULE_MARKER in module:
+            continue
         site = f"{module}::{function.qualname if function else '<module>'}"
         nodes = list(_body_nodes(root))
         calls: dict[int, ast.Call] = {}
@@ -1584,9 +1626,11 @@ def _queue_settings(
     raise AssertionError(f"cannot resolve the queue {ast.unparse(expr)}")
 
 
-def _python_principal_required(modules: tuple[tuple[str, str], ...]) -> set[Grant]:
+def _python_principal_required(
+    modules: tuple[tuple[str, str], ...], unrun: frozenset[str] = frozenset()
+) -> set[Grant]:
     sources = _PythonSources(list(modules))
-    reached = _reached(sources, modules)
+    reached = _reached(sources, modules, unrun)
     required: set[Grant] = {
         (write.action, DYNAMODB_TABLE_KINDS[table], ())
         for write in sources.writes(reached)
@@ -1598,6 +1642,15 @@ def _python_principal_required(modules: tuple[tuple[str, str], ...]) -> set[Gran
         if action.startswith("iot:"):
             assert action in IOT_ACTION_RESOURCES, f"{where}: no resource model"
             required.add((action, *IOT_ACTION_RESOURCES[action]))
+        elif action.startswith("s3:"):
+            assert action in S3_ACTION_RESOURCES, f"{where}: no resource model"
+            keys = [keyword.value for keyword in call.keywords if keyword.arg == "Key"]
+            assert len(keys) == 1 and "dead_letter" in ast.unparse(keys[0]), (
+                f"{where}: the object key is not a dead letter key"
+            )
+            required.add((action, *S3_ACTION_RESOURCES[action]))
+        elif action.startswith("kinesis:"):
+            raise AssertionError(f"{where}: a Kinesis client call outside the stream source")
         elif action.startswith("sqs:"):
             urls = [keyword.value for keyword in call.keywords if keyword.arg == "QueueUrl"]
             assert len(urls) == 1, f"{where}: the queue is not a QueueUrl keyword"
@@ -1613,6 +1666,13 @@ def _python_principal_required(modules: tuple[tuple[str, str], ...]) -> set[Gran
                 assert tables, f"{where}: no table"
                 required |= {(action, DYNAMODB_TABLE_KINDS[kind], ()) for kind in tables}
     return required
+
+
+@functools.cache
+def _telemetry_stream_required() -> frozenset[Grant]:
+    consumer = {(action, KINESIS_RESOURCE, ()) for action in KINESIS_CONSUMER_ACTIONS}
+    scanned = _python_principal_required(_telemetry_stream_modules(), STREAM_UNRUN_FUNCTIONS)
+    return frozenset(scanned | consumer)
 
 
 @functools.cache
@@ -1651,12 +1711,21 @@ def _grant_entry(grant: Grant) -> tuple[str, str, list[object]]:
     return action, resource, [test, variable, list(values)]
 
 
+def _grant_entries(grants: Iterable[Grant]) -> list[list[object]]:
+    return [
+        list(entry)
+        for entry in sorted(
+            (_grant_entry(grant) for grant in grants), key=lambda entry: json.dumps(entry)
+        )
+    ]
+
+
 def contract() -> dict[str, object]:
     return {
         "dynamodb_writes": {
             "api": _write_entries(_api_writes()),
             "workers": _write_entries(_go_writes()),
-            "telemetry_ingest": _write_entries(_telemetry_ingest_writes()),
+            "telemetry_stream": _write_entries(_telemetry_stream_writes()),
         },
         "go_roles": {
             name: {
@@ -1667,11 +1736,6 @@ def contract() -> dict[str, object]:
             for name in GO_ROLE_NAMES
             for role in (_go_role(name),)
         },
-        "aws_iot_provisioning": [
-            list(entry)
-            for entry in sorted(
-                (_grant_entry(grant) for grant in _aws_iot_provisioning_required()),
-                key=lambda entry: json.dumps(entry),
-            )
-        ],
+        "aws_iot_provisioning": _grant_entries(_aws_iot_provisioning_required()),
+        "telemetry_stream": _grant_entries(_telemetry_stream_required()),
     }

@@ -1167,7 +1167,7 @@
         "standalone": true
       }
     ],
-    "telemetry_ingest": [
+    "telemetry_stream": [
       {
         "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._acceptance_actions",
         "operation": "ConditionCheck",
@@ -1581,6 +1581,58 @@
     [
       "sqs:ReceiveMessage",
       "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ]
+  ],
+  "telemetry_stream": [
+    [
+      "dynamodb:ConditionCheckItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:GetItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:PutItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:Query",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:UpdateItem",
+      "table",
+      []
+    ],
+    [
+      "kinesis:DescribeStreamSummary",
+      "kinesis/stream",
+      []
+    ],
+    [
+      "kinesis:GetRecords",
+      "kinesis/stream",
+      []
+    ],
+    [
+      "kinesis:GetShardIterator",
+      "kinesis/stream",
+      []
+    ],
+    [
+      "kinesis:ListShards",
+      "kinesis/stream",
+      []
+    ],
+    [
+      "s3:PutObject",
+      "s3/dead_letter_objects",
       []
     ]
   ]

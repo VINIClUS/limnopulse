@@ -18,7 +18,7 @@ ADR_ROLES = (
     "telegram-worker",
     "worker-monitor",
     "limnopulse-admin",
-    "telemetry-ingest",
+    "telemetry-stream",
     "aws-iot-provisioning",
 )
 EXIT_CODES = {
@@ -38,6 +38,7 @@ LIFECYCLES = {"continuous", "oneshot", "cli", "python"}
 GO_LIFECYCLES = {"continuous", "oneshot", "cli"}
 GO_IMAGE = "go-workers"
 PYTHON_IMAGE = "python-workers"
+PYTHON_IMAGES = {"telemetry-stream": "telemetry-stream"}
 COMMON_FIELDS = (
     "name",
     "entrypoint",
@@ -97,6 +98,7 @@ CRONJOB_SCHEDULE = "* * * * *"
 CRONJOB_GRACE_SECONDS = 30
 GO_DEPLOYMENT_GRACE_SECONDS = 60
 PYTHON_DEPLOYMENT_GRACE_SECONDS = 90
+PYTHON_GRACE_SECONDS = {"telemetry-stream": 60}
 GO_COMMAND_ARGUMENTS = {"alert-evaluator": ["run"]}
 STRATEGIES = {"Recreate", "RollingUpdate"}
 WORKLOAD_HEALTH_ROLES = ("oneshot", "continuous")
@@ -218,7 +220,9 @@ def _validate_role(role: dict[str, Any]) -> list[str]:
             problems.append(f"{name}: single_instance must be a boolean")
         if not any(queue["access"] == "consume" for queue in role["queues"]):
             problems.append(f"{name}: a continuous worker consumes a queue")
-    if lifecycle in {"continuous", "python"}:
+    if lifecycle == "continuous" or (
+        lifecycle == "python" and any(queue["access"] == "consume" for queue in role["queues"])
+    ):
         missing = [alarm for alarm in QUEUE_ALARMS if alarm not in role["alarms"]]
         if missing:
             problems.append(f"{name}: consumer queue alarms missing: {missing}")
@@ -274,7 +278,7 @@ def _validate_workload(name: str, role: dict[str, Any]) -> list[str]:
     expected_kind = "CronJob" if lifecycle == "oneshot" else "Deployment"
     if kind != expected_kind:
         problems.append(f"{name}: a {lifecycle} role runs as a {expected_kind}")
-    expected_image = PYTHON_IMAGE if lifecycle == "python" else GO_IMAGE
+    expected_image = PYTHON_IMAGES.get(name, PYTHON_IMAGE) if lifecycle == "python" else GO_IMAGE
     if workload["image"] != expected_image:
         problems.append(f"{name}: workload image must be {expected_image}")
     command = workload["command"]
@@ -297,7 +301,7 @@ def _validate_workload(name: str, role: dict[str, Any]) -> list[str]:
     expected_grace = {
         "oneshot": CRONJOB_GRACE_SECONDS,
         "continuous": GO_DEPLOYMENT_GRACE_SECONDS,
-        "python": PYTHON_DEPLOYMENT_GRACE_SECONDS,
+        "python": PYTHON_GRACE_SECONDS.get(name, PYTHON_DEPLOYMENT_GRACE_SECONDS),
     }[lifecycle]
     if workload["termination_grace_seconds"] != expected_grace:
         problems.append(f"{name}: termination_grace_seconds must be {expected_grace}")

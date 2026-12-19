@@ -84,9 +84,10 @@ def test_v1_openapi_normalizes_only_framework_default_422_description() -> None:
     assert actual["paths"]["/v1/collision"]["put"]["responses"]["422"]["description"] == (
         "Unprocessable Content"
     )
-    assert actual["paths"]["/v1/other-schema"]["put"]["responses"]["422"][
-        "description"
-    ] == "Unprocessable Content"
+    assert (
+        actual["paths"]["/v1/other-schema"]["put"]["responses"]["422"]["description"]
+        == "Unprocessable Content"
+    )
     assert source_schema == source_snapshot
 
 
@@ -128,9 +129,7 @@ def test_v1_openapi_keeps_only_security_schemes_used_by_v1_operations() -> None:
 
     actual = build_v1_openapi_contract(app)
 
-    assert actual["paths"]["/v1/secure"]["get"]["security"] == [
-        {"UsedBearer": []}
-    ]
+    assert actual["paths"]["/v1/secure"]["get"]["security"] == [{"UsedBearer": []}]
     assert actual["components"]["securitySchemes"] == {
         "UsedBearer": {"scheme": "bearer", "type": "http"}
     }
@@ -188,9 +187,7 @@ def test_exporter_rejects_default_output_symlink_escape(tmp_path, monkeypatch) -
     assert outside.read_text(encoding="utf-8") == "sentinel"
 
 
-def test_exporter_rejects_default_output_symlink_inside_repository(
-    tmp_path, monkeypatch
-) -> None:
+def test_exporter_rejects_default_output_symlink_inside_repository(tmp_path, monkeypatch) -> None:
     repository = tmp_path / "repository"
     output = repository / "tests/contracts/openapi/v1.json"
     output.parent.mkdir(parents=True)
@@ -230,9 +227,7 @@ def test_exporter_honors_repository_output_path(tmp_path, monkeypatch) -> None:
 def test_exporter_preserves_cwd_relative_output_paths(monkeypatch) -> None:
     monkeypatch.chdir(export_v1_openapi.REPOSITORY_ROOT / "scripts/dev")
 
-    output = export_v1_openapi._output_option(
-        "../../tests/contracts/openapi/v1.json"
-    )
+    output = export_v1_openapi._output_option("../../tests/contracts/openapi/v1.json")
 
     assert output == export_v1_openapi.DEFAULT_OUTPUT
 

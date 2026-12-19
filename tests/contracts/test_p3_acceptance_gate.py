@@ -22,30 +22,28 @@ from limnopulse_api.api.openapi_contract import (
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.kinesis_ingestion import KinesisIngressStream
 from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
     StructuredLogTelemetryMetrics,
 )
-from limnopulse_core.core.errors import IngressMessageTooLarge
+from limnopulse_core.core.errors import IngressRecordTooLarge
 from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
     MAX_INGEST_BODY_BYTES,
     MAX_INGEST_OBSERVATIONS,
-    MAX_INGRESS_MESSAGE_BYTES,
+    MAX_INGRESS_RECORD_BYTES,
     IngressFenceReason,
 )
 from limnopulse_core.domain.provider_ingress import ProviderIngressMessage
-from limnopulse_workers import telemetry_ingest
-from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
 from limnopulse_workers.services.ingest_processor import ProviderPayloadRejection
 from tests.contracts.test_p2_acceptance_gate import fenced_blocks, markdown_section
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     COMPONENT,
     TENANT,
-    envelope_of_message_bytes,
-    oversized_envelope,
+    record_of_bytes,
 )
 from tests.support.provider_ingress_world import (
     CREDENTIAL_ID,
@@ -133,26 +131,30 @@ async def test_gate11_too_many_observations_are_fenced_as_an_invalid_payload() -
     assert world.writer.points == []
 
 
-class _RecordingSqs:
+class _RecordingKinesis:
     def __init__(self) -> None:
-        self.sent: list[dict[str, Any]] = []
+        self.puts: list[dict[str, Any]] = []
 
-    def send_message(self, **kwargs: Any) -> dict[str, str]:
-        self.sent.append(kwargs)
-        return {"MessageId": f"m-{len(self.sent)}"}
+    def put_record(self, **kwargs: Any) -> dict[str, str]:
+        self.puts.append(kwargs)
+        return {"SequenceNumber": f"{len(self.puts):056d}", "ShardId": "shardId-000000000000"}
 
 
 @pytest.mark.asyncio
-async def test_gate11_envelope_size_guard_never_sends_an_oversized_message() -> None:
-    client = _RecordingSqs()
-    queue = SqsIngressQueue(client=client, queue_url="https://sqs.invalid/queue")
+async def test_gate11_record_size_guard_never_puts_an_oversized_record() -> None:
+    client = _RecordingKinesis()
+    stream = KinesisIngressStream(client=client, stream_name="telemetry")
 
-    with pytest.raises(IngressMessageTooLarge):
-        await queue.send(oversized_envelope())
-    assert client.sent == []
+    with pytest.raises(IngressRecordTooLarge):
+        await stream.put(
+            record_of_bytes(MAX_INGRESS_RECORD_BYTES + 1, partition_key="di"), partition_key="di"
+        )
+    assert client.puts == []
 
-    await queue.send(envelope_of_message_bytes(MAX_INGRESS_MESSAGE_BYTES))
-    assert len(client.sent) == 1
+    await stream.put(
+        record_of_bytes(MAX_INGRESS_RECORD_BYTES, partition_key="di"), partition_key="di"
+    )
+    assert len(client.puts) == 1
 
 
 # --- G12: closed metric names and labels ---------------------------------------------------------
@@ -248,8 +250,25 @@ PLAN_METRICS: dict[str, dict[str, frozenset[str]]] = {
     },
     "ingress_write_failures_total": {"retryable": frozenset({"true", "false"})},
     "ingress_normalization_duration_seconds": {},
-    "ingress_queue_age_seconds": {},
-    "ingress_dlq_redriven_total": {"result": frozenset({"redriven", "failed"})},
+    "ingress_dead_lettered_total": {
+        "category": frozenset(
+            {
+                "envelope_invalid",
+                "fenced",
+                "fenced_unverified",
+                "deferred",
+                "unexpected",
+                "store_unavailable",
+                "write_retryable",
+                "write_permanent",
+                "contract_violation",
+                "processed",
+                "rejected",
+                "duplicate",
+            }
+        )
+    },
+    "ingress_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
     "ingress_quarantine_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
 }
 
@@ -324,37 +343,50 @@ def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_inge
     assert render_v1_openapi_contract(_api_app()) == golden
 
 
-@pytest.mark.parametrize(
-    ("environment", "case"),
-    [
-        (
-            {"SQS_TELEMETRY_INGRESS_QUEUE_URL": ""},
-            "SQS_TELEMETRY_INGRESS_QUEUE_URL is empty",
-        ),
-    ],
-)
-def test_gate13_worker_exits_78_unless_it_can_write(
-    tmp_path: Path, environment: dict[str, str], case: str
-) -> None:
+STREAM_JOB = ROOT / "packages/stream/src/limnopulse_stream/job.py"
+
+
+def test_gate13_the_job_refuses_to_start_without_a_stream_arn_as_a_configuration_error() -> None:
+    tree = ast.parse(STREAM_JOB.read_text(encoding="utf-8"))
+    constants = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    assert constants["EXIT_CONFIG"] == 78
+    (main,) = [
+        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"
+    ]
+    guard = [
+        node
+        for node in ast.walk(main)
+        if isinstance(node, ast.If) and "telemetry_stream_arn" in ast.unparse(node.test)
+    ]
+    assert len(guard) == 1
+    assert "return EXIT_CONFIG" in ast.unparse(guard[0])
+
+
+def test_gate13_the_job_exits_78_unless_it_can_read_the_stream(tmp_path: Path) -> None:
+    pytest.importorskip("pyflink")
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("AWS_", "INFLUXDB_", "SQS_"))
+        if not key.startswith(("AWS_", "INFLUXDB_", "TELEMETRY_"))
     }
-    env.update({"APP_ENV": "test", "AUTH_MODE": "dev", **environment})
+    env.update({"APP_ENV": "test", "AUTH_MODE": "dev", "TELEMETRY_STREAM_ARN": ""})
     completed = subprocess.run(
-        [sys.executable, "-m", "limnopulse_workers.telemetry_ingest"],
+        [sys.executable, "-m", "limnopulse_stream"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
         check=False,
     )
-    # ADR-020: a refusal is a configuration error (78); compose parks the container on it.
-    assert completed.returncode == telemetry_ingest.EXIT_CONFIG == 78, (case, completed.stderr)
-    # Refused by the start guard itself, not by an unrelated settings error.
-    assert f"refused to start: {case}" in completed.stderr, completed.stderr
+    assert completed.returncode == 78, completed.stderr
+    assert "telemetry stream settings are invalid: no stream ARN" in completed.stderr
 
 
 # --- G14: storage rules and the optional cache ---------------------------------------------------
@@ -365,16 +397,16 @@ WORKERS_SRC = ROOT / "packages/workers/src/limnopulse_workers"
 P3_MODULES = (
     "adapters/dynamodb_quarantine.py",
     "adapters/dynamodb_ingest_state.py",
-    "adapters/sqs_ingestion.py",
+    "adapters/kinesis_ingestion.py",
+    "adapters/s3_telemetry_archive.py",
     "adapters/telemetry_metrics_log.py",
     "api/v2/routers/integration_lifecycle.py",
     "services/ingest_processor.py",
     "services/ingest_state.py",
-    "services/ingress_redrive.py",
+    "services/keyed_retry.py",
     "services/integration_lifecycle.py",
     "services/trusted_mapping.py",
-    "telemetry_ingest.py",
-    "telemetry_ingest_loop.py",
+    "telemetry_composition.py",
     "telemetry_ingest_limits.py",
 )
 
@@ -432,9 +464,11 @@ def test_gate14_no_scan_no_new_index_no_new_table_and_no_cache_dependency() -> N
 # --- Runbook -------------------------------------------------------------------------------------
 
 RUNBOOK_SECTIONS = (
-    "Queues and grants",
+    "Stream, archive and grants",
     "Alarms and deadlines",
-    "DLQ drill",
+    "Dead-letter drill",
+    "Archive replay",
+    "Checkpoint restore",
     "Quarantine reconciliation drill",
     "Decommissioning",
     "Rollback",
@@ -461,33 +495,35 @@ def test_runbook_has_the_sections_in_order() -> None:
     assert runbook().startswith("# Telemetry Ingest Runbook\n")
 
 
-def test_runbook_records_the_queue_properties() -> None:
-    text = section("Queues and grants")
+def test_runbook_records_the_stream_properties() -> None:
+    text = section("Stream, archive and grants")
     for pattern in (
-        r"SSE",
-        r"4 days",
-        r"14 days",
-        r"`provider-ingress@1`",
-        r"`telemetry-ingress@1`",
-        r"`replay`",
+        r"one shard",
+        r"24 h retention",
+        r"server-side encryption",
+        r"365 days",
+        r"blocks public access",
+        r"`deadletter/",
         r"least privilege",
-        r"limnopulse-telemetry-ingress-dlq",
-        r"aws:SecureTransport",
+        r"`telemetry_stream` IAM user",
+        r"`testdata/infra/streams.json`",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
+    assert "`provider-ingress@1`" in runbook()
+    assert "`telemetry-ingress@1`" in section("Quarantine reconciliation drill")
 
 
 def test_runbook_alarms_and_deadlines() -> None:
     text = section("Alarms and deadlines")
     for pattern in (
-        r"queue[- ]age",
-        r"DLQ",
-        r"`maxReceiveCount`",
+        r"stream iterator age",
+        r"dead letter",
+        r"`INGRESS_RETRY_ATTEMPTS`",
         r"20.{0,3}45 minutes",
         r"14 days",
         r"quarantine",
         r"reconcil",
-        r"stopped worker",
+        r"stopped for longer",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
@@ -514,28 +550,37 @@ def _substitute(argv: list[str]) -> list[str]:
     return [values.get(arg, arg) for arg in argv]
 
 
-def test_runbook_dlq_drill_commands_parse_and_dry_run_is_the_default() -> None:
-    raw = markdown_section(runbook(), "DLQ drill")
-    commands = _commands(raw, "telemetry_dlq")
-    subcommands = [argv[0] for argv in commands]
-    assert "sample" in subcommands
-    assert ["redrive"] in [argv[:1] for argv in commands if "--apply" not in argv]
-    assert any(argv[0] == "redrive" and "--apply" in argv for argv in commands)
+def test_runbook_dead_letter_drill_commands_parse_and_dry_run_is_the_default() -> None:
+    raw = markdown_section(runbook(), "Dead-letter drill")
+    commands = _commands(raw, "telemetry_replay")
+    assert ["dead-letters"] in [argv[:1] for argv in commands if "--apply" not in argv]
+    assert any(argv[0] == "dead-letters" and "--apply" in argv for argv in commands)
     for argv in commands:
-        args = telemetry_dlq._parser().parse_args(_substitute(argv))
-        assert args.command in {"sample", "redrive"}
-        if args.command == "redrive" and "--apply" not in argv:
-            assert args.apply is False
+        args = telemetry_replay._parser().parse_args(_substitute(argv))
+        assert args.command == "dead-letters"
+        assert args.apply is ("--apply" in argv)
     text = " ".join(raw.split())
     for pattern in (
         r"dry run",
         r"diagnos",
         r"`--apply`",
-        r"test_gate7_\w+",
-        r"byte",
+        r"never its body",
         r"ran|rehears",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
+
+
+def test_runbook_archive_replay_commands_parse_and_dry_run_is_the_default() -> None:
+    raw = markdown_section(runbook(), "Archive replay")
+    commands = _commands(raw, "telemetry_replay")
+    assert ["archive"] in [argv[:1] for argv in commands if "--apply" not in argv]
+    assert any(argv[0] == "archive" and "--apply" in argv for argv in commands)
+    for argv in commands:
+        args = telemetry_replay._parser().parse_args(_substitute(argv))
+        assert args.command == "archive"
+        assert args.start < args.end
+        assert args.start.tzinfo is not None
+    assert "`--beyond-ledger`" in " ".join(raw.split())
 
 
 def test_runbook_quarantine_drill_commands_parse_and_cover_reruns() -> None:
@@ -560,27 +605,27 @@ def test_runbook_quarantine_drill_commands_parse_and_cover_reruns() -> None:
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
 
-def test_runbook_decommissioning_fences_queued_messages() -> None:
+def test_runbook_decommissioning_fences_replays_and_drops_publishes() -> None:
     text = section("Decommissioning")
     for pattern in (
         r"decommission",
         r"`fenced_integration_decommissioned`",
         r"`fenced_account_revoked`",
         r"temporary fence",
-        r"`maxReceiveCount`",
+        r"`INGRESS_RETRY_ATTEMPTS`",
         r"certificate",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
 
-def test_runbook_rollback_stops_the_worker_and_keeps_the_queued_messages() -> None:
+def test_runbook_rollback_stops_the_job_and_keeps_the_records() -> None:
     raw = markdown_section(runbook(), "Rollback")
     items = numbered_items(raw)
     assert len(items) == 2
-    assert re.search(r"`telemetry-ingest` replicas to 0", items[0])
-    assert re.search(r"never purge", items[1], re.IGNORECASE)
+    assert re.search(r"`telemetry-stream` replicas to 0", items[0])
+    assert re.search(r"Retain the data", items[1], re.IGNORECASE)
     text = " ".join(raw.split())
-    for pattern in (r"§24", r"retain", r"DLQ", r"`telemetry_ingress = true`", r"14 days"):
+    for pattern in (r"§24", r"retain", r"`telemetry_ingress = true`", r"24 h", r"365 days"):
         assert re.search(pattern, text, re.IGNORECASE), pattern
 
 

@@ -8,12 +8,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_EXECUTION_BASELINE = (
-    "141e108a479c983ed3a5efcbe729a30a43ab0ecb"
-)
-EXPECTED_RUNTIME_BASELINE = (
-    "37dd32e68e4bd7d00993eeda38276420a775cc5c"
-)
+EXPECTED_EXECUTION_BASELINE = "141e108a479c983ed3a5efcbe729a30a43ab0ecb"
+EXPECTED_RUNTIME_BASELINE = "37dd32e68e4bd7d00993eeda38276420a775cc5c"
 EXPECTED = {
     "FastAPI control plane": "implemented",
     "Tenant membership authorization": "implemented",
@@ -60,7 +56,8 @@ EXPECTED_INVENTORY_METADATA = {
     "AWS IoT direct adapter": (
         "implemented",
         "Keep AWS identifiers and credentials in integration records behind the adapter; "
-        "the only device ingress (ADR-022), on while `telemetry_ingress` is true.",
+        "the only device ingress (ADR-022), streaming through Kinesis to the self-hosted "
+        "Flink job (ADR-023), on while `telemetry_ingress` is true.",
         "Phase 5",
     ),
     "Billing/Push/SMS/commands": (
@@ -97,6 +94,7 @@ EXPECTED_ADR_FILES = (
     "ADR-020-each-worker-role-is-a-supervised-process.md",
     "ADR-021-delivery-is-gitops-on-k3s.md",
     "ADR-022-iot-core-is-the-only-device-ingress.md",
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -173,6 +171,9 @@ EXPECTED_ADR_TITLES = {
     "ADR-022-iot-core-is-the-only-device-ingress.md": (
         "# ADR-022 — AWS IoT Core is the only device ingress."
     ),
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md": (
+        "# ADR-023 — Telemetry streams through Kinesis to a self-hosted Flink job."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -201,7 +202,14 @@ EXPECTED_ADR_ENTRY_PHASES = {
     ),
     "ADR-021-delivery-is-gitops-on-k3s.md": "Delivery after the Compose production path",
     "ADR-022-iot-core-is-the-only-device-ingress.md": "After the Phase 5 AWS IoT cutover",
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md": "After the ADR-022 cutover",
 }
+ADR_STATUS_NOTES_ON_ADR_023 = frozenset(
+    {
+        "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
+        "ADR-022-iot-core-is-the-only-device-ingress.md",
+    }
+)
 EXPECTED_ADR_SECTION_HEADINGS = (
     "## Context",
     "## Decision",
@@ -575,6 +583,7 @@ REQUIRED_ADR_GATE_PATTERNS = {
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
     "ADR-021-delivery-is-gitops-on-k3s.md": (),
     "ADR-022-iot-core-is-the-only-device-ingress.md": (),
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md": (),
 }
 FORBIDDEN_ADR_GATE_PATTERNS = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -835,6 +844,7 @@ FORBIDDEN_ADR_GATE_PATTERNS = {
     "ADR-020-each-worker-role-is-a-supervised-process.md": (),
     "ADR-021-delivery-is-gitops-on-k3s.md": (),
     "ADR-022-iot-core-is-the-only-device-ingress.md": (),
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md": (),
     "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md": (
         r"\bStripe webhook ingress may return 2xx before durable queue acceptance\b",
         r"\btransient Stripe enqueue failure may return 2xx instead of 5xx\b",
@@ -895,8 +905,7 @@ CODEX_REVIEW_GATE_CASES = (
             "evidence."
         ),
         "inverted_clause": (
-            "The content snapshot may be resolved or overwritten at attempt time "
-            "after fanout."
+            "The content snapshot may be resolved or overwritten at attempt time after fanout."
         ),
         "forbidden_pattern": (
             r"\bthe content snapshot may be resolved or overwritten at attempt time "
@@ -1059,8 +1068,7 @@ CODEX_REVIEW_GATE_CASES = (
             "dispatch; no provider call may begin until that durable claim succeeds."
         ),
         "inverted_clause": (
-            "Phase 8 may call the provider before persisting or durably claiming command "
-            "intent."
+            "Phase 8 may call the provider before persisting or durably claiming command intent."
         ),
         "forbidden_pattern": (
             r"\bPhase 8 may call the provider before persisting or durably claiming "
@@ -1078,9 +1086,7 @@ CODEX_REVIEW_GATE_CASES = (
             "Unsupported destination locales must be rejected or use only an explicit "
             "versioned template fallback; no implicit locale fallback is allowed."
         ),
-        "inverted_clause": (
-            "Unsupported destination locales may use an implicit locale fallback."
-        ),
+        "inverted_clause": ("Unsupported destination locales may use an implicit locale fallback."),
         "forbidden_pattern": (
             r"\bUnsupported destination locales may use an implicit locale fallback\b"
         ),
@@ -1385,8 +1391,7 @@ CODEX_REVIEW_GATE_CASES = (
             "corrected."
         ),
         "inverted_clause": (
-            "Phase 4 may rely on webhook retries and DLQs without periodic Stripe "
-            "reconciliation."
+            "Phase 4 may rely on webhook retries and DLQs without periodic Stripe reconciliation."
         ),
         "forbidden_pattern": (
             r"\bPhase 4 may rely on webhook retries and DLQs without periodic Stripe "
@@ -1542,8 +1547,7 @@ CODEX_REVIEW_GATE_CASES = (
             "destinations retain no decryptable PII."
         ),
         "inverted_clause": (
-            "Account deletion may retain decryptable raw Push tokens or phone numbers "
-            "indefinitely."
+            "Account deletion may retain decryptable raw Push tokens or phone numbers indefinitely."
         ),
         "forbidden_pattern": (
             r"\bAccount deletion may retain decryptable raw Push tokens or phone numbers "
@@ -2078,9 +2082,9 @@ def semantic_gate_inversions(filename: str, gate_body: str) -> tuple[str, ...]:
             rf"|{predicate}\b[^;.!?]{{0,80}}\b(?:is|are)\s+"
             rf"(?:allowed|permitted)\b"
         )
-        return (
-            contains(sentence, permission) and not contains(sentence, scoped_no)
-        ) or contains(sentence, explicitly_allowed)
+        return (contains(sentence, permission) and not contains(sentence, scoped_no)) or contains(
+            sentence, explicitly_allowed
+        )
 
     inversions: list[str] = []
     for sentence in segments:
@@ -2263,14 +2267,9 @@ def mutate_planversion_row(
     old_fragment: str,
     new_fragment: str,
 ) -> None:
-    adr_path = (
-        adr_root
-        / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-    )
+    adr_path = adr_root / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
     lines = adr_path.read_text(encoding="utf-8").splitlines()
-    row_index = next(
-        index for index, line in enumerate(lines) if line.startswith(f'  "{tier}":')
-    )
+    row_index = next(index for index, line in enumerate(lines) if line.startswith(f'  "{tier}":'))
     assert old_fragment in lines[row_index]
     lines[row_index] = lines[row_index].replace(old_fragment, new_fragment, 1)
     adr_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2320,18 +2319,13 @@ def inventory_rows(
 
 
 def test_inventory_uses_the_approved_statuses() -> None:
-    assert {
-        surface: row[0] for surface, row in inventory_rows().items()
-    } == EXPECTED
+    assert {surface: row[0] for surface, row in inventory_rows().items()} == EXPECTED
 
 
 def inventory_metadata(
     path: Path = ROOT / "docs/current-state.md",
 ) -> dict[str, tuple[str, ...]]:
-    return {
-        surface: (row[0], *row[2:])
-        for surface, row in inventory_rows(path).items()
-    }
+    return {surface: (row[0], *row[2:]) for surface, row in inventory_rows(path).items()}
 
 
 def assert_inventory_metadata(path: Path = ROOT / "docs/current-state.md") -> None:
@@ -2349,9 +2343,7 @@ def assert_architecture_baseline_metadata(
     architecture_path: Path = ROOT / "docs/architecture.md",
 ) -> None:
     current_state = current_state_path.read_text(encoding="utf-8")
-    assert f"**Execution baseline:** `main@{EXPECTED_EXECUTION_BASELINE}`" in (
-        current_state
-    )
+    assert f"**Execution baseline:** `main@{EXPECTED_EXECUTION_BASELINE}`" in (current_state)
     assert f"**Runtime baseline:** `{EXPECTED_RUNTIME_BASELINE}`" in current_state
     assert (
         "`f0ce773` is the pre-#47 runtime baseline and includes the alert-evaluator "
@@ -2412,9 +2404,7 @@ def test_architecture_baseline_metadata_rejects_mutation(
     shutil.copy(ROOT / "docs/current-state.md", current_state_path)
     shutil.copy(ROOT / "docs/architecture.md", architecture_path)
     target_path = (
-        current_state_path
-        if relative_path.endswith("current-state.md")
-        else architecture_path
+        current_state_path if relative_path.endswith("current-state.md") else architecture_path
     )
     record = target_path.read_text(encoding="utf-8")
     mutated = record.replace(old, new, 1)
@@ -2516,9 +2506,15 @@ def assert_adr_inventory(adr_root: Path) -> None:
                 flags=re.MULTILINE,
             )
         )
-        assert status_lines == ("Accepted",), (
-            f"dedicated ADR status must be exactly Accepted: {filename}"
-        )
+        if filename in ADR_STATUS_NOTES_ON_ADR_023:
+            assert len(status_lines) == 1 and re.fullmatch(
+                r"Accepted\. .*\]\(ADR-023-telemetry-streams-through-kinesis-and-flink\.md\).*",
+                status_lines[0],
+            ), f"dedicated ADR status must be Accepted with an ADR-023 note: {filename}"
+        else:
+            assert status_lines == ("Accepted",), (
+                f"dedicated ADR status must be exactly Accepted: {filename}"
+            )
         decision = re.search(
             r"(?ms)^## Decision\n\n(.*?)(?=^## Consequences$)",
             record,
@@ -2536,9 +2532,7 @@ def assert_adr_inventory(adr_root: Path) -> None:
             record,
         )
         gate_body = implementation_gate.group(1) if implementation_gate else ""
-        assert gate_body.strip(), (
-            f"normative implementation gate must be non-empty: {filename}"
-        )
+        assert gate_body.strip(), f"normative implementation gate must be non-empty: {filename}"
         required_gate_patterns = REQUIRED_ADR_GATE_PATTERNS.get(filename, ())
         if required_gate_patterns:
             missing_patterns = tuple(
@@ -2551,12 +2545,9 @@ def assert_adr_inventory(adr_root: Path) -> None:
                 )
             )
             assert not missing_patterns, (
-                f"normative implementation gate markers missing in {filename}: "
-                f"{missing_patterns}"
+                f"normative implementation gate markers missing in {filename}: {missing_patterns}"
             )
-            if filename == (
-                "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-            ):
+            if filename == ("ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"):
                 missing_enterprise_requirements = tuple(
                     label
                     for label, pattern in ENTERPRISE_PLAN_VERSION_REQUIREMENTS
@@ -2580,12 +2571,9 @@ def assert_adr_inventory(adr_root: Path) -> None:
                 )
             ) + semantic_gate_inversions(filename, gate_body)
             assert not forbidden_patterns, (
-                f"normative implementation gate inversions in {filename}: "
-                f"{forbidden_patterns}"
+                f"normative implementation gate inversions in {filename}: {forbidden_patterns}"
             )
-            if filename == (
-                "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-            ):
+            if filename == ("ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"):
                 serialized_mapping_matches = tuple(
                     re.finditer(
                         r"(?ms)Phase 4 must freeze and test this exact serialized launch "
@@ -2594,9 +2582,7 @@ def assert_adr_inventory(adr_root: Path) -> None:
                         gate_body,
                     )
                 )
-                assert serialized_mapping_matches, (
-                    "exact launch SMS mapping is missing"
-                )
+                assert serialized_mapping_matches, "exact launch SMS mapping is missing"
                 assert len(serialized_mapping_matches) == 1, (
                     "exact launch SMS mapping must appear exactly once"
                 )
@@ -2607,9 +2593,7 @@ def assert_adr_inventory(adr_root: Path) -> None:
                         object_pairs_hook=reject_duplicate_json_keys,
                     )
                 except json.JSONDecodeError as error:
-                    raise AssertionError(
-                        "exact launch SMS mapping must be valid JSON"
-                    ) from error
+                    raise AssertionError("exact launch SMS mapping must be valid JSON") from error
                 except ValueError as error:
                     raise AssertionError(
                         "exact launch SMS mapping must not contain duplicate keys"
@@ -2727,8 +2711,7 @@ def test_adr_record_requires_dedicated_accepted_status(tmp_path: Path) -> None:
         1,
     ).replace(
         "\n## Non-goals",
-        "\nHistorical note: the earlier draft contained **Status:** Accepted.\n\n"
-        "## Non-goals",
+        "\nHistorical note: the earlier draft contained **Status:** Accepted.\n\n## Non-goals",
         1,
     )
     assert proposed_with_history != record
@@ -2828,10 +2811,7 @@ def test_normative_implementation_gate_cannot_be_removed(
 
 def test_billing_gate_forbids_false_active_monitoring(tmp_path: Path) -> None:
     adr_root = copy_adr_fixture(tmp_path)
-    adr_path = (
-        adr_root
-        / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-    )
+    adr_path = adr_root / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
     record = adr_path.read_text(encoding="utf-8")
     weakened_gate = record.replace(
         "No grace, restricted, or suspended path may report monitoring as active",
@@ -4161,14 +4141,8 @@ def test_generic_push_template_gate_rejects_content_mutation(
 
 @pytest.mark.parametrize(
     ("tier", "old", "new"),
-    tuple(
-        (tier, '"overage": false', '"overage": true')
-        for tier in EXPECTED_PLAN_SMS_LIMITS
-    )
-    + tuple(
-        (tier, ', "overage": false', "")
-        for tier in EXPECTED_PLAN_SMS_LIMITS
-    ),
+    tuple((tier, '"overage": false', '"overage": true') for tier in EXPECTED_PLAN_SMS_LIMITS)
+    + tuple((tier, ', "overage": false', "") for tier in EXPECTED_PLAN_SMS_LIMITS),
 )
 def test_planversion_gate_rejects_missing_or_enabled_sms_overage(
     tmp_path: Path,
@@ -4243,10 +4217,7 @@ def test_planversion_gate_rejects_duplicate_serialized_launch_sms_mapping(
     tmp_path: Path,
 ) -> None:
     adr_root = copy_adr_fixture(tmp_path)
-    adr_path = (
-        adr_root
-        / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-    )
+    adr_path = adr_root / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
     record = adr_path.read_text(encoding="utf-8")
     mapping_match = re.search(
         r"(?ms)Phase 4 must freeze and test this exact serialized launch SMS mapping; "
@@ -4266,10 +4237,7 @@ def test_planversion_gate_rejects_duplicate_serialized_launch_sms_key(
     tmp_path: Path,
 ) -> None:
     adr_root = copy_adr_fixture(tmp_path)
-    adr_path = (
-        adr_root
-        / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
-    )
+    adr_path = adr_root / "ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md"
     record = adr_path.read_text(encoding="utf-8")
     trial_row = '  "Trial": {"critical": false, '
     duplicated_trial_row = '  "Trial": {"critical": false, "critical": false, '

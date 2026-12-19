@@ -8,9 +8,10 @@ from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError, EndpointConnectionError
 from pydantic import ValidationError
 
-from limnopulse_core.core.errors import IngressQueueError
+from limnopulse_core.core.errors import IngressRecordTooLarge, IngressStreamError
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
+    MAX_INGRESS_RECORD_BYTES,
     ComponentMark,
     IngestMarks,
     IngressEnvelope,
@@ -38,10 +39,8 @@ from tests.support.ingestion_contract_kits import (
 )
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_fakes import (
-    FakeIngressQueue,
-    Faults,
     quarantine_subject,
-    queue_subject,
+    stream_subject,
     trusted_mapping_subject,
 )
 
@@ -201,25 +200,49 @@ def test_audit_items_and_replay_ids_refuse_bad_input() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fake_queue_refuses_stale_receipt_handles() -> None:
-    subject = queue_subject()
-    await subject.producer.send(envelope())
-    (first,) = await subject.consumer.receive(max_messages=1, wait_seconds=0, visibility_seconds=30)
-    await subject.consumer.change_visibility(first, 0)
-    (second,) = await subject.consumer.receive(
-        max_messages=1, wait_seconds=0, visibility_seconds=30
-    )
+async def test_fake_stream_returns_increasing_sequence_numbers_and_keeps_the_partition_key() -> (
+    None
+):
+    subject = stream_subject()
 
-    for call in (
-        subject.consumer.change_visibility(first, 30),
-        subject.consumer.delete(first),
-    ):
-        with pytest.raises(IngressQueueError) as exc_info:
-            await call
-        assert exc_info.value.retryable is False
-    await subject.consumer.delete(second)
-    with pytest.raises(IngressQueueError):
-        await subject.consumer.change_visibility(second, 30)
+    first = await subject.producer.put("a", partition_key="di_1")
+    second = await subject.producer.put("b", partition_key="di_1")
+
+    assert first < second
+    assert subject.produced() == [("a", "di_1"), ("b", "di_1")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "partition_key"),
+    [
+        ("x" * MAX_INGRESS_RECORD_BYTES, "di_1"),
+        ("x", ""),
+    ],
+    ids=["over-the-record-limit", "no-partition-key"],
+)
+async def test_fake_stream_refuses_records_the_service_would_refuse(
+    body: str, partition_key: str
+) -> None:
+    subject = stream_subject()
+
+    with pytest.raises(IngressRecordTooLarge):
+        await subject.producer.put(body, partition_key=partition_key)
+
+    assert subject.produced() == []
+
+
+@pytest.mark.asyncio
+async def test_fake_stream_faults_surface_the_injected_error() -> None:
+    subject = stream_subject()
+    error = IngressStreamError("throttled", retryable=True)
+    subject.fail_next("put", error)
+
+    with pytest.raises(IngressStreamError) as exc_info:
+        await subject.producer.put("a", partition_key="di_1")
+
+    assert exc_info.value is error
+    assert await subject.producer.put("a", partition_key="di_1")
 
 
 @pytest.mark.asyncio
@@ -269,58 +292,6 @@ def test_fence_rows_bound_oversized_observations() -> None:
 
 
 # Orchestrator PR audit (21a3fd9) --------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "parameters",
-    [
-        {"max_messages": 0, "wait_seconds": 0, "visibility_seconds": 30},
-        {"max_messages": 11, "wait_seconds": 0, "visibility_seconds": 30},
-        {"max_messages": 1, "wait_seconds": 21, "visibility_seconds": 30},
-        {"max_messages": 1, "wait_seconds": -1, "visibility_seconds": 30},
-        {"max_messages": 1, "wait_seconds": 0, "visibility_seconds": 43_201},
-        {"max_messages": 1, "wait_seconds": 0, "visibility_seconds": -1},
-    ],
-    ids=["max-0", "max-11", "wait-21", "wait-neg", "visibility-high", "visibility-neg"],
-)
-async def test_fake_queue_rejects_out_of_range_receive_parameters(parameters: dict) -> None:
-    subject = queue_subject()
-    await subject.producer.send(envelope())
-
-    with pytest.raises(IngressQueueError) as exc_info:
-        await subject.consumer.receive(**parameters)
-
-    assert exc_info.value.retryable is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("seconds", [-5, 43_201, 99_999])
-async def test_fake_queue_rejects_out_of_range_visibility_changes(seconds: int) -> None:
-    subject = queue_subject()
-    await subject.producer.send(envelope())
-    (message,) = await subject.consumer.receive(
-        max_messages=1, wait_seconds=0, visibility_seconds=30
-    )
-
-    with pytest.raises(IngressQueueError):
-        await subject.consumer.change_visibility(message, seconds)
-    await subject.consumer.change_visibility(message, 43_200)
-
-
-@pytest.mark.asyncio
-async def test_fake_queue_refuses_heartbeats_after_visibility_lapsed() -> None:
-    clock = [100.0]
-    queue = FakeIngressQueue(Faults(), clock=lambda: clock[0])
-    await queue.send(envelope())
-    (message,) = await queue.receive(max_messages=1, wait_seconds=0, visibility_seconds=30)
-
-    await queue.change_visibility(message, 30)  # in flight: extends to 130
-    clock[0] = 131.0
-    with pytest.raises(IngressQueueError) as exc_info:
-        await queue.change_visibility(message, 30)
-
-    assert exc_info.value.retryable is False
 
 
 def test_fake_faults_reject_unknown_operations() -> None:

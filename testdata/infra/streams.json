@@ -1,0 +1,23 @@
+{
+  "telemetry": {
+    "shard_count": 1,
+    "retention_hours": 24,
+    "partition_key": "${topic(3)}",
+    "completion_ttl_seconds": 2592000,
+    "retry_attempts": 8,
+    "pending_max_attempts": 7,
+    "archive": {
+      "prefix": "raw/",
+      "hour_path": "!{timestamp:yyyy/MM/dd/HH}/",
+      "dead_letter_prefix": "deadletter/",
+      "compression": "GZIP",
+      "buffer_interval_seconds": 900,
+      "buffer_size_mb": 128,
+      "delimiter": "\n",
+      "expiration_days": 365
+    },
+    "consumer": {
+      "empty_fetch_interval_ms_min": 1000
+    }
+  }
+}
