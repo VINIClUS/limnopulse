@@ -10,12 +10,14 @@ from tests.support.influx_harness import influx_bucket  # noqa: F401
 from tests.support.ingestion_harness import (  # noqa: F401
     RUN_ENV,
     ensure_services_ready,
+    ingestion_bucket,
     ingestion_queue_pair,
+    ingestion_stream,
     ingestion_tables,
 )
 
 _HERE = Path(__file__).resolve().parent
-# Tests using these need neither ElasticMQ nor DynamoDB Local, so they skip the readiness wait.
+# Tests using these need none of the emulators, so they skip the readiness wait.
 _NON_SERVICE_FIXTURES = frozenset({"influx_bucket", "echo_server"})
 
 

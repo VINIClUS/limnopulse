@@ -32,4 +32,4 @@ ENV PATH="/app/.venv/bin:$PATH"
 USER nonroot:nonroot
 STOPSIGNAL SIGTERM
 HEALTHCHECK NONE
-ENTRYPOINT ["python", "-m", "limnopulse_workers.telemetry_ingest"]
+ENTRYPOINT ["python", "-m", "limnopulse_workers.aws_iot_provisioning"]

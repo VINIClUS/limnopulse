@@ -1,7 +1,6 @@
 import json
 import logging
 import threading
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -10,7 +9,7 @@ from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateR
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import ACCOUNT, COMPONENT, DEVICE, TENANT
-from tests.support.ingestion_harness import IngestionTables, dynamodb_client, sqs_client
+from tests.support.ingestion_harness import IngestionTables, dynamodb_client
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 
 TIME_MIN = "1970-01-01T00:00:00Z"
@@ -51,52 +50,6 @@ class MetricLines(logging.Handler):
     def labels(self, metric: str) -> list[dict[str, str]]:
         with self._lock:
             return [dict(r["labels"]) for r in self.records if r["metric"] == metric]
-
-
-def queue_counts(url: str) -> tuple[int, int]:
-    attributes = sqs_client().get_queue_attributes(
-        QueueUrl=url,
-        AttributeNames=["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"],
-    )["Attributes"]
-    return (
-        int(attributes["ApproximateNumberOfMessages"]),
-        int(attributes["ApproximateNumberOfMessagesNotVisible"]),
-    )
-
-
-def drain_bodies(url: str, *, expected: int, attempts: int = 20) -> list[str]:
-    sqs = sqs_client()
-    bodies: list[str] = []
-    for _ in range(attempts):
-        if expected and len(bodies) >= expected:
-            break
-        response = sqs.receive_message(
-            QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=1, VisibilityTimeout=30
-        )
-        for message in response.get("Messages") or []:
-            bodies.append(message["Body"])
-            sqs.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
-    return bodies
-
-
-def peek_dlq(url: str, *, expected: int) -> list[str]:
-    sqs = sqs_client()
-    seen: dict[str, str] = {}
-    for _ in range(20):
-        if len(seen) >= expected:
-            break
-        response = sqs.receive_message(
-            QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=1, VisibilityTimeout=0
-        )
-        for message in response.get("Messages") or []:
-            seen[message["MessageId"]] = message["Body"]
-    return list(seen.values())
-
-
-def resend(url: str, bodies: Sequence[str]) -> None:
-    sqs = sqs_client()
-    for body in bodies:
-        sqs.send_message(QueueUrl=url, MessageBody=body)
 
 
 async def quarantine_rows(tables: IngestionTables, tenant: str = TENANT) -> list[Any]:

@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "dev" / "sensor_sim.py"
 PROFILES = load_profiles()
 COMPONENT = "cmp_" + "3" * 32
-QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
+STREAM_NAME = "lp-local-telemetry"
 EVERY_FAULT = [f"{kind.value}:0.3" for kind in FaultKind]
 
 
@@ -389,22 +389,22 @@ def test_configs_reject_impossible_settings() -> None:
         simulate(SimulationConfig(seed=1, metrics=("water.unknown",)))
 
 
-class _Queue:
+class _Stream:
     def __init__(self, failing_at: int | None = None) -> None:
-        self.sent: list[tuple[str, str]] = []
+        self.puts: list[tuple[str, bytes, str]] = []
         self.failing_at = failing_at
 
-    def send_message(self, *, QueueUrl: str, MessageBody: str) -> dict[str, str]:
-        if self.failing_at is not None and len(self.sent) == self.failing_at:
-            raise RuntimeError("queue unavailable")
-        self.sent.append((QueueUrl, MessageBody))
-        return {"MessageId": f"m-{len(self.sent)}"}
+    def put_record(self, *, StreamName: str, Data: bytes, PartitionKey: str) -> dict[str, str]:
+        if self.failing_at is not None and len(self.puts) == self.failing_at:
+            raise RuntimeError("stream unavailable")
+        self.puts.append((StreamName, Data, PartitionKey))
+        return {"SequenceNumber": f"s-{len(self.puts)}"}
 
 
-def test_queue_url_sends_each_message_unchanged_to_the_queue(
+def test_stream_name_puts_each_message_unchanged_keyed_by_the_device_integration(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    queue = _Queue()
+    stream = _Stream()
     config = SimulationConfig(seed=3, steps=3, faults=(Fault(FaultKind.DUPLICATE, 1.0, 1.0),))
     expected = deliveries(config, DeviceIdentity(component_id=COMPONENT))
 
@@ -419,36 +419,37 @@ def test_queue_url_sends_each_message_unchanged_to_the_queue(
                 "duplicate:1",
                 "--component-id",
                 COMPONENT,
-                "--queue-url",
-                QUEUE_URL,
+                "--stream-name",
+                STREAM_NAME,
             ],
-            client_factory=lambda: queue,
+            client_factory=lambda: stream,
             sleep=lambda seconds: None,
             clock=lambda: datetime(2100, 1, 1, tzinfo=UTC),
         )
         == 0
     )
 
-    assert len(queue.sent) == len(expected) == 6
-    for (url, body), item in zip(queue.sent, expected, strict=True):
-        assert url == QUEUE_URL
-        assert json.loads(body) == item["message"]
-        assert ProviderIngressMessage.model_validate_json(body)
-    assert capsys.readouterr().out.count("message_id=") == 6
+    assert len(stream.puts) == len(expected) == 6
+    for (name, data, key), item in zip(stream.puts, expected, strict=True):
+        assert name == STREAM_NAME
+        assert json.loads(data) == item["message"]
+        assert key == item["message"]["device_integration_id"]
+        assert ProviderIngressMessage.model_validate_json(data)
+    assert capsys.readouterr().out.count("sequence_number=") == 6
 
 
-def test_a_queue_failure_stops_the_run_with_the_error() -> None:
-    queue = _Queue(failing_at=1)
+def test_a_stream_failure_stops_the_run_with_the_error() -> None:
+    stream = _Stream(failing_at=1)
     config = SimulationConfig(seed=3, steps=3)
 
-    with pytest.raises(RuntimeError, match="queue unavailable"):
-        send_deliveries(deliveries(config, DeviceIdentity()), queue, QUEUE_URL)
+    with pytest.raises(RuntimeError, match="stream unavailable"):
+        send_deliveries(deliveries(config, DeviceIdentity()), stream, STREAM_NAME)
 
-    assert len(queue.sent) == 1
+    assert len(stream.puts) == 1
 
 
-def test_a_live_queue_run_paces_deliveries_on_the_simulated_timeline() -> None:
-    queue = _Queue()
+def test_a_live_stream_run_paces_deliveries_on_the_simulated_timeline() -> None:
+    stream = _Stream()
     start = datetime(2030, 1, 1, tzinfo=UTC)
     elapsed: list[float] = []
 
@@ -459,33 +460,33 @@ def test_a_live_queue_run_paces_deliveries_on_the_simulated_timeline() -> None:
 
     assert (
         main(
-            [*arguments, "--queue-url", QUEUE_URL],
-            client_factory=lambda: queue,
+            [*arguments, "--stream-name", STREAM_NAME],
+            client_factory=lambda: stream,
             clock=clock,
             sleep=elapsed.append,
         )
         == 0
     )
     assert elapsed == [60.0, 60.0]
-    assert len(queue.sent) == 3
+    assert len(stream.puts) == 3
 
 
 def test_sending_without_a_schedule_never_sleeps() -> None:
-    queue = _Queue()
+    stream = _Stream()
     slept: list[float] = []
     items = deliveries(SimulationConfig(seed=1, steps=3), DeviceIdentity())
 
-    send_deliveries(items, queue, QUEUE_URL, sleep=slept.append)
+    send_deliveries(items, stream, STREAM_NAME, sleep=slept.append)
 
     assert slept == []
-    assert len(queue.sent) == 3
+    assert len(stream.puts) == 3
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
         [],
-        ["--emit", "jsonl", "--queue-url", QUEUE_URL],
+        ["--emit", "jsonl", "--stream-name", STREAM_NAME],
         ["--emit", "csv"],
         ["--target", "http://127.0.0.1:9/ingest/v2/observations"],
         ["--emit", "jsonl", "--entry-point", "iot"],
@@ -543,17 +544,17 @@ def test_the_readme_rehearsal_sends_observations_after_the_seeded_deployment_sta
     arguments = sensor_sim.build_parser().parse_args(
         [item.replace("<device_integration_id>", "di_" + "1" * 32) for item in argv]
     )
-    assert arguments.queue_url
+    assert arguments.stream_name
     assert arguments.start > datetime.now(UTC) - timedelta(minutes=1)
 
 
-def test_the_queue_client_uses_the_worker_local_sqs_configuration(
+def test_the_stream_client_uses_the_worker_local_kinesis_configuration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "local")
     monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.setenv("SQS_ENDPOINT_URL", "http://localhost:9324")
+    monkeypatch.setenv("KINESIS_ENDPOINT_URL", "http://localhost:4568")
     captured: dict[str, Any] = {}
 
     def fake_client(service: str, **kwargs: Any) -> object:
@@ -562,11 +563,11 @@ def test_the_queue_client_uses_the_worker_local_sqs_configuration(
         return object()
 
     monkeypatch.setattr("scripts.dev.sensor_sim.boto3.client", fake_client)
-    sensor_sim.queue_client()
+    sensor_sim.stream_client()
     assert captured == {
-        "service": "sqs",
+        "service": "kinesis",
         "region_name": "us-east-1",
-        "endpoint_url": "http://localhost:9324",
+        "endpoint_url": "http://localhost:4568",
         "aws_access_key_id": "local",
         "aws_secret_access_key": "local",
     }

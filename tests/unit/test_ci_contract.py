@@ -24,6 +24,15 @@ DYNAMODB_LOCAL_IMAGE = (
     "amazon/dynamodb-local:3.3.2"
     "@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86"
 )
+KINESIS_MOCK_IMAGE = (
+    "ghcr.io/etspaceman/kinesis-mock:0.4.13"
+    "@sha256:244b8b16b63a8d387c5aeb2b7cb7371d98dd42056c3c65b16f4417642bc34132"
+)
+MOTO_IMAGE = (
+    "motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219"
+)
+FLINK_CONNECTOR_SHA256 = "204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515"
+SETUP_JAVA = "actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880"
 ELASTICMQ_JAR_SHA256 = "30a81f56a40b670fafc3f32b0f09f3baf59ad2645edaf17bc2e79170c75479f2"
 DYNAMODB_LOCAL_SHA256 = "7a94eb65f81aee270738751a4e5e3e6a7ad02a5d25194f55b83e08ec2ba6342b"
 REDIS_IMAGE = (
@@ -52,6 +61,14 @@ INGESTION_RECIPE = [
     "uv sync --locked --extra dev",
     "RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 uv run --locked --no-sync python -m "
     "pytest -q tests/ingestion",
+]
+STREAM_RECIPE = [
+    "uv lock --check --project packages/stream",
+    "uv sync --locked --project packages/stream --extra dev",
+    'TELEMETRY_STREAM_CONNECTOR_JAR="$(scripts/dev/fetch_flink_connector.sh)" '
+    "RUN_STREAM_INTEGRATION=1 RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 "
+    "uv run --locked --no-sync --project packages/stream python -m pytest -q "
+    "--confcutdir=tests/stream tests/stream",
 ]
 
 
@@ -139,7 +156,12 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
             "verify-influx",
         ),
         "ingestion": (
-            ["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"],
+            [
+                "actions/checkout",
+                "actions/setup-python",
+                "astral-sh/setup-uv",
+                "actions/setup-java",
+            ],
             "verify-ingestion",
         ),
         "lint": (["actions/checkout", "actions/setup-python", "astral-sh/setup-uv"], "lint"),
@@ -186,7 +208,11 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
             assert sorted(actions) == sorted(expected_actions)
         else:
             assert actions == expected_actions
-        assert runs == [f"make {target}"]
+        assert runs == (
+            ["make verify-ingestion", "make verify-stream"]
+            if job_name == "ingestion"
+            else [f"make {target}"]
+        )
 
     frontend_steps = workflow["jobs"]["frontend"]["steps"]
     frontend_actions = [step["uses"].partition("@")[0] for step in frontend_steps if "uses" in step]
@@ -260,10 +286,20 @@ def test_ingestion_job_runs_the_gate_against_pinned_emulators_and_influxdb() -> 
     job = workflow["jobs"]["ingestion"]
 
     services = {service["image"]: service for service in job["services"].values()}
-    assert set(services) == {ELASTICMQ_IMAGE, DYNAMODB_LOCAL_IMAGE, INFLUX_IMAGE}
-    assert len(job["services"]) == 3
+    assert set(services) == {
+        ELASTICMQ_IMAGE,
+        DYNAMODB_LOCAL_IMAGE,
+        INFLUX_IMAGE,
+        KINESIS_MOCK_IMAGE,
+        MOTO_IMAGE,
+    }
+    assert len(job["services"]) == 5
 
     assert services[ELASTICMQ_IMAGE]["ports"] in (["9324:9324"], ["127.0.0.1:9324:9324"])
+    assert services[KINESIS_MOCK_IMAGE]["ports"] in (["4568:4568"], ["127.0.0.1:4568:4568"])
+    assert services[MOTO_IMAGE]["ports"] in (["5000:5000"], ["127.0.0.1:5000:5000"])
+    for emulator in (KINESIS_MOCK_IMAGE, MOTO_IMAGE):
+        assert "--health-cmd" in services[emulator]["options"]
     # DynamoDB Local listens on 8000 in the container; the harness default is 8001.
     assert services[DYNAMODB_LOCAL_IMAGE]["ports"] in (["8001:8000"], ["127.0.0.1:8001:8000"])
 
@@ -280,7 +316,12 @@ def test_ingestion_job_runs_the_gate_against_pinned_emulators_and_influxdb() -> 
         assert "credentials" not in service
         assert "volumes" not in service
 
-    assert [step["run"] for step in job["steps"] if "run" in step] == ["make verify-ingestion"]
+    assert [step["run"] for step in job["steps"] if "run" in step] == [
+        "make verify-ingestion",
+        "make verify-stream",
+    ]
+    java = next(step for step in job["steps"] if step.get("uses", "").startswith(SETUP_JAVA))
+    assert java["with"] == {"distribution": "temurin", "java-version": "21"}
     # The harness defaults (endpoints, dummy credentials) already match the services.
     assert "env" not in job
     for step in job["steps"]:
@@ -294,17 +335,23 @@ def test_workspace_root_is_virtual_and_installs_every_member_package() -> None:
     assert "build-system" not in root
     assert root["project"]["name"] == "limnopulse"
     assert root["tool"]["uv"]["package"] is False
-    assert root["tool"]["uv"]["workspace"] == {"members": ["packages/*"]}
+    assert root["tool"]["uv"]["workspace"] == {
+        "members": ["packages/*"],
+        "exclude": ["packages/stream"],
+    }
     assert not (ROOT / "src").exists()
 
     members = {
         tomllib.loads(path.read_text(encoding="utf-8"))["project"]["name"]: path.parent
         for path in sorted((ROOT / "packages").glob("*/pyproject.toml"))
+        if f"packages/{path.parent.name}" not in root["tool"]["uv"]["workspace"]["exclude"]
     }
+    assert (ROOT / "packages/stream/uv.lock").is_file()
+    assert (ROOT / "packages/stream/src/limnopulse_stream/job.py").is_file()
     assert members["limnopulse-api"] == ROOT / "packages/api"
     assert (ROOT / "packages/api/src/limnopulse_api/main.py").is_file()
     assert members["limnopulse-workers"] == ROOT / "packages/workers"
-    assert (ROOT / "packages/workers/src/limnopulse_workers/telemetry_ingest.py").is_file()
+    assert (ROOT / "packages/workers/src/limnopulse_workers/telemetry_composition.py").is_file()
     assert not (ROOT / "packages/api/src/limnopulse_api/workers").exists()
     assert sorted(root["project"]["dependencies"]) == sorted(members)
     assert root["tool"]["uv"]["sources"] == {name: {"workspace": True} for name in members}
@@ -315,7 +362,9 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
     expected = {
         "verify-python": [
             "uv lock --check",
+            "uv lock --check --project packages/stream",
             "uv sync --locked --extra dev",
+            'TELEMETRY_STREAM_CONNECTOR_JAR="$(scripts/dev/fetch_flink_connector.sh)" '
             "uv run --locked --no-sync python -m pytest -q",
         ],
         "verify-go": ["go test -race ./..."],
@@ -333,6 +382,7 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         "verify",
         "verify-influx",
         "verify-ingestion",
+        "verify-stream",
         *expected,
         *QUALITY_TARGETS,
     }
@@ -345,6 +395,7 @@ def test_makefile_exposes_safe_reproducible_targets() -> None:
         **expected,
         "verify-influx": influx_recipe,
         "verify-ingestion": INGESTION_RECIPE,
+        "verify-stream": STREAM_RECIPE,
     }.items():
         result = subprocess.run(
             ["make", "--no-print-directory", "-n", "UV=uv", target],
@@ -408,16 +459,56 @@ def test_verify_ingestion_help_text_says_to_start_the_local_runners_first() -> N
     help_text = " ".join(comments)
 
     for runner in (
-        "scripts/dev/run_local_elasticmq.sh",
+        "scripts/dev/run_local_kinesis.sh",
+        "scripts/dev/run_local_s3.sh",
         "scripts/dev/run_local_dynamodb.sh",
         "scripts/dev/run_local_influxd.sh",
     ):
         assert runner in help_text
+    assert "scripts/dev/run_local_elasticmq.sh" in help_text
 
     # Like verify-influx, the gate needs services and stays out of the aggregate target.
     verify_rule = re.search(r"^verify:(.*)$", "\n".join(lines), flags=re.MULTILINE)
     assert verify_rule is not None
     assert "verify-ingestion" not in verify_rule.group(1).split()
+
+
+def test_verify_stream_help_text_names_its_environment_and_stays_out_of_the_aggregate() -> None:
+    lines = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    target = lines.index(next(line for line in lines if line.startswith("verify-stream:")))
+    comments: list[str] = []
+    for line in reversed(lines[:target]):
+        if not line.startswith("#"):
+            break
+        comments.insert(0, line)
+    help_text = " ".join(comments)
+
+    assert "packages/stream" in help_text and "Java" in help_text
+    verify_rule = re.search(r"^verify:(.*)$", "\n".join(lines), flags=re.MULTILINE)
+    assert verify_rule is not None
+    assert "verify-stream" not in verify_rule.group(1).split()
+
+
+def test_stream_emulator_runners_and_the_connector_fetch_pin_their_artifacts() -> None:
+    kinesis = ROOT / "scripts/dev/run_local_kinesis.sh"
+    s3 = ROOT / "scripts/dev/run_local_s3.sh"
+    fetch = ROOT / "scripts/dev/fetch_flink_connector.sh"
+
+    for script in (kinesis, s3, fetch):
+        assert script.stat().st_mode & stat.S_IXUSR, f"{script.name} must be executable"
+        text = script.read_text(encoding="utf-8")
+        assert text.startswith("#!/usr/bin/env bash\n")
+        assert "set -euo pipefail" in text
+        assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0
+    assert KINESIS_MOCK_IMAGE in kinesis.read_text(encoding="utf-8")
+    assert "127.0.0.1:${PORT}:4568" in kinesis.read_text(encoding="utf-8")
+    assert MOTO_IMAGE in s3.read_text(encoding="utf-8")
+    assert "127.0.0.1:${PORT}:5000" in s3.read_text(encoding="utf-8")
+    fetch_text = fetch.read_text(encoding="utf-8")
+    assert FLINK_CONNECTOR_SHA256 in fetch_text and "sha256sum -c" in fetch_text
+    assert "XDG_CACHE_HOME" in fetch_text
+    dockerfile = (ROOT / "Dockerfile.telemetry-stream").read_text(encoding="utf-8")
+    assert f"--checksum=sha256:{FLINK_CONNECTOR_SHA256}" in dockerfile
 
 
 def test_local_ingestion_runners_pin_their_artifacts_and_bind_loopback() -> None:
@@ -470,6 +561,8 @@ def _run_ingestion_suite(
     env.update(
         INGESTION_SQS_URL="http://127.0.0.1:9",
         INGESTION_DYNAMODB_URL="http://127.0.0.1:9",
+        INGESTION_KINESIS_URL="http://127.0.0.1:9",
+        INGESTION_S3_URL="http://127.0.0.1:9",
         INFLUX_INTEGRATION_URL="http://127.0.0.1:9",
     )
     result = subprocess.run(
@@ -538,12 +631,22 @@ def test_verification_docs_document_the_ingestion_gate() -> None:
         "RUN_INFLUX_INTEGRATION=1",
         "INGESTION_SQS_URL",
         "INGESTION_DYNAMODB_URL",
+        "INGESTION_KINESIS_URL",
+        "INGESTION_S3_URL",
         "ELASTICMQ_PORT",
         "DYNAMODB_LOCAL_PORT",
+        "`make verify-stream`",
+        "scripts/dev/run_local_kinesis.sh",
+        "scripts/dev/run_local_s3.sh",
+        "scripts/dev/fetch_flink_connector.sh",
+        "RUN_STREAM_INTEGRATION=1",
         ELASTICMQ_JAR_SHA256,
         DYNAMODB_LOCAL_SHA256,
+        FLINK_CONNECTOR_SHA256,
         ELASTICMQ_IMAGE,
         DYNAMODB_LOCAL_IMAGE,
+        KINESIS_MOCK_IMAGE,
+        MOTO_IMAGE,
         "8001:8000",
         "ToggleableTcpProxy",
     ):

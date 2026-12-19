@@ -1,4 +1,4 @@
-"""Harness smoke tests against real ElasticMQ 1.6.16, DynamoDB Local 3.3.2 and InfluxDB (P3-01).
+"""Harness smoke tests against kinesis-mock, moto S3, ElasticMQ, DynamoDB Local and InfluxDB.
 
 They prove the emulator semantics the P3 adapters rely on, the harness fixtures, and the
 ``ToggleableTcpProxy`` that simulates an InfluxDB outage. The whole directory skips unless
@@ -10,6 +10,7 @@ running them against DynamoDB Local (``tests/ingestion/test_dynamo_fake_vectors_
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import os
@@ -19,6 +20,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,19 +31,27 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.ingestion import DeadLetter, IngressFailureCategory
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from scripts.dev import init_dynamodb
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_harness import (
     IngestionQueuePair,
+    IngestionStream,
     IngestionTables,
     ToggleableTcpProxy,
+    bucket,
     dynamodb_client,
+    ensure_sqs_ready,
+    kinesis_client,
     queue_pair,
+    s3_client,
     sqs_client,
+    stream,
     table_pair,
     wait_until_ready,
 )
+from tests.support.ingestion_world import archive_of, dead_letters, stream_records
 from tests.support.telemetry_v2_vectors import scenario
 
 pytest_plugins = ["pytester"]
@@ -120,6 +130,7 @@ def _queue_exists(sqs, queue_url: str) -> bool:
 
 @pytest.fixture
 def sqs():
+    ensure_sqs_ready()
     return sqs_client()
 
 
@@ -148,6 +159,8 @@ def test_verify_ingestion_also_enables_the_influx_backed_tests() -> None:
     [
         (sqs_client, "INGESTION_SQS_URL", "http://127.0.0.1:9324"),
         (dynamodb_client, "INGESTION_DYNAMODB_URL", "http://127.0.0.1:8001"),
+        (kinesis_client, "INGESTION_KINESIS_URL", "http://127.0.0.1:4568"),
+        (s3_client, "INGESTION_S3_URL", "http://127.0.0.1:5000"),
     ],
 )
 def test_clients_use_the_ingestion_endpoint_variables(
@@ -181,6 +194,8 @@ def test_clients_work_without_any_ambient_aws_credentials(
 
     assert sqs_client().list_queues()["ResponseMetadata"]["HTTPStatusCode"] == 200
     assert isinstance(dynamodb_client().list_tables()["TableNames"], list)
+    assert isinstance(kinesis_client().list_streams()["StreamNames"], list)
+    assert isinstance(s3_client().list_buckets()["Buckets"], list)
 
 
 def test_wait_until_ready_fails_fast_against_an_unreachable_endpoint(
@@ -188,13 +203,15 @@ def test_wait_until_ready_fails_fast_against_an_unreachable_endpoint(
 ) -> None:
     monkeypatch.setenv("INGESTION_SQS_URL", f"http://127.0.0.1:{_closed_port()}")
     monkeypatch.setenv("INGESTION_DYNAMODB_URL", f"http://127.0.0.1:{_closed_port()}")
+    monkeypatch.setenv("INGESTION_KINESIS_URL", f"http://127.0.0.1:{_closed_port()}")
+    monkeypatch.setenv("INGESTION_S3_URL", f"http://127.0.0.1:{_closed_port()}")
 
-    sqs, dynamodb = sqs_client(), dynamodb_client()
+    clients = (sqs_client(), dynamodb_client(), kinesis_client(), s3_client())
     outcome: list[BaseException | None] = []
 
     def attempt() -> None:
         try:
-            wait_until_ready(sqs, dynamodb, timeout_seconds=1)
+            wait_until_ready(*clients, timeout_seconds=1)
         except BaseException as error:  # noqa: BLE001 - recorded and asserted below
             outcome.append(error)
         else:
@@ -207,16 +224,24 @@ def test_wait_until_ready_fails_fast_against_an_unreachable_endpoint(
     assert not worker.is_alive(), "wait_until_ready ignored its timeout"
     assert len(outcome) == 1 and isinstance(outcome[0], TimeoutError), outcome
     assert re.search("INGESTION_SQS_URL|INGESTION_DYNAMODB_URL", str(outcome[0]))
+    assert "INGESTION_KINESIS_URL" in str(outcome[0]) and "INGESTION_S3_URL" in str(outcome[0])
 
 
-def test_wait_until_ready_returns_once_both_emulators_answer() -> None:
-    wait_until_ready(sqs_client(), dynamodb_client(), timeout_seconds=30)
+def test_wait_until_ready_returns_once_every_emulator_answers() -> None:
+    wait_until_ready(
+        sqs_client(), dynamodb_client(), kinesis_client(), s3_client(), timeout_seconds=30
+    )
 
 
 # --- fixture teardown -------------------------------------------------------------------------
 
 _FIXTURE_CONFTEST = """
-from tests.support.ingestion_harness import ingestion_queue_pair, ingestion_tables  # noqa: F401
+from tests.support.ingestion_harness import (  # noqa: F401
+    ingestion_bucket,
+    ingestion_queue_pair,
+    ingestion_stream,
+    ingestion_tables,
+)
 """
 
 _FIXTURE_TEST = """
@@ -224,7 +249,7 @@ import json
 import os
 
 
-def test_create(ingestion_queue_pair, ingestion_tables):
+def test_create(ingestion_queue_pair, ingestion_tables, ingestion_stream, ingestion_bucket):
     pair = ingestion_queue_pair()
     other = ingestion_queue_pair(max_receive_count=3, visibility_seconds=5)
     with open(os.environ["FIXTURE_RECORD"], "w", encoding="utf-8") as handle:
@@ -232,6 +257,8 @@ def test_create(ingestion_queue_pair, ingestion_tables):
             {
                 "queues": [pair.source_url, pair.dlq_url, other.source_url, other.dlq_url],
                 "tables": [ingestion_tables.domain, ingestion_tables.audit],
+                "stream": ingestion_stream.name,
+                "bucket": ingestion_bucket,
             },
             handle,
         )
@@ -256,6 +283,70 @@ def test_fixtures_delete_their_resources_at_teardown(
     assert len(set(created["queues"])) == 4 and len(set(created["tables"])) == 2
     assert not any(_queue_exists(sqs, url) for url in created["queues"])
     assert not any(_table_exists(dynamodb, name) for name in created["tables"])
+    assert created["stream"] not in kinesis_client().list_streams()["StreamNames"]
+    assert created["bucket"] not in [item["Name"] for item in s3_client().list_buckets()["Buckets"]]
+
+
+# --- Kinesis (kinesis-mock) and S3 (moto) ------------------------------------------------------
+
+
+def test_the_stream_fixture_gives_an_active_one_shard_stream(
+    ingestion_stream: IngestionStream,
+) -> None:
+    summary = kinesis_client().describe_stream_summary(StreamName=ingestion_stream.name)[
+        "StreamDescriptionSummary"
+    ]
+    assert summary["StreamStatus"] == "ACTIVE"
+    assert summary["OpenShardCount"] == 1
+    assert summary["StreamARN"] == ingestion_stream.arn
+
+
+def test_the_stream_context_deletes_the_stream_on_exit() -> None:
+    kinesis = kinesis_client()
+    with stream(kinesis) as created:
+        assert created.name in kinesis.list_streams()["StreamNames"]
+
+    assert created.name not in kinesis.list_streams()["StreamNames"]
+
+
+def test_a_shard_returns_records_in_put_order_with_their_partition_keys(
+    ingestion_stream: IngestionStream,
+) -> None:
+    kinesis = kinesis_client()
+    sent = [(f"di_{index % 2}", json.dumps({"n": index})) for index in range(6)]
+    for key, body in sent:
+        kinesis.put_record(StreamName=ingestion_stream.name, Data=body.encode(), PartitionKey=key)
+
+    found = stream_records(kinesis, ingestion_stream.name, expected=6)
+
+    assert [(item.partition_key, item.body) for item in found] == sent
+
+
+def test_the_bucket_context_empties_and_deletes_the_bucket_on_exit() -> None:
+    s3 = s3_client()
+    with bucket(s3) as name:
+        s3.put_object(Bucket=name, Key="deadletter/one.json", Body=b"{}")
+        assert name in [item["Name"] for item in s3.list_buckets()["Buckets"]]
+
+    assert name not in [item["Name"] for item in s3.list_buckets()["Buckets"]]
+
+
+def test_a_dead_letter_survives_the_s3_round_trip_byte_for_byte(ingestion_bucket: str) -> None:
+    body = '{ "spacing" : "kept" ,\n "emoji":"\U0001f600"}'
+    letter = DeadLetter(
+        body=body,
+        category=IngressFailureCategory.ENVELOPE_INVALID,
+        attempt=1,
+        dead_lettered_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    archive = archive_of(s3_client(), ingestion_bucket)
+
+    asyncio.run(archive.put_dead_letter(letter))
+    asyncio.run(archive.put_dead_letter(letter))
+
+    assert dead_letters(s3_client(), ingestion_bucket) == [letter]
+    asyncio.run(archive.delete_dead_letter(letter))
+    assert dead_letters(s3_client(), ingestion_bucket) == []
 
 
 # --- SQS (ElasticMQ) ---------------------------------------------------------------------------

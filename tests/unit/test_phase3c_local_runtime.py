@@ -23,7 +23,6 @@ REDRIVEN_QUEUES = {
     "limnopulse-notification-jobs": "limnopulse-notification-jobs-dlq",
     "limnopulse-telegram-notification-jobs": "limnopulse-telegram-notification-jobs-dlq",
     "limnopulse-ses-events": "limnopulse-ses-events-dlq",
-    "limnopulse-telemetry-ingress": "limnopulse-telemetry-ingress-dlq",
     "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
     "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
 }
@@ -109,27 +108,12 @@ def test_elasticmq_defines_notification_queues_and_redrive_deterministically() -
     assert config.count("maxReceiveCount = 8") == len(REDRIVEN_QUEUES)
 
 
-def test_elasticmq_defines_telemetry_ingress_queue_and_dlq_exactly() -> None:
+def test_elasticmq_defines_no_telemetry_queue() -> None:
     config = ELASTICMQ_CONF.read_text(encoding="utf-8")
 
-    assert _elasticmq_queue_lines(config, "limnopulse-telemetry-ingress-dlq") == [
-        *QUEUE_DEFAULTS,
-        "receiveMessageWait = 0 seconds",
-    ]
-    assert _elasticmq_queue_lines(config, "limnopulse-telemetry-ingress") == [
-        *QUEUE_DEFAULTS,
-        "receiveMessageWait = 20 seconds",
-        "deadLettersQueue {",
-        'name = "limnopulse-telemetry-ingress-dlq"',
-        "maxReceiveCount = 8",
-        "}",
-    ]
+    assert "telemetry" not in config
     assert "RedriveAllowPolicy" not in config
     assert "redrive-allow" not in config.lower()
-    assert (
-        _elasticmq_queue_header(config, "limnopulse-telemetry-ingress-dlq").start()
-        < _elasticmq_queue_header(config, "limnopulse-telemetry-ingress").start()
-    )
 
 
 @pytest.mark.parametrize(("queue", "dlq"), sorted(PROVISIONING_QUEUES.items()))
@@ -188,8 +172,8 @@ def test_no_go_worker_has_a_container_image() -> None:
         assert dockerfile in (
             "",
             "Dockerfile.api",
-            "Dockerfile.ingress",
             "Dockerfile.python-workers",
+            "Dockerfile.telemetry-stream",
         ), name
     assert "go build" not in (ROOT / "Dockerfile.python-workers").read_text(encoding="utf-8")
 

@@ -14,6 +14,8 @@ from tests.support.package_imports import ROOT, package_imports, package_sources
 
 SOURCES = package_sources()
 SERVERS = {"limnopulse_api": "uvicorn"}
+NOT_INSTALLED_HERE = {"pyflink": "apache-flink"}
+DECLARED_FOR_THE_PATH_SOURCE = {"limnopulse_stream": {"limnopulse-core"}}
 IMAGES = {"limnopulse_api": "Dockerfile.api"}
 WEB_RUNTIME = frozenset({"fastapi", "starlette", "uvicorn", "redis"})
 FORBIDDEN_DISTRIBUTIONS = {
@@ -42,6 +44,8 @@ def declared_distributions(root: str) -> set[str]:
 def distribution_of(top_level: str) -> str:
     if top_level in SOURCES:
         return canonicalize_name(project(top_level)["name"])
+    if top_level in NOT_INSTALLED_HERE:
+        return NOT_INSTALLED_HERE[top_level]
     distributions = packages_distributions().get(top_level, [])
     assert len(distributions) == 1, f"{top_level} is provided by {distributions}"
     return canonicalize_name(distributions[0])
@@ -95,6 +99,7 @@ def test_every_package_is_a_workspace_member_with_a_pyproject() -> None:
     assert sorted(SOURCES) == [
         "limnopulse_api",
         "limnopulse_core",
+        "limnopulse_stream",
         "limnopulse_workers",
     ]
     for root in SOURCES:
@@ -106,7 +111,10 @@ def test_package_declares_exactly_the_distributions_it_imports(root: str) -> Non
     served_by = {SERVERS[root]} if root in SERVERS else set()
 
     assert imported_distributions(root)
-    assert declared_distributions(root) == imported_distributions(root) | served_by
+    declared_for_source = DECLARED_FOR_THE_PATH_SOURCE.get(root, set())
+    assert declared_distributions(root) == imported_distributions(root) | served_by | (
+        declared_for_source
+    )
 
 
 @pytest.mark.parametrize("root", sorted(SERVERS))

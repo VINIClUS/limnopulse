@@ -59,17 +59,57 @@ services:
     volumes:
       - ./compose/wiremock/telegram:/home/wiremock/mappings:ro
 
-  # V4 P3 telemetry ingest worker (D7, D21): `docker compose --profile ingestion up`.
-  # It refuses to start (exit 78, a configuration error) unless the ingress queue URL is set.
-  telemetry-ingest-worker:
+  kinesis-mock:
+    profiles: ["ingestion"]
+    image: ghcr.io/etspaceman/kinesis-mock:0.4.13@sha256:244b8b16b63a8d387c5aeb2b7cb7371d98dd42056c3c65b16f4417642bc34132
+    environment:
+      LOG_LEVEL: WARN
+      INITIALIZE_STREAMS: lp-local-telemetry:1
+    ports:
+      - "127.0.0.1:4568:4568"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4568/healthcheck >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  s3-emulator:
+    profiles: ["ingestion"]
+    image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    ports:
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5000/moto-api/ >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  s3-emulator-bucket:
+    profiles: ["ingestion"]
+    image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    entrypoint:
+      - python
+      - -c
+      - >-
+        import boto3;
+        boto3.client("s3", endpoint_url="http://s3-emulator:5000", region_name="us-east-1",
+        aws_access_key_id="local", aws_secret_access_key="local")
+        .create_bucket(Bucket="limnopulse-local-telemetry-archive")
+    depends_on:
+      s3-emulator:
+        condition: service_healthy
+    restart: "no"
+
+  telemetry-stream:
     profiles: ["ingestion"]
     build:
       context: .
-      dockerfile: Dockerfile.python-workers
-    entrypoint: ["python", "-m", "limnopulse_workers.telemetry_ingest"]
+      dockerfile: Dockerfile.telemetry-stream
     depends_on:
-      elasticmq:
+      kinesis-mock:
         condition: service_healthy
+      s3-emulator-bucket:
+        condition: service_completed_successfully
       dynamodb-local:
         condition: service_started
       influxdb:
@@ -82,14 +122,19 @@ services:
       AWS_REGION: us-east-1
       DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
       DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
-      SQS_ENDPOINT_URL: http://elasticmq:9324
-      SQS_TELEMETRY_INGRESS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-telemetry-ingress
+      KINESIS_ENDPOINT_URL: http://kinesis-mock:4568
+      S3_ENDPOINT_URL: http://s3-emulator:5000
+      TELEMETRY_STREAM_ARN: arn:aws:kinesis:us-east-1:000000000000:stream/lp-local-telemetry
+      TELEMETRY_ARCHIVE_BUCKET: limnopulse-local-telemetry-archive
       INFLUXDB_URL: http://influxdb:8086
       INFLUXDB_TOKEN: local-dev-token
       INFLUXDB_ORG: limnopulse
       INFLUXDB_BUCKET_RAW: limnopulse_raw
+    volumes:
+      - telemetry_stream_checkpoints:/var/lib/limnopulse/checkpoints
+    mem_limit: 1536m
     init: true
-    stop_grace_period: 90s
+    stop_grace_period: 60s
     restart: "no"
 
   aws-iot-provisioning-worker:
@@ -125,3 +170,4 @@ services:
 volumes:
   dynamodb_data:
   influxdb_data:
+  telemetry_stream_checkpoints:

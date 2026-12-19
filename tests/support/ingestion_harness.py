@@ -1,9 +1,12 @@
-"""ElasticMQ / DynamoDB Local integration harness for ``tests/ingestion`` (P3-01).
+"""kinesis-mock / S3 emulator / DynamoDB Local / ElasticMQ harness for ``tests/ingestion``.
 
-Importing this module never skips or connects. The ``ingestion_queue_pair`` and
-``ingestion_tables`` fixtures skip unless ``RUN_INGESTION_INTEGRATION=1``; each test gets its own
-uniquely named queues and tables, deleted at teardown. Start the emulators first with
-``scripts/dev/run_local_elasticmq.sh`` and ``scripts/dev/run_local_dynamodb.sh``.
+Importing this module never skips or connects. The ``ingestion_stream``, ``ingestion_bucket``,
+``ingestion_tables`` and ``ingestion_queue_pair`` fixtures skip unless
+``RUN_INGESTION_INTEGRATION=1``; each test gets its own uniquely named streams, buckets, tables
+and queues, deleted at teardown. Start the emulators first with
+``scripts/dev/run_local_kinesis.sh``, ``scripts/dev/run_local_s3.sh`` and
+``scripts/dev/run_local_dynamodb.sh``; ElasticMQ (``scripts/dev/run_local_elasticmq.sh``) is only
+for the SQS work queue the provisioning worker uses.
 
 The clients carry dummy credentials set here, so neither the workflow nor the environment needs
 AWS credential variables. ``ToggleableTcpProxy`` sits in front of InfluxDB to simulate an outage
@@ -34,8 +37,25 @@ from scripts.dev import init_dynamodb
 RUN_ENV = "RUN_INGESTION_INTEGRATION"
 SQS_URL_ENV = "INGESTION_SQS_URL"
 DYNAMODB_URL_ENV = "INGESTION_DYNAMODB_URL"
+KINESIS_URL_ENV = "INGESTION_KINESIS_URL"
+S3_URL_ENV = "INGESTION_S3_URL"
 DEFAULT_SQS_URL = "http://127.0.0.1:9324"
 DEFAULT_DYNAMODB_URL = "http://127.0.0.1:8001"
+DEFAULT_KINESIS_URL = "http://127.0.0.1:4568"
+DEFAULT_S3_URL = "http://127.0.0.1:5000"
+STREAM_ACTIVE_TIMEOUT_SECONDS = 30
+_ENDPOINT_VARIABLES = {
+    "sqs": SQS_URL_ENV,
+    "dynamodb": DYNAMODB_URL_ENV,
+    "kinesis": KINESIS_URL_ENV,
+    "s3": S3_URL_ENV,
+}
+_PROBES = {
+    "sqs": "list_queues",
+    "dynamodb": "list_tables",
+    "kinesis": "list_streams",
+    "s3": "list_buckets",
+}
 READY_TIMEOUT_SECONDS = 60
 # A forwarded send blocked on a peer that stopped reading gives up after this long.
 _PROXY_SEND_TIMEOUT_SECONDS = 5
@@ -66,6 +86,11 @@ class IngestionTables(NamedTuple):
     audit: str
 
 
+class IngestionStream(NamedTuple):
+    name: str
+    arn: str
+
+
 def _endpoint(variable: str, default: str) -> str:
     """An empty variable counts as unset."""
     return os.environ.get(variable) or default
@@ -90,50 +115,72 @@ def dynamodb_client() -> Any:
     return _client("dynamodb", _endpoint(DYNAMODB_URL_ENV, DEFAULT_DYNAMODB_URL))
 
 
-def wait_until_ready(sqs: Any, dynamodb: Any, *, timeout_seconds: float) -> None:
-    """Poll ``ListQueues`` and ``ListTables`` until both answer, or raise ``TimeoutError``."""
+def kinesis_client() -> Any:
+    return _client("kinesis", _endpoint(KINESIS_URL_ENV, DEFAULT_KINESIS_URL))
+
+
+def s3_client() -> Any:
+    return _client("s3", _endpoint(S3_URL_ENV, DEFAULT_S3_URL))
+
+
+def _service(client: Any) -> str:
+    name: str = client.meta.service_model.service_name
+    return name
+
+
+def wait_until_ready(*clients: Any, timeout_seconds: float) -> None:
+    """Poll each client's list call until every one answers, or raise ``TimeoutError``."""
     deadline = time.monotonic() + timeout_seconds
-    probes = (
-        _client("sqs", sqs.meta.endpoint_url, _PROBE_CONFIG),
-        _client("dynamodb", dynamodb.meta.endpoint_url, _PROBE_CONFIG),
-    )
+    probes = [
+        (_service(client), _client(_service(client), client.meta.endpoint_url, _PROBE_CONFIG))
+        for client in clients
+    ]
     while True:
         try:
-            probes[0].list_queues()
-            probes[1].list_tables()
+            for service, probe in probes:
+                getattr(probe, _PROBES[service])()
             return
         except (BotoCoreError, ClientError) as error:
             if time.monotonic() >= deadline:
+                endpoints = ", ".join(
+                    f"{_ENDPOINT_VARIABLES[service]}={probe.meta.endpoint_url}"
+                    for service, probe in probes
+                )
                 raise TimeoutError(
                     f"the ingestion emulators did not answer within {timeout_seconds}s "
-                    f"({SQS_URL_ENV}={sqs.meta.endpoint_url}, "
-                    f"{DYNAMODB_URL_ENV}={dynamodb.meta.endpoint_url}): "
-                    f"{type(error).__name__}; start scripts/dev/run_local_elasticmq.sh and "
-                    "scripts/dev/run_local_dynamodb.sh first"
+                    f"({endpoints}): {type(error).__name__}; start the scripts/dev/run_local_*.sh "
+                    "runners first"
                 ) from None
         time.sleep(0.2)
 
 
-# Per endpoint pair: None once ready, or the error of the wait that already timed out.
-_readiness: dict[tuple[str, str], TimeoutError | None] = {}
+# Per endpoint set: None once ready, or the error of the wait that already timed out.
+_readiness: dict[tuple[str, ...], TimeoutError | None] = {}
 
 
-def ensure_services_ready() -> None:
-    """Wait once per endpoint pair, so a cold-started CI service is never hit too early.
-
-    A wait that timed out is remembered, so later tests fail at once instead of waiting again.
-    """
-    sqs, dynamodb = sqs_client(), dynamodb_client()
-    key = (sqs.meta.endpoint_url, dynamodb.meta.endpoint_url)
+def _ensure_ready(*clients: Any) -> None:
+    key = tuple(client.meta.endpoint_url for client in clients)
     if key not in _readiness:
         try:
-            wait_until_ready(sqs, dynamodb, timeout_seconds=READY_TIMEOUT_SECONDS)
+            wait_until_ready(*clients, timeout_seconds=READY_TIMEOUT_SECONDS)
         except TimeoutError as error:
             _readiness[key] = error
         else:
             _readiness[key] = None
     if (error := _readiness[key]) is not None:
         raise TimeoutError(str(error))
+
+
+def ensure_services_ready() -> None:
+    """Wait once per endpoint set, so a cold-started CI service is never hit too early.
+
+    A wait that timed out is remembered, so later tests fail at once instead of waiting again.
+    """
+    _ensure_ready(dynamodb_client(), kinesis_client(), s3_client())
+
+
+def ensure_sqs_ready() -> None:
+    _ensure_ready(sqs_client())
 
 
 def _unique(prefix: str) -> str:
@@ -180,6 +227,52 @@ def queue_pair(
         _ignore_missing(lambda: sqs.delete_queue(QueueUrl=dlq_url), *missing)
 
 
+def _wait_until_deleted(kinesis: Any, name: str) -> None:
+    deadline = time.monotonic() + STREAM_ACTIVE_TIMEOUT_SECONDS
+    while name in kinesis.list_streams()["StreamNames"]:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"the stream {name} was not deleted")
+        time.sleep(0.2)
+
+
+@contextlib.contextmanager
+def stream(kinesis: Any, *, shard_count: int = 1) -> Iterator[IngestionStream]:
+    """Create a unique stream, wait until it is ACTIVE, and delete it on exit."""
+    name = _unique("it-stream-")
+    kinesis.create_stream(StreamName=name, ShardCount=shard_count)
+    try:
+        deadline = time.monotonic() + STREAM_ACTIVE_TIMEOUT_SECONDS
+        while True:
+            summary = kinesis.describe_stream_summary(StreamName=name)["StreamDescriptionSummary"]
+            if summary["StreamStatus"] == "ACTIVE":
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"the stream {name} did not become ACTIVE")
+            time.sleep(0.2)
+        yield IngestionStream(name=name, arn=summary["StreamARN"])
+    finally:
+        _ignore_missing(
+            lambda: kinesis.delete_stream(StreamName=name, EnforceConsumerDeletion=True),
+            "ResourceNotFoundException",
+        )
+        _wait_until_deleted(kinesis, name)
+
+
+@contextlib.contextmanager
+def bucket(s3: Any) -> Iterator[str]:
+    """Create a unique bucket; empty and delete it on exit."""
+    name = _unique("it-bucket-")
+    s3.create_bucket(Bucket=name)
+    try:
+        yield name
+    finally:
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=name):
+            for item in page.get("Contents") or []:
+                s3.delete_object(Bucket=name, Key=item["Key"])
+        _ignore_missing(lambda: s3.delete_bucket(Bucket=name), "NoSuchBucket")
+
+
 @contextlib.contextmanager
 def table_pair(dynamodb: Any) -> Iterator[IngestionTables]:
     """Create a unique domain/audit table pair with the init_dynamodb schemas and TTL off.
@@ -204,7 +297,7 @@ def table_pair(dynamodb: Any) -> Iterator[IngestionTables]:
 
 def _require_integration() -> None:
     if os.environ.get(RUN_ENV) != "1":
-        pytest.skip(f"set {RUN_ENV}=1 to run against ElasticMQ and DynamoDB Local")
+        pytest.skip(f"set {RUN_ENV}=1 to run against the ingestion emulators")
 
 
 @pytest.fixture
@@ -212,6 +305,7 @@ def ingestion_queue_pair() -> Iterator[Callable[..., IngestionQueuePair]]:
     """A factory: ``make(max_receive_count=2, visibility_seconds=2)`` creates a fresh pair."""
     _require_integration()
     ensure_services_ready()
+    ensure_sqs_ready()
     sqs = sqs_client()
     with contextlib.ExitStack() as stack:
 
@@ -223,6 +317,22 @@ def ingestion_queue_pair() -> Iterator[Callable[..., IngestionQueuePair]]:
             )
 
         yield make
+
+
+@pytest.fixture
+def ingestion_stream() -> Iterator[IngestionStream]:
+    _require_integration()
+    ensure_services_ready()
+    with stream(kinesis_client()) as created:
+        yield created
+
+
+@pytest.fixture
+def ingestion_bucket() -> Iterator[str]:
+    _require_integration()
+    ensure_services_ready()
+    with bucket(s3_client()) as created:
+        yield created
 
 
 @pytest.fixture

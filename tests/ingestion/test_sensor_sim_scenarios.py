@@ -1,7 +1,7 @@
 import json
 import logging
 import signal
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,7 +23,7 @@ from scripts.dev.sensor_sim import (
 )
 from tests.ingestion.test_provider_ingress_local import InfluxClients, ProviderLocal
 from tests.support.ingestion_contract_kits import COMPONENT, INTEGRATION
-from tests.support.ingestion_harness import IngestionQueuePair, IngestionTables, dynamodb_client
+from tests.support.ingestion_harness import IngestionTables, dynamodb_client
 from tests.support.ingestion_probes import MetricLines, points, quarantine_rows, recent, state_rows
 from tests.support.provider_ingress_world import ENVIRONMENT, FINGERPRINT
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
@@ -72,14 +72,14 @@ def captured_metrics() -> Iterator[MetricLines]:
 @pytest.fixture
 def device_world(
     ingestion_tables: IngestionTables,
-    ingestion_queue_pair: Callable[..., IngestionQueuePair],
+    ingestion_bucket: str,
     influx_bucket: str,
 ) -> Iterator[ProviderLocal]:
     influx = InfluxClients()
     with captured_metrics() as metrics:
         world = ProviderLocal(
             tables=ingestion_tables,
-            queues=ingestion_queue_pair(max_receive_count=8, visibility_seconds=10),
+            archive_bucket=ingestion_bucket,
             bucket=influx_bucket,
             metrics=metrics,
             subject=DynamoIngestionSubject(
@@ -152,7 +152,7 @@ async def test_duplicate_device_messages_are_written_once(device_world: Provider
         SequenceEvent.FIRST: 1,
         SequenceEvent.CONTIGUOUS: originals - 1,
     }
-    assert device_world.drained()
+    assert await device_world.drained()
 
 
 async def test_out_of_order_device_messages_are_all_accepted(device_world: ProviderLocal) -> None:
@@ -170,7 +170,7 @@ async def test_out_of_order_device_messages_are_all_accepted(device_world: Provi
     assert state["component"]["last_observed_sequence"] == newest.sequence
     assert state["component"]["last_observed_at"] == newest.observed_at
     assert await quarantine_rows(device_world.tables) == []
-    assert device_world.drained()
+    assert await device_world.drained()
 
 
 async def test_out_of_range_readings_are_written_with_their_quality_state(
@@ -193,7 +193,7 @@ async def test_out_of_range_readings_are_written_with_their_quality_state(
             assert fields["value"] == reading.value
     assert tagged
     assert await quarantine_rows(device_world.tables) == []
-    assert device_world.drained()
+    assert await device_world.drained()
 
 
 async def test_a_reporting_gap_keeps_the_pipeline_flowing(device_world: ProviderLocal) -> None:
@@ -214,7 +214,7 @@ async def test_a_reporting_gap_keeps_the_pipeline_flowing(device_world: Provider
     state = await state_rows(device_world.tables)
     assert state["component"]["last_observed_sequence"] == frames[-1].sequence
     assert await quarantine_rows(device_world.tables) == []
-    assert device_world.drained()
+    assert await device_world.drained()
 
 
 async def test_an_iot_rule_that_redelivers_every_message_changes_nothing(
@@ -246,4 +246,4 @@ async def test_an_iot_rule_that_redelivers_every_message_changes_nothing(
     state = await state_rows(device_world.tables)
     assert state["component"]["last_observed_sequence"] == simulate(config)[-1].sequence
     assert await quarantine_rows(device_world.tables) == []
-    assert device_world.drained()
+    assert await device_world.drained()

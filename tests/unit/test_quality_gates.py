@@ -32,11 +32,17 @@ WORKSPACE_MEMBERS = ("core", "api", "workers")
 VULTURE_PATHS = [
     "packages/api/src",
     "packages/core/src",
+    "packages/stream/src",
     "packages/workers/src",
     "scripts",
     "tests",
 ]
 DEPTRY_RUNTIME_ENTRYPOINTS = {"api": ["uvicorn"]}
+STREAM_DEPTRY = (
+    "uv run --locked --no-sync deptry packages/stream/src --config packages/stream/pyproject.toml"
+    " --package-module-name-map apache-flink=pyflink"
+    " --optional-dependencies-dev-groups dev --per-rule-ignores 'DEP002=limnopulse-core'"
+)
 QUALITY_RECIPES = {
     "lint": [UV_SYNC, "uv run --locked --no-sync ruff check"],
     "typecheck": [UV_SYNC, "uv run --locked --no-sync mypy"],
@@ -51,6 +57,7 @@ QUALITY_RECIPES = {
             f" --config packages/{member}/pyproject.toml"
             for member in WORKSPACE_MEMBERS
         ),
+        STREAM_DEPTRY,
         "go mod tidy -diff",
     ],
 }
@@ -408,13 +415,17 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
     assert mypy["files"] == [
         "packages/api/src",
         "packages/core/src",
+        "packages/stream/src",
         "packages/workers/src",
         "scripts",
     ]
-    assert mypy["mypy_path"] == "packages/api/src:packages/core/src:packages/workers/src"
+    assert mypy["mypy_path"] == (
+        "packages/api/src:packages/core/src:packages/stream/src:packages/workers/src"
+    )
     assert mypy["explicit_package_bases"] is True
     assert mypy["overrides"] == [
         {"module": ["influxdb_client.*"], "ignore_missing_imports": True},
+        {"module": ["pyflink.*", "py4j.*"], "ignore_missing_imports": True},
         {"module": ["tests.*"], "follow_imports": "skip"},
     ]
     assert pyproject["tool"]["pydantic-mypy"] == {
@@ -423,18 +434,10 @@ def test_pyproject_configures_strict_typing_lint_and_solver_tooling() -> None:
         "warn_required_dynamic_aliases": True,
     }
 
-    assert pyproject["tool"]["ruff"]["src"] == [
-        ".",
-        "packages/api/src",
-        "packages/core/src",
-        "packages/workers/src",
-    ]
-    assert pyproject["tool"]["pytest"]["ini_options"]["pythonpath"] == [
-        ".",
-        "packages/api/src",
-        "packages/core/src",
-        "packages/workers/src",
-    ]
+    members = [".", "packages/api/src", "packages/core/src", "packages/stream/src"]
+    members.append("packages/workers/src")
+    assert pyproject["tool"]["ruff"]["src"] == members
+    assert pyproject["tool"]["pytest"]["ini_options"]["pythonpath"] == members
     assert pyproject["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
     lint = pyproject["tool"]["ruff"]["lint"]
     assert RUFF_RULES <= set(lint["select"])
@@ -466,6 +469,17 @@ def test_dead_code_and_dependency_tools_are_pinned_and_configured() -> None:
             assert deptry == {"per_rule_ignores": {"DEP002": DEPTRY_RUNTIME_ENTRYPOINTS[member]}}
         else:
             assert deptry is None
+
+
+def test_the_stream_package_declares_flink_and_deptry_maps_it_to_pyflink() -> None:
+    package = tomllib.loads((ROOT / "packages/stream/pyproject.toml").read_text(encoding="utf-8"))
+    declared = {Requirement(item).name for item in package["project"]["dependencies"]}
+
+    assert "apache-flink" in declared
+    assert "apache-flink=pyflink" in STREAM_DEPTRY
+    assert "--package-module-name-map apache-flink=pyflink" in (ROOT / "Makefile").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_go_deadcode_runner_pins_the_tool_and_its_test_flag() -> None:

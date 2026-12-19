@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import json
 import logging
 import signal
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -12,66 +10,55 @@ from typing import Any
 import pytest
 from influxdb_client import InfluxDBClient
 
-from limnopulse_core.adapters.dynamodb_deployments import deployment_to_item
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
-    certificate_binding_to_item,
-)
-from limnopulse_core.adapters.dynamodb_devices_v2 import component_to_item, device_v2_to_item
-from limnopulse_core.adapters.dynamodb_integrations import (
-    device_integration_to_item,
-    external_identity_lookup_to_item,
-    integration_account_to_item,
 )
 from limnopulse_core.adapters.telemetry_metrics_log import METRICS_LOGGER
-from limnopulse_core.domain.deployments import Deployment
-from limnopulse_core.domain.ingestion import MQTT_DIRECT_PROVIDER_KEY
+from limnopulse_core.domain.ingestion import DeadLetter
 from limnopulse_core.domain.integrations import DeviceIntegration, DeviceIntegrationStatus
 from limnopulse_core.domain.provider_audit import ProviderAuditActor, ProviderAuditActorKind
-from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
 from limnopulse_core.domain.provisioning import DecommissionCommand
 from limnopulse_core.domain.telemetry_v2 import SourceType
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
 from limnopulse_workers.settings import WorkerSettings
-from limnopulse_workers.telemetry_ingest import build_worker
+from limnopulse_workers.telemetry_composition import build_ingest_queue
 from tests.support.influx_harness import influx_settings
 from tests.support.ingestion_contract_kits import (
     COMPONENT,
-    CREATED,
     DEVICE,
     INTEGRATION,
     OTHER_COMPONENT,
     OTHER_DEVICE,
     OTHER_INTEGRATION,
     TENANT,
-    component,
-    device,
 )
 from tests.support.ingestion_harness import (
-    IngestionQueuePair,
     IngestionTables,
     dynamodb_client,
-    sqs_client,
+    s3_client,
 )
 from tests.support.ingestion_probes import (
     MetricLines,
     iso,
     points,
     quarantine_rows,
-    queue_counts,
     recent,
     state_rows,
+)
+from tests.support.ingestion_world import (
+    DEPLOYMENT,
+    KeyedState,
+    dead_letters,
+    ingress_of,
+    run_keyed,
+    seed_integration,
+    seed_provider_world,
 )
 from tests.support.provider_ingress_world import (
     ENVIRONMENT,
     FINGERPRINT,
-    OTHER_CREDENTIAL_ID,
     OTHER_FINGERPRINT,
-    OTHER_MQTT_IDENTITY_HASH,
-    binding,
-    mqtt_account,
-    mqtt_integration,
     provider_body,
 )
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
@@ -83,34 +70,11 @@ TEMPERATURE = 27.5
 OTHER_TEMPERATURE = 19.25
 RECEIVE_DELAY = timedelta(seconds=2)
 DECOMMISSIONED_BY = ProviderAuditActor(kind=ProviderAuditActorKind.USER, id="user-1")
-SITE = "site_" + "a" * 32
-ASSET = "ast_" + "b" * 32
+SITE = DEPLOYMENT.site_id
+ASSET = DEPLOYMENT.asset_id
 NO_STATE = {"component": None, "device": None, "connector": None}
 
 WaitHandled = Callable[..., Awaitable[None]]
-
-
-def deployment(deployment_id: str, component_id: str) -> Deployment:
-    return Deployment(
-        tenant_id=TENANT,
-        deployment_id=deployment_id,
-        component_id=component_id,
-        site_id=SITE,
-        asset_id=ASSET,
-        started_at=CREATED,
-        created_at=CREATED,
-        updated_at=CREATED,
-        version=1,
-    )
-
-
-DEPLOYMENT = deployment("dep_" + "c" * 32, COMPONENT)
-OTHER_DEPLOYMENT = deployment("dep_" + "d" * 32, OTHER_COMPONENT)
-OTHER_MQTT_INTEGRATION = mqtt_integration(
-    device_integration_id=OTHER_INTEGRATION,
-    device_id=OTHER_DEVICE,
-    external_identity_hash=OTHER_MQTT_IDENTITY_HASH,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -205,53 +169,21 @@ def message(
     )
 
 
-def ingress_of(body: str) -> str:
-    wire = json.loads(body)
-    return provider_ingress_id(
-        MQTT_DIRECT_PROVIDER_KEY,
-        wire["device_integration_id"],
-        ProviderStream(wire["stream"]),
-        base64.b64decode(wire["payload_b64"]),
-    )
-
-
 @dataclass
 class ProviderLocal:
     tables: IngestionTables
-    queues: IngestionQueuePair
+    archive_bucket: str
     bucket: str
     metrics: MetricLines
     subject: DynamoIngestionSubject
     influx: InfluxClients
+    state: KeyedState = field(default_factory=KeyedState)
 
     def seed(self) -> None:
-        keys = self.subject.integrations.keys
-        self.subject.put(integration_account_to_item(mqtt_account(), keys))
-        for integration in (mqtt_integration(), OTHER_MQTT_INTEGRATION):
-            self.seed_integration(integration)
-        for device_id in (DEVICE, OTHER_DEVICE):
-            self.subject.put(device_v2_to_item(device(device_id=device_id)))
-        self.subject.put(component_to_item(component()))
-        self.subject.put(component_to_item(component(OTHER_COMPONENT, device_id=OTHER_DEVICE)))
-        for item in (DEPLOYMENT, OTHER_DEPLOYMENT):
-            for form in ("mirror", "history", "current"):
-                self.subject.put(deployment_to_item(item, form=form))
-        self.subject.put(certificate_binding_to_item(binding(), keys))
-        self.subject.put(
-            certificate_binding_to_item(
-                binding(
-                    certificate_fingerprint=OTHER_FINGERPRINT,
-                    device_integration_id=OTHER_INTEGRATION,
-                    credential_id=OTHER_CREDENTIAL_ID,
-                ),
-                keys,
-            )
-        )
+        seed_provider_world(self.subject)
 
     def seed_integration(self, integration: DeviceIntegration) -> None:
-        keys = self.subject.integrations.keys
-        self.subject.put(device_integration_to_item(integration, keys))
-        self.subject.put(external_identity_lookup_to_item(integration, keys))
+        seed_integration(self.subject, integration)
 
     def settings(self, **overrides: Any) -> WorkerSettings:
         influx = influx_settings()
@@ -262,26 +194,25 @@ class ProviderLocal:
             aws_region="us-east-1",
             dynamodb_endpoint_url=dynamodb_client().meta.endpoint_url,
             dynamodb_domain_table=self.tables.domain,
-            sqs_endpoint_url=sqs_client().meta.endpoint_url,
-            sqs_telemetry_ingress_queue_url=self.queues.source_url,
-            sqs_telemetry_ingress_dlq_url=self.queues.dlq_url,
+            s3_endpoint_url=s3_client().meta.endpoint_url,
+            telemetry_archive_bucket=self.archive_bucket,
             influxdb_url=influx.url,
             influxdb_token=influx.token,
             influxdb_org=influx.org,
             influxdb_bucket_raw=self.bucket,
-            telemetry_ingest_worker_wait_seconds=1,
-            telemetry_ingest_worker_visibility_seconds=10,
-            telemetry_ingest_worker_concurrency=4,
             telemetry_ingest_retry_base_seconds=1,
             telemetry_ingest_retry_cap_seconds=2,
-            telemetry_ingest_drain_seconds=5,
+            telemetry_ingest_retry_attempts=4,
             telemetry_ingest_processing_deadline_seconds=20,
         )
         values.update(overrides)
         return WorkerSettings(**values)
 
     def send(self, body: str) -> None:
-        sqs_client().send_message(QueueUrl=self.queues.source_url, MessageBody=body)
+        self.state.send(body)
+
+    def dead_letters(self) -> list[DeadLetter]:
+        return dead_letters(s3_client(), self.archive_bucket)
 
     def handled(self, **labels: str) -> int:
         return self.metrics.total("ingress_messages_total", **labels)
@@ -291,9 +222,11 @@ class ProviderLocal:
 
     @asynccontextmanager
     async def worker(self, **overrides: Any) -> AsyncIterator[WaitHandled]:
-        loop = build_worker(self.settings(**overrides), influx_client_factory=self.influx.open)
+        queue = build_ingest_queue(
+            self.settings(**overrides), influx_client_factory=self.influx.open
+        )
         stop = asyncio.Event()
-        task = asyncio.create_task(loop.run(stop))
+        task = asyncio.create_task(run_keyed(queue, self.state, stop))
 
         async def wait_handled(count: int, **labels: str) -> None:
             clock = asyncio.get_running_loop()
@@ -354,23 +287,21 @@ class ProviderLocal:
             "completions": [self.completion(body) for body in bodies],
         }
 
-    def drained(self) -> bool:
-        return queue_counts(self.queues.source_url) == (0, 0) and queue_counts(
-            self.queues.dlq_url
-        ) == (0, 0)
+    async def drained(self) -> bool:
+        return self.state.idle and self.dead_letters() == []
 
 
 @pytest.fixture
 def local(
     ingestion_tables: IngestionTables,
-    ingestion_queue_pair: Callable[..., IngestionQueuePair],
+    ingestion_bucket: str,
     influx_bucket: str,
     provider_metrics: MetricLines,
 ) -> Iterator[ProviderLocal]:
     influx = InfluxClients()
     world = ProviderLocal(
         tables=ingestion_tables,
-        queues=ingestion_queue_pair(max_receive_count=8, visibility_seconds=10),
+        archive_bucket=ingestion_bucket,
         bucket=influx_bucket,
         metrics=provider_metrics,
         subject=DynamoIngestionSubject(
@@ -397,7 +328,7 @@ async def test_a_provider_ingress_message_produces_an_observation_in_observation
     async with local.worker() as wait_handled:
         await wait_handled(1, category="processed")
 
-    assert local.drained()
+    assert await local.drained()
     ((measurement, tags, at), fields), *rest = local.observations().items()
     assert rest == []
     assert (measurement, at) == (OBSERVATION_MEASUREMENT, observed_at)
@@ -432,7 +363,7 @@ async def test_a_duplicate_provider_ingress_message_is_a_noop(local: ProviderLoc
         local.send(body)
         await wait_handled(1, category="duplicate")
 
-    assert local.drained()
+    assert await local.drained()
     assert await local.durable(body) == before
     assert len(before["observations"]) == 1
     assert before["completions"][0] is not None
@@ -453,7 +384,7 @@ async def test_a_message_consumed_after_decommission_is_denied_as_integration_in
     async with local.worker() as wait_handled:
         await wait_handled(2, category="rejected")
 
-    assert local.drained()
+    assert await local.drained()
     assert local.denied("integration_inactive") == 2
     assert local.handled() == 2
     durable = await local.durable(queued_before, queued_after)
@@ -476,7 +407,7 @@ async def test_a_decommission_committed_during_the_write_fences_the_message(
         local.send(body)
         await wait_handled(1, category="duplicate")
 
-    assert local.drained()
+    assert await local.drained()
     assert local.influx.before_write == []
     assert local.handled(category="processed") == 0
     assert len(fenced["observations"]) == 1
@@ -527,7 +458,7 @@ async def test_a_principal_bound_to_another_device_integration_is_rejected(
         local.send(borrowed)
         await wait_handled(2, category="rejected")
 
-    assert local.drained()
+    assert await local.drained()
     assert local.denied("credential_mismatch") == 2
     assert local.handled() == 3
     ((_measurement, tags, _at), fields), *rest = admitted["observations"].items()

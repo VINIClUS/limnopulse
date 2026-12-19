@@ -5,8 +5,10 @@
 #
 # <role> names a role in ops/workers/roles.yaml that has local settings in
 # scripts/dev/workers/<role>.env. For a Go role the script builds ./cmd/<role> into
-# ${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/workers/bin with `${GO:-go} build`; the Python
-# role runs `python -m limnopulse_workers.<role>` through `${UV:-uv} run`. It exports
+# ${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/workers/bin with `${GO:-go} build`; a Python
+# role runs `python -m limnopulse_workers.<role>` through `${UV:-uv} run`, and telemetry-stream
+# runs `python -m limnopulse_stream` in the packages/stream environment
+# (`uv sync --project packages/stream`, then scripts/dev/fetch_flink_connector.sh). It exports
 # each local setting the caller has not set already, and runs the worker with the
 # remaining arguments. Production runs the same Go executables in the go-workers image on
 # Kubernetes; Compose never runs a Go worker.
@@ -35,6 +37,12 @@ if [[ -d "$ROOT/cmd/$role" ]]; then
   mkdir -p "$BIN_DIR"
   (cd -- "$ROOT" && "$GO" build -trimpath -o "$BIN_DIR/$role" "./cmd/$role")
   command=("$BIN_DIR/$role")
+elif [[ "$role" == "telemetry-stream" ]]; then
+  : "${TELEMETRY_STREAM_CONNECTOR_JAR:=$("$ROOT/scripts/dev/fetch_flink_connector.sh")}"
+  export TELEMETRY_STREAM_CONNECTOR_JAR
+  : "${TELEMETRY_STREAM_CHECKPOINT_DIR:=${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/checkpoints}"
+  export TELEMETRY_STREAM_CHECKPOINT_DIR
+  command=("$UV" run --locked --no-sync --project "$ROOT/packages/stream" python -m limnopulse_stream)
 elif [[ -f "$ROOT/packages/workers/src/limnopulse_workers/$module.py" ]]; then
   command=("$UV" run --locked --no-sync --project "$ROOT" python -m "limnopulse_workers.$module")
 else
