@@ -244,3 +244,11 @@ def test_sonar_skips_coverage_only_for_the_stream_modules_that_need_pyflink():
     }
     assert needs_pyflink
     assert excluded == needs_pyflink
+
+
+def test_the_stream_image_installs_tini_and_logs_flink_to_the_console():
+    dockerfile = (ROOT / "Dockerfile.telemetry-stream").read_text(encoding="utf-8")
+    assert re.search(r"apt-get install[^\n]*\btini\b", dockerfile)
+    assert STREAM_ENTRYPOINT in dockerfile
+    assert "FLINK_LOG_DIR=/tmp" in dockerfile
+    assert "pyflink/conf/log4j-console.properties" in dockerfile

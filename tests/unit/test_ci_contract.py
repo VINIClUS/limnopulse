@@ -692,3 +692,15 @@ def test_notifications_job_drains_the_role_executables_against_pinned_emulators(
         assert "env" not in step
     for name in ("aws_access_key_id", "aws_secret_access_key", "aws_session_token"):
         assert name not in text.lower()
+
+
+def test_every_connector_jar_cache_is_keyed_by_the_pinned_sha256() -> None:
+    keys = []
+    for name in ("verify.yml", "sonar.yml"):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("with", {}).get("path") == "~/.cache/limnopulse/flink":
+                    keys.append(step["with"]["key"])
+    assert len(keys) == 3
+    assert set(keys) == {f"flink-connector-{FLINK_CONNECTOR_SHA256}"}
