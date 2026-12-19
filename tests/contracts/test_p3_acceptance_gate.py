@@ -518,7 +518,7 @@ def test_runbook_alarms_and_deadlines() -> None:
     for pattern in (
         r"stream iterator age",
         r"dead letter",
-        r"`INGRESS_RETRY_ATTEMPTS`",
+        r"`TELEMETRY_INGEST_RETRY_ATTEMPTS`",
         r"20.{0,3}45 minutes",
         r"14 days",
         r"quarantine",
@@ -612,7 +612,7 @@ def test_runbook_decommissioning_fences_replays_and_drops_publishes() -> None:
         r"`fenced_integration_decommissioned`",
         r"`fenced_account_revoked`",
         r"temporary fence",
-        r"`INGRESS_RETRY_ATTEMPTS`",
+        r"`TELEMETRY_INGEST_RETRY_ATTEMPTS`",
         r"certificate",
     ):
         assert re.search(pattern, text, re.IGNORECASE), pattern

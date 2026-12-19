@@ -207,6 +207,8 @@ EXPECTED_ADR_ENTRY_PHASES = {
 ADR_STATUS_NOTES_ON_ADR_023 = frozenset(
     {
         "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
+        "ADR-020-each-worker-role-is-a-supervised-process.md",
+        "ADR-021-delivery-is-gitops-on-k3s.md",
         "ADR-022-iot-core-is-the-only-device-ingress.md",
     }
 )

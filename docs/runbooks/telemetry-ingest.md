@@ -45,8 +45,8 @@ are JSON log lines (`kubectl logs`), not a scrape endpoint.
 - **Retries.** A transient failure (an InfluxDB or DynamoDB outage, an unexpected error, a deferred
   admission) keeps the record at the head of its device's queue and retries it with full jitter:
   `backoff(n) = ceil(random() * min(cap, base * 2^(n-1)))`, base 30 s and cap 900 s. Later records of
-  the same device wait behind it; other devices are not delayed. After `INGRESS_RETRY_ATTEMPTS` (8)
-  attempts, roughly 20–45 minutes, the record is dead-lettered and the device's queue moves on. A
+  the same device wait behind it; other devices are not delayed. After
+  `TELEMETRY_INGEST_RETRY_ATTEMPTS` (default 8) attempts, roughly 20–45 minutes, the record is dead-lettered and the device's queue moves on. A
   rate-limited record waits without using an attempt. A permanent failure (an invalid or forged body,
   a contract violation, `write_permanent`) is dead-lettered at once.
 - **Reconciliation deadlines.** The stream keeps records for 24 h; a job stopped for longer resumes
@@ -89,7 +89,10 @@ uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters
 ## Archive replay
 
 Use it when the job was stopped for longer than the stream's 24 h, or to reprocess a window after a
-fix. The range is UTC, half-open, and must carry a time zone:
+fix. Both bounds must carry a time zone. The tool reads whole UTC hours of the archive, from the hour
+that holds `--from` up to the hour that holds `--to`, excluding `--to` itself when it falls on an
+hour boundary. Firehose files records by delivery hour, so a range can bring back records just
+outside it:
 
 ```bash
 uv run --locked python -m limnopulse_workers.admin.telemetry_replay archive --from 2026-12-20T00:00:00+00:00 --to 2026-12-20T06:00:00+00:00
@@ -186,7 +189,7 @@ Device publishes (`provider-ingress@1`) and operator replays (`telemetry-ingress
   after reactivation. Stop the device publishing, or accept the gap, before suspending it. Only a
   replay envelope treats a `suspended` or `provisioning` Device (or a DeviceIntegration or account
   in `error` or `pending`) as a temporary fence: it is retried with backoff and processed once the
-  state is active again, or is dead-lettered after `INGRESS_RETRY_ATTEMPTS` attempts.
+  state is active again, or is dead-lettered after `TELEMETRY_INGEST_RETRY_ATTEMPTS` attempts.
 
 ## Rollback
 

@@ -1,6 +1,6 @@
 # ADR-021 — Delivery is GitOps on a single-node k3s; images are built in the cluster and promoted by one reviewed pull request.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) added the `telemetry-stream` image, so delivery builds and promotes five images where this record says four.
 
 ## Context
 

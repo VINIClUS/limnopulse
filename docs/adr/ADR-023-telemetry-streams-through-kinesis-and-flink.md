@@ -17,7 +17,7 @@ Cost and capacity bound the choice. In us-east-2, a provisioned Kinesis Data Str
 The IoT telemetry rule writes to a provisioned Kinesis Data Stream with one shard, 24 h retention and partition key `device_integration_id`. A Firehose delivery stream reads the stream and keeps a GZIP, newline-delimited archive of every record in S3 under `raw/<yyyy>/<MM>/<dd>/<HH>/`.
 
 The `telemetry-stream` workload is one pod in k3s: a PyFlink job on Flink 2.2 in a local mini-cluster, with parallelism 1. It reads the stream through the AWS connector's `KinesisStreamsSource`, keys records by device integration, and runs the existing admission, normalization, ledger and InfluxDB write logic in a keyed process function. That function delegates to `KeyedRetryQueue`, which keeps each device's pending records in ordered keyed state:
-- A transient failure keeps the record at the head of its key's queue and retries it on a processing-time timer, with the same full-jitter backoff as before, for at most `INGRESS_RETRY_ATTEMPTS` attempts.
+- A transient failure keeps the record at the head of its key's queue and retries it on a processing-time timer, with the same full-jitter backoff as before, for at most `TELEMETRY_INGEST_RETRY_ATTEMPTS` attempts (8 by default).
 - A rate-limited record waits without consuming an attempt.
 - A permanent failure, or an exhausted budget, writes the record to S3 under `deadletter/` and moves on.
 

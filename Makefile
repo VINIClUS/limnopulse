@@ -65,7 +65,7 @@ verify-ingestion:
 	RUN_INGESTION_INTEGRATION=1 RUN_INFLUX_INTEGRATION=1 $(UV) run --locked --no-sync python -m pytest -q tests/ingestion
 
 # Runs the real PyFlink job in its own environment (packages/stream has its own lock); needs the same
-# emulators as verify-ingestion, minus ElasticMQ, and Java 21 on PATH.
+# emulators as verify-ingestion, minus ElasticMQ, and Java 17 or newer on PATH.
 verify-stream:
 	$(UV) lock --check --project packages/stream
 	$(UV) sync --locked --project packages/stream --extra dev
