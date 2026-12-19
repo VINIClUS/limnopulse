@@ -27,7 +27,7 @@ REMOVED_FLAG = "INGEST_V2_ENABLED"
 REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
-ENTRYPOINT = ["python", "-m", "limnopulse_stream"]
+ENTRYPOINT = ["tini", "-s", "--", "python", "-m", "limnopulse_stream"]
 WORKER_DOCKERFILE = "Dockerfile.telemetry-stream"
 STREAM_EMULATORS = ("kinesis-mock", "s3-emulator", "s3-emulator-bucket")
 STREAM_ONLY_SETTINGS = frozenset(

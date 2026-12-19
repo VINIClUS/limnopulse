@@ -13,7 +13,7 @@ WORKER_SYNCS = [
     "RUN uv sync --locked --no-dev --no-editable --package limnopulse-workers",
 ]
 WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.aws_iot_provisioning"]'
-STREAM_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_stream"]'
+STREAM_ENTRYPOINT = 'ENTRYPOINT ["tini", "-s", "--", "python", "-m", "limnopulse_stream"]'
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 GO_BINARIES = {
     "alert-evaluator",
@@ -230,3 +230,17 @@ def test_sonar_covers_every_python_member():
     members = {Path(manifest).parent.name for manifest in _member_manifests()}
     for member in sorted(members | _excluded_members()):
         assert f"--cov=packages/{member}/src/limnopulse_{member}" in coverage, member
+
+
+def test_sonar_skips_coverage_only_for_the_stream_modules_that_need_pyflink():
+    properties = (ROOT / "sonar-project.properties").read_text(encoding="utf-8")
+    match = re.search(r"^sonar\.coverage\.exclusions=(.*)$", properties, re.MULTILINE)
+    assert match is not None
+    excluded = {item for item in match.group(1).split(",") if item.startswith("packages/")}
+    needs_pyflink = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "packages/stream/src/limnopulse_stream").glob("*.py")
+        if re.search(r"^(?:from|import) pyflink\b", path.read_text(encoding="utf-8"), re.MULTILINE)
+    }
+    assert needs_pyflink
+    assert excluded == needs_pyflink
