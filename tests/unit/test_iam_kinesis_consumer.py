@@ -176,6 +176,12 @@ def _planted(old: str, new: str) -> tuple[tuple[str, str], ...]:
             id="key-outside-dead-letters",
         ),
         pytest.param(
+            "Key=self._dead_letter_key(letter),",
+            'Key=f"dead_letter/{letter.key}",',
+            "the object key is not a dead letter key",
+            id="key-that-only-mentions-dead-letters",
+        ),
+        pytest.param(
             "self._client.put_object,",
             "self._client.put_record,",
             "a Kinesis client call outside the stream source",

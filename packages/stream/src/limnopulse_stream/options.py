@@ -31,7 +31,7 @@ def job_options(settings: StreamSettings) -> dict[str, str]:
 
 def source_options(settings: StreamSettings) -> dict[str, str]:
     options = {
-        "aws.region": settings.aws_region,
+        "aws.region": settings.stream_region,
         "source.init.position": settings.telemetry_stream_initial_position,
         "source.reader.empty-records-fetch-interval": (
             f"{settings.telemetry_stream_empty_fetch_interval_ms} ms"

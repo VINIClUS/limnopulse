@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 InitialPosition = Literal["TRIM_HORIZON", "LATEST"]
@@ -26,3 +26,16 @@ class StreamSettings(BaseSettings):
     )
     telemetry_stream_status_poll_seconds: int = Field(default=10, ge=1, le=60)
     telemetry_stream_stall_after_seconds: int = Field(default=180, ge=30, le=3_600)
+
+    @model_validator(mode="after")
+    def _stall_outlasts_several_polls(self) -> Self:
+        poll = self.telemetry_stream_status_poll_seconds
+        if self.telemetry_stream_stall_after_seconds < 3 * poll:
+            raise ValueError("the stall threshold must cover at least three status polls")
+        return self
+
+    @property
+    def stream_region(self) -> str:
+        if self.telemetry_stream_arn:
+            return self.telemetry_stream_arn.split(":")[3]
+        return self.aws_region

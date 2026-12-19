@@ -357,17 +357,31 @@ async def test_a_processing_deadline_overrun_becomes_an_unexpected_retry() -> No
     assert rig.counted("ingress_messages_total", outcome="retry", category="unexpected") == 1
 
 
-async def test_a_dead_letter_sink_failure_propagates_and_leaves_the_input_untouched() -> None:
+async def test_a_dead_letter_sink_failure_holds_the_head_without_spending_an_attempt(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     rig = Rig(policy_decision_for(Category.ENVELOPE_INVALID))
-    rig.sink.failure = OSError("s3 down")
+    rig.sink.failure = OSError(SENTINEL)
     queued = (pending("bad"), pending("after"))
 
-    with pytest.raises(OSError):
-        await rig.queue.on_timer(queued)
+    with caplog.at_level(logging.WARNING):
+        step = await rig.queue.on_timer(queued)
 
+    assert [item.body for item in step.pending] == ["bad", "after"]
+    assert step.pending[0].attempt == 1
+    assert step.timer_at == rig.clock.now + timedelta(seconds=5)
     assert rig.processor.bodies() == ["bad"]
     assert rig.counted("ingress_dead_lettered_total", category="envelope_invalid") == 0
-    assert queued == (pending("bad"), pending("after"))
+    assert rig.counted("ingress_messages_total", outcome="retry", category="envelope_invalid") == 1
+    assert SENTINEL not in caplog.text
+
+    rig.sink.failure = None
+    rig.clock.advance(5)
+    step = await rig.queue.on_timer(step.pending)
+
+    assert step.pending == () and step.timer_at is None
+    assert [letter.body for letter in rig.sink.letters] == ["bad", "after"]
+    assert rig.processor.bodies() == ["bad", "bad", "after"]
 
 
 async def test_a_failing_metrics_sink_never_changes_the_outcome() -> None:

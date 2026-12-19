@@ -293,3 +293,12 @@ def test_operator_tools_refuse_prod_without_an_environment_name(
 
     assert telemetry_replay.main(["dead-letters"], out=out, err=err) == 1
     assert json.loads(out.getvalue()) == {"error": "settings"}
+
+
+def test_the_dead_letter_and_archive_prefixes_must_differ() -> None:
+    with pytest.raises(ValidationError):
+        WorkerSettings(
+            _env_file=None,
+            telemetry_dead_letter_prefix="raw/",
+            telemetry_archive_prefix="raw/",
+        )

@@ -83,8 +83,11 @@ class KeyedRetryQueue:
                 retried = self._retried(head, decision)
                 rest = (retried, *queue[1:])
                 return KeyedStep(rest, retried.due_at)
-            if decision.action is IngressRecordAction.DEAD_LETTER:
-                await self._dead_letter(head, decision.category)
+            if decision.action is IngressRecordAction.DEAD_LETTER and not await self._dead_letter(
+                head, decision.category
+            ):
+                held = self._retried(head, self._held(head, decision))
+                return KeyedStep((held, *queue[1:]), held.due_at)
             self._count(decision)
             queue = queue[1:]
         return KeyedStep((), None)
@@ -112,16 +115,33 @@ class KeyedRetryQueue:
         )
         return head.model_copy(update={"attempt": attempt, "due_at": self.clock() + delay})
 
-    async def _dead_letter(self, head: PendingRecord, category: IngressFailureCategory) -> None:
-        await self.dead_letters.put_dead_letter(
-            DeadLetter(
-                body=head.body,
-                category=category,
-                attempt=head.attempt,
-                dead_lettered_at=self.clock(),
-            )
+    def _held(self, head: PendingRecord, decision: RecordDecision) -> RecordDecision:
+        return RecordDecision(
+            IngressRecordAction.RETRY,
+            self.processor.retry.backoff(head.attempt),
+            decision.category,
+            counts_attempt=False,
         )
+
+    async def _dead_letter(self, head: PendingRecord, category: IngressFailureCategory) -> bool:
+        try:
+            await self.dead_letters.put_dead_letter(
+                DeadLetter(
+                    body=head.body,
+                    category=category,
+                    attempt=head.attempt,
+                    dead_lettered_at=self.clock(),
+                )
+            )
+        except Exception as error:
+            logger.warning(
+                "ingress dead letter not written: category=%s (%s)",
+                category.value,
+                type(error).__name__,
+            )
+            return False
         self._increment("ingress_dead_lettered_total", category=category.value)
+        return True
 
     def _count(self, decision: RecordDecision) -> None:
         if decision.action is IngressRecordAction.DEAD_LETTER:

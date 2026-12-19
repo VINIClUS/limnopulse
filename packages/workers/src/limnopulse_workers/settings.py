@@ -71,6 +71,14 @@ class WorkerSettings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_distinct_archive_prefixes(self) -> "WorkerSettings":
+        if self.telemetry_dead_letter_prefix == self.telemetry_archive_prefix:
+            raise ValueError(
+                "TELEMETRY_DEAD_LETTER_PREFIX must differ from TELEMETRY_ARCHIVE_PREFIX"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_environment_name_in_prod(self) -> "WorkerSettings":
         if self.app_env == "prod" and self.environment_name == "local":
             raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")

@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import Iterable
+import math
+from collections.abc import Coroutine, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,6 +14,8 @@ from limnopulse_workers.telemetry_composition import build_ingest_queue
 
 
 class IngestRecordFunction(KeyedProcessFunction):  # type: ignore[misc]
+    _loop: asyncio.AbstractEventLoop | None = None
+
     def open(self, runtime_context: RuntimeContext) -> None:
         self._loop = asyncio.new_event_loop()
         self._queue: KeyedRetryQueue = build_ingest_queue(WorkerSettings())
@@ -21,17 +24,23 @@ class IngestRecordFunction(KeyedProcessFunction):  # type: ignore[misc]
         )
 
     def close(self) -> None:
-        self._loop.close()
+        if self._loop is not None:
+            self._loop.close()
+            self._loop = None
 
     def process_element(self, value: str, ctx: Any) -> Iterable[str]:
-        step = self._loop.run_until_complete(self._queue.on_record(self._read(), value))
+        step = self._run(self._queue.on_record(self._read(), value))
         self._apply(step, ctx)
         yield from ()
 
     def on_timer(self, timestamp: int, ctx: Any) -> Iterable[str]:
-        step = self._loop.run_until_complete(self._queue.on_timer(self._read()))
+        step = self._run(self._queue.on_timer(self._read()))
         self._apply(step, ctx)
         yield from ()
+
+    def _run(self, step: Coroutine[Any, Any, KeyedStep]) -> KeyedStep:
+        assert self._loop is not None
+        return self._loop.run_until_complete(step)
 
     def _read(self) -> list[PendingRecord]:
         return [PendingRecord.model_validate_json(item) for item in self._pending.get() or []]
@@ -46,4 +55,4 @@ class IngestRecordFunction(KeyedProcessFunction):  # type: ignore[misc]
 
 
 def _epoch_ms(moment: datetime) -> int:
-    return int(moment.astimezone(UTC).timestamp() * 1000)
+    return math.ceil(moment.astimezone(UTC).timestamp() * 1000)

@@ -77,10 +77,6 @@ def main() -> int:
     if not settings.telemetry_stream_arn:
         logger.error("telemetry stream settings are invalid: no stream ARN")
         return EXIT_CONFIG
-    settings.telemetry_stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    client = build_environment(settings).execute_async(JOB_NAME)
-    job_id = str(client.get_job_id())
-    logger.info("telemetry stream job started: job=%s", job_id)
     stop = threading.Event()
 
     def request_stop(signum: int, frame: FrameType | None) -> None:
@@ -88,6 +84,10 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
+    settings.telemetry_stream_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    client = build_environment(settings).execute_async(JOB_NAME)
+    job_id = str(client.get_job_id())
+    logger.info("telemetry stream job started: job=%s", job_id)
     return supervise(client, settings, job_id, stop)
 
 

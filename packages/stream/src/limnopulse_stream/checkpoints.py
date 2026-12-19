@@ -1,6 +1,8 @@
 import shutil
 from pathlib import Path
 
+JOB_DIRECTORY_MEMBERS = frozenset({"shared", "taskowned"})
+
 
 def latest_checkpoint(root: Path) -> Path | None:
     completed = [path.parent for path in root.glob("*/chk-*/_metadata") if path.is_file()]
@@ -15,10 +17,19 @@ def prune_other_jobs(root: Path, current_job: str) -> list[Path]:
         return []
     removed: list[Path] = []
     for path in sorted(root.iterdir()):
-        if path.is_dir() and path.name != current_job:
+        if path.name != current_job and _is_job_directory(path):
             shutil.rmtree(path, ignore_errors=True)
             removed.append(path)
     return removed
+
+
+def _is_job_directory(path: Path) -> bool:
+    if not path.is_dir() or path.is_symlink():
+        return False
+    return any(
+        child.name in JOB_DIRECTORY_MEMBERS or child.name.startswith("chk-")
+        for child in path.iterdir()
+    )
 
 
 def latest_checkpoint_of(job_dir: Path) -> Path | None:

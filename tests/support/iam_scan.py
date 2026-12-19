@@ -1450,6 +1450,7 @@ KINESIS_CONSUMER_JAVA_CALLS = {
     "listShards": "kinesis:ListShards",
 }
 S3_ACTION_RESOURCES = {"s3:PutObject": ("s3/dead_letter_objects", ())}
+DEAD_LETTER_KEY_CALL = "self._dead_letter_key(letter)"
 CLIENT_RECEIVERS = frozenset({"client", "_client", "self.client", "self._client"})
 CLIENT_ATTRIBUTES = frozenset({"meta"})
 DYNAMODB_TABLE_KINDS = {"domain": "table", "audit": "audit"}
@@ -1645,7 +1646,7 @@ def _python_principal_required(
         elif action.startswith("s3:"):
             assert action in S3_ACTION_RESOURCES, f"{where}: no resource model"
             keys = [keyword.value for keyword in call.keywords if keyword.arg == "Key"]
-            assert len(keys) == 1 and "dead_letter" in ast.unparse(keys[0]), (
+            assert len(keys) == 1 and ast.unparse(keys[0]) == DEAD_LETTER_KEY_CALL, (
                 f"{where}: the object key is not a dead letter key"
             )
             required.add((action, *S3_ACTION_RESOURCES[action]))

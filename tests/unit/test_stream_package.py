@@ -105,6 +105,25 @@ def test_pruning_keeps_only_the_current_job_once_it_has_a_complete_checkpoint(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["current", "loose-file"]
 
 
+def test_pruning_keeps_directories_that_are_not_flink_job_checkpoints(tmp_path: Path) -> None:
+    complete(tmp_path / "current", 1)
+    stale = complete(tmp_path / "stale", 3).parent
+    (tmp_path / "lost+found").mkdir()
+    (tmp_path / "operator-notes" / "nested").mkdir(parents=True)
+    (tmp_path / "shared-only" / "shared").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(stale, target_is_directory=True)
+
+    removed = prune_other_jobs(tmp_path, "current")
+
+    assert removed == [tmp_path / "shared-only", stale]
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "current",
+        "linked",
+        "lost+found",
+        "operator-notes",
+    ]
+
+
 def test_pruning_removes_nothing_while_the_current_job_has_no_complete_checkpoint(
     tmp_path: Path,
 ) -> None:
@@ -327,6 +346,31 @@ def test_the_job_options_restore_only_from_a_complete_checkpoint(tmp_path: Path)
 
     assert options["execution.state-recovery.path"] == str(restored)
     assert options["execution.state-recovery.claim-mode"] == "CLAIM"
+
+
+def test_the_source_reads_the_region_of_the_stream_arn() -> None:
+    settings = StreamSettings(
+        _env_file=None,
+        aws_region="us-east-1",
+        telemetry_stream_arn="arn:aws:kinesis:us-east-2:123456789012:stream/lp-cloud-telemetry",
+    )
+
+    assert source_options(settings)["aws.region"] == "us-east-2"
+
+
+@pytest.mark.parametrize(("poll", "stall"), [(10, 29), (11, 32), (60, 179)])
+def test_a_stall_threshold_shorter_than_three_polls_is_rejected(poll: int, stall: int) -> None:
+    with pytest.raises(ValidationError):
+        StreamSettings(
+            _env_file=None,
+            telemetry_stream_status_poll_seconds=poll,
+            telemetry_stream_stall_after_seconds=stall,
+        )
+    assert StreamSettings(
+        _env_file=None,
+        telemetry_stream_status_poll_seconds=poll,
+        telemetry_stream_stall_after_seconds=max(3 * poll, 30),
+    )
 
 
 def test_the_source_options_name_the_endpoint_only_when_one_is_configured() -> None:
