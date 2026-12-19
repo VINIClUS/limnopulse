@@ -7,9 +7,12 @@ loads this file through `CLAUDE.md`; Codex and other agents read it directly.
 ## Repository map
 
 - `packages/core`, `packages/api`, `packages/workers`: the uv workspace. `core` holds
-  the domain, adapters and repositories; `api` is the control API; `workers` runs the
-  Python workers, including telemetry ingest from AWS IoT Core, the only device ingress
-  (ADR-022). Each has its own settings, image and composition root.
+  the domain, adapters and repositories; `api` is the control API; `workers` holds the
+  Python workers and the telemetry ingest logic. Each has its own settings, image and
+  composition root.
+- `packages/stream`: the telemetry stream job (ADR-023), a PyFlink job that reads the
+  Kinesis stream fed by AWS IoT Core, the only device ingress (ADR-022). It has its own
+  uv lock and image, outside the workspace.
 - `cmd/` and `internal/`: the Go worker roles, one executable per role (ADR-020).
 - `formal/tla`: TLA+ specs. `tests/formal`: TLC conformance tests and z3 proofs.
 - `testdata/`: contract vectors shared by the Go and Python suites.

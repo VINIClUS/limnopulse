@@ -211,34 +211,35 @@ It uses the DynamoDB-backed M1 repositories and the configured InfluxDB, and pri
 
 ## V4 P3 Telemetry Ingest Worker
 
-Devices send telemetry only through AWS IoT Core ([ADR-022](docs/adr/ADR-022-iot-core-is-the-only-device-ingress.md)): the IoT telemetry Rule writes each publish to the telemetry SQS queue as `provider-ingress@1`, and the telemetry ingest worker drains that queue into `observation_numeric`. The HTTPS ingress of the original P3 rollout is removed. The queue also carries `telemetry-ingress@1` envelopes, but only from the operator quarantine replay; the worker rejects any other one.
+Devices send telemetry only through AWS IoT Core ([ADR-022](docs/adr/ADR-022-iot-core-is-the-only-device-ingress.md)). The IoT telemetry Rule puts each publish on the telemetry Kinesis stream as `provider-ingress@1`, keyed by the device integration id. Firehose archives the stream to S3, and the `telemetry-stream` job, a self-hosted PyFlink job, drains it into `observation_numeric` ([ADR-023](docs/adr/ADR-023-telemetry-streams-through-kinesis-and-flink.md)). The HTTPS ingress of the original P3 rollout is removed. The stream also carries `telemetry-ingress@1` envelopes, but only from the operator quarantine replay; the job rejects any other one.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `telemetry_ingress` | `false` | OpenTofu variable that creates the queue, its DLQ, the worker's IAM user and alarms, and every AWS IoT resource. |
-| `SQS_TELEMETRY_INGRESS_QUEUE_URL` | empty | The telemetry ingress queue (`limnopulse-telemetry-ingress`). `SQS_ENDPOINT_URL` selects ElasticMQ locally. |
+| `telemetry_ingress` | `false` | OpenTofu variable that creates the stream, the Firehose archive and its bucket, the job's IAM user and alarms, and every AWS IoT resource. |
+| `TELEMETRY_STREAM_ARN` | empty | The telemetry stream the job reads. `KINESIS_ENDPOINT_URL` selects kinesis-mock locally. |
+| `TELEMETRY_ARCHIVE_BUCKET` | empty | The archive bucket. The job writes dead letters under `deadletter/`; the replay CLI reads `raw/`. `S3_ENDPOINT_URL` selects the S3 emulator locally. |
 
 The API mounts the two integration-lifecycle status routes (owner/admin) and never an `/ingest` route. With the five P5 device credential routes, it mounts 60 tenant routes in all (24 `/v1`, 36 `/v2`).
 
-**Worker.** The `telemetry-ingest-worker` compose service (profile `ingestion`) runs its own image, not the API image: `Dockerfile.python-workers`, published as `ghcr.io/viniclus/limnopulse/python-workers`, with the package `limnopulse_workers` (`packages/workers`) and the entrypoint `python -m limnopulse_workers.telemetry_ingest`. It has its own composition (no optional cache client) and exits 78 (a configuration error) unless `SQS_TELEMETRY_INGRESS_QUEUE_URL` is set. SIGTERM drains in-flight messages; it exits 0 only after a stop signal and 1 on a crash or a stalled loop (ADR-020 exit codes). In production it runs as the dedicated `telemetry_ingest` IAM user with its own InfluxDB write token, never the API keys.
+**Job.** The `telemetry-stream` compose service (profile `ingestion`) runs its own image, `Dockerfile.telemetry-stream`, built from `packages/stream` (`limnopulse_stream`, with its own lock) with a Java 21 runtime and the checksummed Kinesis connector jar. Its entrypoint is `python -m limnopulse_stream`. The job runs in a local Flink mini-cluster with parallelism 1. It keys records by device integration, retries a failing device in order with backoff, and dead-letters a record once the retry budget is spent. It checkpoints every 60 s and only after the effects are durable, and resumes from its newest retained checkpoint on restart. It exits 78 (a configuration error) unless `TELEMETRY_STREAM_ARN` is set. It exits 0 after a stop signal and 1 when the Flink job fails or stops on its own (ADR-020 exit codes). In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, never the API keys.
 
-Local rehearsal (the no-Docker runners `scripts/dev/run_local_elasticmq.sh`, `run_local_dynamodb.sh` and `run_local_influxd.sh` work too):
+Local rehearsal (the runners `scripts/dev/run_local_kinesis.sh`, `run_local_s3.sh`, `run_local_dynamodb.sh` and `run_local_influxd.sh` work too):
 
 ```bash
-docker compose up -d elasticmq dynamodb-local influxdb
+docker compose --profile ingestion up -d kinesis-mock s3-emulator s3-emulator-bucket dynamodb-local influxdb
 python scripts/dev/init_dynamodb.py && python scripts/dev/seed_local.py
 python -m scripts.migrations.m1_backfill_default_site_assets --tenant tnt_local_001 --apply
 python scripts/dev/seed_ingest_local.py   # prints the device_integration_id
-docker compose --profile ingestion up telemetry-ingest-worker
-python scripts/dev/sensor_sim.py --device-integration-id <device_integration_id> --start now \
-  --queue-url http://localhost:9324/000000000000/limnopulse-telemetry-ingress
+docker compose --profile ingestion up telemetry-stream
+KINESIS_ENDPOINT_URL=http://localhost:4568 python scripts/dev/sensor_sim.py \
+  --device-integration-id <device_integration_id> --start now --stream-name lp-local-telemetry
 ```
 
-`scripts/dev/seed_ingest_local.py` creates an active `mqtt_direct` IntegrationAccount, an active DeviceIntegration for `local-device-001` and an enabled certificate binding whose fingerprint is the one the sensor simulator signs with. The simulator sends what the IoT telemetry Rule would send, so the local path skips only AWS IoT Core itself.
+`scripts/dev/seed_ingest_local.py` creates an active `mqtt_direct` IntegrationAccount, an active DeviceIntegration for `local-device-001` and an enabled certificate binding whose fingerprint is the one the sensor simulator signs with. The simulator puts what the IoT telemetry Rule would put, so the local path skips only AWS IoT Core itself.
 
-In production the worker is the `telemetry-ingest` Deployment (`Recreate`): a crash or an exit 78 restarts the pod, and its exec probe runs `python -m limnopulse_workers.telemetry_ingest healthcheck` against the liveness stamp. The loop marks the stamp every turn and the worker exits 1 when the loop stalls (111 s without a mark at the defaults). The queue-age alarm still covers a worker not consuming.
+In production the job is the `telemetry-stream` Deployment (`Recreate`, one replica, its checkpoints on a persistent volume): a crash or an exit 78 restarts the pod, and its exec probe runs `python -m limnopulse_stream healthcheck` against the liveness stamp. The supervisor marks the stamp while the Flink job is running, and the probe fails after 180 s without a mark at the defaults. The iterator-age alarm still covers a job that is not consuming.
 
-**Rollback:** set the `telemetry-ingest` replicas to 0 in `limnopulse-gitops`. Queued messages stay in queue and DLQ until the worker runs again. Alarms, the DLQ and quarantine drills, decommissioning and rollback are in the [telemetry ingest runbook](docs/runbooks/telemetry-ingest.md).
+**Rollback:** set the `telemetry-stream` replicas to 0 in `limnopulse-gitops`. Records stay in the stream for 24 h and in the S3 archive for 365 days, and the job resumes from its checkpoint when it runs again. Alarms, the dead-letter, replay and quarantine drills, checkpoint restore, decommissioning and rollback are in the [telemetry ingest runbook](docs/runbooks/telemetry-ingest.md).
 
 ## V4 P5 AWS IoT Direct Adapter
 
@@ -254,11 +255,11 @@ GET  /v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/provisi
 GET  /v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events
 ```
 
-The API never calls AWS IoT: it records each enrollment, rotation or decommission and sends it as `provisioning-command@1` to the provisioning-commands queue. The `aws-iot-provisioning` Deployment (compose service `aws-iot-provisioning-worker`, profile `aws-iot`, locally) runs the `python-workers` image with the entrypoint `python -m limnopulse_workers.aws_iot_provisioning`, as the `aws_iot_provisioning` IAM user, and performs the AWS IoT calls. One IoT Rule sends what a device publishes on `lp/v2/<device_integration_id>/telemetry` and `/health` to the telemetry ingress queue as `provider-ingress@1`, which the telemetry ingest worker admits through the trusted mapping. A second Rule sends presence events to the device-connection-events queue, and the provisioning worker enables an issued credential once its device connects with that certificate.
+The API never calls AWS IoT: it records each enrollment, rotation or decommission and sends it as `provisioning-command@1` to the provisioning-commands queue. The `aws-iot-provisioning` Deployment (compose service `aws-iot-provisioning-worker`, profile `aws-iot`, locally) runs the `python-workers` image with the entrypoint `python -m limnopulse_workers.aws_iot_provisioning`, as the `aws_iot_provisioning` IAM user, and performs the AWS IoT calls. One IoT Rule puts what a device publishes on `lp/v2/<device_integration_id>/telemetry` and `/health` on the telemetry stream as `provider-ingress@1`, which the `telemetry-stream` job admits through the trusted mapping. A second Rule sends presence events to the device-connection-events queue, and the provisioning worker enables an issued credential once its device connects with that certificate.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `telemetry_ingress` | `false` | OpenTofu variable that creates every AWS IoT resource with the telemetry ingress queue. |
+| `telemetry_ingress` | `false` | OpenTofu variable that creates every AWS IoT resource with the telemetry stream. |
 | `aws-iot-provisioning` replicas | `1` in production | Production switch in `limnopulse-gitops`: the Deployment runs only while above zero. |
 | `ENVIRONMENT_NAME` | `local` | Must equal the OpenTofu `environment` for the API and every worker, because thing names are `lp-<environment>-<device_integration_id>`. the API and workers refuse `local` under `APP_ENV=prod`. |
 | `PROVISIONING_COMMANDS_QUEUE_URL` | empty | Read by the API and the worker. Required under `APP_ENV=prod`; locally, an empty value makes the API answer `503` to credential requests before writing anything. Set it to the `provisioning_commands_queue_url` output. |

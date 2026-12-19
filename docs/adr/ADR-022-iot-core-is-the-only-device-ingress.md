@@ -1,6 +1,6 @@
 # ADR-022 — AWS IoT Core is the only device ingress.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) later replaced the telemetry ingress queue with a Kinesis stream: the rule now writes to the stream, and the gate below reads "stream" where it says "queue".
 
 ## Context
 

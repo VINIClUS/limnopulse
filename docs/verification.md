@@ -13,8 +13,12 @@ OpenTofu is verified in `limnopulse-infra`, not here.
 
 ## Local gates
 
-- `make verify-python` checks that `uv.lock` matches `pyproject.toml`, syncs
-  the `dev` extra from the lock, and runs the normal repository pytest suite.
+- `make verify-python` checks that `uv.lock` matches `pyproject.toml` and that
+  `packages/stream/uv.lock` matches its project, syncs the `dev` extra from the
+  lock, fetches the checksummed Kinesis connector jar
+  (`scripts/dev/fetch_flink_connector.sh`), and runs the normal repository
+  pytest suite. The stream package's pure modules run in this suite; the
+  PyFlink job itself runs only under `make verify-stream`.
 - `make verify-go` runs all repository Go tests with the race detector using
   `go.mod` and `go.sum`.
 - `make verify-compose` parses and validates `compose.yaml` quietly. It does
@@ -24,12 +28,12 @@ OpenTofu is verified in `limnopulse-infra`, not here.
   and `npm run build` inside `frontend/` with Node 22, matching CI.
 
 Build jobs for pull requests use read-only repository access, do not
-persist checkout credentials and never push: the `image` job builds the four
-images (`api`, `frontend`, `python-workers`, `go-workers`) as a
+persist checkout credentials and never push: the `image` job builds the five
+images (`api`, `frontend`, `python-workers`, `go-workers`, `telemetry-stream`) as a
 pre-merge gate for the Dockerfiles. Images are built, signed and promoted
 in-cluster by Argo Workflows and Argo CD (epic #180), not by GitHub Actions.
 `tests/unit/test_build_workflow.py` pins this, and the trivy workflow scans
-each of the four images, `go-workers` included.
+each of the five images, `go-workers` and `telemetry-stream` included.
 
 `scripts/workers/roles_json.py` renders `ops/workers/roles.yaml` into
 `internal/workermonitor/roles.json`, which worker-monitor embeds;
@@ -100,9 +104,10 @@ the practices, and each runs as a blocking job in `verify.yml`.
     duplicate, out_of_order, clock_skew or out_of_range faults.
   - Every delivery is the `provider-ingress@1` message the AWS IoT telemetry
     Rule sends, the only device ingress (ADR-022).
-  - `--emit jsonl` writes the messages to standard output. `--queue-url URL`
-    sends them to that SQS queue (`SQS_ENDPOINT_URL` selects ElasticMQ), paced
-    by `--interval-seconds`. A live run needs `--start now`.
+  - `--emit jsonl` writes the messages to standard output. `--stream-name NAME`
+    puts them on that Kinesis stream with the device integration id as the
+    partition key, as the Rule does (`KINESIS_ENDPOINT_URL` selects
+    kinesis-mock), paced by `--interval-seconds`. A live run needs `--start now`.
 
   Run it with:
 
@@ -114,8 +119,9 @@ the practices, and each runs as a blocking job in `verify.yml`.
   the worker models. `tests/support/sensor_sim_strategies.py`
   exposes the fault model as a hypothesis strategy.
   `tests/ingestion/test_sensor_sim_scenarios.py` drives duplicates, out-of-order
-  readings, out-of-range values and gaps through the real worker under
-  `make verify-ingestion`.
+  readings, out-of-range values and gaps through the real retry queue under
+  `make verify-ingestion`, and `tests/stream` runs the duplicate and
+  out-of-order faults through the PyFlink job under `make verify-stream`.
 - **Formal checks.** `make formal` model-checks `formal/tla` with the pinned
   TLC runner `scripts/dev/tlc.sh`. Every `formal/tla/expect-fail` config must
   produce exactly the violation named on its first line. It then runs
@@ -190,18 +196,36 @@ first.
 ## Ingestion integration gate
 
 `make verify-ingestion` runs the P3 ingestion harness tests in `tests/ingestion/`
-against ElasticMQ 1.6.16 (an SQS emulator), DynamoDB Local 3.3.2 and InfluxDB
-2.7.11. It sets both `RUN_INGESTION_INTEGRATION=1` and
-`RUN_INFLUX_INTEGRATION=1`: the reused `influx_bucket` fixture skips without the
-second flag, so the Influx-backed tests would otherwise be skipped silently.
+against kinesis-mock 0.4.13 (a Kinesis emulator), moto 5.2.7 (an S3 emulator),
+DynamoDB Local 3.3.2, InfluxDB 2.7.11 and ElasticMQ 1.6.16 (an SQS emulator, kept
+for the provisioning work queue). The telemetry scenarios drive the same
+`KeyedRetryQueue` that the stream job runs, built by `build_ingest_queue`, with
+records put on a real stream and dead letters written to a real bucket. It sets
+both `RUN_INGESTION_INTEGRATION=1` and `RUN_INFLUX_INTEGRATION=1`: the reused
+`influx_bucket` fixture skips without the second flag, so the Influx-backed tests
+would otherwise be skipped silently.
 Under the gate, `tests/ingestion/conftest.py` turns any skip or `xfail` in that
 directory into a failure (an xfail hides a failing test just as silently). `make verify-ingestion` is not part of `make verify`, and the
 default `make verify-python` skips `tests/ingestion` cleanly without
 `RUN_INGESTION_INTEGRATION=1`, so it never needs these services.
 
-The CI `ingestion` job runs the target against three throwaway service
-containers, each pinned by digest:
+`make verify-stream` runs `tests/stream/` in the separate `packages/stream`
+environment (it has its own lock). Each test starts the real PyFlink job,
+`python -m limnopulse_stream`, as a subprocess against the same emulators, minus
+ElasticMQ, and needs Java 17 or newer on `PATH` (CI and the image use 21). The tests cover a SIGKILL followed by a
+restore from the retained checkpoint, a re-put duplicate that writes nothing
+twice, a poison record that lands in the dead-letter prefix, a clean exit 0 on
+SIGTERM, the simulator's duplicate and out-of-order faults, and a 1.2 GiB
+RSS ceiling for the whole process group. The target sets
+`RUN_STREAM_INTEGRATION=1`, under which a missing prerequisite (Java, PyFlink,
+the connector jar, the emulator flags) fails instead of skipping; without it
+the directory skips. It is not part of `make verify` either.
 
+The CI `ingestion` job runs both targets against throwaway service containers,
+each pinned by digest, after installing Temurin 21:
+
+- `ghcr.io/etspaceman/kinesis-mock:0.4.13@sha256:244b8b16b63a8d387c5aeb2b7cb7371d98dd42056c3c65b16f4417642bc34132`, on port 4568;
+- `motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219`, on port 5000;
 - `softwaremill/elasticmq-native:1.6.16@sha256:8383f29ad746c12981ca2128f689a4b4a93815235f1a7851d2f165316503d132`, on port 9324;
 - `amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86`,
   mapped `8001:8000` to match the harness default;
@@ -211,13 +235,20 @@ No credentials are involved: the harness clients carry dummy credentials set in
 code, so the workflow names no AWS credential variable.
 
 The harness, `tests/support/ingestion_harness.py`, reads
+`INGESTION_KINESIS_URL` (default `http://127.0.0.1:4568`),
+`INGESTION_S3_URL` (default `http://127.0.0.1:5000`),
 `INGESTION_SQS_URL` (default `http://127.0.0.1:9324`) and
 `INGESTION_DYNAMODB_URL` (default `http://127.0.0.1:8001`); an empty value
 counts as unset. The InfluxDB variables are those of the InfluxDB gate above. It
 provides:
 
-- `sqs_client()`, `dynamodb_client()` and `wait_until_ready()`. Tests that use
-  the services wait once for both emulators to answer before their first call.
+- `kinesis_client()`, `s3_client()`, `sqs_client()`, `dynamodb_client()` and
+  `wait_until_ready()`. Tests that use the services wait once for the emulators
+  to answer before their first call.
+- The `ingestion_stream` fixture: a uniquely named, active one-shard stream,
+  deleted at teardown.
+- The `ingestion_bucket` fixture: a uniquely named bucket, emptied and deleted
+  at teardown.
 - The `ingestion_queue_pair` factory fixture. `make(max_receive_count=2,
   visibility_seconds=2)` creates a uniquely named source queue whose
   `RedrivePolicy` points at its own DLQ, and both are deleted at teardown.
@@ -233,28 +264,43 @@ provides:
   forwarded socket, so pooled keep-alive connections cannot bypass it. `up()`
   listens again on the same port.
 
-ElasticMQ 1.6.16 counts message size in characters (1,048,576 at most) and
-ignores `MaximumMessageSize`. The 262,144-byte SQS limit is therefore enforced
-and tested in the P3 adapter, not in the emulator.
+The 1 MiB Kinesis record limit (data plus partition key) is enforced and tested
+in the Kinesis adapter, and the unit fake, `FakeIngressStream` in
+`tests/support/ingestion_fakes.py`, applies the same guard. ElasticMQ 1.6.16 is
+more lenient than SQS on visibility: it accepts a visibility of 43201 s (SQS
+allows at most 43200), so the SQS work queue adapter clamps a visibility to
+43200 before calling SQS. The unit DynamoDB fake rejects an unaliased reserved
+word (`state`, `status`, ...) as DynamoDB does.
 
-ElasticMQ 1.6.16 is also more lenient than SQS on visibility: it accepts
-`ChangeMessageVisibility` on a message that is not in flight (SQS answers
-`MessageNotInflight`) and a visibility of 43201 s (SQS allows at most 43200).
-Neither can be caught against the emulator, so the unit fake,
-`FakeIngressQueue` in `tests/support/ingestion_fakes.py`, refuses both, and the
-P3 adapter clamps a visibility to 43200 before calling SQS. The fake's
-`send_raw` applies the same size guard as the adapter, and the unit DynamoDB
-fake rejects an unaliased reserved word (`state`, `status`, ...) as DynamoDB
-does.
-
-To run the gate locally without Docker (Linux x86_64, Java 17 or newer):
+To run both gates locally (Linux x86_64; Docker for the Kinesis and S3
+emulators, Java 17 or newer for ElasticMQ, DynamoDB Local and the stream job):
 
 ```
+scripts/dev/run_local_kinesis.sh
+scripts/dev/run_local_s3.sh
 scripts/dev/run_local_elasticmq.sh
 scripts/dev/run_local_dynamodb.sh
 scripts/dev/run_local_influxd.sh
 make verify-ingestion
+make verify-stream
 ```
+
+`scripts/dev/run_local_kinesis.sh` and `scripts/dev/run_local_s3.sh` start the
+two digest-pinned images above as the containers `limnopulse-kinesis-mock`
+(`127.0.0.1:${KINESIS_MOCK_PORT:-4568}`, with the stream `lp-local-telemetry`)
+and `limnopulse-s3-emulator` (`127.0.0.1:${S3_EMULATOR_PORT:-5000}`). They
+reuse a running container and wait for its health endpoint. Stop them with
+`docker rm -f limnopulse-kinesis-mock limnopulse-s3-emulator`.
+
+`scripts/dev/fetch_flink_connector.sh` downloads
+`flink-sql-connector-aws-kinesis-streams-6.1.0-2.2.jar` from Maven Central,
+checks its SHA-256
+`204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515`, keeps it
+under `${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/flink/` and prints its path.
+`make verify-stream` passes that path to the job as
+`TELEMETRY_STREAM_CONNECTOR_JAR`. `make verify-python` passes it too, so
+`tests/unit/test_iam_kinesis_consumer.py` checks the declared Kinesis grants
+against the connector's calls instead of skipping.
 
 `scripts/dev/run_local_elasticmq.sh` downloads `elasticmq-server-1.6.16.jar`,
 checks its SHA-256
@@ -267,22 +313,23 @@ limits and declares no queues. It waits for `ListQueues` to answer.
 `7a94eb65f81aee270738751a4e5e3e6a7ad02a5d25194f55b83e08ec2ba6342b`
 (DynamoDB Local 3.3.2) and starts it with `-inMemory` on port
 `${DYNAMODB_LOCAL_PORT:-8001}`. DynamoDB Local has no bind-address flag, so it
-listens on `0.0.0.0` (every interface), unlike the other two runners, which
+listens on `0.0.0.0` (every interface), unlike the other runners, which
 bind `127.0.0.1`; run it only on a trusted network or behind a host firewall. That URL always serves the latest release, so a
 checksum mismatch stops the script with a message asking for a deliberate
 re-pin of the checksum, the CI digest and this page.
 
-Both runners keep their files (download, PID, port and log) under
-`${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/`, leave the server running in the
-background, and reuse the instance they started on a re-run. They refuse to
-start when another server already answers on the port. With a non-default
-`ELASTICMQ_PORT` or `DYNAMODB_LOCAL_PORT`, also set `INGESTION_SQS_URL` or
-`INGESTION_DYNAMODB_URL` for the tests. Stop a runner with
+The ElasticMQ and DynamoDB Local runners keep their files (download, PID, port
+and log) under `${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/`, leave the server
+running in the background, and reuse the instance they started on a re-run.
+Every runner refuses to start when another server already answers on its port.
+With a non-default `KINESIS_MOCK_PORT`, `S3_EMULATOR_PORT`, `ELASTICMQ_PORT` or
+`DYNAMODB_LOCAL_PORT`, also set the matching `INGESTION_*_URL` for the tests.
+Stop a Java runner with
 `kill "$(cat "${XDG_CACHE_HOME:-$HOME/.cache}/limnopulse/elasticmq/elasticmq.pid")"`,
 or the same with `dynamodb-local/dynamodb-local.pid`.
 
-Every ingestion integration test creates its own queues, tables and buckets and
-removes them afterwards.
+Every ingestion integration test creates its own streams, buckets, queues and
+tables and removes them afterwards.
 
 ## Safety and readiness boundary
 

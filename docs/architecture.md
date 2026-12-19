@@ -29,11 +29,13 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 ```mermaid
 flowchart LR
     IotDevice[AWS IoT device] -->|X.509 certificate| IotCore[AWS IoT Core]
-    IotCore -->|telemetry Rule| Ingress[SQS Telemetry Ingress]
+    IotCore -->|telemetry Rule| Stream[Kinesis Telemetry Stream]
     IotCore -->|presence Rule| ConnectionEvents[SQS Device Connection Events]
-    Ingress --> IngestWorker[Telemetry Ingest Worker]
-    IngestWorker --> Influx[(InfluxDB)]
-    IngestWorker --> Dynamo
+    Stream --> Firehose[Firehose] --> Archive[(S3 Telemetry Archive)]
+    Stream --> StreamJob[Telemetry Stream Flink Job]
+    StreamJob --> Influx[(InfluxDB)]
+    StreamJob --> Dynamo
+    StreamJob -->|dead letters| Archive
 
     User[Web / Mobile User] -->|Cognito access token| API
     API --> Dynamo[(LimnopulseDomain)]
@@ -84,9 +86,10 @@ configuration, IAM principal and alarms
   and worker-monitor are Kubernetes CronJobs that run every minute, and the email,
   SES-feedback and Telegram workers are Deployments probed by their `healthcheck` subcommand.
   `limnopulse-admin` is an operator CLI with no workload.
-- **The telemetry ingest worker** and **the AWS IoT provisioning worker** are Deployments
-  from the `python-workers` image, observed through their `healthcheck` exec probe.
-- **One release tag** moves all four images together, promoted by a pull request in
+- **The telemetry stream job** is a Deployment from the `telemetry-stream` image (a PyFlink job in a
+  local Flink mini-cluster, ADR-023) and **the AWS IoT provisioning worker** a Deployment from the
+  `python-workers` image, both observed through their `healthcheck` exec probe.
+- **One release tag** moves all five images together, promoted by a pull request in
   `limnopulse-gitops` (epic #180).
 - **worker-monitor** reads the Kubernetes API and publishes `Limnopulse/Workers`
   `UnitHealthy` for each enabled workload.
@@ -209,11 +212,11 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 ## V4 P3 telemetry ingest worker
 
-Device telemetry reaches the telemetry ingress queue only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below); the HTTPS ingress service of the original P3 rollout is removed. The queue carries `provider-ingress@1` messages from the Rule and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the worker rejects any other `telemetry-ingress@1` message as an invalid envelope. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never an SQS client for the telemetry ingress queue; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, has 60 tenant routes (24 `/v1`, 36 `/v2`); `/v1` and its OpenAPI golden are unchanged.
+Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, has 60 tenant routes (24 `/v1`, 36 `/v2`); `/v1` and its OpenAPI golden are unchanged.
 
-Worker (D7; ADR-020): `python -m limnopulse_workers.telemetry_ingest` runs from its own image, not the API image (`limnopulse_workers` in `packages/workers`, `Dockerfile.python-workers`, `ghcr.io/viniclus/limnopulse/python-workers`), as the `telemetry-ingest-worker` compose service in profile `ingestion` locally and as the `telemetry-ingest` Deployment in production. `build_worker(settings)` composes the DynamoDB and SQS clients (finite botocore timeouts; the SQS read timeout outlasts the long poll), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories, `IngestMessageProcessor` and `IngestWorkerLoop`; it never calls `create_app`, so no optional cache client exists. `main()` exits 78 (a configuration error) unless the queue URL is set, and SIGTERM/SIGINT set the loop's stop for a bounded drain; it exits 0 only after that stop and 1 on a crash or a stall. The loop marks a liveness stamp every turn, a watchdog thread exits 1 when the marks stop for the stall threshold (the worst message lifetime, 111 s at the defaults), and the `healthcheck` subcommand answers from the stamp alone. In production an exit 78 crash-loops the pod, and it runs as the dedicated `telemetry_ingest` IAM user with its own InfluxDB write token, and never loads the API's secrets.
+Job (ADR-020, ADR-023): `python -m limnopulse_stream` runs from its own image (`limnopulse_stream` in `packages/stream`, with its own lock, `Dockerfile.telemetry-stream`, `ghcr.io/viniclus/limnopulse/telemetry-stream`), as the `telemetry-stream` compose service in profile `ingestion` locally and as the `telemetry-stream` Deployment in production. It starts a PyFlink job in a local Flink mini-cluster with parallelism 1: the connector's `KinesisStreamsSource`, built through the PyFlink gateway, reads the stream; records are keyed by DeviceIntegration; and a keyed process function delegates every record and timer to `KeyedRetryQueue`, which holds each key's pending records in order in Flink state. `build_ingest_queue(settings)` composes the DynamoDB and S3 clients (finite botocore timeouts), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories and `IngestMessageProcessor`; it never calls `create_app`. Checkpoints go to the pod's volume every 60 s, are retained on cancellation, and a start restores the newest one. `main()` exits 78 (a configuration error) unless the stream ARN and the archive bucket are set; SIGTERM cancels the job and exits 0, and a failed job exits 1. The supervisor marks a liveness stamp while the job runs, and the `healthcheck` subcommand answers from the stamp alone. In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
-**Rollback:** set the `telemetry-ingest` replicas to 0 in `limnopulse-gitops`, as in the [telemetry ingest runbook](runbooks/telemetry-ingest.md#rollback). Queued messages are kept in the queue and the DLQ.
+**Rollback:** set the `telemetry-stream` replicas to 0 in `limnopulse-gitops`, as in the [telemetry ingest runbook](runbooks/telemetry-ingest.md#rollback). Records stay in the stream for 24 h and in the archive for 365 days.
 
 ## V4 P5 AWS IoT direct adapter
 
@@ -221,7 +224,7 @@ AWS IoT is an integration adapter, not the Device domain (ADR-001). AWS names ap
 
 Provisioning (CSR only; LimnoPulse never sees a private key): the API validates the CSR, records the intent as a `COMMAND#` item idempotent by command id, and sends `provisioning-command@1` to the `provisioning_commands` queue. It holds no `iot:*` grant; its only P5 grant is `sqs:SendMessage` on that queue. The worker, as the `aws_iot_provisioning` IAM user, creates the thing `lp-<environment>-<device_integration_id>`, creates the certificate from the CSR, attaches the device policy and the thing principal (`EXCLUSIVE_THING`), and activates the certificate, persisting each provider result before the next step. Before every provider call it rechecks the DeviceIntegration and the command, so a decommission fences queued commands, and a scheduled reconcile retires orphan certificates. A second IoT Rule sends presence events as `connection-event@1` to `device_connection_events`; a matching client id and certificate moves an `issued` credential to `enabled`, and a rotation disables the old credential only after that.
 
-Ingest: the telemetry Rule sends what a device publishes on `lp/v2/<device_integration_id>/telemetry` and `/health` to the telemetry ingress queue as `provider-ingress@1`. The telemetry ingest worker admits it only when the client id is the thing name, the identity resolves through the trusted mapping, the DeviceIntegration, account and Device are active, and `principal()` is the thumbprint of an `enabled` credential of that DeviceIntegration; payload ownership fields are quarantined, never used. Admitted batches take the canonical pipeline with a deterministic ingress id. The device policy (`testdata/infra/device_policy.json`, proved by z3 in `tests/formal/test_device_policy_smt.py` and deployed byte-equal from `limnopulse-infra`) allows a device to connect only as its own thing and to publish only on its own three topics; it grants no Subscribe or Receive until Phase 8 (#25).
+Ingest: the telemetry Rule puts what a device publishes on `lp/v2/<device_integration_id>/telemetry` and `/health` on the telemetry stream as `provider-ingress@1`. The telemetry stream job admits it only when the client id is the thing name, the identity resolves through the trusted mapping, the DeviceIntegration, account and Device are active, and `principal()` is the thumbprint of an `enabled` credential of that DeviceIntegration; payload ownership fields are quarantined, never used. Admitted batches take the canonical pipeline with a deterministic ingress id. The device policy (`testdata/infra/device_policy.json`, proved by z3 in `tests/formal/test_device_policy_smt.py` and deployed byte-equal from `limnopulse-infra`) allows a device to connect only as its own thing and to publish only on its own three topics; it grants no Subscribe or Receive until Phase 8 (#25).
 
 P5 `LimnopulseDomain` keys (no Scan, no GSI):
 
