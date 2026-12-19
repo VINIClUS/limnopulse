@@ -1,18 +1,23 @@
 ---- MODULE IngestIdempotency ----
-EXTENDS Naturals, FiniteSets, TLC
+EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    Workers,
     Requests,
-    MaxReceive,
+    Attempts,
     RuleCopies,
+    MaxFaults,
+    MaxTrims,
+    MaxReplays,
+    Poisoned,
+    Permanent,
     CompletionLedger,
     ResolutionHorizon,
     ConditionalMarks,
-    DeleteAfterDurable,
-    DeadLetterQueue,
-    DeterministicIngressId,
-    MaxFaults
+    CheckpointAfterDurable,
+    ArchiveBeforeTrim,
+    AttemptBudget,
+    KeyOrdering,
+    DeterministicIngressId
 
 SequenceTruthTable ==
     { <<"none", "none", "first">>,
@@ -40,31 +45,41 @@ MaxCopies == [rA |-> RuleCopies, rB |-> 1]
 Redeployed == "c1"
 RedeployAt == 2
 
+Keys == {"k1"}
+Key == [rA |-> "k1", rB |-> "k1"]
+RecordActions == {"done", "retry", "dead_letter"}
+
 Slots == UNION {{r} \X (1..MaxCopies[r]) : r \in Requests}
 Ingresses == Slots
 IngressOf(s) == IF DeterministicIngressId THEN <<s[1], 1>> ELSE s
+KeyOf(s) == Key[s[1]]
 NoSlot == <<"none", 0>>
 NoPair == <<0, 0>>
 Pair(o) == <<ObservedAt[o], SequenceOf[o]>>
 ReceivedAt(i) == FirstReceivedAt[i[1]] + i[2] - 1
 SequenceEvents == {row[3] : row \in SequenceTruthTable}
-SlotStates == {"unsent", "visible", "inflight", "deleted", "dead"}
-WorkerStates == {"idle", "resolving", "written", "deleting"}
+PhaseStates == {"idle", "resolving", "written", "durable"}
+Sources == {"none", "stream", "queue"}
 DeploymentStates == {"d1Open", "d1Ended", "d2Open"}
-WorkerSymmetry == Permutations(Workers)
+MaxLog == Cardinality(Slots) + MaxTrims + MaxReplays
 
 ASSUME
     /\ Requests \subseteq {"rA", "rB"}
     /\ Requests # {}
-    /\ MaxReceive \in Nat \ {0}
+    /\ Poisoned \subseteq Requests
+    /\ Permanent \subseteq Requests
+    /\ Attempts \in Nat \ {0}
     /\ RuleCopies \in Nat \ {0}
     /\ MaxFaults \in Nat
-    /\ {CompletionLedger, ResolutionHorizon, ConditionalMarks, DeleteAfterDurable,
-        DeadLetterQueue, DeterministicIngressId} \subseteq BOOLEAN
+    /\ MaxTrims \in Nat
+    /\ MaxReplays \in Nat
+    /\ {CompletionLedger, ResolutionHorizon, ConditionalMarks, CheckpointAfterDurable,
+        ArchiveBeforeTrim, AttemptBudget, KeyOrdering, DeterministicIngressId} \subseteq BOOLEAN
     /\ \A r \in Requests : \A p, q \in Body[r] : Component[p] = Component[q] => p = q
 
 LexLess(a, b) == a[1] < b[1] \/ (a[1] = b[1] /\ a[2] < b[2])
 Larger(a, b) == IF a < b THEN b ELSE a
+Min(a, b) == IF a < b THEN a ELSE b
 
 TimeRelation(previous, p) ==
     IF previous = NoPair THEN "none"
@@ -102,14 +117,24 @@ Resolve(o, d) ==
            [] d = "d2Open" -> "d2"
 
 VARIABLES
-    sqs,
-    wpc,
-    wslot,
-    whandle,
-    wreprocess,
-    woutcome,
-    wquar,
-    wevents,
+    log,
+    trimmed,
+    archive,
+    trims,
+    cursor,
+    queues,
+    attempts,
+    snapshot,
+    pc,
+    cslot,
+    csrc,
+    creprocess,
+    coutcome,
+    cquar,
+    cevents,
+    dead,
+    replays,
+    restores,
     influx,
     quarantineRows,
     fencedRows,
@@ -122,21 +147,43 @@ VARIABLES
     deployment,
     faults
 
-worker == <<wpc, wslot, whandle, wreprocess, woutcome, wquar, wevents>>
+stream == <<log, trimmed, archive, trims>>
+position == <<cursor, queues, attempts>>
+current == <<pc, cslot, csrc, creprocess, coutcome, cquar, cevents>>
+outcomes == <<dead, replays>>
 marks == <<componentObserved, deviceReceived, connectorFenced, horizon>>
 durable == <<influx, quarantineRows, fencedRows, marks>>
 world == <<integrationStatus, deployment, faults>>
-vars == <<sqs, worker, durable, completed, world>>
+vars == <<stream, position, snapshot, current, outcomes, restores, durable, completed, world>>
+
+SeqRange(q) == {q[i] : i \in 1..Len(q)}
+QueuedSlots(qs) == UNION {SeqRange(qs[k]) : k \in Keys}
+InFlight(s) == pc # "idle" /\ cslot = s
+Settled(s) == IngressOf(s) \in completed \/ s \in dead
+Logged(s) == s \in SeqRange(log)
+Queues == [Keys -> Seq(Slots)]
+Budgets == [Keys -> 0..Attempts]
 
 TypeOK ==
-    /\ sqs \in [Slots -> [st : SlotStates, rc : 0..MaxReceive]]
-    /\ wpc \in [Workers -> WorkerStates]
-    /\ wslot \in [Workers -> Slots \cup {NoSlot}]
-    /\ whandle \in [Workers -> 0..MaxReceive]
-    /\ wreprocess \in [Workers -> BOOLEAN]
-    /\ woutcome \in [Workers -> {"none", "trusted", "fenced"}]
-    /\ wquar \in [Workers -> SUBSET Observations]
-    /\ wevents \in [Workers -> SUBSET SequenceEvents]
+    /\ log \in Seq(Slots)
+    /\ Len(log) <= MaxLog
+    /\ trimmed \in 0..Len(log)
+    /\ archive \subseteq Slots
+    /\ trims \in 0..MaxTrims
+    /\ cursor \in 0..Len(log)
+    /\ queues \in Queues
+    /\ attempts \in Budgets
+    /\ snapshot \in [cursor : 0..MaxLog, queues : Queues, attempts : Budgets]
+    /\ pc \in PhaseStates
+    /\ cslot \in Slots \cup {NoSlot}
+    /\ csrc \in Sources
+    /\ creprocess \in BOOLEAN
+    /\ coutcome \in {"none", "trusted", "fenced"}
+    /\ cquar \subseteq Observations
+    /\ cevents \subseteq SequenceEvents
+    /\ dead \subseteq Slots
+    /\ replays \in 0..MaxReplays
+    /\ restores \in 0..MaxFaults
     /\ influx \in [Observations -> SUBSET {"d1", "d2", "d3"}]
     /\ quarantineRows \subseteq Ingresses \X Observations
     /\ fencedRows \subseteq Ingresses
@@ -150,14 +197,24 @@ TypeOK ==
     /\ faults \in 0..MaxFaults
 
 Init ==
-    /\ sqs = [s \in Slots |-> [st |-> "unsent", rc |-> 0]]
-    /\ wpc = [w \in Workers |-> "idle"]
-    /\ wslot = [w \in Workers |-> NoSlot]
-    /\ whandle = [w \in Workers |-> 0]
-    /\ wreprocess = [w \in Workers |-> FALSE]
-    /\ woutcome = [w \in Workers |-> "none"]
-    /\ wquar = [w \in Workers |-> {}]
-    /\ wevents = [w \in Workers |-> {}]
+    /\ log = <<>>
+    /\ trimmed = 0
+    /\ archive = {}
+    /\ trims = 0
+    /\ cursor = 0
+    /\ queues = [k \in Keys |-> <<>>]
+    /\ attempts = [k \in Keys |-> 0]
+    /\ snapshot = [cursor |-> 0, queues |-> [k \in Keys |-> <<>>], attempts |-> [k \in Keys |-> 0]]
+    /\ pc = "idle"
+    /\ cslot = NoSlot
+    /\ csrc = "none"
+    /\ creprocess = FALSE
+    /\ coutcome = "none"
+    /\ cquar = {}
+    /\ cevents = {}
+    /\ dead = {}
+    /\ replays = 0
+    /\ restores = 0
     /\ influx = [o \in Observations |-> {}]
     /\ quarantineRows = {}
     /\ fencedRows = {}
@@ -170,208 +227,272 @@ Init ==
     /\ deployment = "d1Open"
     /\ faults = 0
 
-Deliver(s) ==
-    /\ sqs[s].st = "unsent"
-    /\ IF s[2] = 1 THEN TRUE ELSE sqs[<<s[1], s[2] - 1>>].st # "unsent"
-    /\ sqs' = [sqs EXCEPT ![s].st = "visible"]
-    /\ UNCHANGED <<worker, durable, completed, world>>
+Fault == faults < MaxFaults /\ faults' = faults + 1
 
-Working(w) == wslot[w]
-Latest(w) == sqs[wslot[w]].rc = whandle[w]
-Holds(w, s) == wpc[w] # "idle" /\ wslot[w] = s /\ whandle[w] = sqs[s].rc
-Ingress(w) == IngressOf(Working(w))
-Accepted(w) == Body[Working(w)[1]] \ wquar[w]
-BodyComponents(i) == {Component[o] : o \in Body[i[1]]}
-LatestObserved(i, c) == ObservedAt[CHOOSE o \in Body[i[1]] : Component[o] = c]
+ClearCurrent ==
+    /\ pc' = "idle"
+    /\ cslot' = NoSlot
+    /\ csrc' = "none"
+    /\ creprocess' = FALSE
+    /\ coutcome' = "none"
+    /\ cquar' = {}
+    /\ cevents' = {}
+
+Publish(s) ==
+    /\ ~Logged(s)
+    /\ s[2] = 1 \/ Logged(<<s[1], s[2] - 1>>)
+    /\ log' = Append(log, s)
+    /\ UNCHANGED <<trimmed, archive, trims, position, snapshot, current, outcomes, restores,
+                   durable, completed, world>>
+
+ArchiveCopy(s) ==
+    /\ s \notin archive
+    /\ \E i \in 1..Len(log) : log[i] = s /\ i > trimmed
+    /\ archive' = archive \cup {s}
+    /\ UNCHANGED <<log, trimmed, trims, position, snapshot, current, outcomes, restores,
+                   durable, completed, world>>
+
+Trim ==
+    /\ trims < MaxTrims
+    /\ trimmed < Len(log)
+    /\ ArchiveBeforeTrim => log[trimmed + 1] \in archive
+    /\ trimmed' = trimmed + 1
+    /\ trims' = trims + 1
+    /\ UNCHANGED <<log, archive, position, snapshot, current, outcomes, restores, durable,
+                   completed, world>>
+
+ReplayTrimmed(s) ==
+    /\ s \in archive
+    /\ \A i \in 1..Len(log) : log[i] = s => i <= trimmed
+    /\ ~Settled(s)
+    /\ s \notin QueuedSlots(queues)
+    /\ ~InFlight(s)
+    /\ Len(log) < MaxLog
+    /\ log' = Append(log, s)
+    /\ UNCHANGED <<trimmed, archive, trims, position, snapshot, current, outcomes, restores,
+                   durable, completed, world>>
+
+ReplayDead(s) ==
+    /\ s \in dead
+    /\ replays < MaxReplays
+    /\ Len(log) < MaxLog
+    /\ log' = Append(log, s)
+    /\ replays' = replays + 1
+    /\ UNCHANGED <<trimmed, archive, trims, position, snapshot, current, dead,
+                   restores, durable, completed, world>>
 
 AdvancedHorizon(i) ==
-    IF ResolutionHorizon /\ Redeployed \in BodyComponents(i)
-    THEN Raise(horizon, LatestObserved(i, Redeployed))
+    IF ResolutionHorizon /\ Redeployed \in {Component[o] : o \in Body[i[1]]}
+    THEN Raise(horizon,
+               ObservedAt[CHOOSE o \in Body[i[1]] : Component[o] = Redeployed])
     ELSE horizon
 
-Release(w) ==
-    /\ wpc' = [wpc EXCEPT ![w] = "idle"]
-    /\ wslot' = [wslot EXCEPT ![w] = NoSlot]
-    /\ whandle' = [whandle EXCEPT ![w] = 0]
-    /\ wreprocess' = [wreprocess EXCEPT ![w] = FALSE]
-    /\ woutcome' = [woutcome EXCEPT ![w] = "none"]
-    /\ wquar' = [wquar EXCEPT ![w] = {}]
-    /\ wevents' = [wevents EXCEPT ![w] = {}]
+DeadLetter(s, src) ==
+    /\ dead' = dead \cup {s}
+    /\ queues' = IF src = "queue" THEN [queues EXCEPT ![KeyOf(s)] = Tail(@)] ELSE queues
+    /\ attempts' = IF src = "queue" THEN [attempts EXCEPT ![KeyOf(s)] = 0] ELSE attempts
+    /\ ClearCurrent
+    /\ UNCHANGED replays
 
-BackOff(w) ==
-    /\ sqs' = IF Latest(w) /\ sqs[wslot[w]].st = "inflight"
-              THEN [sqs EXCEPT ![wslot[w]].st = "visible"]
-              ELSE sqs
-    /\ Release(w)
+Retry(s, src, consume) ==
+    LET k == KeyOf(s)
+        headed == src = "queue" \/ queues[k] = <<>>
+        base == IF src = "queue" THEN attempts[k] ELSE 0
+        used == IF consume THEN base + 1 ELSE base
+    IN IF headed /\ consume /\ used >= Attempts /\ AttemptBudget
+       THEN DeadLetter(s, src)
+       ELSE /\ queues' = IF src = "queue" THEN queues ELSE [queues EXCEPT ![k] = Append(@, s)]
+            /\ attempts' = IF headed THEN [attempts EXCEPT ![k] = Min(used, Attempts)] ELSE attempts
+            /\ ClearCurrent
+            /\ UNCHANGED outcomes
 
-Receive(w, s) ==
-    /\ wpc[w] = "idle"
-    /\ sqs[s].st = "visible"
-    /\ IF sqs[s].rc = MaxReceive /\ DeadLetterQueue
-       THEN /\ sqs' = [sqs EXCEPT ![s].st = "dead"]
-            /\ UNCHANGED <<worker, horizon>>
-       ELSE LET handle == IF sqs[s].rc = MaxReceive THEN MaxReceive ELSE sqs[s].rc + 1
-                i == IngressOf(s)
-                reprocess == i \in completed
-                taken == [sqs EXCEPT ![s].st = "inflight", ![s].rc = handle]
-                Take(state, outcome) ==
-                    /\ sqs' = taken
-                    /\ wpc' = [wpc EXCEPT ![w] = state]
-                    /\ wslot' = [wslot EXCEPT ![w] = s]
-                    /\ whandle' = [whandle EXCEPT ![w] = handle]
-                    /\ wreprocess' = [wreprocess EXCEPT ![w] = reprocess]
-                    /\ woutcome' = [woutcome EXCEPT ![w] = outcome]
-                    /\ UNCHANGED <<wquar, wevents>>
-            IN \/ /\ CompletionLedger /\ reprocess
-                  /\ Take("deleting", "none")
-                  /\ UNCHANGED horizon
-               \/ /\ ~(CompletionLedger /\ reprocess)
-                  /\ integrationStatus = "active"
-                  /\ Take("resolving", "trusted")
-                  /\ horizon' = AdvancedHorizon(i)
-               \/ /\ ~(CompletionLedger /\ reprocess)
-                  /\ integrationStatus = "decommissioned"
-                  /\ Take("written", "fenced")
-                  /\ UNCHANGED horizon
-               \/ /\ ~(CompletionLedger /\ reprocess)
-                  /\ sqs' = [sqs EXCEPT ![s].rc = handle]
-                  /\ UNCHANGED <<worker, horizon>>
-    /\ UNCHANGED <<influx, quarantineRows, fencedRows, componentObserved,
-                   deviceReceived, connectorFenced, completed, world>>
+Begin(s, src) ==
+    LET i == IngressOf(s)
+        reprocess == i \in completed
+        Take(state, outcome) ==
+            /\ pc' = state
+            /\ cslot' = s
+            /\ csrc' = src
+            /\ creprocess' = reprocess
+            /\ coutcome' = outcome
+            /\ cquar' = {}
+            /\ cevents' = {}
+    IN \/ /\ s[1] \in Permanent
+          /\ DeadLetter(s, src)
+          /\ UNCHANGED <<horizon, faults>>
+       \/ /\ s[1] \in Poisoned \ Permanent
+          /\ Retry(s, src, TRUE)
+          /\ UNCHANGED <<horizon, faults>>
+       \/ /\ s[1] \notin Poisoned \cup Permanent
+          /\ \/ /\ CompletionLedger /\ reprocess
+                /\ Take("durable", "none")
+                /\ UNCHANGED horizon
+             \/ /\ ~(CompletionLedger /\ reprocess)
+                /\ integrationStatus = "active"
+                /\ Take("resolving", "trusted")
+                /\ horizon' = AdvancedHorizon(i)
+             \/ /\ ~(CompletionLedger /\ reprocess)
+                /\ integrationStatus = "decommissioned"
+                /\ Take("written", "fenced")
+                /\ UNCHANGED horizon
+          /\ UNCHANGED <<queues, attempts, outcomes, faults>>
+       \/ /\ s[1] \notin Poisoned \cup Permanent
+          /\ \/ Fault /\ Retry(s, src, FALSE)
+             \/ Fault /\ Retry(s, src, TRUE)
+          /\ UNCHANGED horizon
+
+Read ==
+    /\ pc = "idle"
+    /\ cursor < Len(log)
+    /\ cursor >= trimmed
+    /\ LET s == log[cursor + 1] IN
+       /\ cursor' = cursor + 1
+       /\ IF KeyOrdering /\ queues[KeyOf(s)] # <<>>
+          THEN /\ queues' = [queues EXCEPT ![KeyOf(s)] = Append(@, s)]
+               /\ UNCHANGED <<attempts, current, outcomes, horizon, faults>>
+          ELSE Begin(s, "stream")
+    /\ UNCHANGED <<stream, snapshot, restores, influx, quarantineRows, fencedRows,
+                   componentObserved, deviceReceived, connectorFenced, completed,
+                   integrationStatus, deployment>>
+
+SkipTrimmed ==
+    /\ pc = "idle"
+    /\ cursor < trimmed
+    /\ cursor' = trimmed
+    /\ UNCHANGED <<stream, queues, attempts, snapshot, current, outcomes, restores, durable,
+                   completed, world>>
+
+RetryDue ==
+    /\ pc = "idle"
+    /\ \E k \in Keys :
+        /\ queues[k] # <<>>
+        /\ Begin(Head(queues[k]), "queue")
+    /\ UNCHANGED <<stream, cursor, snapshot, restores, influx, quarantineRows, fencedRows,
+                   componentObserved, deviceReceived, connectorFenced, completed,
+                   integrationStatus, deployment>>
 
 Written(value, part) ==
     [o \in Observations |-> IF o \in part THEN influx[o] \cup {value[o]} ELSE influx[o]]
 
-Pipeline(w) ==
-    /\ wpc[w] = "resolving"
-    /\ LET i == Ingress(w)
-           value == [o \in Body[i[1]] |-> Resolve(o, deployment)]
-           resolved == {o \in Body[i[1]] : value[o] # "none"}
+Pipeline ==
+    /\ pc = "resolving"
+    /\ LET value == [o \in Body[cslot[1]] |-> Resolve(o, deployment)]
+           resolved == {o \in Body[cslot[1]] : value[o] # "none"}
        IN \/ /\ influx' = Written(value, resolved)
-             /\ wquar' = [wquar EXCEPT ![w] = Body[i[1]] \ resolved]
-             /\ IF DeleteAfterDurable
-                THEN /\ wpc' = [wpc EXCEPT ![w] = "written"]
-                     /\ UNCHANGED completed
-                ELSE /\ wpc' = [wpc EXCEPT ![w] = "deleting"]
-                     /\ completed' = completed \cup {i}
-             /\ UNCHANGED <<sqs, wslot, whandle, wreprocess, woutcome, wevents>>
-          \/ /\ BackOff(w)
-             /\ UNCHANGED <<influx, completed>>
-    /\ UNCHANGED <<quarantineRows, fencedRows, marks, world>>
+             /\ cquar' = Body[cslot[1]] \ resolved
+             /\ pc' = "written"
+             /\ UNCHANGED <<cslot, csrc, creprocess, coutcome, cevents, queues, attempts,
+                            outcomes, faults>>
+          \/ /\ Fault
+             /\ Retry(cslot, csrc, TRUE)
+             /\ UNCHANGED influx
+    /\ UNCHANGED <<stream, cursor, snapshot, restores, quarantineRows, fencedRows, marks,
+                   completed, integrationStatus, deployment>>
 
-Persist(w) ==
-    /\ wpc[w] = "written"
-    /\ LET i == Ingress(w)
-           accepted == Accepted(w)
+Persist ==
+    /\ pc = "written"
+    /\ LET i == IngressOf(cslot)
+           accepted == Body[cslot[1]] \ cquar
            touched == {Component[o] : o \in accepted}
            pairOf(c) == Pair(CHOOSE o \in accepted : Component[o] = c)
-       IN \/ /\ IF woutcome[w] = "trusted"
-                THEN /\ quarantineRows' = quarantineRows \cup {<<i, o>> : o \in wquar[w]}
+       IN \/ /\ IF coutcome = "trusted"
+                THEN /\ quarantineRows' = quarantineRows \cup {<<i, o>> : o \in cquar}
                      /\ componentObserved' =
                             [c \in Components |->
                                 IF c \in touched
                                 THEN RaisePair(componentObserved[c], pairOf(c))
                                 ELSE componentObserved[c]]
                      /\ deviceReceived' = Raise(deviceReceived, ReceivedAt(i))
-                     /\ wevents' =
-                            [wevents EXCEPT ![w] =
-                                IF whandle[w] = 1
-                                THEN {Classify(componentObserved[Component[o]], Pair(o)) :
-                                         o \in accepted}
-                                ELSE {}]
+                     /\ cevents' = {Classify(componentObserved[Component[o]], Pair(o)) :
+                                       o \in accepted}
                      /\ UNCHANGED <<fencedRows, connectorFenced>>
                 ELSE /\ fencedRows' = fencedRows \cup {i}
                      /\ connectorFenced' = Raise(connectorFenced, ReceivedAt(i))
                      /\ UNCHANGED <<quarantineRows, componentObserved, deviceReceived,
-                                    wevents>>
+                                    cevents>>
              /\ completed' = completed \cup {i}
-             /\ wpc' = [wpc EXCEPT ![w] = "deleting"]
-             /\ UNCHANGED <<sqs, wslot, whandle, wreprocess, woutcome, wquar>>
-          \/ /\ \/ /\ woutcome[w] = "trusted"
-                   /\ \E rows \in SUBSET {<<i, o>> : o \in wquar[w]} :
+             /\ pc' = "durable"
+             /\ UNCHANGED <<cslot, csrc, creprocess, coutcome, cquar, queues, attempts,
+                            outcomes, faults>>
+          \/ /\ \/ /\ coutcome = "trusted"
+                   /\ \E rows \in SUBSET {<<i, o>> : o \in cquar} :
                         quarantineRows' = quarantineRows \cup rows
                    /\ UNCHANGED fencedRows
-                \/ /\ woutcome[w] = "fenced"
+                \/ /\ coutcome = "fenced"
                    /\ fencedRows' \in {fencedRows, fencedRows \cup {i}}
                    /\ UNCHANGED quarantineRows
-             /\ BackOff(w)
+             /\ Fault
+             /\ Retry(cslot, csrc, TRUE)
              /\ UNCHANGED <<componentObserved, deviceReceived, connectorFenced, completed>>
-    /\ UNCHANGED <<influx, horizon, world>>
+    /\ UNCHANGED <<stream, cursor, snapshot, restores, influx, horizon, integrationStatus,
+                   deployment>>
 
-Fault == faults < MaxFaults /\ faults' = faults + 1
+Finish ==
+    /\ pc = "durable"
+    /\ queues' = IF csrc = "queue" THEN [queues EXCEPT ![KeyOf(cslot)] = Tail(@)] ELSE queues
+    /\ attempts' = IF csrc = "queue" THEN [attempts EXCEPT ![KeyOf(cslot)] = 0] ELSE attempts
+    /\ ClearCurrent
+    /\ UNCHANGED <<stream, cursor, snapshot, dead, replays, restores, durable, completed, world>>
 
-Delete(w) ==
-    /\ wpc[w] = "deleting"
-    /\ LET s == wslot[w] IN
-       IF sqs[s].st \in {"visible", "inflight"}
-       THEN \/ /\ sqs' = [sqs EXCEPT ![s].st = "deleted"]
-               /\ UNCHANGED faults
-            \/ /\ Fault
-               /\ UNCHANGED sqs
-       ELSE UNCHANGED <<sqs, faults>>
-    /\ Release(w)
-    /\ UNCHANGED <<durable, completed, integrationStatus, deployment>>
+Checkpoint ==
+    /\ CheckpointAfterDurable => ~(pc \in {"resolving", "written"} /\ csrc = "stream")
+    /\ snapshot' = [cursor |-> cursor, queues |-> queues, attempts |-> attempts]
+    /\ snapshot' # snapshot
+    /\ UNCHANGED <<stream, position, current, outcomes, restores, durable, completed, world>>
 
-Crash(w) ==
-    /\ wpc[w] # "idle"
+Crash ==
+    /\ pc # "idle" \/ [cursor |-> cursor, queues |-> queues, attempts |-> attempts] # snapshot
     /\ Fault
-    /\ Release(w)
-    /\ UNCHANGED <<sqs, durable, completed, integrationStatus, deployment>>
-
-Held(s) == \E w \in Workers : Holds(w, s)
-
-VisibilityLapse(s) ==
-    /\ sqs[s].st = "inflight"
-    /\ IF Held(s) THEN Fault ELSE UNCHANGED faults
-    /\ sqs' = [sqs EXCEPT ![s].st = "visible"]
-    /\ UNCHANGED <<worker, durable, completed, integrationStatus, deployment>>
-
-Redeliver(s) ==
-    /\ ~Held(s)
-    /\ VisibilityLapse(s)
+    /\ cursor' = snapshot.cursor
+    /\ queues' = snapshot.queues
+    /\ attempts' = snapshot.attempts
+    /\ restores' = IF snapshot.cursor > 0 \/ QueuedSlots(snapshot.queues) # {}
+                   THEN restores + 1
+                   ELSE restores
+    /\ ClearCurrent
+    /\ UNCHANGED <<stream, snapshot, outcomes, durable, completed, integrationStatus, deployment>>
 
 Decommission ==
     /\ integrationStatus = "active"
     /\ integrationStatus' = "decommissioned"
-    /\ UNCHANGED <<sqs, worker, durable, completed, deployment, faults>>
+    /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
+                   deployment, faults>>
 
 EndDeployment ==
     /\ deployment = "d1Open"
     /\ ~ResolutionHorizon \/ horizon < RedeployAt
     /\ deployment' = "d1Ended"
-    /\ UNCHANGED <<sqs, worker, durable, completed, integrationStatus, faults>>
+    /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
+                   integrationStatus, faults>>
 
 StartDeployment ==
     /\ deployment = "d1Ended"
     /\ deployment' = "d2Open"
-    /\ UNCHANGED <<sqs, worker, durable, completed, integrationStatus, faults>>
-
-Settled(s) == sqs[s].st \in {"deleted", "dead"}
-Enqueued(s) == sqs[s].st \in {"visible", "inflight"}
+    /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
+                   integrationStatus, faults>>
 
 Quiescent ==
-    /\ \A w \in Workers : wpc[w] = "idle"
-    /\ \A s \in Slots : ~Enqueued(s)
+    /\ pc = "idle"
+    /\ cursor = Len(log)
+    /\ \A k \in Keys : queues[k] = <<>>
     /\ UNCHANGED vars
 
-Process(w) ==
-    \/ \E s \in Slots : Receive(w, s)
-    \/ Pipeline(w)
-    \/ Persist(w)
-    \/ Delete(w)
+Process == Read \/ SkipTrimmed \/ RetryDue \/ Pipeline \/ Persist \/ Finish
 
 Next ==
-    \/ \E s \in Slots : Deliver(s)
-    \/ \E w \in Workers : Process(w) \/ Crash(w)
-    \/ \E s \in Slots : VisibilityLapse(s)
+    \/ \E s \in Slots : Publish(s) \/ ArchiveCopy(s) \/ ReplayTrimmed(s) \/ ReplayDead(s)
+    \/ Trim
+    \/ Process
+    \/ Checkpoint
+    \/ Crash
     \/ Decommission
     \/ EndDeployment
     \/ StartDeployment
     \/ Quiescent
 
 Fairness ==
-    /\ \A w \in Workers : WF_vars(Process(w))
-    /\ \A s \in Slots : WF_vars(Redeliver(s))
+    /\ WF_vars(Process)
+    /\ \A s \in Slots : WF_vars(ReplayTrimmed(s))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -385,71 +506,70 @@ MonotoneIngestState ==
        /\ deviceReceived <= deviceReceived'
        /\ connectorFenced <= connectorFenced']_vars
 
-WorkerStep(w) == wpc'[w] # wpc[w]
+PhaseStep == pc' # pc
 
 ReplayNoop ==
-    [][\A w \in Workers :
-        (WorkerStep(w) /\ (wreprocess[w] \/ wreprocess'[w])) => UNCHANGED durable]_vars
+    [][(PhaseStep /\ (creprocess \/ creprocess')) => UNCHANGED durable]_vars
 
-MarkStep(w) == wpc[w] = "written" /\ wpc'[w] = "deleting" /\ woutcome[w] = "trusted"
+MarkStep == pc = "written" /\ pc' = "durable" /\ coutcome = "trusted"
 
-OlderObservation(w, c) ==
-    \E o \in Accepted(w) : Component[o] = c /\ ~LexLess(componentObserved[c], Pair(o))
+OlderObservation(c) ==
+    \E o \in Body[cslot[1]] \ cquar :
+        Component[o] = c /\ ~LexLess(componentObserved[c], Pair(o))
 
-OlderReceipt(w) == ReceivedAt(Ingress(w)) <= deviceReceived
+OlderReceipt == ReceivedAt(IngressOf(cslot)) <= deviceReceived
 
 OutOfOrderNoRegression ==
-    [][\A w \in Workers :
-        /\ \A c \in Components :
-            (MarkStep(w) /\ OlderObservation(w, c)) => UNCHANGED componentObserved[c]
-        /\ (MarkStep(w) /\ OlderReceipt(w)) => UNCHANGED deviceReceived]_vars
+    [][/\ \A c \in Components : (MarkStep /\ OlderObservation(c)) => UNCHANGED componentObserved[c]
+       /\ (MarkStep /\ OlderReceipt) => UNCHANGED deviceReceived]_vars
 
-ProcessedDurably(i) ==
-    /\ \A o \in Body[i[1]] :
-        \/ <<i, o>> \in quarantineRows
-        \/ influx[o] # {} /\ ~LexLess(componentObserved[Component[o]], Pair(o))
-    /\ ReceivedAt(i) <= deviceReceived
+NoCheckpointBeforeDurable ==
+    [][snapshot' # snapshot =>
+        \A i \in 1..snapshot'.cursor :
+            LET s == log[i] IN
+            \/ i <= trimmed /\ s \in archive
+            \/ Settled(s)
+            \/ s \in QueuedSlots(snapshot'.queues)
+            \/ pc = "durable" /\ cslot = s]_vars
 
-FencedDurably(i) == i \in fencedRows /\ ReceivedAt(i) <= connectorFenced
+NoSilentTrim ==
+    \A i \in 1..trimmed :
+        LET s == log[i] IN
+        s \in archive \/ Settled(s) \/ s \in QueuedSlots(queues) \/ InFlight(s)
 
-NoDeleteBeforeDurable ==
-    [][\A s \in Slots :
-        (sqs[s].st # "deleted" /\ sqs'[s].st = "deleted")
-            => (ProcessedDurably(IngressOf(s)) \/ FencedDurably(IngressOf(s)))]_vars
-
-EveryAcceptedMessageSettles == \A s \in Slots : Enqueued(s) ~> Settled(s)
+PerKeyOrder ==
+    /\ (pc # "idle" /\ csrc = "stream") => queues[KeyOf(cslot)] = <<>>
+    /\ (pc # "idle" /\ csrc = "queue") => cslot = Head(queues[KeyOf(cslot)])
 
 NoAcceptAfterDecommission ==
     [][\A s \in Slots :
-        (sqs[s].st = "unsent" /\ sqs'[s].st # "unsent")
-            => integrationStatus # "decommissioned"]_vars
+        (~Logged(s) /\ s \in SeqRange(log')) => integrationStatus # "decommissioned"]_vars
 
 NoWriteAfterDecommission ==
     [][(influx' # influx) => integrationStatus # "decommissioned"]_vars
 
-NeverAccepted == \A s \in Slots : sqs[s].st = "unsent"
-NeverDeleted == \A s \in Slots : sqs[s].st # "deleted"
-NeverDeadLettered == \A s \in Slots : sqs[s].st # "dead"
+EveryAppendedRecordSettles == \A s \in Slots : Logged(s) ~> Settled(s)
+
+PoisonLeavesTheQueue ==
+    \A s \in Slots :
+        (s[1] \in Poisoned /\ s \in QueuedSlots(queues)) ~> s \notin QueuedSlots(queues)
+
+NeverAppended == log = <<>>
+NeverTrimmed == trimmed = 0
+NeverDeadLettered == dead = {}
+NeverRetried == \A k \in Keys : queues[k] = <<>>
+NeverRateLimited == \A k \in Keys : queues[k] = <<>> \/ attempts[k] > 0
+NeverQueuedBehind == \A k \in Keys : Len(queues[k]) < 2
+NeverRestored == restores = 0
+NeverReprocessed == ~creprocess
+NeverDeadReplayed == replays = 0
 NeverFenced == fencedRows = {}
 NeverQuarantined == quarantineRows = {}
-NeverLate == \A w \in Workers : "late" \notin wevents[w]
-NeverDuplicated == \A s \in Slots : s[2] > 1 => sqs[s].st = "unsent"
-NeverReprocessed == \A w \in Workers : ~wreprocess[w]
+NeverLate == "late" \notin cevents
+NeverDuplicated == \A s \in Slots : s[2] > 1 => ~Logged(s)
 NeverRedeployedWrite == "d2" \notin influx["o2"]
 
-NeverConcurrent ==
-    \A v, w \in Workers :
-        (v # w /\ wpc[v] # "idle" /\ wpc[w] # "idle") => wslot[v] # wslot[w]
-
-NeverExpiredMidProcessing ==
-    \A w \in Workers :
-        wpc[w] \in {"resolving", "written"} => sqs[wslot[w]].st # "visible"
-
-NeverStaleDelete ==
-    \A w \in Workers :
-        (wpc[w] = "deleting" /\ Enqueued(wslot[w])) => Latest(w)
-
-NeverStrandedAfterWrites ==
+NeverReplayedAfterTrim ==
     \A s \in Slots :
-        (IngressOf(s) \in completed /\ sqs[s].st = "inflight") => \E w \in Workers : Holds(w, s)
+        ~(s \notin dead /\ \E i, j \in 1..Len(log) : i < j /\ log[i] = s /\ log[j] = s /\ i <= trimmed)
 ====

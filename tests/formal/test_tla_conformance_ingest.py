@@ -8,7 +8,12 @@ from hypothesis import strategies as st
 
 from limnopulse_core.domain.ingestion import (
     INGRESS_COMPLETION_TTL,
+    INGRESS_FAILURE_TABLE,
+    INGRESS_RETRY_ATTEMPTS,
+    PROVIDER_PENDING_MAX_ATTEMPTS,
     ComponentIngestState,
+    IngressFailureCategory,
+    IngressRecordAction,
     SequenceEvent,
     classify_component_sequence,
 )
@@ -18,6 +23,7 @@ FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
 SPEC = FORMAL / "IngestIdempotency.tla"
 SAFETY_CFG = FORMAL / "IngestIdempotency.cfg"
 DUPLICATES_CFG = FORMAL / "IngestIdempotency.Duplicates.cfg"
+DEAD_LETTERS_CFG = FORMAL / "IngestIdempotency.DeadLetters.cfg"
 LIVENESS_CFG = FORMAL / "IngestIdempotency.Liveness.cfg"
 EXPECT_FAIL = FORMAL / "expect-fail"
 
@@ -29,22 +35,26 @@ SAFETY_PROPERTIES = frozenset(
         "MonotoneIngestState",
         "ReplayNoop",
         "OutOfOrderNoRegression",
-        "NoDeleteBeforeDurable",
+        "NoCheckpointBeforeDurable",
+        "NoSilentTrim",
+        "PerKeyOrder",
     }
 )
-LIVENESS_PROPERTY = "EveryAcceptedMessageSettles"
+LIVENESS_PROPERTIES = frozenset({"EveryAppendedRecordSettles", "PoisonLeavesTheQueue"})
 GUARDS = frozenset(
     {
         "CompletionLedger",
         "ResolutionHorizon",
         "ConditionalMarks",
-        "DeleteAfterDurable",
-        "DeadLetterQueue",
+        "CheckpointAfterDurable",
+        "ArchiveBeforeTrim",
+        "AttemptBudget",
+        "KeyOrdering",
         "DeterministicIngressId",
     }
 )
 
-SQS_RETENTION = timedelta(days=14)
+STREAM_RETENTION = timedelta(hours=24)
 
 TENANT = "tenant-1"
 PREVIOUS_AT = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
@@ -196,7 +206,9 @@ def test_the_spec_has_no_comments() -> None:
     assert strip_tla_comments(raw) == raw
 
 
-@pytest.mark.parametrize("path", [SAFETY_CFG, DUPLICATES_CFG], ids=lambda path: path.name)
+@pytest.mark.parametrize(
+    "path", [SAFETY_CFG, DUPLICATES_CFG, DEAD_LETTERS_CFG], ids=lambda path: path.name
+)
 def test_the_safety_configs_check_every_property_with_every_guard(path: Path) -> None:
     assert checked_names(path) >= SAFETY_PROPERTIES
     assert guard_values(path) == dict.fromkeys(GUARDS, "TRUE")
@@ -206,7 +218,7 @@ def test_the_liveness_config_uses_fairness_without_symmetry() -> None:
     sections = cfg_entries(LIVENESS_CFG)
 
     assert sections.get("SPECIFICATION") == ["Spec"]
-    assert LIVENESS_PROPERTY in checked_names(LIVENESS_CFG)
+    assert checked_names(LIVENESS_CFG) == LIVENESS_PROPERTIES
     assert "SYMMETRY" not in sections
     assert guard_values(LIVENESS_CFG) == dict.fromkeys(GUARDS, "TRUE")
 
@@ -215,7 +227,7 @@ def expect_fail_configs() -> list[Path]:
     return sorted(EXPECT_FAIL.glob("IngestIdempotency.*.cfg"))
 
 
-@pytest.mark.parametrize("prop", sorted(SAFETY_PROPERTIES | {LIVENESS_PROPERTY}))
+@pytest.mark.parametrize("prop", sorted(SAFETY_PROPERTIES | LIVENESS_PROPERTIES))
 def test_every_property_has_a_mutation_that_drops_one_guard(prop: str) -> None:
     mutations = [
         path
@@ -234,13 +246,110 @@ def test_the_current_design_is_kept_as_an_expected_failure() -> None:
 
     assert values["CompletionLedger"] == "FALSE"
     assert values["ResolutionHorizon"] == "FALSE"
-    assert checked_names(current) >= SAFETY_PROPERTIES
+    assert checked_names(current) >= {
+        "MonotoneIngestState",
+        "ReplayNoop",
+        "OutOfOrderNoRegression",
+        "NoCheckpointBeforeDurable",
+    }
+    assert expected_violation(current) == "ReplayNoop"
 
 
-def test_the_producer_is_modelled_without_the_https_receipt() -> None:
-    forbidden = r"\b(receipt|client|http|Claimable|ReceiptTransitions|FirstRequestClaims)\b"
+def test_the_transport_is_modelled_without_sqs_or_the_https_receipt() -> None:
+    forbidden = (
+        r"\b(sqs|queue url|visibility|receive|receipt|redrive|client|http|"
+        r"MaxReceive|DeleteAfterDurable|DeadLetterQueue)\b"
+    )
 
-    assert re.search(forbidden, spec_text()) is None
+    assert re.search(forbidden, spec_text(), flags=re.IGNORECASE) is None
+
+
+def test_the_guards_are_declared_constants_of_the_spec() -> None:
+    constants = re.search(r"CONSTANTS(.*?)\n\n", spec_text(), flags=re.DOTALL)
+
+    assert constants is not None
+    assert GUARDS <= set(re.findall(r"\w+", constants.group(1)))
+
+
+def spec_record_actions() -> set[str]:
+    body = definition_body(spec_text(), "RecordActions")
+    return set(re.findall(_STRING, body))
+
+
+def test_the_spec_record_actions_match_the_python_record_actions() -> None:
+    assert spec_record_actions() == {action.value for action in IngressRecordAction}
+
+
+def test_every_failure_category_maps_onto_a_spec_record_action() -> None:
+    assert set(INGRESS_FAILURE_TABLE) == set(IngressFailureCategory)
+    actions = {action for _outcome, action in INGRESS_FAILURE_TABLE.values()}
+
+    assert {action.value for action in actions} == spec_record_actions()
+
+
+def test_a_category_never_both_retries_and_dead_letters_unconditionally() -> None:
+    retried = {
+        category
+        for category, (_outcome, action) in INGRESS_FAILURE_TABLE.items()
+        if action is IngressRecordAction.RETRY
+    }
+    dead_lettered = {
+        category
+        for category, (_outcome, action) in INGRESS_FAILURE_TABLE.items()
+        if action is IngressRecordAction.DEAD_LETTER
+    }
+
+    assert retried
+    assert dead_lettered
+    assert retried.isdisjoint(dead_lettered)
+
+
+def test_the_attempt_budget_in_the_configs_fits_the_python_budget() -> None:
+    assert 1 < PROVIDER_PENDING_MAX_ATTEMPTS < INGRESS_RETRY_ATTEMPTS
+    configs = [
+        SAFETY_CFG,
+        DUPLICATES_CFG,
+        DEAD_LETTERS_CFG,
+        LIVENESS_CFG,
+        *expect_fail_configs(),
+    ]
+    for path in configs:
+        assert 2 <= int(constant_values(path)["Attempts"]) <= INGRESS_RETRY_ATTEMPTS
+
+
+def test_the_liveness_config_holds_a_record_that_always_fails_transiently() -> None:
+    values = constant_values(LIVENESS_CFG)
+
+    assert values["Poisoned"] != "{}"
+    assert values["AttemptBudget"] == "TRUE"
+
+
+def test_the_dead_letters_config_has_both_dead_letter_causes() -> None:
+    values = constant_values(DEAD_LETTERS_CFG)
+
+    assert values["Poisoned"] != "{}"
+    assert values["Permanent"] != "{}"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "guard", "violation"),
+    [
+        ("CheckpointBeforeDurable", "CheckpointAfterDurable", "NoCheckpointBeforeDurable"),
+        ("NoArchive", "ArchiveBeforeTrim", "NoSilentTrim"),
+        ("NoArchiveUnsettled", "ArchiveBeforeTrim", "EveryAppendedRecordSettles"),
+        ("NoDeadLetter", "AttemptBudget", "PoisonLeavesTheQueue"),
+        ("UnorderedRetry", "KeyOrdering", "PerKeyOrder"),
+    ],
+)
+def test_each_transport_mutation_drops_exactly_its_guard(
+    mutation: str, guard: str, violation: str
+) -> None:
+    path = EXPECT_FAIL / f"IngestIdempotency.{mutation}.cfg"
+    guards = guard_values(path)
+
+    assert [name for name, value in guards.items() if value == "FALSE"] == [guard]
+    assert expected_violation(path) == violation
+    assert checked_names(path) == {violation}
 
 
 def test_the_duplicates_config_delivers_more_than_one_copy_of_a_publish() -> None:
@@ -257,8 +366,8 @@ def test_the_non_deterministic_id_mutation_duplicates_a_publish() -> None:
     assert expected_violation(mutation) == "SingleIngressPerPublish"
 
 
-def test_the_completion_ledger_outlives_the_queue_retention() -> None:
-    assert INGRESS_COMPLETION_TTL > SQS_RETENTION
+def test_the_completion_ledger_outlives_the_stream_retention() -> None:
+    assert INGRESS_COMPLETION_TTL > STREAM_RETENTION
 
 
 provider_keys = st.from_regex(r"[a-z][a-z0-9_]{0,15}(\.[a-z0-9_]{1,8}){0,2}", fullmatch=True)
