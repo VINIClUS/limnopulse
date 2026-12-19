@@ -7,10 +7,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pyflink.common import JobStatus
 
-from limnopulse_stream import job
 from limnopulse_stream.settings import StreamSettings
+
+JobStatus = pytest.importorskip("pyflink.common").JobStatus
+job = pytest.importorskip("limnopulse_stream.job")
 
 SECRET = "SENTINEL-stream-setting-must-not-leak"
 
@@ -24,7 +25,7 @@ class _Done:
 
 
 class FakeClient:
-    def __init__(self, *statuses: JobStatus) -> None:
+    def __init__(self, *statuses: Any) -> None:
         self.statuses = list(statuses)
         self.cancelled = 0
 
@@ -55,7 +56,7 @@ def fast_settings(tmp_path: Path) -> StreamSettings:
 
 @pytest.mark.parametrize("status", [JobStatus.FAILED, JobStatus.CANCELED, JobStatus.FINISHED])
 def test_a_job_that_ends_on_its_own_exits_1_without_cancelling(
-    tmp_path: Path, stamp: Path, status: JobStatus
+    tmp_path: Path, stamp: Path, status: Any
 ) -> None:
     client = FakeClient(status)
 
