@@ -38,6 +38,7 @@ Every job in `.github/workflows/verify.yml` blocks the merge.
 | Contract tests | `make verify-python`, `make verify-go` | `python`, `go` |
 | Property-based tests | `make verify-python`, `make verify-go`, `npm test` | `python`, `go`, `frontend` |
 | Sensor simulation scenarios | `make verify-ingestion` | `ingestion` |
+| Telemetry stream job end to end (PyFlink) | `make verify-stream` | `ingestion` |
 | TLA+ model checking and z3 proofs | `make formal` | `formal` |
 
 `make verify` aggregates `verify-python`, `verify-go`, `verify-compose`, `lint`
