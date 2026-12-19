@@ -8,30 +8,25 @@ one-shot failure at or below the port boundary: `operation` is a port method nam
 These fakes are frozen with the P3-00 contract kits; waves 1-4 use them without editing them.
 """
 
-import asyncio
-import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
 
 from limnopulse_core.core.errors import (
     ConflictError,
-    IngressMessageTooLarge,
-    IngressQueueError,
+    IngressRecordTooLarge,
     NotFoundError,
 )
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.device_credentials import CredentialStatus
 from limnopulse_core.domain.devices_v2 import DeviceComponent, DeviceV2
 from limnopulse_core.domain.ingestion import (
-    INGRESS_SCHEMA_ATTRIBUTE_BYTES,
-    MAX_INGRESS_MESSAGE_BYTES,
-    MAX_VISIBILITY_SECONDS,
+    MAX_INGRESS_RECORD_BYTES,
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
+    DeadLetter,
     DeviceIngestState,
     IngestMarks,
     IngressAcceptance,
@@ -39,7 +34,6 @@ from limnopulse_core.domain.ingestion import (
     IngressDefer,
     IngressEnvelope,
     IngressFence,
-    IngressQueueMessage,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
@@ -59,7 +53,7 @@ from limnopulse_core.domain.integrations import (
 )
 from limnopulse_core.repositories import ingestion as ingestion_ports
 from limnopulse_core.repositories.device_credentials import CertificateBinding
-from tests.support.ingestion_contract_kits import STORE_READS, ingress_message_bytes
+from tests.support.ingestion_contract_kits import STORE_READS
 
 
 def _now() -> datetime:
@@ -292,100 +286,53 @@ class FakeTrustedMapping:
         )
 
 
-class FakeIngressQueue:
-    """Producer and consumer over one standard queue with visibility timeouts."""
-
-    def __init__(self, faults: Faults, *, clock: Any = time.monotonic) -> None:
+class FakeIngressStream:
+    def __init__(self, faults: Faults) -> None:
         self.faults = faults
-        self.clock = clock
-        self.messages: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.records: list[tuple[str, str, str]] = []
 
-    async def send(self, envelope: IngressEnvelope) -> str:
-        self.faults.check("send")
-        if ingress_message_bytes(envelope) > MAX_INGRESS_MESSAGE_BYTES:
-            raise IngressMessageTooLarge("ingress envelope exceeds the message size guard")
-        return self._append(envelope.to_json())
+    async def put(self, body: str, *, partition_key: str) -> str:
+        self.faults.check("put")
+        size = len(body.encode("utf-8")) + len(partition_key.encode("utf-8"))
+        if not partition_key or size > MAX_INGRESS_RECORD_BYTES:
+            raise IngressRecordTooLarge("ingress record exceeds the stream record limit")
+        sequence = f"{len(self.records) + 1:056d}"
+        self.records.append((sequence, body, partition_key))
+        return sequence
 
-    async def send_raw(self, body: str) -> str:
-        self.faults.check("send_raw")
-        # The adapter's D6 guard: UTF-8 body bytes plus the schema attribute it always adds.
-        if len(body.encode("utf-8")) + INGRESS_SCHEMA_ATTRIBUTE_BYTES > MAX_INGRESS_MESSAGE_BYTES:
-            raise IngressMessageTooLarge("ingress message exceeds the message size guard")
-        return self._append(body)
-
-    async def receive(
-        self, *, max_messages: int, wait_seconds: int, visibility_seconds: int
-    ) -> list[IngressQueueMessage]:
-        # Suspend like a real receive, so `wait_for` can stop a scan loop that never ends.
-        await asyncio.sleep(0)
-        self.faults.check("receive")
-        _require_range("max_messages", max_messages, 1, 10)
-        _require_range("wait_seconds", wait_seconds, 0, 20)
-        _require_range("visibility_seconds", visibility_seconds, 0, MAX_VISIBILITY_SECONDS)
-        now = self.clock()
-        received: list[IngressQueueMessage] = []
-        for message_id, message in self.messages.items():
-            if len(received) >= max_messages:
-                break
-            if message["visible_at"] > now:
-                continue
-            message["receive_count"] += 1
-            message["visible_at"] = now + visibility_seconds
-            message["receipt_handle"] = uuid4().hex
-            received.append(
-                IngressQueueMessage(
-                    message_id=message_id,
-                    receipt_handle=message["receipt_handle"],
-                    body=message["body"],
-                    receive_count=message["receive_count"],
-                    sent_at=message["sent_at"],
-                )
-            )
-        return received
-
-    async def delete(self, message: IngressQueueMessage) -> None:
-        self.faults.check("delete")
-        stored = self.messages.get(message.message_id)
-        if stored is not None:
-            self._require_current_handle(stored, message)
-            del self.messages[message.message_id]
-
-    async def change_visibility(self, message: IngressQueueMessage, seconds: int) -> None:
-        self.faults.check("change_visibility")
-        stored = self.messages.get(message.message_id)
-        if stored is None:
-            raise IngressQueueError("message is no longer on the queue", retryable=False)
-        _require_range("seconds", seconds, 0, MAX_VISIBILITY_SECONDS)
-        self._require_current_handle(stored, message)
-        now = self.clock()
-        if stored["visible_at"] <= now:
-            # Like SQS `MessageNotInflight`: a late heartbeat must not re-hide a lapsed message.
-            raise IngressQueueError("message is not in flight", retryable=False)
-        stored["visible_at"] = now + seconds
-
-    @staticmethod
-    def _require_current_handle(stored: dict[str, Any], message: IngressQueueMessage) -> None:
-        # Like SQS, a receive issues a new handle; an older one (e.g. a late heartbeat of a
-        # worker whose visibility ran out) is refused instead of touching the new receiver's copy.
-        if stored["receipt_handle"] != message.receipt_handle:
-            raise IngressQueueError("stale receipt handle", retryable=False)
-
-    def _append(self, body: str) -> str:
-        message_id = uuid4().hex
-        self.messages[message_id] = {
-            "body": body,
-            "sent_at": _now(),
-            "receive_count": 0,
-            "visible_at": float("-inf"),
-            "receipt_handle": "",
-        }
-        return message_id
+    def produced(self) -> list[tuple[str, str]]:
+        return [(body, key) for _, body, key in self.records]
 
 
-def _require_range(name: str, value: int, low: int, high: int) -> None:
-    """SQS rejects these parameters out of range; so does the fake."""
-    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise IngressQueueError(f"{name} must be within [{low}, {high}]", retryable=False)
+class FakeTelemetryArchive:
+    def __init__(self, faults: Faults) -> None:
+        self.faults = faults
+        self.archived: list[tuple[datetime, str]] = []
+        self.letters: dict[str, DeadLetter] = {}
+
+    def seed_archived(self, at: datetime, body: str) -> None:
+        self.archived.append((at, body))
+
+    async def put_dead_letter(self, letter: DeadLetter) -> None:
+        self.faults.check("put_dead_letter")
+        self.letters[letter.key] = letter
+
+    async def delete_dead_letter(self, letter: DeadLetter) -> None:
+        self.faults.check("delete_dead_letter")
+        self.letters.pop(letter.key, None)
+
+    async def dead_letters(self) -> AsyncIterator[DeadLetter]:
+        self.faults.check("dead_letters")
+        for key in sorted(self.letters):
+            yield self.letters[key]
+
+    async def archived_bodies(self, *, start: datetime, end: datetime) -> AsyncIterator[str]:
+        self.faults.check("archived_bodies")
+        hour = timedelta(hours=1)
+        for at, body in sorted(self.archived, key=lambda item: item[0]):
+            floor = at.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+            if floor < end and floor + hour > start:
+                yield body
 
 
 class FakeQuarantineRepository:
@@ -668,6 +615,12 @@ class KitSubject:
     def set_now(self, now: datetime) -> None:
         self.store.now = now
 
+    def produced(self) -> list[tuple[str, str]]:
+        return self.producer.produced()
+
+    def seed_archived(self, at: datetime, body: str) -> None:
+        self.archive.seed_archived(at, body)
+
     def audit_items(self) -> list[dict[str, Any]]:
         return list(self.store.audit)
 
@@ -714,10 +667,12 @@ def trusted_mapping_subject() -> KitSubject:
     return KitSubject(mapping=lambda s: FakeTrustedMapping(s.store))
 
 
-def queue_subject() -> KitSubject:
-    subject = KitSubject(producer=lambda s: FakeIngressQueue(s.faults))
-    subject.consumer = subject.producer
-    return subject
+def stream_subject() -> KitSubject:
+    return KitSubject(producer=lambda s: FakeIngressStream(s.faults))
+
+
+def archive_subject() -> KitSubject:
+    return KitSubject(archive=lambda s: FakeTelemetryArchive(s.faults))
 
 
 def quarantine_subject() -> KitSubject:

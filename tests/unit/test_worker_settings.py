@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from limnopulse_core.adapters.aws_clients import aws_client_kwargs
-from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
+from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
 from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
 
 WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
@@ -17,8 +17,6 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "dynamodb_domain_table": ("LimnopulseDomain", None, None),
     "dynamodb_endpoint_url": (None, None, None),
     "sqs_endpoint_url": (None, None, None),
-    "sqs_telemetry_ingress_queue_url": ("", None, None),
-    "sqs_telemetry_ingress_dlq_url": ("", None, None),
     "provisioning_commands_queue_url": ("", None, None),
     "device_connection_events_queue_url": ("", None, None),
     "influxdb_url": ("http://localhost:8086", None, None),
@@ -26,13 +24,15 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "influxdb_org": ("limnopulse", None, None),
     "influxdb_bucket_raw": ("limnopulse_raw", None, None),
     "telemetry_ingest_processing_deadline_seconds": (45, 5, 900),
-    "telemetry_ingest_worker_concurrency": (4, 1, 10),
-    "telemetry_ingest_worker_max_messages": (10, 1, 10),
-    "telemetry_ingest_worker_wait_seconds": (20, 0, 20),
-    "telemetry_ingest_worker_visibility_seconds": (60, 10, 43_200),
     "telemetry_ingest_retry_base_seconds": (30, 1, 900),
     "telemetry_ingest_retry_cap_seconds": (900, 1, 43_200),
-    "telemetry_ingest_drain_seconds": (30, 1, 300),
+    "telemetry_ingest_retry_attempts": (8, 1, 32),
+    "telemetry_archive_bucket": ("", None, None),
+    "telemetry_dead_letter_prefix": ("deadletter/", None, None),
+    "telemetry_archive_prefix": ("raw/", None, None),
+    "kinesis_endpoint_url": (None, None, None),
+    "s3_endpoint_url": (None, None, None),
+    "telemetry_stream_name": ("", None, None),
     "aws_account_id": ("", None, None),
     "aws_iot_device_policy_name": ("", None, None),
     "aws_iot_provisioning_max_messages": (4, 1, 10),
@@ -104,13 +104,13 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
             "app_env": ("prod", "prod"),
             "environment_name": ("cloud", "cloud"),
             "aws_account_id": ("123456789012", "123456789012"),
+            "telemetry_dead_letter_prefix": ("dead-letters/", "dead-letters/"),
+            "telemetry_archive_prefix": ("archive-raw/", "archive-raw/"),
         }.get(name, ("value-from-env", "value-from-env")),
         type(None): ("http://127.0.0.1:1", "http://127.0.0.1:1"),
     }[type(default)]
     if name == "telemetry_ingest_retry_cap_seconds":
         monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "7")
-    if name == "telemetry_ingest_worker_visibility_seconds":
-        raw, expected = "70", 70
     if name == "app_env":
         monkeypatch.setenv("ENVIRONMENT_NAME", "cloud")
     if name == "aws_iot_provisioning_retry_cap_seconds":
@@ -168,14 +168,14 @@ def test_the_api_validators_never_apply_to_the_worker(
 def test_worker_settings_errors_never_echo_values(monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "zq9x-queue-secret-must-not-leak"
     monkeypatch.setenv("INFLUXDB_TOKEN", secret)
-    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_DLQ_URL", f"https://sqs/{secret}")
-    monkeypatch.setenv("TELEMETRY_INGEST_WORKER_CONCURRENCY", f"{secret}-not-a-number")
+    monkeypatch.setenv("TELEMETRY_STREAM_NAME", secret)
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_ATTEMPTS", f"{secret}-not-a-number")
 
     with pytest.raises(ValidationError) as exc_info:
         WorkerSettings(_env_file=None)
 
     assert "zq9x" not in str(exc_info.value)
-    assert "telemetry_ingest_worker_concurrency" in str(exc_info.value)
+    assert "telemetry_ingest_retry_attempts" in str(exc_info.value)
 
 
 @pytest.mark.parametrize("app_env", ["local", "test", "staging", "prod"])
@@ -200,7 +200,7 @@ def test_client_kwargs_wrap_the_core_helper_with_each_service_endpoint(
 
 
 OPERATOR_COMMANDS: dict[str, tuple[Callable[..., int], list[str]]] = {
-    "telemetry_dlq": (telemetry_dlq.main, ["sample"]),
+    "telemetry_replay": (telemetry_replay.main, ["dead-letters"]),
     "telemetry_quarantine": (telemetry_quarantine.main, ["list", "--tenant", "tnt_local_001"]),
 }
 
@@ -219,6 +219,15 @@ def test_operator_tools_refuse_an_invalid_worker_setting(
     assert json.loads(out.getvalue()) == {"error": "settings"}
 
 
+class _EmptyBucket:
+    def get_paginator(self, operation: str) -> Any:
+        class _Paginator:
+            def paginate(self, **kwargs: Any) -> list[dict[str, Any]]:
+                return [{}]
+
+        return _Paginator()
+
+
 def test_operator_tools_ignore_api_only_settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -229,8 +238,10 @@ def test_operator_tools_ignore_api_only_settings(
         monkeypatch.setenv(key, value)
     out, err = io.StringIO(), io.StringIO()
 
-    assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
-    assert json.loads(out.getvalue()) == {"error": "queue_not_configured"}
+    monkeypatch.setenv("TELEMETRY_ARCHIVE_BUCKET", "lp-archive")
+
+    assert telemetry_replay.main(["dead-letters"], s3_client=_EmptyBucket(), out=out, err=err) == 0
+    assert json.loads(out.getvalue().splitlines()[-1])["command"] == "dead-letters"
 
 
 def test_the_provisioning_retry_base_must_not_exceed_its_cap() -> None:
@@ -280,5 +291,14 @@ def test_operator_tools_refuse_prod_without_an_environment_name(
     monkeypatch.setenv("APP_ENV", "prod")
     out, err = io.StringIO(), io.StringIO()
 
-    assert telemetry_dlq.main(["sample"], out=out, err=err) == 1
+    assert telemetry_replay.main(["dead-letters"], out=out, err=err) == 1
     assert json.loads(out.getvalue()) == {"error": "settings"}
+
+
+def test_the_dead_letter_and_archive_prefixes_must_differ() -> None:
+    with pytest.raises(ValidationError):
+        WorkerSettings(
+            _env_file=None,
+            telemetry_dead_letter_prefix="raw/",
+            telemetry_archive_prefix="raw/",
+        )

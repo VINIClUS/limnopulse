@@ -1,8 +1,8 @@
-"""P3-08 end to end on ElasticMQ, DynamoDB Local and InfluxDB 2.7.
+"""P3-08 end to end on DynamoDB Local, the S3 emulator and InfluxDB 2.7.
 
-The real worker stack: `SqsIngressQueue` -> `IngestWorkerLoop` -> `IngestMessageProcessor` over
-the P3-04 `TrustedMappingService`, the P2 `TelemetryPipeline` (Dynamo component and Deployment
-reads, the Influx writer), the P3-06 quarantine and ingest-state adapters.
+The real worker stack: `KeyedRetryQueue` -> `IngestMessageProcessor` over the P3-04
+`TrustedMappingService`, the P2 `TelemetryPipeline` (Dynamo component and Deployment reads, the
+Influx writer), the P3-06 quarantine and ingest-state adapters, and S3 dead letters.
 
 Skipped unless `RUN_INGESTION_INTEGRATION=1` and `RUN_INFLUX_INTEGRATION=1`
 (`make verify-ingestion`, with `scripts/dev/run_local_influxd.sh` running).
@@ -15,7 +15,7 @@ import random
 import signal
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,7 +29,6 @@ from limnopulse_core.adapters.dynamodb_deployments import (
 from limnopulse_core.adapters.dynamodb_device_provisioning import certificate_binding_to_item
 from limnopulse_core.adapters.dynamodb_v2 import device_ingest_state_from_item
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.domain.deployments import Deployment
 from limnopulse_core.domain.ingestion import (
     MQTT_DIRECT_PROVIDER_KEY,
@@ -51,10 +50,10 @@ from limnopulse_workers.services.ingest_processor import (
     RetryPolicy,
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.keyed_retry import KeyedRetryQueue
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
-from limnopulse_workers.telemetry_ingest_loop import IngestWorkerConfig, IngestWorkerLoop
 from tests.support.influx_harness import influx_clients, influx_settings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -72,12 +71,12 @@ from tests.support.ingestion_contract_kits import (
 )
 from tests.support.ingestion_fakes import RecordingTelemetryMetrics
 from tests.support.ingestion_harness import (
-    IngestionQueuePair,
     IngestionTables,
     dynamodb_client,
-    sqs_client,
+    s3_client,
     table_pair,
 )
+from tests.support.ingestion_world import KeyedState, archive_of, dead_letters, run_keyed
 from tests.support.provider_ingress_world import (
     MQTT_IDENTITY_HASH,
     NAMING,
@@ -124,14 +123,6 @@ DEPLOYMENT = Deployment(
     updated_at=CREATED,
     version=1,
 )
-WORKER_CONFIG = {
-    "max_messages": 10,
-    "wait_seconds": 1,
-    "visibility_seconds": 30,
-    "concurrency": 4,
-    "drain_seconds": 10,
-    "processing_deadline_seconds": 30,
-}
 
 
 def reading(**overrides: Any) -> Any:
@@ -148,13 +139,13 @@ def reading(**overrides: Any) -> Any:
 class Stack:
     subject: DynamoIngestionSubject
     tables: IngestionTables
-    queue_url: str
+    archive_bucket: str
     bucket: str
     write_api: Any
     metrics: RecordingTelemetryMetrics
-    queue: SqsIngressQueue
     quarantine: DynamoQuarantineRepository
     state: DynamoIngestStateRepository
+    keyed: KeyedState = field(default_factory=KeyedState)
 
     def pipeline(self) -> TelemetryPipeline:
         client = dynamodb_client()
@@ -171,7 +162,7 @@ class Stack:
             ),
         )
 
-    def loop(self) -> IngestWorkerLoop:
+    def queue(self) -> KeyedRetryQueue:
         processor = IngestMessageProcessor(
             mapping=self.subject.mapping,
             pipeline=self.pipeline(),
@@ -194,12 +185,12 @@ class Stack:
             ),
             retry=RetryPolicy(),
         )
-        return IngestWorkerLoop(
-            consumer=self.queue,
+        return KeyedRetryQueue(
             processor=processor,
-            config=IngestWorkerConfig(**WORKER_CONFIG),
+            dead_letters=archive_of(s3_client(), self.archive_bucket),
             metrics=self.metrics,
             clock=lambda: datetime.now(UTC),
+            deadline_seconds=30,
         )
 
     def handled(self) -> int:
@@ -211,7 +202,7 @@ class Stack:
 
     async def run_until_handled(self, count: int) -> None:
         stop = asyncio.Event()
-        task = asyncio.create_task(self.loop().run(stop))
+        task = asyncio.create_task(run_keyed(self.queue(), self.keyed, stop))
         try:
             deadline = asyncio.get_running_loop().time() + GUARD_SECONDS
             while self.handled() < count:
@@ -222,23 +213,14 @@ class Stack:
             stop.set()
             await asyncio.wait_for(task, GUARD_SECONDS)
 
-    async def send(self, envelopes: Sequence[IngressEnvelope]) -> None:
-        for item in envelopes:
-            await self.queue.send(item)
+    def send(self, envelopes: Sequence[IngressEnvelope]) -> None:
+        self.keyed.send(*(item.to_json() for item in envelopes))
 
     def send_bodies(self, bodies: Sequence[str]) -> None:
-        for body in bodies:
-            sqs_client().send_message(QueueUrl=self.queue_url, MessageBody=body)
+        self.keyed.send(*bodies)
 
-    def queue_counts(self, url: str | None = None) -> tuple[int, int]:
-        attributes = sqs_client().get_queue_attributes(
-            QueueUrl=url or self.queue_url,
-            AttributeNames=["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"],
-        )["Attributes"]
-        return (
-            int(attributes["ApproximateNumberOfMessages"]),
-            int(attributes["ApproximateNumberOfMessagesNotVisible"]),
-        )
+    async def drained(self) -> bool:
+        return self.keyed.idle and dead_letters(s3_client(), self.archive_bucket) == []
 
     async def quarantine_rows(self) -> list[Any]:
         page = await self.quarantine.list_quarantine_entries(TENANT, after_sk=None, limit=100)
@@ -270,7 +252,7 @@ async def seed(subject: DynamoIngestionSubject) -> None:
 
 
 @contextmanager
-def stack(tables: IngestionTables, queues: IngestionQueuePair, bucket: str) -> Iterator[Stack]:
+def stack(tables: IngestionTables, archive_bucket: str, bucket: str) -> Iterator[Stack]:
     client = dynamodb_client()
     subject = with_mapping(
         DynamoIngestionSubject(client, domain_table=tables.domain, audit_table=tables.audit)
@@ -279,11 +261,10 @@ def stack(tables: IngestionTables, queues: IngestionQueuePair, bucket: str) -> I
         yield Stack(
             subject=subject,
             tables=tables,
-            queue_url=queues.source_url,
+            archive_bucket=archive_bucket,
             bucket=bucket,
             write_api=write_api,
             metrics=RecordingTelemetryMetrics(),
-            queue=SqsIngressQueue(client=sqs_client(), queue_url=queues.source_url),
             quarantine=DynamoQuarantineRepository(tables.domain, client),
             state=DynamoIngestStateRepository(tables.domain, client),
         )
@@ -382,13 +363,12 @@ def numbered_bodies(count: int) -> list[str]:
     ]
 
 
-async def test_a_provider_message_on_a_real_queue_is_written_quarantined_marked_and_deleted(
+async def test_a_provider_message_is_written_quarantined_and_marked_and_leaves_nothing_pending(
     ingestion_tables: IngestionTables,
-    ingestion_queue_pair: Any,
+    ingestion_bucket: str,
     influx_bucket: str,
     control_bucket: str,
 ) -> None:
-    queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
     body = first_body()
     item = envelope(
         external_identity_hash=MQTT_IDENTITY_HASH,
@@ -399,19 +379,18 @@ async def test_a_provider_message_on_a_real_queue_is_written_quarantined_marked_
             reading(sequence=2, value=28.25, observed_at=OBSERVED + timedelta(seconds=30)),
         ],
     )
-    with stack(ingestion_tables, queues, influx_bucket) as worker:
+    with stack(ingestion_tables, ingestion_bucket, influx_bucket) as worker:
         await seed(worker.subject)
         worker.send_bodies([body])
 
         await worker.run_until_handled(1)
 
-        assert worker.queue_counts() == (0, 0)  # deleted, not merely hidden
-        assert worker.queue_counts(queues.dlq_url) == (0, 0)
+        assert await worker.drained()
         rows = await worker.quarantine_rows()
         state = await worker.state_rows()
 
     # The P2 pipeline baseline: the same observations, the same context, directly.
-    with stack(ingestion_tables, queues, control_bucket) as baseline:
+    with stack(ingestion_tables, ingestion_bucket, control_bucket) as baseline:
         outcome = await baseline.pipeline().ingest(
             build_trusted_context(item, mqtt_integration()), item.observations
         )
@@ -446,19 +425,18 @@ async def test_a_provider_message_on_a_real_queue_is_written_quarantined_marked_
     assert labels == [{"outcome": "processed", "category": "processed"}]
 
 
-async def test_a_decommissioned_integration_fences_the_queued_message(
-    ingestion_tables: IngestionTables, ingestion_queue_pair: Any, influx_bucket: str
+async def test_a_decommissioned_integration_fences_the_pending_record(
+    ingestion_tables: IngestionTables, ingestion_bucket: str, influx_bucket: str
 ) -> None:
-    queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
     item = envelope(
         external_identity_hash=MQTT_IDENTITY_HASH,
         replay=True,
         replay_of="ing_" + "9" * 32,
         observations=[reading(sequence=1), reading(sequence=2, value=1.5)],
     )
-    with stack(ingestion_tables, queues, influx_bucket) as worker:
+    with stack(ingestion_tables, ingestion_bucket, influx_bucket) as worker:
         await seed(worker.subject)
-        await worker.send([item])
+        worker.send([item])
         # Decommissioned after the 202 and before consumption (ADR-001).
         await worker.subject.seed_device_integration(
             mqtt_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
@@ -466,7 +444,7 @@ async def test_a_decommissioned_integration_fences_the_queued_message(
 
         await worker.run_until_handled(1)
 
-        assert worker.queue_counts() == (0, 0)
+        assert await worker.drained()
         rows = await worker.quarantine_rows()
         state = await worker.state_rows()
 
@@ -480,19 +458,17 @@ async def test_a_decommissioned_integration_fences_the_queued_message(
 
 async def test_duplicate_and_shuffled_delivery_converge(
     ingestion_tables: IngestionTables,
-    ingestion_queue_pair: Any,
+    ingestion_bucket: str,
     influx_bucket: str,
     control_bucket: str,
 ) -> None:
     bodies = numbered_bodies(4)
-    ordered_queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
-    shuffled_queues = ingestion_queue_pair(max_receive_count=8, visibility_seconds=30)
 
-    with stack(ingestion_tables, ordered_queues, influx_bucket) as ordered:
+    with stack(ingestion_tables, ingestion_bucket, influx_bucket) as ordered:
         await seed(ordered.subject)
         ordered.send_bodies(bodies)
         await ordered.run_until_handled(len(bodies))
-        assert ordered.queue_counts() == (0, 0)
+        assert await ordered.drained()
         ordered_state = await ordered.state_rows()
         ordered_rows = {(r.entry_key, r.reason) for r in await ordered.quarantine_rows()}
 
@@ -500,12 +476,12 @@ async def test_duplicate_and_shuffled_delivery_converge(
     random.Random(8).shuffle(deliveries)
     with (
         table_pair(dynamodb_client()) as other_tables,
-        stack(other_tables, shuffled_queues, control_bucket) as shuffled,
+        stack(other_tables, ingestion_bucket, control_bucket) as shuffled,
     ):
         await seed(shuffled.subject)
         shuffled.send_bodies(deliveries)
         await shuffled.run_until_handled(len(deliveries))
-        assert shuffled.queue_counts() == (0, 0)
+        assert await shuffled.drained()
         shuffled_state = await shuffled.state_rows()
         shuffled_rows = {(r.entry_key, r.reason) for r in await shuffled.quarantine_rows()}
 

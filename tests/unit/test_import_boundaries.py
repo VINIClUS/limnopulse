@@ -9,7 +9,8 @@ from tests.support.package_imports import Import, imports_of, package_imports, p
 FORBIDDEN_IMPORTS = {
     "limnopulse_core": frozenset(
         {
-            "limnopulse_api",
+            "limnopulse_stream",
+            "limnopulse_workers",
             "limnopulse_workers",
             "fastapi",
             "starlette",
@@ -18,8 +19,11 @@ FORBIDDEN_IMPORTS = {
             "pydantic_settings",
         }
     ),
-    "limnopulse_workers": frozenset({"limnopulse_api", "fastapi", "starlette", "uvicorn", "redis"}),
-    "limnopulse_api": frozenset({"limnopulse_workers"}),
+    "limnopulse_workers": frozenset(
+        {"limnopulse_api", "limnopulse_stream", "fastapi", "starlette", "uvicorn", "redis"}
+    ),
+    "limnopulse_api": frozenset({"limnopulse_stream", "limnopulse_workers"}),
+    "limnopulse_stream": frozenset({"limnopulse_api", "fastapi", "starlette", "uvicorn", "redis"}),
 }
 HTTP_CLIENT_MODULES = ("httpx", "requests", "aiohttp", "urllib3", "http.client", "urllib.request")
 SOURCES = package_sources()

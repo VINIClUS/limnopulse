@@ -23,12 +23,13 @@ authorized against the table. Grants that other files attach behind a feature fl
 without them. Every source shape the scanners do not understand fails the tests instead of being
 guessed.
 
-A third principal, `telemetry_ingest`, runs the telemetry ingest worker (`limnopulse_workers`). The
-user and its grants exist only behind `var.telemetry_ingress` (`ingestion_queues.tf`). Its writes
-are the ones reachable from the worker's compose entrypoint. The operator tools in `admin/` and the
-redrive service they drive run under the operator's own credentials, never in the worker. The same
-scanner derives the worker's writes over the modules the worker imports, and they must be granted
-on the right table by the attachments that come with the user.
+A third principal, `telemetry_stream`, runs the telemetry stream job (`limnopulse_stream`, which
+composes `limnopulse_workers.telemetry_composition`). The user and its grants exist only behind
+`var.telemetry_ingress`. Its writes are the ones reachable from the job's entry module, with the
+Flink callbacks as roots. The operator tools in `admin/` run under the operator's own credentials,
+never in the job. The same scanner derives the job's DynamoDB and S3 grants over the modules the
+job imports, and the Kinesis grants of the connector's polling reader are declared in
+`KINESIS_CONSUMER_ACTIONS` and checked against the connector jar.
 
 ADR-020 gives every Go worker role its own principal (`iam_principal` in `ops/workers/roles.yaml`,
 declared in `workers.tf`). The shared `workers` user above is deprecated and keeps its tests until
@@ -81,9 +82,9 @@ from tests.support.iam_scan import (
     _reached,
     _required,
     _strip_go_comments,
-    _telemetry_ingest_modules,
-    _telemetry_ingest_sources,
-    _telemetry_ingest_writes,
+    _telemetry_stream_modules,
+    _telemetry_stream_sources,
+    _telemetry_stream_writes,
     _worker_writes,
     _Write,
 )
@@ -451,17 +452,16 @@ const url = "http://example.test/types.Update{"
 OPERATOR_MODULES = frozenset(
     {
         "packages/workers/src/limnopulse_workers/admin/__init__.py",
-        "packages/workers/src/limnopulse_workers/admin/telemetry_dlq.py",
         "packages/workers/src/limnopulse_workers/admin/telemetry_quarantine.py",
-        "packages/workers/src/limnopulse_workers/services/ingress_redrive.py",
+        "packages/workers/src/limnopulse_workers/admin/telemetry_replay.py",
     }
 )
-TELEMETRY_INGEST_FLOOR = {
+TELEMETRY_STREAM_FLOOR = {
     ("dynamodb:ConditionCheckItem", "domain"),
     ("dynamodb:PutItem", "domain"),
     ("dynamodb:UpdateItem", "domain"),
 }
-TELEMETRY_INGEST_WRITE_SITES = {
+TELEMETRY_STREAM_WRITE_SITES = {
     (
         "packages/workers/src/limnopulse_workers/adapters/dynamodb_quarantine.py",
         "DynamoQuarantineRepository.put_quarantine_entries",
@@ -477,9 +477,9 @@ TELEMETRY_INGEST_WRITE_SITES = {
 }
 # The worker's entry and the reads it makes through the repositories it builds. If the walk
 # stopped early, it would derive no write and pass.
-TELEMETRY_INGEST_REACHED = {
-    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "main"),
-    ("packages/workers/src/limnopulse_workers/telemetry_ingest.py", "build_worker"),
+TELEMETRY_STREAM_REACHED = {
+    ("packages/stream/src/limnopulse_stream/function.py", "IngestRecordFunction.open"),
+    ("packages/workers/src/limnopulse_workers/telemetry_composition.py", "build_ingest_queue"),
     (
         "packages/core/src/limnopulse_core/adapters/dynamodb_devices_v2.py",
         "DynamoDeviceComponentRepository.get_component",
@@ -499,14 +499,14 @@ DYNAMIC_ATTRIBUTE_SITES = {
 }
 
 
-def test_telemetry_ingest_derivation_reaches_the_known_reads_and_writes() -> None:
-    sources = _telemetry_ingest_sources()
-    reached = {(f.module, f.qualname) for f in _reached(sources, _telemetry_ingest_modules())}
-    writes = _telemetry_ingest_writes()
+def test_telemetry_stream_derivation_reaches_the_known_reads_and_writes() -> None:
+    sources = _telemetry_stream_sources()
+    reached = {(f.module, f.qualname) for f in _reached(sources, _telemetry_stream_modules())}
+    writes = _telemetry_stream_writes()
 
-    assert reached >= TELEMETRY_INGEST_REACHED
-    assert _required(writes) >= TELEMETRY_INGEST_FLOOR
-    assert {tuple(write.site.split("::")) for write in writes} >= TELEMETRY_INGEST_WRITE_SITES
+    assert reached >= TELEMETRY_STREAM_REACHED
+    assert _required(writes) >= TELEMETRY_STREAM_FLOOR
+    assert {tuple(write.site.split("::")) for write in writes} >= TELEMETRY_STREAM_WRITE_SITES
 
 
 AWS_IOT_PROVISIONING_MODULES = frozenset(
@@ -520,9 +520,9 @@ AWS_IOT_PROVISIONING_MODULES = frozenset(
 )
 
 
-def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> None:
-    modules = dict(_telemetry_ingest_modules())
-    sources = _telemetry_ingest_sources()
+def test_telemetry_stream_scan_covers_every_worker_module_and_fails_closed() -> None:
+    modules = dict(_telemetry_stream_modules())
+    sources = _telemetry_stream_sources()
 
     # The api scan never sees the workers package, so every worker module must run under this
     # principal, except the operator tools, which must never run in the worker.
@@ -548,7 +548,7 @@ def test_telemetry_ingest_scan_covers_every_worker_module_and_fails_closed() -> 
     )
 
 
-_WORKER_MODULE = "packages/workers/src/limnopulse_workers/telemetry_ingest.py"
+_WORKER_MODULE = "packages/workers/src/limnopulse_workers/telemetry_composition.py"
 
 
 def _derived_lines(writes: Iterable[_Write]) -> set[str]:
@@ -594,8 +594,8 @@ def test_a_transactional_write_the_worker_starts_to_reach_is_derived(
     reference: str, expected: str, imports: str
 ) -> None:
     """The worker uses these repositories for reads only. Reaching one of their transactions
-    needs an item action that `telemetry_ingest` lacks, and would fail with AccessDenied."""
-    modules = dict(_telemetry_ingest_modules())
+    needs an item action that `telemetry_stream` lacks, and would fail with AccessDenied."""
+    modules = dict(_telemetry_stream_modules())
     assert modules[_WORKER_MODULE].count(_WORKER_ANCHOR) == 1
     adapter = expected.split("::")[0]
     modules.setdefault(adapter, (ROOT / adapter).read_text(encoding="utf-8"))
@@ -607,15 +607,15 @@ def test_a_transactional_write_the_worker_starts_to_reach_is_derived(
 
     derived = _derived_lines(_worker_writes(tuple(modules.items())))
 
-    assert expected in derived - _derived_lines(_telemetry_ingest_writes())
+    assert expected in derived - _derived_lines(_telemetry_stream_writes())
 
 
-_WORKER_IMPORT_ANCHOR = "import asyncio\n"
+_WORKER_IMPORT_ANCHOR = "from collections.abc import Callable\n"
 
 
 def test_a_write_reached_through_a_chained_re_export_is_derived() -> None:
     """`hidden_write` is renamed twice on its way to the worker; the walk must still reach it."""
-    modules = dict(_telemetry_ingest_modules())
+    modules = dict(_telemetry_stream_modules())
     text = modules[_WORKER_MODULE]
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
@@ -640,7 +640,7 @@ def test_a_write_reached_through_a_chained_re_export_is_derived() -> None:
         "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::"
         "DynamoIntegrationRepository.transition_device_integration Put"
         " -> dynamodb:PutItem on audit"
-    ) in derived - _derived_lines(_telemetry_ingest_writes())
+    ) in derived - _derived_lines(_telemetry_stream_writes())
 
 
 @pytest.mark.parametrize(
@@ -655,7 +655,7 @@ def test_a_write_reached_through_a_chained_re_export_is_derived() -> None:
         pytest.param(
             "",
             '    lookup = getattr\n    write = lookup(devices, "create_component")\n',
-            f"{_WORKER_MODULE}::build_worker",
+            f"{_WORKER_MODULE}::build_ingest_queue",
             id="helper-as-value",
         ),
     ],
@@ -665,7 +665,7 @@ def test_a_dynamic_lookup_the_worker_hides_behind_another_name_fails(
 ) -> None:
     """A renamed `getattr` reaches `create_component` invisibly to the walk, so it must be
     reported as a dynamic site that nobody has reviewed."""
-    modules = dict(_telemetry_ingest_modules())
+    modules = dict(_telemetry_stream_modules())
     text = modules[_WORKER_MODULE]
     assert text.count(_WORKER_ANCHOR) == 1
     assert text.count(_WORKER_IMPORT_ANCHOR) == 1
@@ -1272,14 +1272,14 @@ AWS_IOT_PROVISIONING_FLOOR = {
 }
 _AWS_IOT_ADAPTER = "packages/core/src/limnopulse_core/adapters/aws_iot.py"
 _AWS_IOT_WORKER = "packages/workers/src/limnopulse_workers/aws_iot_provisioning.py"
-_SQS_ADAPTER = "packages/core/src/limnopulse_core/adapters/sqs_ingestion.py"
+_SQS_ADAPTER = "packages/core/src/limnopulse_core/adapters/sqs_work_queue.py"
 _DEVICE_CREDENTIALS = "packages/core/src/limnopulse_core/repositories/device_credentials.py"
 AWS_IOT_PROVISIONING_REACHED = {
     (_AWS_IOT_WORKER, "main"),
     (_AWS_IOT_WORKER, "build_worker"),
     (_AWS_IOT_ADAPTER, "AwsIotDeviceIdentityProvider.create_certificate"),
     (_AWS_IOT_ADAPTER, "AwsIotDeviceIdentityProvider.list_device_integration_ids"),
-    (_SQS_ADAPTER, "SqsIngressQueue.receive"),
+    (_SQS_ADAPTER, "SqsWorkQueue.receive"),
     (
         "packages/core/src/limnopulse_core/adapters/dynamodb_device_provisioning.py",
         "DynamoDeviceProvisioningRepository.list_device_credentials",
@@ -1364,8 +1364,8 @@ def test_aws_iot_provisioning_scan_covers_its_modules_and_fails_closed() -> None
     [
         pytest.param(
             _SQS_ADAPTER,
-            "    ) -> list[IngressQueueMessage]:\n",
-            "    ) -> list[IngressQueueMessage]:\n"
+            "    ) -> list[WorkQueueMessage]:\n",
+            "    ) -> list[WorkQueueMessage]:\n"
             "        self._client.get_queue_attributes(QueueUrl=self._queue_url)\n",
             ("sqs:GetQueueAttributes", f"{SETTING_RESOURCE}PROVISIONING_COMMANDS_QUEUE_URL", ()),
             id="queue-attributes",
@@ -1373,9 +1373,9 @@ def test_aws_iot_provisioning_scan_covers_its_modules_and_fails_closed() -> None
         pytest.param(
             _AWS_IOT_WORKER,
             "queue_url=settings.device_connection_events_queue_url",
-            "queue_url=settings.sqs_telemetry_ingress_queue_url",
-            ("sqs:ReceiveMessage", f"{SETTING_RESOURCE}SQS_TELEMETRY_INGRESS_QUEUE_URL", ()),
-            id="telemetry-ingress-lane",
+            'queue_url="https://sqs.example.test/queue"',
+            "cannot resolve the queue",
+            id="queue-not-from-a-setting",
         ),
         pytest.param(
             _AWS_IOT_ADAPTER,

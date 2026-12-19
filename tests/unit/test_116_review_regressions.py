@@ -5,16 +5,11 @@ P3-11 hardening, the P3-10 caplog tests and the lifecycle port pin) live in thei
 are listed in the PR body.
 """
 
-import asyncio
-import io
-import json
 import logging
 import re
-import threading
-from collections.abc import Coroutine
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
@@ -25,28 +20,20 @@ from limnopulse_api.services.integration_lifecycle import IntegrationLifecycleSe
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
 )
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
 from limnopulse_core.adapters.telemetry_metrics_log import (
     METRICS_LOGGER,
     StructuredLogTelemetryMetrics,
 )
 from limnopulse_core.core.errors import (
     ConflictError,
-    IngressMessageTooLarge,
-    IngressQueueError,
     NotFoundError,
 )
 from limnopulse_core.domain.ingestion import (
-    INGRESS_SCHEMA_ATTRIBUTE_BYTES,
-    MAX_INGRESS_MESSAGE_BYTES,
-    MAX_VISIBILITY_SECONDS,
     QuarantineEntryStatus,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus, IntegrationAccountStatus
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
-from limnopulse_workers import telemetry_ingest
-from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
-from limnopulse_workers.services.ingress_redrive import redrive_dlq
+from limnopulse_workers.admin import telemetry_quarantine
 from limnopulse_workers.settings import WorkerSettings
 from tests.support.ingestion_contract_kits import ACCOUNT as ACCOUNT_ID
 from tests.support.ingestion_contract_kits import (
@@ -63,22 +50,16 @@ from tests.support.ingestion_contract_kits import (
 )
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_fakes import (
-    FakeIngressQueue,
-    Faults,
-    RecordingTelemetryMetrics,
     lifecycle_subject,
 )
 from tests.unit.test_dynamodb_integration_resolver import fake_subject as dynamo_lifecycle_subject
 from tests.unit.test_dynamodb_quarantine import DynamoQuarantineSubject
-from tests.unit.test_telemetry_dlq_cli import Harness as DlqHarness
 from tests.unit.test_telemetry_quarantine_cli import Harness as QuarantineHarness
 from tests.unit.test_telemetry_quarantine_cli import _fenced, _keys
 
 LATER = RECEIVED + timedelta(minutes=5)
 ROOT = Path(__file__).resolve().parents[2]
 SENTINEL = "SENTINEL-116-must-not-leak"
-DLQ_URL = "http://127.0.0.1:9/000000000000/limnopulse-telemetry-ingress-dlq"
-QUEUE_URL = "http://127.0.0.1:9/000000000000/limnopulse-telemetry-ingress"
 
 
 # P3-03: the issue path drops the exception chain ------------------------------------------------
@@ -242,294 +223,6 @@ async def test_the_service_checks_ownership_without_a_tenant_wide_query() -> Non
     assert reads and all(kind == "get_item" and consistent for kind, _, consistent in reads)
 
 
-# P3-05: redrive -------------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("queued", [0, 1], ids=["empty", "with_a_message"])
-async def test_the_fake_queue_receive_yields_to_the_event_loop(queued: int) -> None:
-    """#116 P3-05: a fake that never suspends lets a busy scan loop defeat `wait_for`."""
-    queue = FakeIngressQueue(Faults())
-    for _ in range(queued):
-        await queue.send_raw("{}")
-    ticks = 0
-
-    async def ticker() -> None:
-        nonlocal ticks
-        while True:
-            ticks += 1
-            await asyncio.sleep(0)
-
-    task = asyncio.create_task(ticker())
-    await asyncio.sleep(0)
-    before = ticks
-    try:
-        await queue.receive(max_messages=1, wait_seconds=0, visibility_seconds=1)
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-    assert ticks > before
-
-
-def _sqs_message(index: int) -> dict[str, Any]:
-    return {
-        "MessageId": f"m-{index}",
-        "ReceiptHandle": f"rh-{index}",
-        "Body": f"body-{index}",
-        "Attributes": {"SentTimestamp": "1700000000000", "ApproximateReceiveCount": "1"},
-    }
-
-
-class BlockingSqsClient:
-    """A boto3 SQS stub whose receive blocks in its worker thread, like a poll still in flight
-    when the operator presses Ctrl-C (the thread cannot be stopped)."""
-
-    def __init__(self, count: int) -> None:
-        self.entered = threading.Event()
-        self.proceed = threading.Event()
-        self.pending = [_sqs_message(index) for index in range(count)]
-        self.released: list[tuple[str, int]] = []
-
-    def receive_message(self, **kwargs: Any) -> dict[str, Any]:
-        self.entered.set()
-        assert self.proceed.wait(10), "the test never let the receive finish"
-        size = kwargs["MaxNumberOfMessages"]
-        batch, self.pending = self.pending[:size], self.pending[size:]
-        return {"Messages": batch}
-
-    def change_message_visibility(self, **kwargs: Any) -> dict[str, Any]:
-        self.released.append((kwargs["ReceiptHandle"], kwargs["VisibilityTimeout"]))
-        return {}
-
-    def send_message(self, **kwargs: Any) -> dict[str, Any]:
-        raise AssertionError("nothing may be sent after the cancellation")
-
-    def delete_message(self, **kwargs: Any) -> dict[str, Any]:
-        raise AssertionError("nothing may be deleted after the cancellation")
-
-
-async def _cancel_mid_receive(run: Coroutine[Any, Any, Any], client: BlockingSqsClient) -> None:
-    task = asyncio.ensure_future(run)
-    assert await asyncio.to_thread(client.entered.wait, 10)
-    task.cancel()
-    for _ in range(3):  # the cancellation lands while the boto3 call still blocks
-        await asyncio.sleep(0)
-    client.proceed.set()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 10)
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_redrive_releases_the_receive_that_was_in_flight() -> None:
-    """#116 P3-05: Ctrl-C mid-receive must not leave the batch hidden for the 300 s hold."""
-    client = BlockingSqsClient(3)
-    dlq = SqsIngressQueue(client=client, queue_url=DLQ_URL)
-    source = FakeIngressQueue(Faults())
-
-    await _cancel_mid_receive(
-        redrive_dlq(dlq=dlq, source=source, max_messages=10, apply=True), client
-    )
-
-    assert sorted(client.released) == [("rh-0", 0), ("rh-1", 0), ("rh-2", 0)]
-    assert source.messages == {}
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_dlq_sample_releases_the_receive_that_was_in_flight() -> None:
-    client = BlockingSqsClient(2)
-    dlq = SqsIngressQueue(client=client, queue_url=DLQ_URL)
-
-    await _cancel_mid_receive(
-        telemetry_dlq.run(
-            ["sample", "--limit", "10"],
-            dlq=dlq,
-            source=None,
-            metrics=RecordingTelemetryMetrics(),
-            out=io.StringIO(),
-        ),
-        client,
-    )
-
-    assert sorted(client.released) == [("rh-0", 0), ("rh-1", 0)]
-
-
-def _fail_second_receive(harness: DlqHarness, error: BaseException) -> None:
-    inner_receive = harness.dlq.inner.receive
-    calls = 0
-
-    async def flaky(**kwargs: Any) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise error
-        return await inner_receive(**kwargs)
-
-    harness.dlq.inner.receive = flaky  # type: ignore[method-assign]
-
-
-@pytest.mark.asyncio
-async def test_an_applied_redrive_that_stops_midway_exits_3_with_the_counts_so_far() -> None:
-    """#116 P3-05: what already moved is reported (and counted), not lost behind exit 1."""
-    harness = DlqHarness()
-    await harness.fill([f"body-{index:02d}" for index in range(12)])
-    _fail_second_receive(harness, IngressQueueError(SENTINEL, retryable=True))
-
-    code = await harness.run("redrive", "--max", "20", "--apply")
-
-    assert code == telemetry_dlq.EXIT_PARTIAL == 3
-    assert harness.summary() == {
-        "command": "redrive",
-        "apply": True,
-        "seen": 10,
-        "redriven": 10,
-        "failed": 0,
-        "error": "queue_unavailable",
-    }
-    assert harness.metric_total("redriven") == 10
-    assert harness.metric_total("failed") == 0
-    assert len(harness.source.bodies()) == 10
-    assert SENTINEL not in harness.out.getvalue()
-
-
-@pytest.mark.asyncio
-async def test_a_dry_run_that_stops_midway_exits_3_with_the_count_so_far() -> None:
-    harness = DlqHarness()
-    # Exactly one receive's worth, so `all_visible` (one receive of 10) proves all were released.
-    await harness.fill([f"body-{index:02d}" for index in range(10)])
-    _fail_second_receive(harness, RuntimeError(SENTINEL))
-
-    code = await harness.run("redrive", "--max", "20")
-
-    assert code == 3
-    assert harness.summary() == {
-        "command": "redrive",
-        "apply": False,
-        "seen": 10,
-        "redriven": 0,
-        "failed": 0,
-        "error": "unexpected",
-    }
-    assert harness.metrics.records == []
-    assert harness.source.bodies() == []
-    assert len(await harness.all_visible()) == 10  # everything it held was released
-    assert SENTINEL not in harness.out.getvalue()
-
-
-@pytest.mark.asyncio
-async def test_a_failure_inside_a_batch_counts_per_message_and_releases_the_rest() -> None:
-    """#116 P3-05: a failure on the third message of a batch reports 3 seen and 2 moved (not
-    the batch), and the messages it never reached are released, not hidden for the hold."""
-    harness = DlqHarness()
-    await harness.fill([f"body-{index:02d}" for index in range(10)])
-    inner_send = harness.source.send_raw
-    sends = 0
-
-    async def failing_third_send(body: str) -> str:
-        nonlocal sends
-        sends += 1
-        if sends == 3:
-            raise RuntimeError(SENTINEL)
-        return await inner_send(body)
-
-    harness.source.send_raw = failing_third_send  # type: ignore[method-assign]
-
-    code = await harness.run("redrive", "--max", "20", "--apply")
-
-    assert code == 3
-    assert harness.summary() == {
-        "command": "redrive",
-        "apply": True,
-        "seen": 3,
-        "redriven": 2,
-        "failed": 0,
-        "error": "unexpected",
-    }
-    assert harness.metric_total("redriven") == 2
-    assert sorted(harness.source.bodies()) == ["body-00", "body-01"]
-    assert await harness.all_visible() == [f"body-{index:02d}" for index in range(2, 10)]
-    assert SENTINEL not in harness.out.getvalue()
-
-
-@pytest.mark.asyncio
-async def test_a_redrive_cancelled_during_a_send_releases_the_whole_batch() -> None:
-    harness = DlqHarness()
-    await harness.fill([f"body-{index:02d}" for index in range(5)])
-    sending = asyncio.Event()
-
-    async def blocked_send(body: str) -> str:
-        sending.set()
-        await asyncio.Event().wait()  # the send never returns: Ctrl-C lands here
-        raise AssertionError("unreachable")
-
-    harness.source.send_raw = blocked_send  # type: ignore[method-assign]
-    task = asyncio.ensure_future(
-        redrive_dlq(dlq=harness.dlq, source=harness.source, max_messages=10, apply=True)
-    )
-    await asyncio.wait_for(sending.wait(), 10)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 10)
-
-    assert await harness.all_visible() == [f"body-{index:02d}" for index in range(5)]
-
-
-@pytest.mark.asyncio
-async def test_a_ctrl_c_after_applied_moves_still_reports_and_counts_them() -> None:
-    """#116 P3-05: Ctrl-C after two moves: the summary so far and the metric for the two are
-    written before the interrupt propagates, and the rest of the batch is released."""
-    harness = DlqHarness()
-    await harness.fill([f"body-{index:02d}" for index in range(5)])
-    inner_send = harness.source.send_raw
-    third = asyncio.Event()
-    sends = 0
-
-    async def send_blocking_on_the_third(body: str) -> str:
-        nonlocal sends
-        sends += 1
-        if sends == 3:
-            third.set()
-            await asyncio.Event().wait()  # Ctrl-C lands here
-        return await inner_send(body)
-
-    harness.source.send_raw = send_blocking_on_the_third  # type: ignore[method-assign]
-    out = io.StringIO()
-    task = asyncio.ensure_future(
-        telemetry_dlq.run(
-            ["redrive", "--apply"],
-            dlq=harness.dlq,
-            source=harness.source,
-            metrics=harness.metrics,
-            out=out,
-        )
-    )
-    await asyncio.wait_for(third.wait(), 10)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 10)
-
-    (summary,) = [json.loads(line) for line in out.getvalue().splitlines()]
-    assert summary == {
-        "command": "redrive",
-        "apply": True,
-        "seen": 3,
-        "redriven": 2,
-        "failed": 0,
-        "error": "interrupted",
-    }
-    assert harness.metric_total("redriven") == 2
-    assert await harness.all_visible() == ["body-02", "body-03", "body-04"]
-
-
-@pytest.mark.asyncio
-async def test_a_clean_redrive_summary_has_no_error_key() -> None:
-    harness = DlqHarness()
-    await harness.fill(["body-00", "body-01"])
-
-    assert await harness.run("redrive", "--apply") == 0
-    assert "error" not in harness.summary()
-
-
 # P3-06: no empty round trip after an exact page ---------------------------------------------------
 
 
@@ -652,57 +345,7 @@ async def test_list_defaults_to_a_page_of_50() -> None:
     assert summary["count"] == 50 and summary["next_after"] is not None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("argv", [("sample",), ("redrive", "--apply")])
-async def test_the_dlq_cli_reports_an_unexpected_error_as_a_category_only(argv: tuple) -> None:
-    """#116 P3-09 test gap: the DLQ CLI's catch-all branch."""
-    harness = DlqHarness()
-    await harness.fill([f"body-{index}" for index in range(3)])
-
-    async def broken(**kwargs: Any) -> Any:
-        raise RuntimeError(SENTINEL)
-
-    harness.dlq.inner.receive = broken  # type: ignore[method-assign]
-
-    code = await harness.run(*argv)
-
-    assert code == telemetry_dlq.EXIT_ERROR == 1
-    assert harness.lines() == [{"error": "unexpected"}]
-    assert SENTINEL not in harness.out.getvalue()
-
-
 # P3-00: fake fidelity ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_the_fake_send_raw_applies_the_d6_size_guard() -> None:
-    """#116 P3-00: `send_raw` counts UTF-8 bytes plus the schema attribute, like the adapter."""
-    queue = FakeIngressQueue(Faults())
-    limit = MAX_INGRESS_MESSAGE_BYTES - INGRESS_SCHEMA_ATTRIBUTE_BYTES
-
-    await queue.send_raw("x" * limit)
-    with pytest.raises(IngressMessageTooLarge):
-        await queue.send_raw("x" * (limit + 1))
-    with pytest.raises(IngressMessageTooLarge):
-        await queue.send_raw("é" * (limit // 2 + 1))  # fewer characters than bytes
-
-    assert len(queue.messages) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_fake_queue_rejects_what_elasticmq_lets_through() -> None:
-    """#116 P3-00: ElasticMQ accepts a visibility change on a message that is not in flight and
-    a visibility of 43201 s; SQS refuses both, and so does the unit fake."""
-    now = [0.0]
-    queue = FakeIngressQueue(Faults(), clock=lambda: now[0])
-    await queue.send_raw("{}")
-    (message,) = await queue.receive(max_messages=1, wait_seconds=0, visibility_seconds=30)
-
-    with pytest.raises(IngressQueueError):
-        await queue.change_visibility(message, MAX_VISIBILITY_SECONDS + 1)
-    now[0] += 31  # the visibility lapsed: the message is no longer in flight
-    with pytest.raises(IngressQueueError):
-        await queue.change_visibility(message, 0)
 
 
 _TABLE = "LimnopulseDomain"
@@ -913,14 +556,6 @@ def _ingestion_gate_section() -> str:
     return " ".join(text.split("## Ingestion integration gate", 1)[1].split("\n## ", 1)[0].split())
 
 
-def test_verification_documents_the_elasticmq_gaps_the_unit_fake_covers() -> None:
-    """#116 P3-00: the emulator is more lenient than SQS on these two, so the fake carries them."""
-    section = _ingestion_gate_section()
-    assert re.search(r"not in flight", section)
-    assert "43201" in section and "43200" in section
-    assert re.search(r"`tests/support/ingestion_fakes\.py`", section)
-
-
 def test_the_dynamodb_local_bind_address_is_documented() -> None:
     """#116 P3-00: DynamoDB Local has no bind flag, so the runner listens on every interface."""
     section = _ingestion_gate_section()
@@ -936,7 +571,7 @@ def test_verification_says_the_ingestion_guard_fails_an_xfail_too() -> None:
     assert re.search(r"skip or `xfail`.{0,80}fail", section)
 
 
-# P3-10: metrics logging, API SQS budget, shared kwargs, Influx close -----------------------------
+# P3-10: metrics logging, API SQS budget, shared kwargs -----------------------------
 
 
 @pytest.fixture
@@ -990,8 +625,6 @@ def test_each_runtime_wraps_the_one_core_client_kwargs_helper() -> None:
             assert "aws_client_kwargs" in helper.__code__.co_names
     assert main.dynamodb_client_kwargs is config.dynamodb_client_kwargs
     assert main.sqs_client_kwargs is config.sqs_client_kwargs
-    assert telemetry_ingest.dynamodb_client_kwargs is worker_settings.dynamodb_client_kwargs
-    assert telemetry_ingest.sqs_client_kwargs is worker_settings.sqs_client_kwargs
 
 
 @pytest.mark.parametrize(
@@ -1044,71 +677,6 @@ def test_the_shared_helper_adds_dummy_credentials_only_for_a_local_endpoint(
     assert helper(settings) == wanted
     plain = aws_client_kwargs(region_name="us-east-2", app_env=app_env, endpoint_url=endpoint)
     assert plain == wanted
-
-
-class _WorkerInflux:
-    instances: ClassVar[list["_WorkerInflux"]] = []
-
-    def __init__(self, **kwargs: Any) -> None:
-        self.closed = 0
-        _WorkerInflux.instances.append(self)
-
-    def write_api(self, *args: Any, **kwargs: Any) -> object:
-        return object()
-
-    def close(self) -> None:
-        self.closed += 1
-
-
-def _still_open() -> None:
-    assert [client.closed for client in _WorkerInflux.instances] == [0], "closed before the run"
-
-
-class _StoppedLoop:
-    async def run(self, stop: asyncio.Event) -> None:
-        _still_open()
-        stop.set()  # stands in for SIGTERM: only a stop exits 0 (ADR-020)
-
-
-class _CrashedLoop:
-    async def run(self, stop: asyncio.Event) -> None:
-        _still_open()
-        raise RuntimeError("crash")
-
-
-class _CancelledLoop:
-    async def run(self, stop: asyncio.Event) -> None:
-        _still_open()
-        raise asyncio.CancelledError
-
-
-@pytest.mark.parametrize("ending", ["stop", "crash", "cancelled", "composition_failure"])
-def test_the_worker_closes_its_influx_client_on_every_exit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ending: str
-) -> None:
-    """#116 P3-10: the worker never closed `InfluxDBClient`. The seam: `main()` hands
-    `build_worker` an `influx_client_factory` that creates the module's `InfluxDBClient` and
-    closes each client it created when the run ends, however it ends."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
-    monkeypatch.setattr(telemetry_ingest, "InfluxDBClient", _WorkerInflux)
-    _WorkerInflux.instances = []
-
-    def build(settings: WorkerSettings, *, influx_client_factory: Any, **kwargs: Any) -> Any:
-        influx_client_factory(url="http://influx.invalid", token="t", org="o")
-        if ending == "composition_failure":
-            raise RuntimeError("composition")
-        return {"stop": _StoppedLoop, "crash": _CrashedLoop, "cancelled": _CancelledLoop}[ending]()
-
-    monkeypatch.setattr(telemetry_ingest, "build_worker", build)
-
-    if ending == "cancelled":
-        with pytest.raises(asyncio.CancelledError):
-            telemetry_ingest.main()
-    else:
-        assert telemetry_ingest.main() == (0 if ending == "stop" else 1)
-    assert [client.closed for client in _WorkerInflux.instances] == [1]
 
 
 def test_the_stop_grace_is_not_described_as_75_seconds() -> None:

@@ -1,121 +1,127 @@
 # Telemetry Ingest Runbook
 
 Device telemetry enters only through AWS IoT Core
-([ADR-022](../adr/ADR-022-iot-core-is-the-only-device-ingress.md)): the IoT telemetry Rule sends
-each publish on `lp/v2/<device_integration_id>/telemetry` or `/health` to the telemetry ingress
-queue as `provider-ingress@1`, and the telemetry ingest worker writes `observation_numeric`. This
-runbook covers the queues, alarms, operator drills, decommissioning and rollback. Device enrollment
-is in the README's AWS IoT section and, for the simulated pilot, in the `pilot_sim` Ansible
-role of `limnopulse-infra`.
+([ADR-022](../adr/ADR-022-iot-core-is-the-only-device-ingress.md)) and streams through Kinesis to
+a self-hosted Flink job ([ADR-023](../adr/ADR-023-telemetry-streams-through-kinesis-and-flink.md)).
+The IoT telemetry rule puts each publish on `lp/v2/<device_integration_id>/telemetry` or `/health`
+on the telemetry stream as `provider-ingress@1`, partitioned by `device_integration_id`; the
+`telemetry-stream` workload writes `observation_numeric`. This runbook covers the stream, the archive,
+dead letters, replay, checkpoints, decommissioning and rollback. Device enrollment is in the README's
+AWS IoT section and, for the simulated pilot, in the `pilot_sim` Ansible role of `limnopulse-infra`.
 
-## Queues and grants
+## Stream, archive and grants
 
-The `limnopulse-infra` OpenTofu files `ingestion_queues.tf` and `iot.tf` provision everything below behind the
-`telemetry_ingress` variable:
+The `limnopulse-infra` OpenTofu files provision everything below behind the `telemetry_ingress`
+variable, from the contract in `testdata/infra/streams.json`:
 
-- `limnopulse-telemetry-ingress` (standard queue): SSE (SQS-managed), 4 days retention, 60 s
-  visibility, 20 s long poll, redrive to the DLQ after `maxReceiveCount` 8 receives;
-- `limnopulse-telemetry-ingress-dlq`: SSE, 14 days retention, so the DLQ outlives the source queue
-  (DLQ expiry counts from the original enqueue);
-- both queues deny non-TLS access (`aws:SecureTransport`);
-- message bodies are `provider-ingress@1` from the IoT Rule, or a `telemetry-ingress@1` envelope with
-  `replay` set from the operator quarantine replay; the worker rejects any other
-  `telemetry-ingress@1` message as an invalid envelope;
-- least privilege: the IoT Rule's role and the operator policy may send to the source queue, and the
-  API holds no grant on it; the worker runs as its own `telemetry_ingest` IAM user (receive, delete,
-  change visibility and read the attributes of the source queue; `ConditionCheckItem`, `GetItem`,
-  `PutItem`, `Query` and `UpdateItem` on the domain table, without a leading-key condition); the
-  operator policy (`<project>-<env>-telemetry-ingress-operator`, attached to no principal by default)
-  covers DLQ redrive and quarantine reconciliation.
+- the telemetry stream: provisioned, one shard, 24 h retention, server-side encryption;
+- a Firehose delivery stream that reads the stream and writes every record to the archive bucket
+  under `raw/<yyyy>/<MM>/<dd>/<HH>/` (UTC arrival hour of the object's oldest record), GZIP,
+  one record per line; the bucket blocks public access and expires objects after 365 days;
+- dead letters in the same bucket under `deadletter/<sha256 of the body>.json`, each with its
+  failure category, attempt and time; an S3 event notification on that prefix publishes to the
+  telemetry ingress alarm topic;
+- least privilege: the IoT rule's role may put records on the stream and the API holds no grant on it;
+  the `telemetry_stream` IAM user reads the stream (`ListShards`, `GetShardIterator`, `GetRecords`,
+  `DescribeStreamSummary`), writes dead letters, and keeps the DynamoDB grants of the old worker; the
+  operator policy covers archive reads, dead-letter deletes and `kinesis:PutRecord` for replay.
 
-Alarms publish to the module's KMS-encrypted SNS topic (output `telemetry_ingress_alarm_topic_arn`);
-`telemetry_ingress_alarm_email` subscribes the on-call mailbox, which must confirm the email AWS
-sends, and `telemetry_ingress_alarm_actions` adds extra ARNs. The production metrics are JSON log
-lines (`kubectl logs`), not a scrape endpoint.
+The `telemetry-stream` Deployment runs one pod: a PyFlink job in a local Flink mini-cluster with
+parallelism 1 (`python -m limnopulse_stream`). Records are keyed by DeviceIntegration; each key keeps
+its pending records in order in Flink state. Checkpoints go every 60 s to the pod's volume
+(`TELEMETRY_STREAM_CHECKPOINT_DIR`) and are retained on cancellation; a start restores the newest
+completed checkpoint, and a first start reads the stream from `TRIM_HORIZON`. The production metrics
+are JSON log lines (`kubectl logs`), not a scrape endpoint.
 
 ## Alarms and deadlines
 
 | Alarm | Fires when | First response |
 |---|---|---|
-| `<project>-<env>-telemetry-ingress-age` (queue age) | the oldest message is older than `telemetry_ingress_age_alarm_threshold_seconds` (default 300 s) | is the `telemetry-ingest` pod Ready? A stopped or crash-looping (exit 78) worker is the usual cause: read its log, fix the cause and let the Deployment restart it |
-| `<project>-<env>-telemetry-ingress-depth` | more than `telemetry_ingress_depth_alarm_threshold` (default 1000) visible messages for 5 minutes | worker throughput or an outage; check `ingress_messages_total{outcome="retry"}` by category |
-| `<project>-<env>-telemetry-ingress-dlq` | the DLQ is not empty | run the [DLQ drill](#dlq-drill) |
+| stream iterator age | the oldest unread record is older than 5 minutes | is the `telemetry-stream` pod Ready? A crash loop (exit 78 is a configuration error) or an eviction under memory pressure is the usual cause: read its log, fix the cause and let the Deployment restart it |
+| stream write throttling | the IoT rule's puts exceed the shard | the rule's error action keeps the publish in the `iot-rule-errors` queue; check the publish rate |
+| archive freshness | Firehose has not delivered for longer than its buffer | check the Firehose delivery errors; the stream keeps records for 24 h |
+| dead letter | an object lands under `deadletter/` | run the [dead-letter drill](#dead-letter-drill) |
 
-- **Outage-to-DLQ timing.** A retryable failure (an InfluxDB or DynamoDB outage) backs off with full
-  jitter: `backoff(n) = ceil(random() * min(cap, base * 2^(n-1)))` with base 30 s and cap 900 s.
-  After `maxReceiveCount` is 8 receives SQS moves the message to the DLQ, so an outage longer than
-  roughly 20–45 minutes moves the backlog to the DLQ. That is expected and loses nothing: recovery
-  is the DLQ redrive drill, alerted by the DLQ alarm. A permanent failure (an invalid envelope, a
-  forged envelope) is retried every 60 s until it reaches the DLQ.
-- **Reconciliation deadline: 14 days.** Data that already reached the queue and then failed ends up in
-  one of two places, each kept for 14 days: a message that kept failing (an outage, an invalid or
-  forged body) in the DLQ (14 days minus the time spent in the source queue), and a quarantined or
-  fenced observation in the quarantine rows (TTL 14 days). A device publish rejected at admission
-  (see Decommissioning) is deleted and kept nowhere. A message waiting for a stopped worker
-  stays only 4 days in the source queue. Reconcile (redrive, replay or dismiss) within 14 days of the original
-  publish; after that the data is gone for good.
+- **Retries.** A transient failure (an InfluxDB or DynamoDB outage, an unexpected error, a deferred
+  admission) keeps the record at the head of its device's queue and retries it with full jitter:
+  `backoff(n) = ceil(random() * min(cap, base * 2^(n-1)))`, base 30 s and cap 900 s. Later records of
+  the same device wait behind it; other devices are not delayed. After
+  `TELEMETRY_INGEST_RETRY_ATTEMPTS` (default 8) attempts, roughly 20–45 minutes, the record is
+  dead-lettered and the device's queue moves on. A
+  rate-limited record waits without using an attempt. A permanent failure (an invalid or forged body,
+  a contract violation, `write_permanent`) is dead-lettered at once.
+- **Dead letters that cannot be written.** When the job cannot write a dead letter to S3, it keeps the
+  record at the head of its device's queue, counts `ingress_dead_letter_write_failures_total` and
+  tries again with backoff. After `TELEMETRY_INGEST_RETRY_ATTEMPTS` failed writes for one record the
+  Flink job fails and restarts from its last checkpoint, so the pod stops reporting healthy and the
+  iterator-age alarm follows. Check the bucket and the `telemetry_stream` grants.
+- **Reconciliation deadlines.** The stream keeps records for 24 h; a job stopped for longer resumes
+  at the oldest record still in the stream, and the gap comes back from the archive with
+  `telemetry_replay archive`. The archive keeps records for 365 days, dead letters stay until they
+  are replayed or deleted, and quarantine rows live 14 days. Within 30 days the completion ledger
+  makes any replay idempotent.
 
-## DLQ drill
+## Dead-letter drill
 
-Rehearsed end to end on real services by G7,
-`tests/ingestion/test_p3_acceptance_ingestion.py::test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_baseline`:
-an InfluxDB outage after the queue write moves the messages to the DLQ without deleting them, and after
-the redrive the worker reproduces the exact point set of the no-fault baseline. The
-drill ran locally against ElasticMQ, DynamoDB Local and InfluxDB 2.7.11 (recorded on #103).
+A dead letter needs a fixed cause before its replay. To rehearse it in an environment, give the job
+an invalid InfluxDB token through `limnopulse-gitops`: InfluxDB answers `401`, classified
+`write_permanent`, so each record is dead-lettered at once and the alarm fires. Roll the token back
+before replaying.
 
-**Rehearsing it in an environment** needs messages in the DLQ. An empty
-DLQ proves nothing. To fail only the worker, give it an invalid InfluxDB token through `limnopulse-gitops`, which
-leaves InfluxDB and the API untouched.
+Run from an operator checkout with the operator policy's credentials, `TELEMETRY_ARCHIVE_BUCKET` and
+`TELEMETRY_STREAM_NAME` set. Every command is a dry run unless `--apply` is given; output lines carry
+the record's hash and category, never its body.
 
-- **Why it reaches the DLQ.** InfluxDB answers `401`, which is classified `write_permanent`. A
-  permanent failure keeps the message and only hides it for 60 s. After `maxReceiveCount` (8)
-  receives, about 8 minutes, SQS moves it to the DLQ, and the DLQ alarm fires.
-- **What to send.** Let a device publish a few batches while the worker is failing, and note their
-  `observed_at`s.
-- **Restore before redriving.** Roll the worker back to its real token, then run the steps below.
-
-Run from an operator checkout with the operator policy's credentials, `SQS_TELEMETRY_INGRESS_QUEUE_URL`
-and `SQS_TELEMETRY_INGRESS_DLQ_URL` set. `sample` only reads and releases; `redrive` is a dry run
-unless `--apply` is given, and nothing touches the DLQ unless an operator runs a subcommand (there is no automatic DLQ consumer).
-
-1. **Sample.** Print metadata (message id, receive count, `sent_at`, a diagnosis of the body as a
-   `provider-ingress@1` message or a `telemetry-ingress@1` envelope) for up to 10 messages; it never prints a body and releases every
-   message it saw:
+1. **List** what would be replayed, optionally for one category:
 
 ```bash
-uv run --locked python -m limnopulse_workers.admin.telemetry_dlq sample --limit 10
+uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters
+uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters --category write_permanent
 ```
 
-2. **Diagnose.** Fix the cause before redriving: an InfluxDB or DynamoDB outage is over, a worker
-   bug is fixed and deployed, or a deferred DeviceIntegration, account or Device is active again. Bodies that fail to parse (`envelope_invalid`), non-replay envelopes and forged messages will fail again.
-   `redrive` has no filter: it moves every message it receives, up to `--max`. A redriven bad body
-   cycles back to the DLQ after about 8 × 60 s as a new message, so its 14-day expiry restarts. When
-   such bodies are present, redrive deliberately with a small `--max`, and expect them back.
-3. **Dry run.** Count what a redrive would move:
+2. **Diagnose.** Fix the cause first: an outage is over, a bug fix is deployed, or a deferred
+   DeviceIntegration, account or Device is active again. Invalid or forged bodies
+   (`envelope_invalid`, `fenced_unverified`) will fail again; replay them only after investigation.
+3. **Replay.** Each dead letter is put back on the stream with its original partition key and deleted
+   only after the put succeeded:
 
 ```bash
-uv run --locked python -m limnopulse_workers.admin.telemetry_dlq redrive --max 100
+uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters --apply
 ```
 
-4. **Redrive.** Send each raw body back to the source queue byte for byte, then delete it from the
-   DLQ (a duplicate is safe: points are idempotent by `event_id` and state marks are monotone):
+4. **Verify.** `ingress_replayed_total{result="replayed"}` matches the summary and the job reports
+   `ingress_messages_total{outcome="processed"}`. Exit code 3 means some puts failed: rerun.
+
+## Archive replay
+
+Use it when the job was stopped for longer than the stream's 24 h, or to reprocess a window after a
+fix. Both bounds must carry a time zone. The tool reads whole UTC hours of the archive, from the hour
+that holds `--from` up to the hour that holds `--to`, excluding `--to` itself when it falls on an
+hour boundary. Firehose files records by delivery hour, so a range can bring back records just
+outside it:
 
 ```bash
-uv run --locked python -m limnopulse_workers.admin.telemetry_dlq redrive --max 100 --apply
+uv run --locked python -m limnopulse_workers.admin.telemetry_replay archive --from 2026-12-20T00:00:00+00:00 --to 2026-12-20T06:00:00+00:00
+uv run --locked python -m limnopulse_workers.admin.telemetry_replay archive --from 2026-12-20T00:00:00+00:00 --to 2026-12-20T06:00:00+00:00 --apply
 ```
 
-5. **Verify.** The DLQ alarm clears, `ingress_dlq_redriven_total{result="redriven"}` matches the
-   summary, and the worker reports `ingress_messages_total{outcome="processed"}`. Exit code 3 means a
-   partial redrive: rerun after checking the failures. A dry run also exits 3 when it stops midway
-   after it has seen messages. The summary then carries an `error` category (`queue_unavailable` or
-   `unexpected`) next to the counts so far. A Ctrl-C after it has seen messages prints that summary
-   with the `error` category `interrupted` and still exits by the interrupt.
+Records already processed in the last 30 days come back as `duplicate` and change nothing. A range
+older than the ledger needs `--beyond-ledger`: those records are processed again, their points
+overwrite the same InfluxDB series, admission runs against today's lifecycle state (a decommissioned
+DeviceIntegration or a revoked certificate rejects them), and sequence events are not reclassified.
+
+## Checkpoint restore
+
+A pod restart restores the newest completed checkpoint in its volume, so the records processed since
+that checkpoint (at most about a minute) are processed again; the ledger keeps that idempotent. After
+the new job completes a checkpoint, the job removes the directories of older jobs. If the volume is
+lost, the job starts from `TRIM_HORIZON` and reprocesses the last 24 h, again idempotently.
 
 ## Quarantine reconciliation drill
 
 Rehearsed end to end on real services by G8,
 `tests/ingestion/test_p3_acceptance_ingestion.py::test_gate8_unresolved_deployment_is_quarantined_then_replayed_into_event_time`:
-a `deployment_unresolved` observation is persisted before its message is deleted, connector health is
+a `deployment_unresolved` observation is persisted before its record is done, connector health is
 marked, the operator adds the covering Deployment and replays, and the point lands in the event-time
 Deployment with the `replay` flag, the first `received_at`, the original versions and the same
 `event_id`. The drill ran locally against real services (recorded on #103).
@@ -140,7 +146,8 @@ uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine health -
 3. **Replay** (dry run, then apply). One new `telemetry-ingress@1` envelope is sent per
    `(ingress_id, device_integration_id)` group, with `replay=true`, `replay_of` the original
    ingress id, the first `received_at`, the stored mapping versions and the stored observations;
-   rows become `replayed` only after the send succeeded. A replay never moves ingest state:
+   it is put on the telemetry stream (`TELEMETRY_STREAM_NAME` set, `kinesis:PutRecord`), and rows
+   become `replayed` only after the put succeeded. A replay never moves ingest state:
 
 ```bash
 uv run --locked python -m limnopulse_workers.admin.telemetry_quarantine replay --tenant <tenant_id> --entry <entry_key>
@@ -169,37 +176,36 @@ Device publishes (`provider-ingress@1`) and operator replays (`telemetry-ingress
 
 - **Device publishes.** Admission checks the DeviceIntegration, its account, the Device and the
   bound certificate before anything is written. A publish whose DeviceIntegration is decommissioned
-  or whose account, Device or certificate is not active is rejected and deleted: no quarantine row,
-  no DLQ copy, only `ingest_admission_denied_total` with the reason (`integration_inactive`,
+  or whose account, Device or certificate is not active is rejected and done: no quarantine row,
+  no dead letter, only `ingest_admission_denied_total` with the reason (`integration_inactive`,
   `account_inactive`, `device_inactive`, `credential_inactive`). The exception is activation: while
   a newly enrolled certificate is still `issued`, the publish is retried at least 60 s apart for up
-  to 15 minutes or 7 receives, then rejected as `credential_inactive`. A publish admitted just before
+  to 15 minutes or 7 attempts, then rejected as `credential_inactive`. A publish admitted just before
   its DeviceIntegration stops being active is caught by the acceptance write and fenced like a
   replay.
 - **DeviceIntegration.** Decommissioning a DeviceIntegration drops the device's queued and later
   publishes, and the provisioning worker retires its AWS IoT certificate, so the device can no
   longer connect. A replay envelope for it is fenced: it is persisted as
   `fenced_integration_decommissioned` rows (replayable in form, D9, but a replay is fenced again,
-  so they are dismissed) plus a summary row, then deleted.
+  so they are dismissed) plus a summary row, then done.
 - **IntegrationAccount.** Revoking the account drops its devices' publishes; a replay envelope is
   fenced (`fenced_account_revoked`).
-- **Suspended Device.** Suspension does not keep a backlog: publishes queued or sent while the
+- **Suspended Device.** Suspension does not keep a backlog: publishes waiting or sent while the
   Device is `suspended` or `provisioning` are dropped as `device_inactive` and are not processed
   after reactivation. Stop the device publishing, or accept the gap, before suspending it. Only a
   replay envelope treats a `suspended` or `provisioning` Device (or a DeviceIntegration or account
   in `error` or `pending`) as a temporary fence: it is retried with backoff and processed once the
-  state is active again, or reaches the DLQ after `maxReceiveCount`.
+  state is active again, or is dead-lettered after `TELEMETRY_INGEST_RETRY_ATTEMPTS` attempts.
 
 ## Rollback
 
-Rollback follows §24: stop the worker and retain the queued messages.
+Rollback follows §24: stop the job and retain the data.
 
-1. **Stop the worker:** set the `telemetry-ingest` replicas to 0 through `limnopulse-gitops`.
-   Devices keep publishing; the IoT Rule keeps queueing, and unprocessed messages stay on the queue
-   or the DLQ.
-2. **Retain the queues.** Never purge the source queue or the DLQ, and keep `telemetry_ingress = true`:
-   queued data stays recoverable for 4 days in the source queue and 14 days in the DLQ, and
-   quarantine rows for 14 days. Turning the worker back on resumes processing.
+1. **Stop the job:** set the `telemetry-stream` replicas to 0 through `limnopulse-gitops`. Devices
+   keep publishing, the IoT rule keeps writing to the stream, and Firehose keeps archiving.
+2. **Retain the data.** Keep `telemetry_ingress = true` and the checkpoint volume. Records stay in
+   the stream for 24 h and in the archive for 365 days. Turning the job back on resumes from its
+   checkpoint, and an `archive` replay covers anything older than the stream's retention.
 
-No data deletion is needed: `observation_numeric` points are idempotent if the same messages are
+No data deletion is needed: `observation_numeric` points are idempotent if the same records are
 processed later.

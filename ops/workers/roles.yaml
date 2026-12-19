@@ -184,25 +184,24 @@ roles:
       epoch: 1
       floor: 0
 
-  - name: telemetry-ingest
-    entrypoint: python -m limnopulse_workers.telemetry_ingest
+  - name: telemetry-stream
+    entrypoint: python -m limnopulse_stream
     lifecycle: python
-    work: SQS telemetry ingress → observations
+    work: Kinesis telemetry stream → observations
     workload:
       kind: Deployment
-      image: python-workers
-      command: [python, -m, limnopulse_workers.telemetry_ingest]
-      healthcheck: [python, -m, limnopulse_workers.telemetry_ingest, healthcheck]
-      termination_grace_seconds: 90
+      image: telemetry-stream
+      command: [python, -m, limnopulse_stream]
+      healthcheck: [python, -m, limnopulse_stream, healthcheck]
+      termination_grace_seconds: 60
       strategy: Recreate
-    liveness_file: /tmp/limnopulse-telemetry-ingest.liveness
-    iam_principal: telemetry_ingest
+    liveness_file: /tmp/limnopulse-telemetry-stream.liveness
+    iam_principal: telemetry_stream
     enable_variable: telemetry_ingress
     unit_health: none
-    unit_health_reason: the Deployment probe and the telemetry-ingress queue age, depth and DLQ alarms observe this role
-    queues:
-      - {queue: telemetry_ingress, access: consume}
-    alarms: [queue-age, queue-depth, queue-dlq]
+    unit_health_reason: the Deployment probe and the telemetry stream iterator-age and dead-letter alarms observe this role
+    queues: []
+    alarms: []
 
   - name: aws-iot-provisioning
     entrypoint: python -m limnopulse_workers.aws_iot_provisioning

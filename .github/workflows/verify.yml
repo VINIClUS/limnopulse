@@ -24,6 +24,10 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/limnopulse/flink
+          key: flink-connector-204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515
       - run: make verify-python
   go:
     runs-on: ubuntu-latest
@@ -93,6 +97,26 @@ jobs:
         image: softwaremill/elasticmq-native:1.6.16@sha256:8383f29ad746c12981ca2128f689a4b4a93815235f1a7851d2f165316503d132
         ports:
           - 9324:9324
+      kinesis:
+        image: ghcr.io/etspaceman/kinesis-mock:0.4.13@sha256:244b8b16b63a8d387c5aeb2b7cb7371d98dd42056c3c65b16f4417642bc34132
+        env:
+          LOG_LEVEL: WARN
+        ports:
+          - 4568:4568
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:4568/healthcheck"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      s3:
+        image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 5000:5000
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:5000/moto-api/"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
       dynamodb:
         # DynamoDB Local listens on 8000 in the container; the harness default is 8001.
         image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
@@ -121,7 +145,16 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/limnopulse/flink
+          key: flink-connector-204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515
       - run: make verify-ingestion
+      - run: make verify-stream
   notifications:
     # ADR-020 S1: builds each notification role executable and drains it against emulators.
     runs-on: ubuntu-latest

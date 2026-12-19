@@ -1,38 +1,28 @@
-"""P3-10 GREEN diff-review regressions (new file; the approved tests at f2e682e are unchanged).
+"""P3-10 diff-review regressions that outlived the SQS worker.
 
-- A failure while composing the worker exits non-zero and logs a category only.
-- Bounded botocore retries on the worker clients, so the drain (A47) cannot hang on SQS.
-- Outside local/test the worker refuses (exit 78 since ADR-020) when its own AWS keys or
-  InfluxDB write token are empty, instead of polling with no credentials.
-- The production worker passes its tuning knobs through (except drain and wait, which A47 binds
-  to the stop grace) and disables the instance-metadata credential lookup.
-- Codex review on #120: the shutdown budget (poll grace + drain + the longest in-flight boto3
-  call, retries included) fits the compose stop grace.
+- Bounded botocore retries on the clients the stream job composes, so a stalled store cannot hang
+  a record past the processing deadline.
+- The stream composition refuses to start without the archive bucket that holds dead letters.
+- The seed script reuses the API's local-only client kwargs.
 """
 
-import asyncio
-import re
-from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
-from limnopulse_workers import telemetry_ingest
 from limnopulse_workers.settings import WorkerSettings
-from limnopulse_workers.telemetry_ingest import build_worker, main
-from tests.support.worker_roles import load_roles, roles_by_name
+from limnopulse_workers.telemetry_composition import build_ingest_queue
 
 ROOT = Path(__file__).resolve().parents[2]
-QUEUE_URL = "http://localhost:9324/000000000000/limnopulse-telemetry-ingress"
-PROD_QUEUE_URL = "https://sqs.us-east-2.amazonaws.com/000000000000/limnopulse-telemetry-ingress"
 ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
     "TELEGRAM_WEBHOOK_ENABLED",
-    "SQS_ENDPOINT_URL",
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL",
+    "KINESIS_ENDPOINT_URL",
+    "S3_ENDPOINT_URL",
+    "TELEMETRY_ARCHIVE_BUCKET",
     "DYNAMODB_ENDPOINT_URL",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -64,128 +54,77 @@ class _Clients:
         return _Influx()
 
 
-@pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
-def test_worker_clients_use_bounded_standard_retries(service_name: str) -> None:
-    clients = _Clients()
-    settings = WorkerSettings(
-        _env_file=None,
-        app_env="test",
-        sqs_telemetry_ingress_queue_url=QUEUE_URL,
+def _settings(**overrides: Any) -> WorkerSettings:
+    return WorkerSettings(
+        _env_file=None, app_env="test", telemetry_archive_bucket="lp-archive", **overrides
     )
 
-    build_worker(settings, client_factory=clients.client, influx_client_factory=clients.influx)
+
+@pytest.mark.parametrize("service_name", ["dynamodb", "s3"])
+def test_composed_clients_use_bounded_standard_retries(service_name: str) -> None:
+    clients = _Clients()
+
+    build_ingest_queue(
+        _settings(), client_factory=clients.client, influx_client_factory=clients.influx
+    )
 
     config = clients.calls[service_name]["config"]
     assert config.retries["mode"] == "standard"
     assert 1 <= config.retries["total_max_attempts"] <= 3
+    assert config.connect_timeout > 0 and config.read_timeout > 0
 
 
-def test_composition_failure_exits_non_zero_with_a_category_only(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("SQS_TELEMETRY_INGRESS_QUEUE_URL", QUEUE_URL)
-
-    def fail(settings: WorkerSettings, **kwargs: object) -> object:
-        raise RuntimeError("sentinel-composition-detail")
-
-    monkeypatch.setattr(telemetry_ingest, "build_worker", fail)
-
-    with caplog.at_level("DEBUG"):
-        code = main()
-
-    assert code not in (0, None)
-    assert "sentinel-composition-detail" not in caplog.text
-    assert "RuntimeError" in caplog.text
-
-
-def _prod_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
-    values = {
-        "APP_ENV": "prod",
-        "ENVIRONMENT_NAME": "cloud",
-        "SQS_TELEMETRY_INGRESS_QUEUE_URL": PROD_QUEUE_URL,
-        "AWS_ACCESS_KEY_ID": "worker-key-id",
-        "AWS_SECRET_ACCESS_KEY": "worker-secret",
-        "INFLUXDB_TOKEN": "worker-write-token",
-    }
-    values.update(overrides)
-    for name, value in values.items():
-        monkeypatch.setenv(name, value)
-
-
-class _Done:
-    async def run(self, stop: asyncio.Event) -> None:
-        stop.set()  # stands in for SIGTERM: only a stop exits 0 (ADR-020)
-
-
-@pytest.mark.parametrize("empty", ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "INFLUXDB_TOKEN"])
-def test_production_worker_refuses_empty_credentials(
-    monkeypatch: pytest.MonkeyPatch, empty: str
-) -> None:
-    _prod_environment(monkeypatch, **{empty: ""})
-    built: list[WorkerSettings] = []
-    monkeypatch.setattr(
-        telemetry_ingest, "build_worker", lambda settings, **kwargs: built.append(settings)
-    )
-
-    assert main() == 78
-    assert built == []
-
-
-def test_production_worker_with_its_credentials_starts(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prod_environment(monkeypatch)
-    monkeypatch.setattr(telemetry_ingest, "build_worker", lambda settings, **kwargs: _Done())
-
-    assert main() == 0
-
-
-def _compose_grace_seconds() -> int:
-    compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
-    value = compose["services"]["telemetry-ingest-worker"]["stop_grace_period"]
-    match = re.fullmatch(r"(?:(?P<m>[0-9]+)m)?(?:(?P<s>[0-9]+)s)?", value)
-    assert match is not None and value
-    return int(match.group("m") or 0) * 60 + int(match.group("s") or 0)
-
-
-def _workload_grace_seconds() -> int:
-    grace = roles_by_name(load_roles())["telemetry-ingest"]["workload"]["termination_grace_seconds"]
-    assert isinstance(grace, int)
-    return grace
-
-
-@pytest.mark.parametrize("grace", [_compose_grace_seconds, _workload_grace_seconds])
-def test_stop_grace_covers_poll_grace_drain_and_one_in_flight_call(
-    grace: Callable[[], int],
-) -> None:
-    defaults = WorkerSettings(_env_file=None, app_env="test")
-    budget = (
-        defaults.telemetry_ingest_worker_wait_seconds
-        + 5  # the P3-08 loop's _POLL_GRACE_SECONDS
-        + defaults.telemetry_ingest_drain_seconds
-        + telemetry_ingest.shutdown_call_budget_seconds(defaults)
-    )
-
-    assert grace() > budget
-
-
-@pytest.mark.parametrize("service_name", ["dynamodb", "sqs"])
-def test_shutdown_call_budget_matches_the_built_clients(service_name: str) -> None:
+def test_the_composition_refuses_to_start_without_the_archive_bucket() -> None:
     clients = _Clients()
-    settings = WorkerSettings(
-        _env_file=None,
-        app_env="test",
-        sqs_telemetry_ingress_queue_url=QUEUE_URL,
+
+    with pytest.raises(ValueError):
+        build_ingest_queue(
+            WorkerSettings(_env_file=None, app_env="test"),
+            client_factory=clients.client,
+            influx_client_factory=clients.influx,
+        )
+
+    assert clients.calls == {}
+
+
+def test_the_composition_hands_the_retry_budget_to_the_policy() -> None:
+    clients = _Clients()
+
+    queue = build_ingest_queue(
+        _settings(telemetry_ingest_retry_attempts=3),
+        client_factory=clients.client,
+        influx_client_factory=clients.influx,
     )
 
-    build_worker(settings, client_factory=clients.client, influx_client_factory=clients.influx)
+    assert queue.processor.retry.max_attempts == 3
 
-    config = clients.calls[service_name]["config"]
-    worst = config.retries["total_max_attempts"] * (config.connect_timeout + config.read_timeout)
-    assert worst <= telemetry_ingest.shutdown_call_budget_seconds(settings)
+
+def test_the_composition_hands_every_client_to_the_resources_it_is_given() -> None:
+    closed: list[str] = []
+
+    class _Closing:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+        def write_api(self, *args: Any, **kwargs: Any) -> object:
+            return object()
+
+    with ExitStack() as resources:
+        build_ingest_queue(
+            _settings(),
+            client_factory=lambda service_name, **kwargs: _Closing(service_name),
+            influx_client_factory=lambda **kwargs: _Closing("influxdb"),
+            resources=resources,
+        )
+        assert closed == []
+
+    assert sorted(closed) == ["dynamodb", "influxdb", "s3"]
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:
-    """Sonar python:S7625 on #120: the seed reuses the API's local-only client kwargs."""
     source = (ROOT / "scripts/dev/seed_ingest_local.py").read_text(encoding="utf-8")
 
     assert "aws_access_key_id=" not in source

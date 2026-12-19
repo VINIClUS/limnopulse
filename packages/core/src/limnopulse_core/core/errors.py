@@ -34,13 +34,21 @@ class TelemetryWriteError(LimnopulseError):
         self.retryable = retryable
 
 
-class IngressQueueError(LimnopulseError):
-    """The ingress queue did not accept or serve a message."""
-
+class WorkQueueError(LimnopulseError):
     def __init__(self, message: str, *, retryable: bool) -> None:
         super().__init__(message)
         self.retryable = retryable
 
 
-class IngressMessageTooLarge(LimnopulseError):
-    """An ingress envelope exceeds `MAX_INGRESS_MESSAGE_BYTES`; it was not sent."""
+class DeadLetterUnavailable(LimnopulseError):
+    pass
+
+
+class IngressStreamError(LimnopulseError):
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class IngressRecordTooLarge(LimnopulseError):
+    pass

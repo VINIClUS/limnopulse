@@ -30,11 +30,17 @@ jobs:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/limnopulse/flink
+          key: flink-connector-204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515
       - name: Python coverage
         run: |
           uv sync --locked --extra dev
-          uv run --locked --no-sync python -m pytest -q \
-            --cov=packages/api/src/limnopulse_api --cov=packages/core/src/limnopulse_core --cov=packages/workers/src/limnopulse_workers --cov=scripts/admin --cov=scripts/workers --cov-report=xml
+          jar="$(scripts/dev/fetch_flink_connector.sh)"
+          TELEMETRY_STREAM_CONNECTOR_JAR="$jar" \
+            uv run --locked --no-sync python -m pytest -q \
+            --cov=packages/api/src/limnopulse_api --cov=packages/core/src/limnopulse_core --cov=packages/workers/src/limnopulse_workers --cov=packages/stream/src/limnopulse_stream --cov=scripts/admin --cov=scripts/workers --cov-report=xml
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:

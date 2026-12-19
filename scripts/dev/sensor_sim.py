@@ -25,7 +25,7 @@ from limnopulse_core.domain.telemetry_v2 import (
     MetricValueType,
 )
 from limnopulse_core.domain.v2_common import format_utc_timestamp
-from limnopulse_workers.settings import WorkerSettings, sqs_client_kwargs
+from limnopulse_workers.settings import WorkerSettings, kinesis_client_kwargs
 
 CATALOG_PATH = Path(__file__).resolve().parents[2] / "testdata" / "metric_catalog.json"
 SIM_EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
@@ -406,19 +406,21 @@ def send_time(config: SimulationConfig, item: Mapping[str, Any]) -> datetime:
     return config.start + int(item["step"]) * config.interval
 
 
-class QueueClient(Protocol):
-    def send_message(self, *, QueueUrl: str, MessageBody: str) -> Mapping[str, Any]: ...
+class StreamClient(Protocol):
+    def put_record(
+        self, *, StreamName: str, Data: bytes, PartitionKey: str
+    ) -> Mapping[str, Any]: ...
 
 
-def queue_client() -> QueueClient:
-    client: QueueClient = boto3.client("sqs", **sqs_client_kwargs(WorkerSettings()))
+def stream_client() -> StreamClient:
+    client: StreamClient = boto3.client("kinesis", **kinesis_client_kwargs(WorkerSettings()))
     return client
 
 
 def send_deliveries(
     items: Sequence[Mapping[str, Any]],
-    client: QueueClient,
-    queue_url: str,
+    client: StreamClient,
+    stream_name: str,
     send_at: Callable[[Mapping[str, Any]], datetime] | None = None,
     clock: Clock = _now,
     sleep: Sleeper = time.sleep,
@@ -428,10 +430,16 @@ def send_deliveries(
             wait = (send_at(item) - clock()).total_seconds()
             if wait > 0:
                 sleep(wait)
-        body = json.dumps(item["message"], separators=(",", ":"), allow_nan=False)
-        response = client.send_message(QueueUrl=queue_url, MessageBody=body)
+        message = item["message"]
+        body = json.dumps(message, separators=(",", ":"), allow_nan=False)
+        response = client.put_record(
+            StreamName=stream_name,
+            Data=body.encode("utf-8"),
+            PartitionKey=message["device_integration_id"],
+        )
         print(
-            f"delivery {item['index']} step={item['step']} message_id={response.get('MessageId')}"
+            f"delivery {item['index']} step={item['step']} "
+            f"sequence_number={response.get('SequenceNumber')}"
         )
 
 
@@ -470,7 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--emit", choices=["jsonl"])
-    output.add_argument("--queue-url", metavar="URL")
+    output.add_argument("--stream-name", metavar="NAME")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--interval-seconds", type=float, default=60.0)
@@ -497,7 +505,7 @@ def _write_lines(lines: Sequence[str]) -> None:
 
 def main(
     argv: Sequence[str] | None = None,
-    client_factory: Callable[[], QueueClient] = queue_client,
+    client_factory: Callable[[], StreamClient] = stream_client,
     clock: Clock = _now,
     sleep: Sleeper = time.sleep,
 ) -> int:
@@ -528,7 +536,7 @@ def main(
     send_deliveries(
         items,
         client_factory(),
-        arguments.queue_url,
+        arguments.stream_name,
         send_at=lambda item: send_time(config, item),
         clock=clock,
         sleep=sleep,

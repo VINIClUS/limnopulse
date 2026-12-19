@@ -18,8 +18,6 @@ class WorkerSettings(BaseSettings):
     dynamodb_domain_table: str = "LimnopulseDomain"
     dynamodb_endpoint_url: str | None = None
     sqs_endpoint_url: str | None = None
-    sqs_telemetry_ingress_queue_url: str = ""
-    sqs_telemetry_ingress_dlq_url: str = ""
     provisioning_commands_queue_url: str = ""
     device_connection_events_queue_url: str = ""
     influxdb_url: str = "http://localhost:8086"
@@ -27,13 +25,15 @@ class WorkerSettings(BaseSettings):
     influxdb_org: str = "limnopulse"
     influxdb_bucket_raw: str = "limnopulse_raw"
     telemetry_ingest_processing_deadline_seconds: int = Field(default=45, ge=5, le=900)
-    telemetry_ingest_worker_concurrency: int = Field(default=4, ge=1, le=10)
-    telemetry_ingest_worker_max_messages: int = Field(default=10, ge=1, le=10)
-    telemetry_ingest_worker_wait_seconds: int = Field(default=20, ge=0, le=20)
-    telemetry_ingest_worker_visibility_seconds: int = Field(default=60, ge=10, le=43_200)
     telemetry_ingest_retry_base_seconds: int = Field(default=30, ge=1, le=900)
     telemetry_ingest_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
-    telemetry_ingest_drain_seconds: int = Field(default=30, ge=1, le=300)
+    telemetry_ingest_retry_attempts: int = Field(default=8, ge=1, le=32)
+    telemetry_archive_bucket: str = ""
+    telemetry_dead_letter_prefix: str = Field(default="deadletter/", pattern=r"^[a-z0-9-]+/$")
+    telemetry_archive_prefix: str = Field(default="raw/", pattern=r"^[a-z0-9-]+/$")
+    kinesis_endpoint_url: str | None = None
+    s3_endpoint_url: str | None = None
+    telemetry_stream_name: str = ""
     aws_account_id: str = Field(default="", pattern=r"^(?:[0-9]{12})?$")
     aws_iot_device_policy_name: str = Field(default="", pattern=r"^[\w+=,.@-]{0,128}$")
     aws_iot_provisioning_max_messages: int = Field(default=4, ge=1, le=10)
@@ -71,6 +71,14 @@ class WorkerSettings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_distinct_archive_prefixes(self) -> "WorkerSettings":
+        if self.telemetry_dead_letter_prefix == self.telemetry_archive_prefix:
+            raise ValueError(
+                "TELEMETRY_DEAD_LETTER_PREFIX must differ from TELEMETRY_ARCHIVE_PREFIX"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_environment_name_in_prod(self) -> "WorkerSettings":
         if self.app_env == "prod" and self.environment_name == "local":
             raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
@@ -90,4 +98,20 @@ def sqs_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
         region_name=settings.aws_region,
         app_env=settings.app_env,
         endpoint_url=settings.sqs_endpoint_url,
+    )
+
+
+def kinesis_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.kinesis_endpoint_url,
+    )
+
+
+def s3_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
+    return aws_client_kwargs(
+        region_name=settings.aws_region,
+        app_env=settings.app_env,
+        endpoint_url=settings.s3_endpoint_url,
     )

@@ -15,10 +15,11 @@ from tests.support.ingestion_contract_kits import (
     DYNAMO_EXPRESSION_VECTORS,
     EXTERNAL_IDENTITY_RESOLVER_CONTRACT,
     INGEST_STATE_CONTRACT,
-    INGRESS_QUEUE_CONTRACT,
+    INGRESS_STREAM_CONTRACT,
     INTEGRATION_LIFECYCLE_CONTRACT,
     QUARANTINE_REPOSITORY_CONTRACT,
     RATE_LIMITER_CONTRACT,
+    TELEMETRY_ARCHIVE_CONTRACT,
     TELEMETRY_METRICS_CONTRACT,
     TRUSTED_MAPPING_CONTRACT,
     DynamoVector,
@@ -50,10 +51,15 @@ KITS: dict[
         fakes.trusted_mapping_subject,
         (("mapping", ports.TrustedMapping),),
     ),
-    "queue": (
-        INGRESS_QUEUE_CONTRACT,
-        fakes.queue_subject,
-        (("producer", ports.IngressQueueProducer), ("consumer", ports.IngressQueueConsumer)),
+    "stream": (
+        INGRESS_STREAM_CONTRACT,
+        fakes.stream_subject,
+        (("producer", ports.IngressRecordProducer),),
+    ),
+    "archive": (
+        TELEMETRY_ARCHIVE_CONTRACT,
+        fakes.archive_subject,
+        (("archive", ports.DeadLetterSink), ("archive", ports.TelemetryArchive)),
     ),
     "quarantine": (
         QUARANTINE_REPOSITORY_CONTRACT,

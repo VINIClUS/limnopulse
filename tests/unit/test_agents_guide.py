@@ -13,6 +13,7 @@ DOCUMENTED_TARGETS = (
     "verify-python",
     "verify-go",
     "verify-ingestion",
+    "verify-stream",
     "lint",
     "typecheck",
     "go-lint",

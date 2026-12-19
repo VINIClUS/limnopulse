@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from limnopulse_core.domain.ingestion import IngressQueueMessage
+from limnopulse_core.core.errors import WorkQueueError
+from limnopulse_core.domain.work_queue import WorkQueueMessage
 from limnopulse_core.repositories.device_credentials import (
     ProvisioningConflict,
     ProvisioningConflictReason,
@@ -45,8 +46,8 @@ SENT = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 RETRY = RetrySchedule(base=30, cap=900, park_seconds=60, random=lambda: 1.0)
 
 
-def message(body: str, *, receive_count: int = 1, number: int = 1) -> IngressQueueMessage:
-    return IngressQueueMessage(
+def message(body: str, *, receive_count: int = 1, number: int = 1) -> WorkQueueMessage:
+    return WorkQueueMessage(
         message_id=f"m-{number}",
         receipt_handle=f"r-{number}-{receive_count}",
         body=body,
@@ -220,10 +221,10 @@ class FakeQueue:
 
     async def receive(
         self, *, max_messages: int, wait_seconds: int, visibility_seconds: int
-    ) -> list[IngressQueueMessage]:
+    ) -> list[WorkQueueMessage]:
         self.receives += 1
         await asyncio.sleep(0)
-        batch: list[IngressQueueMessage] = []
+        batch: list[WorkQueueMessage] = []
         for message_id, entry in list(self.messages.items()):
             if len(batch) >= max_messages:
                 break
@@ -233,7 +234,7 @@ class FakeQueue:
                 continue
             entry["count"] += 1
             batch.append(
-                IngressQueueMessage(
+                WorkQueueMessage(
                     message_id=message_id,
                     receipt_handle=f"{message_id}-{entry['count']}",
                     body=entry["body"],
@@ -243,24 +244,24 @@ class FakeQueue:
             )
         return batch
 
-    async def delete(self, message: IngressQueueMessage) -> None:
+    async def delete(self, message: WorkQueueMessage) -> None:
         self.deleted.append(message.body)
         self.messages.pop(message.message_id, None)
 
-    async def change_visibility(self, message: IngressQueueMessage, seconds: int) -> None:
+    async def change_visibility(self, message: WorkQueueMessage, seconds: int) -> None:
         self.visibility.append((message.message_id, seconds))
 
-    async def heartbeat(self, message: IngressQueueMessage, seconds: int) -> None:
+    async def heartbeat(self, message: WorkQueueMessage, seconds: int) -> None:
         self.heartbeats.append((message.message_id, seconds))
 
 
 class ScriptedProcessor:
-    def __init__(self, decide: Callable[[IngressQueueMessage], Any]) -> None:
+    def __init__(self, decide: Callable[[WorkQueueMessage], Any]) -> None:
         self.retry = RETRY
         self.decide = decide
         self.seen: list[tuple[str, int]] = []
 
-    async def process(self, message: IngressQueueMessage) -> MessageDecision:
+    async def process(self, message: WorkQueueMessage) -> MessageDecision:
         self.seen.append((message.body, message.receive_count))
         result = self.decide(message)
         if asyncio.iscoroutine(result):
@@ -320,10 +321,37 @@ async def test_the_loop_deletes_processed_messages_from_both_lanes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_final_action_is_counted_and_the_message_comes_back() -> None:
+    queue = FakeQueue(["fragile"])
+    original_delete = queue.delete
+    failures = [WorkQueueError("delete failed", retryable=False)]
+
+    async def delete(message: WorkQueueMessage) -> None:
+        if failures:
+            raise failures.pop()
+        await original_delete(message)
+
+    queue.delete = delete  # type: ignore[method-assign]
+    done = MessageDecision(MessageAction.DELETE, None, MessageCategory.COMPLETED)
+    processor = ScriptedProcessor(lambda _: done)
+    worker = ProvisioningWorkerLoop(
+        lanes=[ProvisioningLane("commands", queue, processor)],
+        reconcile=no_reconcile,
+        config=loop_config(),
+    )
+
+    await run_until(worker, lambda: queue.deleted == ["fragile"])
+
+    assert worker.final_action_failures == 1
+    assert queue.receives >= 2
+    assert [receive_count for _, receive_count in processor.seen] == [1, 2]
+
+
+@pytest.mark.asyncio
 async def test_a_retried_message_is_redelivered_and_then_deleted() -> None:
     queue = FakeQueue(["flaky"])
 
-    def decide(message: IngressQueueMessage) -> MessageDecision:
+    def decide(message: WorkQueueMessage) -> MessageDecision:
         if message.receive_count < 3:
             return RETRY.retry(MessageCategory.PROVIDER_UNAVAILABLE, message.receive_count)
         return MessageDecision(MessageAction.DELETE, None, MessageCategory.COMPLETED)
@@ -363,7 +391,7 @@ async def test_a_poison_message_reaches_the_dlq_after_max_receives() -> None:
 async def test_a_processor_that_raises_or_overruns_backs_off() -> None:
     queue = FakeQueue(["raises", "slow"])
 
-    async def decide(message: IngressQueueMessage) -> MessageDecision:
+    async def decide(message: WorkQueueMessage) -> MessageDecision:
         if message.body == "raises":
             raise RuntimeError("boom")
         await asyncio.sleep(10)
@@ -384,7 +412,7 @@ async def test_a_processor_that_raises_or_overruns_backs_off() -> None:
 async def test_the_heartbeat_extends_a_long_message() -> None:
     queue = FakeQueue(["long"])
 
-    async def decide(_: IngressQueueMessage) -> MessageDecision:
+    async def decide(_: WorkQueueMessage) -> MessageDecision:
         await asyncio.sleep(0.05)
         return MessageDecision(MessageAction.DELETE, None, MessageCategory.COMPLETED)
 
@@ -456,7 +484,7 @@ async def test_messages_received_during_a_stop_are_released() -> None:
     stop = asyncio.Event()
 
     class StoppingQueue(FakeQueue):
-        async def receive(self, **kwargs: Any) -> list[IngressQueueMessage]:
+        async def receive(self, **kwargs: Any) -> list[WorkQueueMessage]:
             batch = await super().receive(**kwargs)
             stop.set()
             return batch

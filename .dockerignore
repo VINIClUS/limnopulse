@@ -8,3 +8,7 @@ examples
 infra
 scripts
 tests
+**/.venv
+**/.env
+**/.env.*
+**/__pycache__

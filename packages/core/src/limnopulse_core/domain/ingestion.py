@@ -1,8 +1,8 @@
+import hashlib
 import json
 import math
-import random as _random
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -65,17 +65,15 @@ TRANSPORT_PROVIDER_KEYS: Mapping[SourceType, frozenset[str]] = MappingProxyType(
 MAX_INGEST_BODY_BYTES = 163_840  # 160 KiB, bounded streaming read
 MAX_INGEST_OBSERVATIONS = 1_000  # == MAX_OBSERVATIONS_PER_BATCH (P2)
 MAX_INGEST_DISTINCT_COMPONENTS = 32  # bounded GetItem reads at admission
-MAX_INGRESS_MESSAGE_BYTES = 262_144  # UTF-8 body + attribute bytes; stricter than SQS's 1 MiB
-INGRESS_SCHEMA_ATTRIBUTE_BYTES = 31  # len("schema") + len("String") + len("telemetry-ingress@1")
+MAX_INGRESS_RECORD_BYTES = 1_048_576
 MAX_ENVELOPE_EXCERPT_BYTES = 2_048  # fenced-message quarantine excerpt
 QUARANTINE_TTL = timedelta(days=14)
 CONNECTOR_VERSION_PATTERN = r"^[\x21-\x7e]{1,64}$"
-PERMANENT_VISIBILITY_SECONDS = 60
-MAX_VISIBILITY_SECONDS = 43_200
+INGRESS_RETRY_ATTEMPTS = 8
 AUDIT_RETENTION = timedelta(days=90)
 INGRESS_COMPLETION_TTL = timedelta(days=30)
 PROVIDER_PENDING_ACTIVATION_WINDOW = timedelta(minutes=15)
-PROVIDER_PENDING_MAX_RECEIVES = 7
+PROVIDER_PENDING_MAX_ATTEMPTS = 7
 PROVIDER_PENDING_RETRY_FLOOR_SECONDS = 60
 HEALTH_METRIC_PREFIX = "device."
 OWNERSHIP_FIELD_NAMES = frozenset(
@@ -163,10 +161,10 @@ class IngressFailureCategory(StrEnum):
     DUPLICATE = "duplicate"
 
 
-class IngressMessageAction(StrEnum):
-    DELETE = "delete"
-    PERMANENT = "permanent"  # change_visibility(PERMANENT_VISIBILITY_SECONDS)
-    BACKOFF = "backoff"  # change_visibility(ingress_backoff_seconds(n))
+class IngressRecordAction(StrEnum):
+    DONE = "done"
+    RETRY = "retry"
+    DEAD_LETTER = "dead_letter"
 
 
 class IngressMessageOutcome(StrEnum):
@@ -355,12 +353,21 @@ class TrustedIngress(_Frozen):
     observations: tuple[SourceObservation, ...]
 
 
-class IngressQueueMessage(_Frozen):
-    message_id: str
-    receipt_handle: str
+class IngressRecord(_Frozen):
     body: str
-    receive_count: int
-    sent_at: datetime
+    attempt: int = Field(ge=1)
+    received_at: datetime
+
+
+class DeadLetter(_Frozen):
+    body: str
+    category: IngressFailureCategory
+    attempt: int = Field(ge=1)
+    dead_lettered_at: datetime
+
+    @property
+    def key(self) -> str:
+        return hashlib.sha256(self.body.encode("utf-8")).hexdigest()
 
 
 class CertificateGuard(_Frozen):
@@ -561,11 +568,9 @@ def admitted_provider_integration(
     return integration
 
 
-def provider_pending_may_retry(
-    pending: ProviderPending, *, now: datetime, receive_count: int
-) -> bool:
+def provider_pending_may_retry(pending: ProviderPending, *, now: datetime, attempt: int) -> bool:
     return (
-        receive_count < PROVIDER_PENDING_MAX_RECEIVES
+        attempt < PROVIDER_PENDING_MAX_ATTEMPTS
         and now - pending.received_at < PROVIDER_PENDING_ACTIVATION_WINDOW
     )
 
@@ -1206,59 +1211,48 @@ def bucket_refill_per_second(per_minute: int) -> float:
 
 
 INGRESS_FAILURE_TABLE: Mapping[
-    IngressFailureCategory, tuple[IngressMessageOutcome, IngressMessageAction]
+    IngressFailureCategory, tuple[IngressMessageOutcome, IngressRecordAction]
 ] = {
     IngressFailureCategory.ENVELOPE_INVALID: (
         IngressMessageOutcome.PERMANENT,
-        IngressMessageAction.PERMANENT,
+        IngressRecordAction.DEAD_LETTER,
     ),
-    IngressFailureCategory.FENCED: (IngressMessageOutcome.FENCED, IngressMessageAction.DELETE),
+    IngressFailureCategory.FENCED: (IngressMessageOutcome.FENCED, IngressRecordAction.DONE),
     IngressFailureCategory.FENCED_UNVERIFIED: (
         IngressMessageOutcome.PERMANENT,
-        IngressMessageAction.PERMANENT,
+        IngressRecordAction.DEAD_LETTER,
     ),
-    IngressFailureCategory.DEFERRED: (IngressMessageOutcome.RETRY, IngressMessageAction.BACKOFF),
-    IngressFailureCategory.UNEXPECTED: (IngressMessageOutcome.RETRY, IngressMessageAction.BACKOFF),
+    IngressFailureCategory.DEFERRED: (IngressMessageOutcome.RETRY, IngressRecordAction.RETRY),
+    IngressFailureCategory.UNEXPECTED: (IngressMessageOutcome.RETRY, IngressRecordAction.RETRY),
     IngressFailureCategory.STORE_UNAVAILABLE: (
         IngressMessageOutcome.RETRY,
-        IngressMessageAction.BACKOFF,
+        IngressRecordAction.RETRY,
     ),
     IngressFailureCategory.WRITE_RETRYABLE: (
         IngressMessageOutcome.RETRY,
-        IngressMessageAction.BACKOFF,
+        IngressRecordAction.RETRY,
     ),
     IngressFailureCategory.WRITE_PERMANENT: (
         IngressMessageOutcome.PERMANENT,
-        IngressMessageAction.PERMANENT,
+        IngressRecordAction.DEAD_LETTER,
     ),
     IngressFailureCategory.CONTRACT_VIOLATION: (
         IngressMessageOutcome.PERMANENT,
-        IngressMessageAction.PERMANENT,
+        IngressRecordAction.DEAD_LETTER,
     ),
     IngressFailureCategory.PROCESSED: (
         IngressMessageOutcome.PROCESSED,
-        IngressMessageAction.DELETE,
+        IngressRecordAction.DONE,
     ),
     IngressFailureCategory.REJECTED: (
         IngressMessageOutcome.DROPPED,
-        IngressMessageAction.DELETE,
+        IngressRecordAction.DONE,
     ),
     IngressFailureCategory.DUPLICATE: (
         IngressMessageOutcome.PROCESSED,
-        IngressMessageAction.DELETE,
+        IngressRecordAction.DONE,
     ),
 }
-
-
-def ingress_backoff_seconds(
-    receive_count: int,
-    *,
-    base: int = 30,
-    cap: int = 900,
-    random: Callable[[], float] = _random.random,
-) -> int:
-    window: int = min(cap, base * 2 ** (max(receive_count, 1) - 1))
-    return min(max(math.ceil(random() * window), 1), MAX_VISIBILITY_SECONDS)
 
 
 def _values(enum: type[StrEnum]) -> frozenset[str]:
@@ -1279,8 +1273,9 @@ INGEST_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
     "ingress_sequence_events_total": {"event": _values(SequenceEvent)},
     "ingress_write_failures_total": {"retryable": frozenset({"true", "false"})},
     "ingress_normalization_duration_seconds": {},
-    "ingress_queue_age_seconds": {},
-    "ingress_dlq_redriven_total": {"result": frozenset({"redriven", "failed"})},
+    "ingress_dead_lettered_total": {"category": _values(IngressFailureCategory)},
+    "ingress_dead_letter_write_failures_total": {"category": _values(IngressFailureCategory)},
+    "ingress_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
     "ingress_quarantine_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},
 }
 

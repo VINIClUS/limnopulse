@@ -7,6 +7,7 @@ class Package(StrEnum):
     CORE = "core"
     API = "api"
     WORKERS = "workers"
+    STREAM = "stream"
 
 
 MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
@@ -135,7 +136,6 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.adapters.dynamodb_integrations": Package.CORE,
         "limnopulse_core.adapters.dynamodb_v2": Package.CORE,
         "limnopulse_core.adapters.influxdb_v2_writer": Package.CORE,
-        "limnopulse_core.adapters.sqs_ingestion": Package.CORE,
         "limnopulse_core.adapters.telemetry_metrics_log": Package.CORE,
         "limnopulse_core.auth": Package.CORE,
         "limnopulse_core.auth.models": Package.CORE,
@@ -177,20 +177,15 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_workers.adapters.dynamodb_ingest_state": Package.WORKERS,
         "limnopulse_workers.adapters.dynamodb_quarantine": Package.WORKERS,
         "limnopulse_workers.admin": Package.WORKERS,
-        "limnopulse_workers.admin.telemetry_dlq": Package.WORKERS,
         "limnopulse_workers.admin.telemetry_quarantine": Package.WORKERS,
         "limnopulse_workers.domain": Package.WORKERS,
         "limnopulse_workers.domain.telemetry_quality": Package.WORKERS,
         "limnopulse_workers.domain.telemetry_units": Package.WORKERS,
         "limnopulse_workers.services.ingest_processor": Package.WORKERS,
         "limnopulse_workers.services.ingest_state": Package.WORKERS,
-        "limnopulse_workers.services.ingress_redrive": Package.WORKERS,
         "limnopulse_workers.services.telemetry_normalizer": Package.WORKERS,
         "limnopulse_workers.services.telemetry_pipeline": Package.WORKERS,
         "limnopulse_workers.settings": Package.WORKERS,
-        "limnopulse_workers.telemetry_ingest": Package.WORKERS,
-        "limnopulse_workers.telemetry_ingest_liveness": Package.WORKERS,
-        "limnopulse_workers.telemetry_ingest_loop": Package.WORKERS,
         "limnopulse_core.adapters.aws_iot": Package.CORE,
         "limnopulse_core.services.device_identity": Package.CORE,
         "limnopulse_workers.aws_iot_provisioning": Package.WORKERS,
@@ -199,5 +194,21 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_workers.services.provisioning_flows": Package.WORKERS,
         "limnopulse_workers.services.provisioning_messages": Package.WORKERS,
         "limnopulse_workers.telemetry_ingest_limits": Package.WORKERS,
+        "limnopulse_core.adapters.kinesis_ingestion": Package.CORE,
+        "limnopulse_core.adapters.s3_telemetry_archive": Package.CORE,
+        "limnopulse_core.adapters.sqs_work_queue": Package.CORE,
+        "limnopulse_core.domain.backoff": Package.CORE,
+        "limnopulse_core.domain.work_queue": Package.CORE,
+        "limnopulse_workers.admin.telemetry_replay": Package.WORKERS,
+        "limnopulse_workers.services.keyed_retry": Package.WORKERS,
+        "limnopulse_workers.telemetry_composition": Package.WORKERS,
+        "limnopulse_stream.__main__": Package.STREAM,
+        "limnopulse_stream.checkpoints": Package.STREAM,
+        "limnopulse_stream.entry": Package.STREAM,
+        "limnopulse_stream.function": Package.STREAM,
+        "limnopulse_stream.job": Package.STREAM,
+        "limnopulse_stream.liveness": Package.STREAM,
+        "limnopulse_stream.options": Package.STREAM,
+        "limnopulse_stream.settings": Package.STREAM,
     }
 )

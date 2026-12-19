@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.backoff import full_jitter_backoff_seconds
 from limnopulse_core.domain.devices_v2 import DeviceStatus
 from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
@@ -26,18 +27,18 @@ from limnopulse_core.domain.ids import (
 )
 from limnopulse_core.domain.ingestion import (
     INGEST_METRICS,
-    PERMANENT_VISIBILITY_SECONDS,
+    INGRESS_RETRY_ATTEMPTS,
     IngressDeferReason,
     IngressEnvelope,
     IngressFailureCategory,
     IngressFence,
     IngressFenceReason,
-    IngressQueueMessage,
+    IngressRecord,
+    IngressRecordAction,
     QuarantineEntryKind,
     TrustedIngress,
     build_quarantine_entries,
     build_trusted_context,
-    ingress_backoff_seconds,
 )
 from limnopulse_core.domain.integrations import (
     DeviceIntegrationStatus,
@@ -54,8 +55,8 @@ from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 from limnopulse_core.services.trusted_mapping import ProviderIngressMapping
 from limnopulse_workers.services.ingest_processor import (
     IngestMessageProcessor,
-    ProcessDecision,
     ProviderIngress,
+    RecordDecision,
     RetryPolicy,
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
@@ -96,9 +97,9 @@ from tests.support.provider_ingress_world import (
     NAMING,
     SteppingClock,
     StoreAccounts,
+    ingress_record,
     make_provider_world,
     provider_body,
-    queue_message,
 )
 from tests.support.provider_ingress_world import reading as provider_reading
 
@@ -107,11 +108,10 @@ pytestmark = pytest.mark.asyncio
 NOW = RECEIVED + timedelta(seconds=30)
 POND = "pond-west"
 FOREIGN_COMPONENT = default_component_id_for_legacy_device(TENANT, OTHER_DEVICE)
-RECEIPT_HANDLE = "rh-SECRET-receipt-handle-0001"
 REPLAY_OF = "ing_" + "9" * 32
 HALF = 0.5
 # Non-default policy numbers, so an implementation that ignores the injected policy fails.
-BASE, CAP, PERMANENT = 7, 50, 61
+BASE, CAP = 7, 50
 WORKER_METRICS = frozenset(
     {
         "ingress_messages_total",
@@ -123,7 +123,6 @@ WORKER_METRICS = frozenset(
         "ingress_sequence_events_total",
         "ingress_write_failures_total",
         "ingress_normalization_duration_seconds",
-        "ingress_queue_age_seconds",
     }
 )
 IDENTIFIERS = (
@@ -134,7 +133,6 @@ IDENTIFIERS = (
     DEFAULT_COMPONENT,
     INGRESS,
     IDENTITY_HASH,
-    RECEIPT_HANDLE,
 )
 TERMINAL_FENCES = {
     IngressFenceReason.IDENTITY_UNRESOLVED: {"seed_integration": False},
@@ -175,17 +173,9 @@ def reading(**overrides: Any) -> Any:
     return source_observation(**payload)
 
 
-def message_for(
-    item: IngressEnvelope | str, *, receive_count: int = 1, message_id: str = "msg-1"
-) -> IngressQueueMessage:
+def message_for(item: IngressEnvelope | str, *, attempt: int = 1) -> IngressRecord:
     body = item if isinstance(item, str) else item.to_json()
-    return IngressQueueMessage(
-        message_id=message_id,
-        receipt_handle=RECEIPT_HANDLE,
-        body=body,
-        receive_count=receive_count,
-        sent_at=RECEIVED,
-    )
+    return IngressRecord(body=body, attempt=attempt, received_at=RECEIVED)
 
 
 class Spy:
@@ -324,27 +314,28 @@ async def make_world(
             limiter=DeviceIntegrationRateLimiter(capacity=1_000, per_minute=60_000, max_keys=100),
             monotonic=SteppingClock(),
         ),
-        retry=RetryPolicy(base=BASE, cap=CAP, permanent_visibility=PERMANENT, random=random),
+        retry=RetryPolicy(base=BASE, cap=CAP, random=random),
     )
     return World(subject, repos, writer, pipeline, metrics, processor, events)
 
 
-def backoff(receive_count: int) -> int:
-    return ingress_backoff_seconds(receive_count, base=BASE, cap=CAP, random=lambda: HALF)
+def backoff(attempt: int) -> int:
+    return full_jitter_backoff_seconds(attempt, base=BASE, cap=CAP, random=lambda: HALF)
 
 
 def assert_decision(
-    decision: ProcessDecision,
+    decision: RecordDecision,
     *,
-    action: str,
+    action: IngressRecordAction,
     category: IngressFailureCategory,
     seconds: int | None = None,
+    counts_attempt: bool = True,
 ) -> None:
-    assert isinstance(decision, ProcessDecision)
+    assert isinstance(decision, RecordDecision)
     assert decision.action == action
     assert decision.category == category
-    if action == "visibility":
-        assert decision.seconds == seconds
+    assert decision.delay_seconds == seconds
+    assert decision.counts_attempt == counts_attempt
 
 
 def assert_nothing_written(world: World) -> None:
@@ -362,7 +353,7 @@ def fenced_world_options(reason: IngressFenceReason) -> tuple[dict[str, Any], di
 
 
 def _formula(n: int, *, base: int, cap: int, value: float) -> int:
-    return min(max(math.ceil(value * min(cap, base * 2 ** (n - 1))), 1), 43_200)
+    return max(math.ceil(value * min(cap, base * 2 ** (n - 1))), 1)
 
 
 @pytest.mark.parametrize("value", [0.0, 0.01, 0.37, HALF, 0.999, 1.0])
@@ -370,22 +361,20 @@ def _formula(n: int, *, base: int, cap: int, value: float) -> int:
 async def test_backoff_matches_the_formula_with_an_injected_random_source(
     n: int, value: float
 ) -> None:
-    policy = RetryPolicy(base=30, cap=900, permanent_visibility=60, random=lambda: value)
+    policy = RetryPolicy(base=30, cap=900, random=lambda: value)
 
     assert policy.backoff(n) == _formula(n, base=30, cap=900, value=value)
 
 
-async def test_backoff_clamps_to_one_second_and_to_twelve_hours() -> None:
-    assert (
-        RetryPolicy(base=30, cap=900, permanent_visibility=60, random=lambda: 0.0).backoff(1) == 1
-    )
-    huge = RetryPolicy(base=40_000, cap=100_000, permanent_visibility=60, random=lambda: 1.0)
-    assert huge.backoff(3) == 43_200
+async def test_backoff_clamps_to_one_second_and_to_the_cap() -> None:
+    assert RetryPolicy(base=30, cap=900, random=lambda: 0.0).backoff(1) == 1
+    huge = RetryPolicy(base=40_000, cap=100_000, random=lambda: 1.0)
+    assert huge.backoff(3) == 100_000
 
 
 async def test_backoff_draws_the_random_source_per_call() -> None:
     draws = iter([0.25, 0.75])
-    policy = RetryPolicy(base=30, cap=900, permanent_visibility=60, random=lambda: next(draws))
+    policy = RetryPolicy(base=30, cap=900, random=lambda: next(draws))
 
     assert [policy.backoff(4), policy.backoff(4)] == [60, 180]
 
@@ -393,12 +382,13 @@ async def test_backoff_draws_the_random_source_per_call() -> None:
 async def test_retry_policy_defaults_follow_the_failure_table() -> None:
     policy = RetryPolicy()
 
-    assert (policy.base, policy.cap, policy.permanent_visibility) == (
-        30,
-        900,
-        PERMANENT_VISIBILITY_SECONDS,
-    )
+    assert (policy.base, policy.cap, policy.max_attempts) == (30, 900, INGRESS_RETRY_ATTEMPTS)
     assert 1 <= policy.backoff(1) <= 30
+
+
+async def test_retry_policy_refuses_a_zero_attempt_budget() -> None:
+    with pytest.raises(ValueError):
+        RetryPolicy(max_attempts=0)
 
 
 # Failure table: success and envelope_invalid ---------------------------------------------------
@@ -410,7 +400,9 @@ async def test_a_trusted_message_is_processed_and_deleted() -> None:
 
     decision = await world.processor.process(message_for(item))
 
-    assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     assert [point.observation.metric_key for point in world.writer.points] == ["water.temperature"]
     assert world.quarantine_rows == []  # nothing quarantined: no row, no summary row
 
@@ -445,9 +437,8 @@ async def test_an_invalid_envelope_is_permanent_and_touches_nothing(body: str) -
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.DEAD_LETTER,
         category=IngressFailureCategory.ENVELOPE_INVALID,
-        seconds=PERMANENT,
     )
     assert world.events == []  # no resolve, no pipeline, no write
     assert_nothing_written(world)
@@ -467,7 +458,9 @@ async def test_a_verified_terminal_fence_persists_replayable_rows_then_deletes(
 
     decision = await world.processor.process(message_for(item))
 
-    assert_decision(decision, action="delete", category=IngressFailureCategory.FENCED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.FENCED
+    )
     expected = build_quarantine_entries(
         item, fence=IngressFence(reason=reason, account_verified=True), now=NOW
     )
@@ -508,25 +501,40 @@ async def test_fence_rows_are_persisted_before_the_fence_mark() -> None:
     TEMPORARY_FENCES,
     ids=[f"{reason.value}-{next(iter(o.values()))['status']}" for reason, o in TEMPORARY_FENCES],
 )
-@pytest.mark.parametrize("receive_count", [1, 4, 8])
+@pytest.mark.parametrize("attempt", [1, 4, 7])
 async def test_a_temporary_fence_defers_with_backoff_and_writes_nothing(
-    reason: IngressDeferReason, options: dict[str, Any], receive_count: int
+    reason: IngressDeferReason, options: dict[str, Any], attempt: int
 ) -> None:
     world = await make_world(**options)
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=receive_count)
+        message_for(envelope(observations=[reading()]), attempt=attempt)
     )
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.DEFERRED,
-        seconds=backoff(receive_count),
+        seconds=backoff(attempt),
     )
     assert_nothing_written(world)
     assert world.count("ingress_deferred_total", reason=reason.value) == 1
     assert world.metric("ingress_fenced_total") == []
+
+
+async def test_a_counting_retry_at_the_attempt_budget_becomes_a_dead_letter() -> None:
+    world = await make_world(integration={"status": "provisioning"})
+
+    decision = await world.processor.process(
+        message_for(envelope(observations=[reading()]), attempt=INGRESS_RETRY_ATTEMPTS)
+    )
+
+    assert_decision(
+        decision,
+        action=IngressRecordAction.DEAD_LETTER,
+        category=IngressFailureCategory.DEFERRED,
+    )
+    assert_nothing_written(world)
 
 
 @pytest.mark.parametrize(
@@ -552,9 +560,8 @@ async def test_an_unverified_fence_writes_nothing_and_is_permanent(
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.DEAD_LETTER,
         category=IngressFailureCategory.FENCED_UNVERIFIED,
-        seconds=PERMANENT,
     )
     assert_nothing_written(world)
     assert "quarantine.put_quarantine_entries" not in world.events
@@ -575,11 +582,11 @@ async def test_a_store_failure_retries_with_backoff_and_never_deletes(
     world.fail_next(operation, error)
     item = envelope(observations=[reading(sequence=3), reading(component_id=FOREIGN_COMPONENT)])
 
-    decision = await world.processor.process(message_for(item, receive_count=1))
+    decision = await world.processor.process(message_for(item, attempt=1))
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.STORE_UNAVAILABLE,
         seconds=backoff(1),
     )
@@ -601,12 +608,12 @@ async def test_a_store_failure_inside_the_pipeline_is_store_unavailable(
     world.pipeline.fail_with = error
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=3)
+        message_for(envelope(observations=[reading()]), attempt=3)
     )
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.STORE_UNAVAILABLE,
         seconds=backoff(3),
     )
@@ -622,7 +629,7 @@ async def test_a_failed_fence_persist_never_deletes(error: BaseException) -> Non
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.STORE_UNAVAILABLE,
         seconds=backoff(1),
     )
@@ -633,21 +640,22 @@ async def test_a_failed_fence_persist_never_deletes(error: BaseException) -> Non
     ("retryable", "category", "seconds"),
     [
         (True, IngressFailureCategory.WRITE_RETRYABLE, backoff(5)),
-        (False, IngressFailureCategory.WRITE_PERMANENT, PERMANENT),
+        (False, IngressFailureCategory.WRITE_PERMANENT, None),
     ],
     ids=["retryable", "permanent"],
 )
 async def test_a_telemetry_write_error_never_deletes(
-    retryable: bool, category: IngressFailureCategory, seconds: int
+    retryable: bool, category: IngressFailureCategory, seconds: int | None
 ) -> None:
     world = await make_world()
     world.pipeline.fail_with = TelemetryWriteError("influx down", retryable=retryable)
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=5)
+        message_for(envelope(observations=[reading()]), attempt=5)
     )
 
-    assert_decision(decision, action="visibility", category=category, seconds=seconds)
+    action = IngressRecordAction.DEAD_LETTER if seconds is None else IngressRecordAction.RETRY
+    assert_decision(decision, action=action, category=category, seconds=seconds)
     assert not world.wrote_state
     assert world.count("ingress_write_failures_total", retryable=str(retryable).lower()) == 1
 
@@ -663,9 +671,8 @@ async def test_an_unknown_mapping_version_is_a_contract_violation() -> None:
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.DEAD_LETTER,
         category=IngressFailureCategory.CONTRACT_VIOLATION,
-        seconds=PERMANENT,
     )
     assert_nothing_written(world)
 
@@ -678,9 +685,8 @@ async def test_a_pipeline_value_error_is_a_contract_violation() -> None:
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.DEAD_LETTER,
         category=IngressFailureCategory.CONTRACT_VIOLATION,
-        seconds=PERMANENT,
     )
 
 
@@ -692,12 +698,12 @@ async def test_any_other_exception_is_unexpected_and_retryable(error: Exception)
     world.pipeline.fail_with = error
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=6)
+        message_for(envelope(observations=[reading()]), attempt=6)
     )
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.UNEXPECTED,
         seconds=backoff(6),
     )
@@ -708,12 +714,12 @@ async def test_an_unexpected_failure_after_the_write_never_deletes() -> None:
     world.fail_next("accept_ingress", RuntimeError("bug"))
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=2)
+        message_for(envelope(observations=[reading()]), attempt=2)
     )
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.UNEXPECTED,
         seconds=backoff(2),
     )
@@ -728,7 +734,9 @@ async def test_the_d8_order_is_fence_ingest_quarantine_then_state() -> None:
 
     decision = await world.processor.process(message_for(item))
 
-    assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     assert world.events == [
         "state.is_ingress_completed",
         "mapping.fence",
@@ -746,7 +754,7 @@ async def test_a_quarantine_failure_skips_the_state_marks() -> None:
 
     decision = await world.processor.process(message_for(item))
 
-    assert decision.action == "visibility"
+    assert decision.action is IngressRecordAction.RETRY
     assert "state.accept_ingress" not in world.events
     assert not world.wrote_state
     assert_no_processed_metrics(world)
@@ -791,12 +799,12 @@ async def test_a_failed_fence_mark_never_deletes(error: BaseException) -> None:
     world.fail_next("accept_ingress", error)
 
     decision = await world.processor.process(
-        message_for(envelope(observations=[reading()]), receive_count=3)
+        message_for(envelope(observations=[reading()]), attempt=3)
     )
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.STORE_UNAVAILABLE,
         seconds=backoff(3),
     )
@@ -818,13 +826,15 @@ async def test_a_redelivery_after_a_state_failure_rebuilds_the_same_rows() -> No
     world = await make_world()
     item = envelope(observations=[reading(sequence=1), reading(component_id=FOREIGN_COMPONENT)])
     world.fail_next("accept_ingress", store_errors()[0])
-    first = await world.processor.process(message_for(item, receive_count=1))
+    first = await world.processor.process(message_for(item, attempt=1))
     (persisted,) = world.quarantine_rows
 
-    decision = await world.processor.process(message_for(item, receive_count=2))
+    decision = await world.processor.process(message_for(item, attempt=2))
 
     assert first.category == IngressFailureCategory.STORE_UNAVAILABLE
-    assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     (row,) = world.quarantine_rows
     assert row.quarantine_id == persisted.quarantine_id
     assert row.reason == QuarantineReason.COMPONENT_NOT_OWNED.value
@@ -837,11 +847,11 @@ async def test_a_value_error_outside_the_pipeline_is_unexpected(operation: str) 
     world.fail_next(operation, ValueError("bug"))
     item = envelope(observations=[reading(sequence=1), reading(component_id=FOREIGN_COMPONENT)])
 
-    decision = await world.processor.process(message_for(item, receive_count=2))
+    decision = await world.processor.process(message_for(item, attempt=2))
 
     assert_decision(
         decision,
-        action="visibility",
+        action=IngressRecordAction.RETRY,
         category=IngressFailureCategory.UNEXPECTED,
         seconds=backoff(2),
     )
@@ -911,9 +921,11 @@ async def test_a_replay_reproduces_the_pinned_versions_and_event_ids() -> None:
     states_before = copy.deepcopy(
         (store.component_states, store.device_states, store.connector_health)
     )
-    decision = await world.processor.process(message_for(replay, message_id="msg-2"))
+    decision = await world.processor.process(message_for(replay))
 
-    assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     first, second = world.writer.points
     assert second.event_id == first.event_id
     assert second.mapping == replay.mapping_versions == original.mapping_versions
@@ -932,7 +944,9 @@ async def test_a_forged_foreign_component_is_quarantined_as_component_not_owned(
 
     decision = await world.processor.process(message_for(item))
 
-    assert_decision(decision, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        decision, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     assert world.writer.points == []
     (row,) = world.quarantine_rows
     assert row.kind == QuarantineEntryKind.OBSERVATION
@@ -992,7 +1006,7 @@ async def test_every_observation_of_a_deleted_message_is_written_or_persisted(
 
     decision = await world.processor.process(message_for(item))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     persisted = [
         row
         for row in world.quarantine_rows
@@ -1047,16 +1061,14 @@ async def test_quality_flags_are_counted_per_accepted_observation() -> None:
 async def test_sequence_events_are_emitted_on_the_first_delivery_only() -> None:
     world = await make_provider_world()
 
-    def delivery(sequence: int, offset: int, *, receive_count: int, message_id: str) -> Any:
+    def delivery(sequence: int, offset: int, *, attempt: int) -> Any:
         observed_at = (datetime(2026, 10, 30, 11, 59, offset, tzinfo=UTC)).isoformat()
         document = {"observations": [provider_reading(sequence=sequence, observed_at=observed_at)]}
-        return queue_message(
-            provider_body(document), receive_count=receive_count, message_id=message_id
-        )
+        return ingress_record(provider_body(document), attempt=attempt)
 
-    await world.processor.process(delivery(1, 0, receive_count=1, message_id="msg-1"))
-    await world.processor.process(delivery(3, 5, receive_count=2, message_id="msg-2"))
-    await world.processor.process(delivery(5, 9, receive_count=1, message_id="msg-3"))
+    await world.processor.process(delivery(1, 0, attempt=1))
+    await world.processor.process(delivery(3, 5, attempt=2))
+    await world.processor.process(delivery(5, 9, attempt=1))
 
     events = [
         record["labels"]["event"]
@@ -1075,10 +1087,10 @@ async def test_a_provider_state_failure_retries_and_emits_no_processed_metrics(
 
     document = {"observations": [provider_reading(sequence=1)]}
 
-    decision = await world.processor.process(queue_message(provider_body(document)))
+    decision = await world.processor.process(ingress_record(provider_body(document)))
 
     assert decision.category == IngressFailureCategory.STORE_UNAVAILABLE
-    assert decision.action == "visibility"
+    assert decision.action is IngressRecordAction.RETRY
     assert world.store.component_states == {}
     for name in (
         "ingress_observations_total",
@@ -1098,16 +1110,17 @@ async def test_a_non_replay_envelope_is_invalid_and_the_same_replay_envelope_is_
 
     assert_decision(
         refused,
-        action="visibility",
+        action=IngressRecordAction.DEAD_LETTER,
         category=IngressFailureCategory.ENVELOPE_INVALID,
-        seconds=PERMANENT,
     )
     assert world.events == []
     assert_nothing_written(world)
 
-    accepted = await world.processor.process(message_for(replayed, message_id="msg-2"))
+    accepted = await world.processor.process(message_for(replayed))
 
-    assert_decision(accepted, action="delete", category=IngressFailureCategory.PROCESSED)
+    assert_decision(
+        accepted, action=IngressRecordAction.DONE, category=IngressFailureCategory.PROCESSED
+    )
     assert [point.observation.metric_key for point in world.writer.points] == ["water.temperature"]
 
 

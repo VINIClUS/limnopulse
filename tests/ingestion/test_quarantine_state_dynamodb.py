@@ -518,11 +518,11 @@ async def test_service_marks_classifies_and_ignores_replays_on_dynamodb_local(
             accepted=(canonical_observation(observed_at=observed_at, sequence=sequence),),
         )
 
-    first = await service.record_outcome(envelope(), accepted(10, OBSERVED), receive_count=1)
+    first = await service.record_outcome(envelope(), accepted(10, OBSERVED), attempt=1)
     gap = await service.record_outcome(
         envelope(ingress_id="ing_" + "1" * 32, received_at=RECEIVED + timedelta(seconds=1)),
         accepted(13, OBSERVED + timedelta(seconds=1)),
-        receive_count=1,
+        attempt=1,
     )
     replay = await service.record_outcome(
         envelope(
@@ -532,7 +532,7 @@ async def test_service_marks_classifies_and_ignores_replays_on_dynamodb_local(
             received_at=RECEIVED + timedelta(days=3),
         ),
         accepted(99, OBSERVED + timedelta(days=3)),
-        receive_count=1,
+        attempt=1,
     )
     await service.record_fence(
         envelope(ingress_id="ing_" + "6" * 32, received_at=RECEIVED + timedelta(seconds=2)),

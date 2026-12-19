@@ -1,0 +1,48 @@
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
+
+WORKDIR /src
+COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /uvx /usr/local/bin/
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/app/.venv
+
+COPY pyproject.toml ./
+COPY packages/core/pyproject.toml ./packages/core/
+COPY packages/workers/pyproject.toml ./packages/workers/
+COPY packages/stream/pyproject.toml packages/stream/uv.lock ./packages/stream/
+RUN uv sync --project packages/stream --locked --no-dev --no-install-local
+
+COPY packages/core ./packages/core
+COPY packages/workers ./packages/workers
+COPY packages/stream ./packages/stream
+RUN uv sync --project packages/stream --locked --no-dev --no-editable
+
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends openjdk-21-jre-headless tini login.defs=1:4.17.5-0+deb13u1 passwd=1:4.17.5-0+deb13u1 \
+    && ln -s "$(dirname "$(dirname "$(readlink -f /usr/bin/java)")")" /opt/java \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --gid 65532 nonroot \
+    && useradd --uid 65532 --gid nonroot --no-create-home --shell /usr/sbin/nologin nonroot \
+    && install -d -o 65532 -g 65532 /var/lib/limnopulse/checkpoints /var/lib/limnopulse/home \
+    && install -d -m 0755 /opt/limnopulse/flink
+
+COPY --from=build /app/.venv /app/.venv
+ADD --checksum=sha256:204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f9b7466e515 --chmod=0644 \
+    https://repo1.maven.org/maven2/org/apache/flink/flink-sql-connector-aws-kinesis-streams/6.1.0-2.2/flink-sql-connector-aws-kinesis-streams-6.1.0-2.2.jar \
+    /opt/limnopulse/flink/flink-sql-connector-aws-kinesis-streams.jar
+
+WORKDIR /app
+ENV PATH="/app/.venv/bin:$PATH" \
+    JAVA_HOME=/opt/java \
+    JVM_ARGS="-Xmx384m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC" \
+    HOME=/var/lib/limnopulse/home \
+    FLINK_LOG_DIR=/tmp \
+    LOG4J_PROPERTIES=/app/.venv/lib/python3.12/site-packages/pyflink/conf/log4j-console.properties
+
+USER nonroot:nonroot
+VOLUME /var/lib/limnopulse/checkpoints
+STOPSIGNAL SIGTERM
+HEALTHCHECK NONE
+ENTRYPOINT ["tini", "-s", "--", "python", "-m", "limnopulse_stream"]

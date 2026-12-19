@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import io
 import json
 import logging
@@ -32,12 +31,11 @@ from limnopulse_core.domain.ingestion import (
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.telemetry_v2 import SourceObservation, observation_event_id
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
-from limnopulse_workers import telemetry_ingest
+from limnopulse_workers import telemetry_composition
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_workers.admin import telemetry_dlq, telemetry_quarantine
-from limnopulse_workers.services.ingest_processor import RetryPolicy
+from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
 from tests.ingestion import test_provider_ingress_local as provider_local
-from tests.ingestion.test_provider_ingress_local import DEPLOYMENT, ProviderLocal, ingress_of
+from tests.ingestion.test_provider_ingress_local import ProviderLocal
 from tests.support.influx_harness import influx_settings
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
@@ -55,24 +53,23 @@ from tests.support.ingestion_contract_kits import (
     source_observation,
 )
 from tests.support.ingestion_harness import (
+    IngestionStream,
     ToggleableTcpProxy,
     dynamodb_client,
-    sqs_client,
+    kinesis_client,
+    s3_client,
 )
 from tests.support.ingestion_probes import (
-    drain_bodies,
     iso,
     measurements,
     ns,
-    peek_dlq,
     points,
     quarantine_rows,
-    queue_counts,
     raw_items,
     recent,
-    resend,
     state_rows,
 )
+from tests.support.ingestion_world import DEPLOYMENT, ingress_of, stream_records
 from tests.support.provider_ingress_world import (
     FINGERPRINT,
     MQTT_IDENTITY_HASH,
@@ -115,13 +112,6 @@ def _hard_deadline() -> Iterator[None]:
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-
-
-@pytest.fixture(autouse=True)
-def _fast_permanent_visibility(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        telemetry_ingest, "RetryPolicy", functools.partial(RetryPolicy, permanent_visibility=1)
-    )
 
 
 @pytest.fixture
@@ -238,7 +228,7 @@ async def wait_for(condition: Callable[[], bool], what: str) -> None:
 
 
 def in_dlq(local_: ProviderLocal, count: int) -> bool:
-    return sum(queue_counts(local_.queues.dlq_url)) == count
+    return len(local_.dead_letters()) == count
 
 
 class _NullMetrics:
@@ -340,7 +330,7 @@ async def test_gate2_a_principal_that_is_not_an_enabled_credential_is_rejected_a
         local.send(after_revoke)
         await wait_handled(3, category="rejected")
 
-    assert local.drained()
+    assert await local.drained()
     assert local.denied("credential_mismatch") == 2
     assert local.denied("credential_inactive") == 1
     ((_measurement, _tags, observed), fields), *rest = local.observations().items()
@@ -403,14 +393,14 @@ async def test_gate3_no_cross_tenant_claim_and_forged_envelopes_are_fenced(
     assert {r.ingress_id for r in rows} == {mismatched_di.ingress_id}
     assert await quarantine_rows(local.tables, OTHER_TENANT) == []
     assert (await state_rows(local.tables, tenant=OTHER_TENANT))["connector"] is None
-    assert peek_dlq(local.queues.dlq_url, expected=1) == [unverified.to_json()]
-    assert queue_counts(local.queues.source_url) == (0, 0)
+    assert [letter.body for letter in local.dead_letters()] == [unverified.to_json()]
+    assert local.state.idle
     assert local.metrics.total("ingress_messages_total", outcome="fenced") == 1
     assert (
         local.metrics.total(
             "ingress_messages_total", outcome="permanent", category="fenced_unverified"
         )
-        >= 2
+        == 1
     )
 
 
@@ -431,7 +421,7 @@ async def test_gate3_a_non_replay_internal_envelope_is_never_written(local: Prov
 
     assert local.observations() == {}
     assert await quarantine_rows(local.tables) == []
-    assert peek_dlq(local.queues.dlq_url, expected=1) == [forged.to_json()]
+    assert [letter.body for letter in local.dead_letters()] == [forged.to_json()]
 
 
 # --- G4 ------------------------------------------------------------------------------------------
@@ -474,7 +464,7 @@ async def test_gate4_ownership_comes_only_from_the_mapping(local: ProviderLocal)
         await wait_handled(total, outcome="fenced")
         await wait_handled(1, category="processed")
 
-    assert local.drained()
+    assert await local.drained()
     rows = await quarantine_rows(local.tables)
     assert {r.kind for r in rows} == {QuarantineEntryKind.FENCED_MESSAGE}
     assert {r.reason for r in rows} == {
@@ -528,7 +518,7 @@ async def test_gate5_a_redelivered_publish_keeps_the_first_received_at_and_write
         local.send(first)
         await wait_handled(2, category="duplicate")
 
-    assert local.drained()
+    assert await local.drained()
     assert v2_received_at_ns(local.bucket) == {event_id: ns(first_received)}
     assert await local.durable(first) == before
     assert len(local.observations()) == 1
@@ -612,8 +602,30 @@ async def test_gate6_redelivery_and_shuffling_converge_on_points_and_state(
 # --- G7 ------------------------------------------------------------------------------------------
 
 
-async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_baseline(
-    local: ProviderLocal, control_bucket: str
+def stream_settings(local_: ProviderLocal, stream: IngestionStream, **overrides: Any) -> Any:
+    return local_.settings(
+        telemetry_stream_name=stream.name,
+        kinesis_endpoint_url=kinesis_client().meta.endpoint_url,
+        **overrides,
+    )
+
+
+async def run_replay(settings: Any, *argv: str) -> tuple[int, list[dict[str, Any]]]:
+    out = io.StringIO()
+    code = await asyncio.to_thread(
+        telemetry_replay.main,
+        list(argv),
+        settings=settings,
+        s3_client=s3_client(),
+        kinesis_client=kinesis_client(),
+        out=out,
+        err=io.StringIO(),
+    )
+    return code, [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+async def test_gate7_influx_outage_dead_letters_and_the_replay_reproduces_the_baseline(
+    local: ProviderLocal, control_bucket: str, ingestion_stream: IngestionStream
 ) -> None:
     bodies = readings_bodies(recent(), 2)
     for body in bodies:
@@ -621,35 +633,37 @@ async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_ba
     influx_url = urlparse(influx_settings().url)
     with ToggleableTcpProxy(influx_url.hostname or "127.0.0.1", influx_url.port or 8086) as proxy:
         proxy.down()
-        async with local.worker(influxdb_url=proxy.url):
-            await wait_for(lambda: in_dlq(local, 2), "both messages in the DLQ")
-        assert queue_counts(local.queues.source_url) == (0, 0)
+        async with local.worker(influxdb_url=proxy.url, telemetry_ingest_retry_attempts=3):
+            await wait_for(lambda: in_dlq(local, 2), "both records dead-lettered")
+        assert local.state.idle
         assert local.handled(outcome="processed") == 0
         assert local.metrics.total("ingress_write_failures_total", retryable="true") >= 2 * 3
         assert await quarantine_rows(local.tables) == []
-        dead = peek_dlq(local.queues.dlq_url, expected=2)
+        dead = [letter.body for letter in local.dead_letters()]
         assert sorted(dead) == sorted(bodies)
 
         proxy.up()
-        out = io.StringIO()
-        code = await asyncio.to_thread(
-            telemetry_dlq.main,
-            ["redrive", "--apply"],
-            settings=local.settings(influxdb_url=proxy.url),
-            sqs_client=sqs_client(),
-            metrics=_NullMetrics(),
-            out=out,
-            err=io.StringIO(),
-        )
-        assert code == 0, out.getvalue()
-        assert json.loads(out.getvalue().splitlines()[-1])["redriven"] == 2
+        settings = stream_settings(local, ingestion_stream, influxdb_url=proxy.url)
+        code, lines = await run_replay(settings, "dead-letters")
+        assert code == 0 and lines[-1]["planned"] == 2 and lines[-1]["replayed"] == 0
+        assert len(local.dead_letters()) == 2
+        assert stream_records(kinesis_client(), ingestion_stream.name, wait=0) == []
+
+        code, lines = await run_replay(settings, "dead-letters", "--apply")
+        assert code == 0 and lines[-1]["replayed"] == 2 and lines[-1]["failed"] == 0
+        assert local.dead_letters() == []
+        replayed = stream_records(kinesis_client(), ingestion_stream.name, expected=2)
+        assert sorted(item.body for item in replayed) == sorted(bodies)
+        assert {item.partition_key for item in replayed} == {INTEGRATION}
+        for item in replayed:
+            local.send(item.body)
         async with local.worker(influxdb_url=proxy.url) as wait_handled:
             await wait_handled(2, outcome="processed")
-        assert queue_counts(local.queues.dlq_url) == (0, 0)
-        assert queue_counts(local.queues.source_url) == (0, 0)
+        assert await local.drained()
 
     forget_completions(local, dead)
-    resend(local.queues.source_url, dead)
+    for body in dead:
+        local.send(body)
     async with local.worker(influxdb_bucket_raw=control_bucket) as wait_handled:
         await wait_handled(4, outcome="processed")
     expected = points(control_bucket)
@@ -661,7 +675,7 @@ async def test_gate7_influx_outage_reaches_the_dlq_and_redrive_reproduces_the_ba
 
 
 async def test_gate8_unresolved_deployment_is_quarantined_then_replayed_into_event_time(
-    local: ProviderLocal, monkeypatch: pytest.MonkeyPatch
+    local: ProviderLocal, monkeypatch: pytest.MonkeyPatch, ingestion_stream: IngestionStream
 ) -> None:
     remove_deployments(local)
     at = recent()
@@ -670,14 +684,14 @@ async def test_gate8_unresolved_deployment_is_quarantined_then_replayed_into_eve
     first_id = ingress_of(body)
     local.send(body)
 
-    monkeypatch.setattr(telemetry_ingest, "DynamoQuarantineRepository", _FailFirstPut)
+    monkeypatch.setattr(telemetry_composition, "DynamoQuarantineRepository", _FailFirstPut)
     _FailFirstPut.failures = 1
     async with local.worker() as wait_handled:
         await wait_handled(1, outcome="retry", category="store_unavailable")
         assert await quarantine_rows(local.tables) == []
-        assert sum(queue_counts(local.queues.source_url)) == 1, "deleted before the row was stored"
+        assert not local.state.idle, "completed before the row was stored"
         await wait_handled(1, outcome="processed")
-    assert queue_counts(local.queues.source_url) == (0, 0)
+    assert local.state.idle
     (row,) = await quarantine_rows(local.tables)
     assert (row.kind, row.reason, row.status) == (
         QuarantineEntryKind.OBSERVATION,
@@ -707,15 +721,18 @@ async def test_gate8_unresolved_deployment_is_quarantined_then_replayed_into_eve
     code = await asyncio.to_thread(
         telemetry_quarantine.main,
         ["replay", "--tenant", TENANT, "--entry", row.entry_key, "--apply"],
-        settings=local.settings(),
+        settings=stream_settings(local, ingestion_stream),
         dynamodb_client=dynamodb_client(),
-        sqs_client=sqs_client(),
+        kinesis_client=kinesis_client(),
         metrics=_NullMetrics(),
         out=out,
         err=io.StringIO(),
     )
     assert code == 0, out.getvalue()
-    (replay_body,) = drain_bodies(local.queues.source_url, expected=1)
+    ((partition_key, replay_body),) = stream_records(
+        kinesis_client(), ingestion_stream.name, expected=1
+    )
+    assert partition_key == INTEGRATION
     replay = IngressEnvelope.model_validate_json(replay_body)
     assert (replay.replay, replay.replay_of, replay.received_at) == (
         True,
@@ -723,7 +740,7 @@ async def test_gate8_unresolved_deployment_is_quarantined_then_replayed_into_eve
         first_received,
     )
     assert replay.mapping_versions == row.mapping_versions
-    resend(local.queues.source_url, [replay_body])
+    local.send(replay_body)
     async with local.worker() as wait_handled:
         await wait_handled(2, outcome="processed")
 
@@ -794,12 +811,12 @@ async def test_gate9_terminal_fences_persist_rows_and_temporary_fences_retry(
             await wait_handled(2, outcome="retry", category="deferred")
             assert await quarantine_rows(local.tables) == []
             assert local.observations() == {}
-            assert sum(queue_counts(local.queues.dlq_url)) == 0
+            assert local.dead_letters() == []
             local.subject.put(device_v2_to_item(device(status=DeviceStatus.ACTIVE, version=3)))
             await wait_handled(1, outcome="processed")
         assert local.metrics.total("ingress_deferred_total", reason="device_not_active") >= 2
         assert len(local.observations()) == 2
-        assert queue_counts(local.queues.source_url) == (0, 0)
+        assert local.state.idle
         return
 
     async with local.worker() as wait_handled:
@@ -807,7 +824,7 @@ async def test_gate9_terminal_fences_persist_rows_and_temporary_fences_retry(
         if case in ("integration_decommissioned", "account_revoked"):
             local.send(later)
             await wait_handled(1, category="rejected")
-    assert queue_counts(local.queues.source_url) == (0, 0)
+    assert local.state.idle
     rows = await quarantine_rows(local.tables)
     assert sorted(r.kind.value for r in rows) == [
         "fenced_message",

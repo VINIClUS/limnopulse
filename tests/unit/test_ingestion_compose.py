@@ -1,6 +1,7 @@
-"""P3-10 compose and configuration (D7, D16, D21): the profile-gated telemetry ingest worker in
-the local compose file and the P3 entries of the env example."""
+"""Compose and configuration: the profile-gated telemetry stream job and its emulators in the
+local compose file, and the telemetry stream entries of the env example."""
 
+import json
 import os
 import re
 import shutil
@@ -12,12 +13,13 @@ import pytest
 import yaml
 
 from limnopulse_api.core.config import Settings
+from limnopulse_stream.settings import StreamSettings
 from limnopulse_workers.settings import WorkerSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "compose.yaml"
 ENV_EXAMPLE = ROOT / ".env.example"
-WORKER = "telemetry-ingest-worker"
+WORKER = "telemetry-stream"
 PROVISIONING_WORKER = "aws-iot-provisioning-worker"
 PROFILE = "ingestion"
 RUNBOOK_LINK = "docs/runbooks/telemetry-ingest.md"
@@ -25,8 +27,18 @@ REMOVED_FLAG = "INGEST_V2_ENABLED"
 REMOVED_WRITE_SWITCHES = frozenset(
     {"TELEMETRY_V2_WRITE_ENABLED", "TELEMETRY_LEGACY_DUAL_WRITE_ENABLED"}
 )
-ENTRYPOINT = ["python", "-m", "limnopulse_workers.telemetry_ingest"]
-WORKER_DOCKERFILE = "Dockerfile.python-workers"
+ENTRYPOINT = ["tini", "-s", "--", "python", "-m", "limnopulse_stream"]
+WORKER_DOCKERFILE = "Dockerfile.telemetry-stream"
+STREAM_EMULATORS = ("kinesis-mock", "s3-emulator", "s3-emulator-bucket")
+STREAM_ONLY_SETTINGS = frozenset(
+    {
+        "TELEMETRY_STREAM_ARN",
+        "TELEMETRY_STREAM_INITIAL_POSITION",
+        "TELEMETRY_STREAM_CHECKPOINT_DIR",
+        "TELEMETRY_STREAM_CONNECTOR_JAR",
+        "JVM_ARGS",
+    }
+)
 AWS_SDK_VARIABLES = frozenset(
     {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}
 )
@@ -43,20 +55,21 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
     "influxdb",
     "telegram-bot-api-fake",
 }
-# env name -> Settings or WorkerSettings field for every P3 setting (P3-10 documents them).
+# env name -> WorkerSettings field for every telemetry stream setting the env example documents.
 P3_SETTINGS = {
-    "SQS_TELEMETRY_INGRESS_QUEUE_URL": "sqs_telemetry_ingress_queue_url",
-    "SQS_TELEMETRY_INGRESS_DLQ_URL": "sqs_telemetry_ingress_dlq_url",
+    "TELEMETRY_STREAM_NAME": "telemetry_stream_name",
+    "TELEMETRY_ARCHIVE_BUCKET": "telemetry_archive_bucket",
+    "TELEMETRY_ARCHIVE_PREFIX": "telemetry_archive_prefix",
+    "TELEMETRY_DEAD_LETTER_PREFIX": "telemetry_dead_letter_prefix",
     "TELEMETRY_INGEST_PROCESSING_DEADLINE_SECONDS": "telemetry_ingest_processing_deadline_seconds",
-    "TELEMETRY_INGEST_WORKER_CONCURRENCY": "telemetry_ingest_worker_concurrency",
-    "TELEMETRY_INGEST_WORKER_MAX_MESSAGES": "telemetry_ingest_worker_max_messages",
-    "TELEMETRY_INGEST_WORKER_WAIT_SECONDS": "telemetry_ingest_worker_wait_seconds",
-    "TELEMETRY_INGEST_WORKER_VISIBILITY_SECONDS": "telemetry_ingest_worker_visibility_seconds",
     "TELEMETRY_INGEST_RETRY_BASE_SECONDS": "telemetry_ingest_retry_base_seconds",
     "TELEMETRY_INGEST_RETRY_CAP_SECONDS": "telemetry_ingest_retry_cap_seconds",
-    "TELEMETRY_INGEST_DRAIN_SECONDS": "telemetry_ingest_drain_seconds",
+    "TELEMETRY_INGEST_RETRY_ATTEMPTS": "telemetry_ingest_retry_attempts",
 }
-EMPTY_BY_DEFAULT = ("SQS_TELEMETRY_INGRESS_QUEUE_URL", "SQS_TELEMETRY_INGRESS_DLQ_URL")
+EMPTY_BY_DEFAULT = (
+    "TELEMETRY_STREAM_NAME",
+    "TELEMETRY_ARCHIVE_BUCKET",
+)
 
 
 def _docker_compose_available() -> bool:
@@ -90,6 +103,7 @@ def _isolate_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     names = set(_assignments(ENV_EXAMPLE))
     names |= {field.upper() for field in Settings.model_fields}
     names |= {field.upper() for field in WorkerSettings.model_fields}
+    names |= {field.upper() for field in StreamSettings.model_fields}
     for name in names:
         monkeypatch.delenv(name, raising=False)
 
@@ -137,32 +151,52 @@ def _depends_on(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # --- Local compose -----------------------------------------------------------------------------
 
 
-def test_local_worker_is_profile_gated_and_built_from_the_python_workers_dockerfile() -> None:
+def test_local_worker_is_profile_gated_and_built_from_the_telemetry_stream_dockerfile() -> None:
     worker = _services(COMPOSE)[WORKER]
 
     assert worker["profiles"] == [PROFILE]
     assert worker["build"] == {"context": ".", "dockerfile": WORKER_DOCKERFILE}
     assert "image" not in worker
-    assert worker["entrypoint"] == ENTRYPOINT
+    assert "entrypoint" not in worker
+    entrypoint = re.search(
+        r"^ENTRYPOINT (\[.*\])$", (ROOT / WORKER_DOCKERFILE).read_text(encoding="utf-8"), re.M
+    )
+    assert entrypoint is not None and json.loads(entrypoint.group(1)) == ENTRYPOINT
     assert worker["restart"] == "no"
     assert "ports" not in worker
 
 
-def test_local_worker_depends_on_healthy_elasticmq_dynamodb_and_influxdb() -> None:
+def test_local_worker_depends_on_the_stream_the_bucket_dynamodb_and_influxdb() -> None:
     depends = _depends_on(_services(COMPOSE)[WORKER])
 
-    assert set(depends) == {"elasticmq", "dynamodb-local", "influxdb"}
-    assert depends["elasticmq"].get("condition") == "service_healthy"
+    assert set(depends) == {"kinesis-mock", "s3-emulator-bucket", "dynamodb-local", "influxdb"}
+    assert depends["kinesis-mock"].get("condition") == "service_healthy"
+    assert depends["s3-emulator-bucket"].get("condition") == "service_completed_successfully"
 
 
-def test_local_compose_only_adds_the_workers() -> None:
+def test_local_compose_only_adds_the_workers_and_the_stream_emulators() -> None:
     services = _services(COMPOSE)
 
-    expected = LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, PROVISIONING_WORKER}
+    expected = (
+        LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, PROVISIONING_WORKER} | set(STREAM_EMULATORS)
+    )
     assert set(services) == expected
     for name, service in services.items():
-        if name not in {WORKER, PROVISIONING_WORKER}:
+        if name not in {WORKER, *STREAM_EMULATORS}:
             assert PROFILE not in (service.get("profiles") or []), name
+    for name in (WORKER, *STREAM_EMULATORS):
+        assert services[name]["profiles"] == [PROFILE], name
+
+
+def test_local_emulator_images_are_pinned_by_digest_and_bound_to_loopback() -> None:
+    services = _services(COMPOSE)
+
+    for name in ("kinesis-mock", "s3-emulator"):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", services[name]["image"]), name
+        assert all(port.startswith("127.0.0.1:") for port in services[name]["ports"]), name
+    assert services["kinesis-mock"]["environment"]["INITIALIZE_STREAMS"].startswith(
+        "lp-local-telemetry:"
+    )
 
 
 def test_local_worker_uses_dummy_credentials_and_the_local_endpoints() -> None:
@@ -172,10 +206,10 @@ def test_local_worker_uses_dummy_credentials_and_the_local_endpoints() -> None:
     assert environment["AWS_SECRET_ACCESS_KEY"] == "local"
     assert environment["AWS_EC2_METADATA_DISABLED"] == "true"
     assert environment["APP_ENV"] == "local"
-    assert environment["SQS_ENDPOINT_URL"] == "http://elasticmq:9324"
-    assert environment["SQS_TELEMETRY_INGRESS_QUEUE_URL"] == (
-        "http://elasticmq:9324/000000000000/limnopulse-telemetry-ingress"
-    )
+    assert environment["KINESIS_ENDPOINT_URL"] == "http://kinesis-mock:4568"
+    assert environment["S3_ENDPOINT_URL"] == "http://s3-emulator:5000"
+    assert environment["TELEMETRY_STREAM_ARN"].endswith(":stream/lp-local-telemetry")
+    assert "SQS_ENDPOINT_URL" not in environment
     assert environment["DYNAMODB_ENDPOINT_URL"] == "http://dynamodb-local:8000"
     assert environment["INFLUXDB_URL"] == "http://influxdb:8086"
 
@@ -184,12 +218,38 @@ def test_local_worker_environment_passes_the_worker_start_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     environment = _environment(_services(COMPOSE)[WORKER])
+    for name in STREAM_ONLY_SETTINGS & environment.keys():
+        monkeypatch.setenv(name, environment[name])
 
     settings = _settings_from(environment, monkeypatch)
+    stream = StreamSettings(_env_file=None)
 
-    assert settings.sqs_telemetry_ingress_queue_url.endswith("/limnopulse-telemetry-ingress")
+    assert settings.telemetry_archive_bucket == "limnopulse-local-telemetry-archive"
+    assert stream.telemetry_stream_arn == environment["TELEMETRY_STREAM_ARN"]
     assert settings.dynamodb_endpoint_url == "http://dynamodb-local:8000"
-    assert settings.sqs_endpoint_url == "http://elasticmq:9324"
+    assert settings.kinesis_endpoint_url == "http://kinesis-mock:4568"
+    assert settings.s3_endpoint_url == "http://s3-emulator:5000"
+
+
+def test_the_local_bucket_and_stream_exist_before_the_worker_starts() -> None:
+    services = _services(COMPOSE)
+    bucket = " ".join(str(item) for item in services["s3-emulator-bucket"]["entrypoint"])
+    environment = _environment(services[WORKER])
+
+    assert environment["TELEMETRY_ARCHIVE_BUCKET"] in bucket
+    assert (
+        environment["TELEMETRY_STREAM_ARN"].rsplit("/", 1)[1]
+        in services["kinesis-mock"]["environment"]["INITIALIZE_STREAMS"]
+    )
+
+
+def test_the_stream_job_keeps_its_checkpoints_on_a_named_volume() -> None:
+    compose = _load(COMPOSE)
+    worker = compose["services"][WORKER]
+    checkpoint_dir = StreamSettings(_env_file=None).telemetry_stream_checkpoint_dir
+
+    assert f"telemetry_stream_checkpoints:{checkpoint_dir}" in worker["volumes"]
+    assert "telemetry_stream_checkpoints" in compose["volumes"]
 
 
 @requires_docker
@@ -217,8 +277,9 @@ def test_local_compose_config_parses_with_and_without_the_ingestion_profile(
         timeout=60,
     )
 
-    assert WORKER not in default.stdout.split()
-    assert WORKER in profiled.stdout.split()
+    for name in (WORKER, *STREAM_EMULATORS):
+        assert name not in default.stdout.split()
+        assert name in profiled.stdout.split()
     assert "ingress" not in profiled.stdout.split()
 
 
@@ -231,9 +292,10 @@ def test_the_removed_ingest_flag_is_gone_from_compose_and_the_env_examples(path:
 def test_the_worker_environment_holds_only_worker_settings(compose: Path) -> None:
     environment = _environment(_services(compose)[WORKER])
     worker_names = {field.upper() for field in WorkerSettings.model_fields}
+    stream_names = {field.upper() for field in StreamSettings.model_fields}
 
     assert not API_ONLY_SETTINGS & environment.keys()
-    assert set(environment) <= worker_names | AWS_SDK_VARIABLES
+    assert set(environment) <= worker_names | stream_names | AWS_SDK_VARIABLES
     assert set(environment) - AWS_SDK_VARIABLES
 
 
@@ -250,25 +312,17 @@ def _seconds(duration: str) -> float:
     return int(match.group("m") or 0) * 60 + int(match.group("s") or 0)
 
 
-# Mirrors `_POLL_GRACE_SECONDS` in `limnopulse_workers/telemetry_ingest_loop.py`: how long past
-# `wait_seconds` a stop waits for an in-flight long poll before the drain starts.
-POLL_GRACE_SECONDS = 5
+def test_worker_stop_grace_outlasts_the_job_cancel_and_the_status_poll() -> None:
+    worker = _services(COMPOSE)[WORKER]
+    stream = StreamSettings(_env_file=None)
+
+    assert _seconds(worker["stop_grace_period"]) > stream.telemetry_stream_status_poll_seconds + 30
 
 
-@pytest.mark.parametrize("path", [COMPOSE], ids=["local"])
-def test_worker_stop_grace_outlasts_the_poll_grace_plus_the_drain(path: Path) -> None:
-    """A47: the P3-08 shutdown is sequential. An in-flight long poll may take up to
-    `wait_seconds + POLL_GRACE_SECONDS`, then in-flight messages get `drain_seconds`; Docker's
-    SIGKILL after `stop_grace_period` must come later (more than 55 s at the defaults)."""
-    worker = _services(path)[WORKER]
-    defaults = WorkerSettings(_env_file=None)
-    bound = (
-        defaults.telemetry_ingest_drain_seconds
-        + defaults.telemetry_ingest_worker_wait_seconds
-        + POLL_GRACE_SECONDS
-    )
+def test_worker_memory_limit_fits_the_production_pod_budget() -> None:
+    worker = _services(COMPOSE)[WORKER]
 
-    assert _seconds(worker["stop_grace_period"]) > bound
+    assert worker["mem_limit"] == "1536m"
 
 
 # --- Env examples --------------------------------------------------------------------------------
@@ -296,16 +350,23 @@ def test_env_example_lists_every_p3_setting_once_at_its_default() -> None:
         assert assignments[env_name] == "", env_name
 
 
-def test_env_example_adds_only_the_p3_settings_and_no_worker_credentials() -> None:
+def test_env_example_documents_the_stream_settings_and_no_sqs_telemetry_queue() -> None:
     assignments = _assignments(ENV_EXAMPLE)
-    p3_names = {
-        name
-        for name in assignments
-        if name.startswith(("INGEST_", "SQS_TELEMETRY_", "TELEMETRY_INGEST_"))
-    }
 
-    assert p3_names == set(P3_SETTINGS)
-    # The worker credentials and write token are production-only placeholders.
+    assert not {name for name in assignments if name.startswith(("INGEST_", "SQS_TELEMETRY_"))}
+    assert set(P3_SETTINGS) <= assignments.keys()
+    for name in STREAM_ONLY_SETTINGS:
+        assert name in assignments, name
+    stream_defaults = StreamSettings(_env_file=None)
+    assert assignments["TELEMETRY_STREAM_INITIAL_POSITION"] == (
+        stream_defaults.telemetry_stream_initial_position
+    )
+    assert assignments["TELEMETRY_STREAM_CHECKPOINT_DIR"] == str(
+        stream_defaults.telemetry_stream_checkpoint_dir
+    )
+    assert assignments["TELEMETRY_STREAM_CONNECTOR_JAR"] == str(
+        stream_defaults.telemetry_stream_connector_jar
+    )
     text = ENV_EXAMPLE.read_text(encoding="utf-8")
     for name in WORKER_PLACEHOLDERS:
         assert name not in text, name
@@ -329,6 +390,7 @@ def test_env_example_loads_with_ingestion_dark(
         monkeypatch.delenv(name, raising=False)
 
     Settings(_env_file=ENV_EXAMPLE)
+    StreamSettings(_env_file=ENV_EXAMPLE)
     worker = WorkerSettings(_env_file=ENV_EXAMPLE)
     loaded = worker.model_dump()
     defaults = _p3_defaults()
@@ -369,12 +431,7 @@ def _p3_section(text: str) -> str:
 
 def _assert_documents_p3_wiring(section: str) -> None:
     assert REMOVED_FLAG not in section
-    for needle in (
-        "limnopulse-gitops",
-        "ADR-022",
-        WORKER.replace("-worker", ""),
-        "telemetry_ingest",
-    ):
+    for needle in ("limnopulse-gitops", "ADR-022", "ADR-023", WORKER):
         assert needle in section, needle
     lowered = section.lower()
     assert "rollback" in lowered
@@ -387,10 +444,11 @@ def test_readme_documents_the_p3_wiring() -> None:
     section = _p3_section(README.read_text(encoding="utf-8"))
 
     _assert_documents_p3_wiring(section)
-    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" in section
+    assert "TELEMETRY_STREAM_ARN" in section
+    assert "SQS_TELEMETRY_INGRESS_QUEUE_URL" not in section
     assert "scripts/dev/seed_ingest_local.py" in section
     assert "sensor_sim.py" in section
-    assert "--queue-url" in section
+    assert "--stream-name" in section and "--queue-url" not in section
     assert RUNBOOK_LINK in section
     assert (ROOT / RUNBOOK_LINK).is_file()
     assert "p3-ingestion-rollout-runbook" not in section

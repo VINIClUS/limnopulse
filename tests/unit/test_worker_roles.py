@@ -103,22 +103,22 @@ def test_the_go_consumers_are_deployments(table, name, strategy):
 
 
 @pytest.mark.parametrize(
-    ("name", "module"),
+    ("name", "module", "image", "grace"),
     (
-        ("telemetry-ingest", "telemetry_ingest"),
-        ("aws-iot-provisioning", "aws_iot_provisioning"),
+        ("telemetry-stream", "limnopulse_stream", "telemetry-stream", 60),
+        ("aws-iot-provisioning", "limnopulse_workers.aws_iot_provisioning", "python-workers", 90),
     ),
 )
-def test_the_python_roles_are_recreate_deployments(table, name, module):
+def test_the_python_roles_are_recreate_deployments(table, name, module, image, grace):
     role = roles_by_name(table)[name]
-    command = ["python", "-m", f"limnopulse_workers.{module}"]
+    command = ["python", "-m", module]
     assert role["entrypoint"] == " ".join(command)
     assert role["workload"] == {
         "kind": "Deployment",
-        "image": "python-workers",
+        "image": image,
         "command": command,
         "healthcheck": [*command, "healthcheck"],
-        "termination_grace_seconds": 90,
+        "termination_grace_seconds": grace,
         "strategy": "Recreate",
     }
     assert role["liveness_file"] == f"/tmp/limnopulse-{name}.liveness"
@@ -137,9 +137,9 @@ def test_the_cli_role_has_no_workload(table):
         ("email-worker", "workload"),
         ("alert-evaluator", "workload"),
         ("worker-monitor", "enable_variable"),
-        ("telemetry-ingest", "unit_health_reason"),
-        ("telemetry-ingest", "liveness_file"),
-        ("telemetry-ingest", "workload"),
+        ("telemetry-stream", "unit_health_reason"),
+        ("telemetry-stream", "liveness_file"),
+        ("telemetry-stream", "workload"),
         ("limnopulse-admin", "rollback"),
     ),
 )
@@ -208,24 +208,24 @@ def test_a_missing_field_is_rejected(table, role, field):
             "ses-feedback-worker: workload strategy must be Recreate",
         ),
         (
-            lambda t: roles_by_name(t)["telemetry-ingest"]["workload"].update(
+            lambda t: roles_by_name(t)["telemetry-stream"]["workload"].update(
                 strategy="RollingUpdate"
             ),
-            "telemetry-ingest: workload strategy must be Recreate",
+            "telemetry-stream: workload strategy must be Recreate",
         ),
         (
-            lambda t: roles_by_name(t)["telemetry-ingest"]["workload"].update(
-                termination_grace_seconds=60
+            lambda t: roles_by_name(t)["telemetry-stream"]["workload"].update(
+                termination_grace_seconds=90
             ),
-            "telemetry-ingest: termination_grace_seconds must be 90",
+            "telemetry-stream: termination_grace_seconds must be 60",
         ),
         (
             lambda t: roles_by_name(t)["telegram-worker"].update(iam_principal="email_worker"),
             "duplicate iam_principal: email_worker",
         ),
         (
-            lambda t: roles_by_name(t)["telemetry-ingest"].update(unit_health="kubernetes"),
-            "telemetry-ingest: a python role publishes no workload health",
+            lambda t: roles_by_name(t)["telemetry-stream"].update(unit_health="kubernetes"),
+            "telemetry-stream: a python role publishes no workload health",
         ),
         (
             lambda t: roles_by_name(t)["ses-feedback-worker"].update(single_instance=False),

@@ -5,6 +5,7 @@ import yaml
 
 from limnopulse_core.domain.ingestion import IngressAdmissionDenied
 from tests.contracts.test_p2_acceptance_gate import markdown_section
+from tests.support.iam_scan import KINESIS_CONSUMER_ACTIONS
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNBOOK = ROOT / "docs/runbooks/telemetry-ingest.md"
@@ -36,7 +37,7 @@ def test_runbook_suspended_device_is_its_own_bullet() -> None:
     (account,) = [b for b in bullets if b.startswith("**IntegrationAccount.**")]
     assert "suspended" not in account
     (device,) = [b for b in bullets if b.startswith("**Suspended Device.**")]
-    assert re.search(r"temporary fence", device) and re.search(r"DLQ", device)
+    assert re.search(r"temporary fence", device) and re.search(r"dead-lettered", device)
 
 
 def test_runbook_says_device_publishes_are_dropped_while_the_device_is_suspended() -> None:
@@ -56,21 +57,22 @@ def _runbook() -> str:
     return " ".join(RUNBOOK.read_text(encoding="utf-8").split())
 
 
-def test_runbook_least_privilege_matches_the_worker_grants() -> None:
-    text = _section("Queues and grants")
-    assert "its DynamoDB rows" not in text
-    assert re.search(r"read the attributes of the source queue", text)
-    assert re.search(r"without a leading-key condition", text)
-    assert "`<project>-<env>-telemetry-ingress-operator`" in text
+def test_runbook_least_privilege_matches_the_stream_grants() -> None:
+    text = _section("Stream, archive and grants")
+    assert "`telemetry_stream` IAM user" in text
+    for action in KINESIS_CONSUMER_ACTIONS:
+        assert f"`{action.removeprefix('kinesis:')}`" in text, action
+    assert "writes dead letters" in text
+    assert "`kinesis:PutRecord` for replay" in text
+    assert "sqs:" not in text.lower()
 
 
-def test_runbook_dlq_drill_states_what_sample_and_redrive_really_do() -> None:
-    text = _section("DLQ drill")
-    assert "Both subcommands are a dry run" not in text
-    assert re.search(r"`sample` only reads and releases", text)
-    assert re.search(r"`sent_at`", text) and "receive count, age," not in text
-    assert "leave them in the DLQ" not in text
-    assert re.search(r"`redrive` has no filter", text)
+def test_runbook_dead_letter_drill_states_what_list_and_replay_really_do() -> None:
+    text = _section("Dead-letter drill")
+    assert re.search(r"Every command is a dry run unless `--apply` is given", text)
+    assert re.search(r"hash and category, never its body", text)
+    assert re.search(r"deleted only after the put succeeded", text)
+    assert re.search(r"Exit code 3 means some puts failed", text)
 
 
 def test_runbook_partial_mark_and_rerun_exit_codes() -> None:
@@ -80,12 +82,13 @@ def test_runbook_partial_mark_and_rerun_exit_codes() -> None:
     assert re.search(r"`not_open`.{0,40}exits 3", text)
 
 
-def test_runbook_deadline_says_one_place_and_the_four_day_source_limit() -> None:
+def test_runbook_deadlines_name_the_stream_the_archive_and_the_replay_tool() -> None:
     text = _section("Alarms and deadlines")
-    assert "kept in two places" not in text
-    assert re.search(r"one of two places", text)
-    assert re.search(r"4 days in the source queue", text)
-    assert "python -m limnopulse_workers.admin.telemetry_dlq" in _runbook()
+    assert re.search(r"The stream keeps records for 24 h", text)
+    assert re.search(r"The archive keeps records for 365 days", text)
+    assert re.search(r"Within 30 days the completion ledger makes any replay idempotent", text)
+    assert "`telemetry_replay archive`" in text
+    assert "python -m limnopulse_workers.admin.telemetry_replay" in _runbook()
     assert "scripts/admin/telemetry_" not in _runbook()
 
 
@@ -123,24 +126,28 @@ def test_readme_rollbacks_scale_the_worker_down_instead_of_restarting() -> None:
     assert "INGEST_V2_ENABLED" not in text
     assert "restart the API" not in text
     (p3,) = _readme_paragraphs("**Rollback:**")
-    assert re.search(r"set the `telemetry-ingest` replicas to 0", p3)
+    assert re.search(r"set the `telemetry-stream` replicas to 0", p3)
     assert "](docs/runbooks/telemetry-ingest.md)" in p3
     architecture = " ".join((ROOT / "docs/architecture.md").read_text(encoding="utf-8").split())
     assert "INGEST_V2_ENABLED" not in architecture
     assert "restart the API" not in architecture
-    assert "set the `telemetry-ingest` replicas to 0" in architecture
+    assert "set the `telemetry-stream` replicas to 0" in architecture
     assert "defaults and restart." not in architecture
     assert re.search(r"^#+ Rollback\s*$", RUNBOOK.read_text(encoding="utf-8"), re.MULTILINE)
 
 
-def test_the_compose_worker_leaves_drain_and_wait_at_their_defaults() -> None:
+def test_the_compose_stream_service_leaves_the_retry_budget_at_its_defaults() -> None:
     services = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["services"]
-    worker = services["telemetry-ingest-worker"]
+    worker = services["telemetry-stream"]
     assert "env_file" not in worker
     environment = worker.get("environment") or {}
     if isinstance(environment, list):
         environment = dict(entry.partition("=")[::2] for entry in environment)
-    for name in ("TELEMETRY_INGEST_DRAIN_SECONDS", "TELEMETRY_INGEST_WORKER_WAIT_SECONDS"):
+    for name in (
+        "TELEMETRY_INGEST_RETRY_ATTEMPTS",
+        "TELEMETRY_INGEST_RETRY_BASE_SECONDS",
+        "TELEMETRY_INGEST_RETRY_CAP_SECONDS",
+    ):
         assert name not in environment, name
 
 

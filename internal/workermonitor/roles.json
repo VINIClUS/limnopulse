@@ -275,42 +275,33 @@
       "work": "backfills"
     },
     {
-      "alarms": [
-        "queue-age",
-        "queue-depth",
-        "queue-dlq"
-      ],
+      "alarms": [],
       "enable_variable": "telemetry_ingress",
-      "entrypoint": "python -m limnopulse_workers.telemetry_ingest",
-      "iam_principal": "telemetry_ingest",
+      "entrypoint": "python -m limnopulse_stream",
+      "iam_principal": "telemetry_stream",
       "lifecycle": "python",
-      "liveness_file": "/tmp/limnopulse-telemetry-ingest.liveness",
-      "name": "telemetry-ingest",
-      "queues": [
-        {
-          "access": "consume",
-          "queue": "telemetry_ingress"
-        }
-      ],
+      "liveness_file": "/tmp/limnopulse-telemetry-stream.liveness",
+      "name": "telemetry-stream",
+      "queues": [],
       "unit_health": "none",
-      "unit_health_reason": "the Deployment probe and the telemetry-ingress queue age, depth and DLQ alarms observe this role",
-      "work": "SQS telemetry ingress \u2192 observations",
+      "unit_health_reason": "the Deployment probe and the telemetry stream iterator-age and dead-letter alarms observe this role",
+      "work": "Kinesis telemetry stream \u2192 observations",
       "workload": {
         "command": [
           "python",
           "-m",
-          "limnopulse_workers.telemetry_ingest"
+          "limnopulse_stream"
         ],
         "healthcheck": [
           "python",
           "-m",
-          "limnopulse_workers.telemetry_ingest",
+          "limnopulse_stream",
           "healthcheck"
         ],
-        "image": "python-workers",
+        "image": "telemetry-stream",
         "kind": "Deployment",
         "strategy": "Recreate",
-        "termination_grace_seconds": 90
+        "termination_grace_seconds": 60
       }
     },
     {

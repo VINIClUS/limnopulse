@@ -9,19 +9,17 @@ HOMES = {
     Package.CORE: "limnopulse_core",
     Package.API: "limnopulse_api",
     Package.WORKERS: "limnopulse_workers",
+    Package.STREAM: "limnopulse_stream",
 }
 WORKER_RULE_RESULT = {
     "limnopulse_workers.services.ingest_processor": Package.WORKERS,
     "limnopulse_workers.services.ingest_state": Package.WORKERS,
     "limnopulse_workers.services.telemetry_pipeline": Package.WORKERS,
     "limnopulse_workers.settings": Package.WORKERS,
-    "limnopulse_workers.telemetry_ingest": Package.WORKERS,
-    "limnopulse_workers.telemetry_ingest_liveness": Package.WORKERS,
-    "limnopulse_workers.telemetry_ingest_loop": Package.WORKERS,
     "limnopulse_workers.telemetry_ingest_limits": Package.WORKERS,
 }
 OPERATOR_TOOLS = (
-    "limnopulse_workers.admin.telemetry_dlq",
+    "limnopulse_workers.admin.telemetry_replay",
     "limnopulse_workers.admin.telemetry_quarantine",
 )
 REMOVED_FROM_API = (

@@ -2,7 +2,7 @@
 
 import inspect
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from inspect import Parameter
 from typing import Annotated, Any
@@ -22,13 +22,13 @@ from limnopulse_core.domain.ingestion import (
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
+    DeadLetter,
     IngestMarks,
     IngressAcceptance,
     IngressAcceptanceResult,
     IngressDefer,
     IngressEnvelope,
     IngressFence,
-    IngressQueueMessage,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
@@ -97,22 +97,20 @@ PROTOCOLS: dict[str, dict[str, tuple[list[tuple[str, Any, Any]], Any, bool]]] = 
             True,
         ),
     },
-    "IngressQueueProducer": {
-        "send": ([("envelope", P, IngressEnvelope)], str, True),
-        "send_raw": ([("body", P, str)], str, True),
+    "IngressRecordProducer": {
+        "put": ([("body", P, str), ("partition_key", K, str)], str, True),
     },
-    "IngressQueueConsumer": {
-        "receive": (
-            [("max_messages", K, int), ("wait_seconds", K, int), ("visibility_seconds", K, int)],
-            list[IngressQueueMessage],
-            True,
+    "DeadLetterSink": {
+        "put_dead_letter": ([("letter", P, DeadLetter)], None, True),
+    },
+    "TelemetryArchive": {
+        "archived_bodies": (
+            [("start", K, datetime), ("end", K, datetime)],
+            AsyncIterator[str],
+            False,
         ),
-        "delete": ([("message", P, IngressQueueMessage)], None, True),
-        "change_visibility": (
-            [("message", P, IngressQueueMessage), ("seconds", P, int)],
-            None,
-            True,
-        ),
+        "dead_letters": ([], AsyncIterator[DeadLetter], False),
+        "delete_dead_letter": ([("letter", P, DeadLetter)], None, True),
     },
     "QuarantineRepository": {
         "put_quarantine_entries": ([("entries", P, Sequence[QuarantineEntry])], None, True),
@@ -252,7 +250,7 @@ def test_ports_module_defines_exactly_the_p3_protocols() -> None:
         "TrustedIngress",
         "IngressFence",
         "IngressDefer",
-        "IngressQueueMessage",
+        "DeadLetter",
         "IngestMarks",
         "QuarantinePage",
     ],

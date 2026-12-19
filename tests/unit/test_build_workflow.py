@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_APPS = {"api", "frontend", "python-workers", "go-workers"}
+IMAGE_APPS = {"api", "frontend", "python-workers", "go-workers", "telemetry-stream"}
 WORKER_SYNCS = [
     "RUN uv sync --locked --no-dev --no-install-workspace --package limnopulse-workers",
     "RUN uv sync --locked --no-dev --no-editable --package limnopulse-workers",
 ]
-WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.telemetry_ingest"]'
+WORKER_ENTRYPOINT = 'ENTRYPOINT ["python", "-m", "limnopulse_workers.aws_iot_provisioning"]'
+STREAM_ENTRYPOINT = 'ENTRYPOINT ["tini", "-s", "--", "python", "-m", "limnopulse_stream"]'
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
 GO_BINARIES = {
     "alert-evaluator",
@@ -37,6 +39,7 @@ def test_the_build_workflow_runs_on_pull_requests_only():
         "frontend",
         "python-workers",
         "go-workers",
+        "telemetry-stream",
     ]
 
 
@@ -87,9 +90,7 @@ def test_api_image_installs_the_api_member_non_editable_over_cached_dependencies
     copied_before_dependencies = {
         token for line in lines[: syncs[0]] if line.startswith("COPY ") for token in line.split()
     }
-    member_manifests = sorted(
-        path.relative_to(ROOT).as_posix() for path in (ROOT / "packages").glob("*/pyproject.toml")
-    )
+    member_manifests = _member_manifests()
     assert "packages/api/pyproject.toml" in member_manifests
     for manifest in ("pyproject.toml", "uv.lock", *member_manifests):
         assert manifest in copied_before_dependencies, manifest
@@ -145,10 +146,25 @@ def test_the_pr_build_and_the_trivy_scan_cover_every_image():
     assert scan["with"]["push"] == "false"
 
 
+def _excluded_members() -> set[str]:
+    workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
+    return {Path(item).name for item in workspace["exclude"]}
+
+
 def _member_manifests() -> list[str]:
     return sorted(
-        path.relative_to(ROOT).as_posix() for path in (ROOT / "packages").glob("*/pyproject.toml")
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "packages").glob("*/pyproject.toml")
+        if path.parent.name not in _excluded_members()
     )
+
+
+def test_the_stream_package_is_outside_the_workspace_with_its_own_lock():
+    assert _excluded_members() == {"stream"}
+    assert (ROOT / "packages/stream/uv.lock").is_file()
+    assert "packages/stream/pyproject.toml" not in _member_manifests()
+    stream = tomllib.loads((ROOT / "packages/stream/pyproject.toml").read_text())
+    assert "apache-flink" in " ".join(stream["project"]["dependencies"])
 
 
 def test_python_workers_image_installs_only_the_workers_member_as_a_non_root_user():
@@ -181,6 +197,23 @@ def test_python_workers_image_installs_only_the_workers_member_as_a_non_root_use
     assert lines[-1] == WORKER_ENTRYPOINT
 
 
+def test_the_telemetry_stream_image_runs_non_root_from_its_own_lock():
+    lines = [
+        line.strip() for line in (ROOT / "Dockerfile.telemetry-stream").read_text().splitlines()
+    ]
+    syncs = [line for line in lines if line.startswith("RUN uv sync")]
+
+    assert syncs
+    assert all("--project packages/stream" in line and "--locked" in line for line in syncs)
+    assert "COPY packages/stream/pyproject.toml packages/stream/uv.lock ./packages/stream/" in lines
+    assert not any("packages/api" in line for line in lines)
+    assert lines.index("USER nonroot:nonroot") < lines.index(STREAM_ENTRYPOINT)
+    assert not any(line.startswith("EXPOSE") for line in lines)
+    assert "STOPSIGNAL SIGTERM" in lines
+    assert lines[-1] == STREAM_ENTRYPOINT
+    assert all(DIGEST.search(line) for line in lines if line.startswith("FROM "))
+
+
 def test_there_is_no_ingress_image():
     assert not (ROOT / "Dockerfile.ingress").exists()
     assert "packages/ingress/pyproject.toml" not in _member_manifests()
@@ -194,5 +227,28 @@ def test_sonar_covers_every_python_member():
         for step in job["steps"]
         if "--cov=" in step.get("run", "")
     )
-    for member in sorted(path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")):
+    members = {Path(manifest).parent.name for manifest in _member_manifests()}
+    for member in sorted(members | _excluded_members()):
         assert f"--cov=packages/{member}/src/limnopulse_{member}" in coverage, member
+
+
+def test_sonar_skips_coverage_only_for_the_stream_modules_that_need_pyflink():
+    properties = (ROOT / "sonar-project.properties").read_text(encoding="utf-8")
+    match = re.search(r"^sonar\.coverage\.exclusions=(.*)$", properties, re.MULTILINE)
+    assert match is not None
+    excluded = {item for item in match.group(1).split(",") if item.startswith("packages/")}
+    needs_pyflink = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "packages/stream/src/limnopulse_stream").glob("*.py")
+        if re.search(r"^(?:from|import) pyflink\b", path.read_text(encoding="utf-8"), re.MULTILINE)
+    }
+    assert needs_pyflink
+    assert excluded == needs_pyflink
+
+
+def test_the_stream_image_installs_tini_and_logs_flink_to_the_console():
+    dockerfile = (ROOT / "Dockerfile.telemetry-stream").read_text(encoding="utf-8")
+    assert re.search(r"apt-get install[^\n]*\btini\b", dockerfile)
+    assert STREAM_ENTRYPOINT in dockerfile
+    assert "FLINK_LOG_DIR=/tmp" in dockerfile
+    assert "pyflink/conf/log4j-console.properties" in dockerfile
