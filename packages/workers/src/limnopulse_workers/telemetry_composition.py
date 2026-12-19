@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 import boto3
@@ -50,6 +51,7 @@ def build_ingest_queue(
     *,
     client_factory: Callable[..., Any] = boto3.client,
     influx_client_factory: Callable[..., Any] = InfluxDBClient,
+    resources: ExitStack | None = None,
 ) -> KeyedRetryQueue:
     if not settings.telemetry_archive_bucket:
         raise ValueError("the telemetry stream needs the archive bucket for dead letters")
@@ -77,6 +79,9 @@ def build_ingest_queue(
         org=settings.influxdb_org,
         timeout=INFLUX_TIMEOUT_SECONDS * 1000,
     )
+    if resources is not None:
+        for client in (influxdb, s3, dynamodb):
+            resources.callback(client.close)
     writer = InfluxObservationWriter(
         write_api=influxdb.write_api(write_options=SYNCHRONOUS),
         bucket=settings.influxdb_bucket_raw,

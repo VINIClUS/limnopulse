@@ -1,5 +1,4 @@
 import ast
-import glob
 import os
 import struct
 import zipfile
@@ -21,7 +20,6 @@ from tests.support.iam_scan import (
 )
 
 CONNECTOR_JAR_ENVIRONMENT = "TELEMETRY_STREAM_CONNECTOR_JAR"
-CONNECTOR_JAR_GLOB = "~/.cache/limnopulse/flink/flink-sql-connector-aws-kinesis-streams-*.jar"
 PROXY_CLASS = "org/apache/flink/connector/kinesis/source/proxy/KinesisStreamProxy.class"
 EFO_ONLY_CALLS = frozenset(
     {"describeStreamConsumer", "registerStreamConsumer", "deregisterStreamConsumer"}
@@ -32,10 +30,7 @@ OPERATOR_ARCHIVE_CALLS = {"archived_bodies", "dead_letters", "delete_dead_letter
 
 def _connector_jar() -> Path | None:
     configured = os.environ.get(CONNECTOR_JAR_ENVIRONMENT)
-    candidates = (
-        [configured] if configured else sorted(glob.glob(os.path.expanduser(CONNECTOR_JAR_GLOB)))
-    )
-    return Path(candidates[-1]) if candidates else None
+    return Path(configured) if configured else None
 
 
 def _client_calls(class_bytes: bytes) -> set[str]:
@@ -89,6 +84,7 @@ def test_the_declared_consumer_actions_are_the_polling_reader_calls() -> None:
 def test_the_declared_consumer_actions_match_the_connector_jar() -> None:
     jar = _connector_jar()
     if jar is None:
+        assert os.environ.get("CI") != "true", f"CI must set {CONNECTOR_JAR_ENVIRONMENT}"
         pytest.skip(f"no connector jar: set {CONNECTOR_JAR_ENVIRONMENT}")
     assert jar.is_file(), jar
     with zipfile.ZipFile(jar) as archive:

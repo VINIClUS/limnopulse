@@ -6,6 +6,7 @@
 - The seed script reuses the API's local-only client kwargs.
 """
 
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,31 @@ def test_the_composition_hands_the_retry_budget_to_the_policy() -> None:
     )
 
     assert queue.processor.retry.max_attempts == 3
+
+
+def test_the_composition_hands_every_client_to_the_resources_it_is_given() -> None:
+    closed: list[str] = []
+
+    class _Closing:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+        def write_api(self, *args: Any, **kwargs: Any) -> object:
+            return object()
+
+    with ExitStack() as resources:
+        build_ingest_queue(
+            _settings(),
+            client_factory=lambda service_name, **kwargs: _Closing(service_name),
+            influx_client_factory=lambda **kwargs: _Closing("influxdb"),
+            resources=resources,
+        )
+        assert closed == []
+
+    assert sorted(closed) == ["dynamodb", "influxdb", "s3"]
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:

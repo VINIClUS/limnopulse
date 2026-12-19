@@ -1,3 +1,5 @@
+import ast
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +20,9 @@ from limnopulse_core.domain.ingestion import (
     classify_component_sequence,
 )
 from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
+from limnopulse_stream.options import job_options
+from limnopulse_stream.settings import StreamSettings
+from limnopulse_workers.services.keyed_retry import record_key
 
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
 SPEC = FORMAL / "IngestIdempotency.tla"
@@ -26,6 +31,9 @@ DUPLICATES_CFG = FORMAL / "IngestIdempotency.Duplicates.cfg"
 DEAD_LETTERS_CFG = FORMAL / "IngestIdempotency.DeadLetters.cfg"
 LIVENESS_CFG = FORMAL / "IngestIdempotency.Liveness.cfg"
 EXPECT_FAIL = FORMAL / "expect-fail"
+ROOT = FORMAL.parents[1]
+JOB = ROOT / "packages/stream/src/limnopulse_stream/job.py"
+STREAMS_VECTOR = ROOT / "testdata/infra/streams.json"
 
 NO_PREVIOUS = "none"
 SAFETY_PROPERTIES = frozenset(
@@ -368,6 +376,49 @@ def test_the_non_deterministic_id_mutation_duplicates_a_publish() -> None:
 
 def test_the_completion_ledger_outlives_the_stream_retention() -> None:
     assert INGRESS_COMPLETION_TTL > STREAM_RETENTION
+
+
+def test_key_ordering_is_the_job_keying_every_record_by_its_device_integration() -> None:
+    tree = ast.parse(JOB.read_text(encoding="utf-8"))
+    (build,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "build_environment"
+    ]
+    keyed = [
+        node
+        for node in ast.walk(build)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "key_by"
+    ]
+
+    assert [ast.unparse(node.args[0]) for node in keyed] == ["record_key"]
+    assert record_key('{"device_integration_id": "di_a"}') == "di_a"
+
+
+def test_checkpoint_after_durable_is_a_retained_checkpoint_the_job_restores(
+    tmp_path: Path,
+) -> None:
+    checkpoint = tmp_path / ("a" * 32) / "chk-3"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "_metadata").write_text("x")
+
+    options = job_options(StreamSettings(_env_file=None, telemetry_stream_checkpoint_dir=tmp_path))
+
+    assert options["execution.checkpointing.externalized-checkpoint-retention"] == (
+        "RETAIN_ON_CANCELLATION"
+    )
+    assert options["execution.state-recovery.path"] == str(checkpoint)
+    assert options["execution.state-recovery.claim-mode"] == "CLAIM"
+
+
+def test_archive_before_trim_is_the_archive_reading_the_whole_retained_stream() -> None:
+    streams = json.loads(STREAMS_VECTOR.read_text(encoding="utf-8"))["telemetry"]
+
+    assert timedelta(hours=streams["retention_hours"]) == STREAM_RETENTION
+    assert streams["archive"]["buffer_interval_seconds"] < STREAM_RETENTION.total_seconds()
+    assert streams["archive"]["expiration_days"] * 24 > streams["retention_hours"]
 
 
 provider_keys = st.from_regex(r"[a-z][a-z0-9_]{0,15}(\.[a-z0-9_]{1,8}){0,2}", fullmatch=True)
