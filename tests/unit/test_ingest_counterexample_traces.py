@@ -19,7 +19,8 @@ from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
 from limnopulse_core.domain.ingestion import (
     IngressEnvelope,
     IngressFailureCategory,
-    IngressQueueMessage,
+    IngressRecord,
+    IngressRecordAction,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
@@ -54,9 +55,9 @@ from tests.support.ingestion_fakes import (
 from tests.support.provider_ingress_world import (
     RecordingWriter,
     build_provider_ingress,
+    ingress_record,
     make_provider_world,
     provider_body,
-    queue_message,
 )
 from tests.support.provider_ingress_world import reading as provider_reading
 
@@ -93,14 +94,8 @@ def envelope(**overrides: Any) -> IngressEnvelope:
     return kit_envelope(**{"replay": True, **overrides})
 
 
-def message_for(item: IngressEnvelope, *, receive_count: int = 1) -> IngressQueueMessage:
-    return IngressQueueMessage(
-        message_id="msg-1",
-        receipt_handle="rh-trace",
-        body=item.to_json(),
-        receive_count=receive_count,
-        sent_at=RECEIVED,
-    )
+def message_for(item: IngressEnvelope, *, attempt: int = 1) -> IngressRecord:
+    return IngressRecord(body=item.to_json(), attempt=attempt, received_at=RECEIVED)
 
 
 @dataclass
@@ -231,7 +226,7 @@ async def test_at_most_once_effect_trace_a_retroactive_end_is_rejected_by_the_ho
         await world.deployments.end_deployment(
             TENANT, FIRST_DEPLOYMENT, expected_version=1, ended_at=REDEPLOY_AT - timedelta(hours=1)
         )
-    redelivered = await world.processor.process(message_for(item, receive_count=2))
+    redelivered = await world.processor.process(message_for(item, attempt=2))
 
     assert crashed.category == IngressFailureCategory.STORE_UNAVAILABLE
     assert redelivered.category == IngressFailureCategory.PROCESSED
@@ -287,10 +282,10 @@ async def test_replay_noop_trace_a_completed_message_redelivered_after_decommiss
     completed = await world.processor.process(message_for(item))
     world.decommission()
     before = world.durable()
-    redelivered = await world.processor.process(message_for(item, receive_count=2))
+    redelivered = await world.processor.process(message_for(item, attempt=2))
 
     assert completed.category == IngressFailureCategory.PROCESSED
-    assert redelivered.action == "delete"
+    assert redelivered.action is IngressRecordAction.DONE
     assert redelivered.category == IngressFailureCategory.DUPLICATE
     assert world.durable() == before
 
@@ -302,7 +297,7 @@ async def test_replay_noop_trace_a_completed_fence_redelivered_writes_nothing() 
 
     fenced = await world.processor.process(message_for(item))
     before = world.durable()
-    redelivered = await world.processor.process(message_for(item, receive_count=2))
+    redelivered = await world.processor.process(message_for(item, attempt=2))
 
     assert fenced.category == IngressFailureCategory.FENCED
     assert redelivered.category == IngressFailureCategory.DUPLICATE
@@ -318,9 +313,9 @@ async def test_r3_trace_a_point_written_before_the_decommission_commit_is_never_
 
     world.writer.before_write = decommission
 
-    decision = await world.processor.process(queue_message(provider_body(document)))
+    decision = await world.processor.process(ingress_record(provider_body(document)))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.FENCED
     assert len(world.writer.points) == 1
     connector = world.store.connector_health[ACCOUNT]
@@ -347,7 +342,7 @@ async def test_r3_trace_an_integration_leaving_active_mid_flight_is_retried_not_
 
     decision = await world.processor.process(message_for(item))
 
-    assert decision.action == "visibility"
+    assert decision.action is IngressRecordAction.RETRY
     assert decision.category == IngressFailureCategory.DEFERRED
     assert world.store.completions == {}
     assert world.store.connector_health == {}

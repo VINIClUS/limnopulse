@@ -9,7 +9,7 @@ from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.domain.device_credentials import CredentialStatus
 from limnopulse_core.domain.ingestion import (
     MQTT_DIRECT_PROVIDER_KEY,
-    IngressQueueMessage,
+    IngressRecord,
 )
 from limnopulse_core.domain.integrations import DeviceIntegration, IntegrationAccount
 from limnopulse_core.domain.provider_ingress import PROVIDER_INGRESS_SCHEMA
@@ -114,16 +114,8 @@ def provider_body(
     )
 
 
-def queue_message(
-    body: str, *, receive_count: int = 1, message_id: str = "msg-1"
-) -> IngressQueueMessage:
-    return IngressQueueMessage(
-        message_id=message_id,
-        receipt_handle="rh-provider-0001",
-        body=body,
-        receive_count=receive_count,
-        sent_at=RECEIVED,
-    )
+def ingress_record(body: str, *, attempt: int = 1) -> IngressRecord:
+    return IngressRecord(body=body, attempt=attempt, received_at=RECEIVED)
 
 
 def mqtt_account(**overrides: Any) -> IntegrationAccount:
@@ -312,7 +304,7 @@ async def make_provider_world(
             ),
             monotonic=monotonic,
         ),
-        retry=RetryPolicy(base=30, cap=900, permanent_visibility=60, random=random),
+        retry=RetryPolicy(base=30, cap=900, random=random),
     )
     world = ProviderWorld(subject, repos, writer, metrics, mapping, processor, monotonic, clock)
     if with_binding:
@@ -341,11 +333,11 @@ __all__ = [
     "ProviderWorld",
     "binding",
     "build_provider_ingress",
+    "ingress_record",
     "make_provider_world",
     "mqtt_account",
     "mqtt_integration",
     "payload_bytes",
     "provider_body",
-    "queue_message",
     "reading",
 ]

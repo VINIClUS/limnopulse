@@ -12,11 +12,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.kinesis_ingestion import KinesisIngressStream
 from limnopulse_core.core.errors import (
     ConflictError,
-    IngressMessageTooLarge,
-    IngressQueueError,
+    IngressRecordTooLarge,
+    IngressStreamError,
     NotFoundError,
 )
 from limnopulse_core.domain.ids import replay_ingress_id
@@ -30,13 +30,13 @@ from limnopulse_core.domain.telemetry_v2 import SourceObservation
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 from limnopulse_core.repositories.ingestion import (
     IngestStateRepository,
-    IngressQueueProducer,
+    IngressRecordProducer,
     QuarantineRepository,
     TelemetryMetrics,
 )
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_workers.settings import WorkerSettings
+from limnopulse_workers.settings import WorkerSettings, kinesis_client_kwargs
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -113,8 +113,8 @@ def _emit(out: TextIO, payload: dict[str, Any]) -> None:
 
 
 def _error_category(error: BaseException) -> str:
-    if isinstance(error, IngressQueueError | IngressMessageTooLarge):
-        return "queue_unavailable"
+    if isinstance(error, IngressStreamError | IngressRecordTooLarge):
+        return "stream_unavailable"
     if isinstance(error, BotoCoreError | ClientError):
         return "store_unavailable"
     return "unexpected"
@@ -126,7 +126,7 @@ class _Context:
         *,
         quarantine: QuarantineRepository,
         ingest_state: IngestStateRepository,
-        producer: IngressQueueProducer | None,
+        producer: IngressRecordProducer | None,
         metrics: TelemetryMetrics,
         out: TextIO,
         clock: Clock,
@@ -144,7 +144,7 @@ async def run(
     *,
     quarantine: QuarantineRepository,
     ingest_state: IngestStateRepository,
-    producer: IngressQueueProducer | None,
+    producer: IngressRecordProducer | None,
     metrics: TelemetryMetrics,
     out: TextIO,
     clock: Clock = utc_now,
@@ -273,7 +273,7 @@ def _replay_envelope(group: Sequence[QuarantineEntry], ingress_id: str) -> Ingre
 async def _replay(args: argparse.Namespace, context: _Context) -> int:
     producer = context.producer
     if args.apply and producer is None:
-        _emit(context.out, {"error": "queue_not_configured"})
+        _emit(context.out, {"error": "stream_not_configured"})
         return EXIT_ERROR
     results = _Results("replay", args.apply, context.out, "replayed", "would_replay")
     groups: dict[tuple[str, str], list[QuarantineEntry]] = defaultdict(list)
@@ -301,8 +301,8 @@ async def _replay(args: argparse.Namespace, context: _Context) -> int:
                 results.record(entry.entry_key, "would_replay", replay_ingress_id=ingress_id)
             continue
         try:
-            await producer.send(envelope)
-        except (IngressQueueError, IngressMessageTooLarge):
+            await producer.put(envelope.to_json(), partition_key=envelope.device_integration_id)
+        except (IngressStreamError, IngressRecordTooLarge):
             for entry in group:
                 results.record(entry.entry_key, "failed", reason="send_failed")
                 context.metrics.increment(REPLAYED_METRIC, result="failed")
@@ -375,7 +375,7 @@ def main(
     *,
     settings: WorkerSettings | None = None,
     dynamodb_client: Any = None,
-    sqs_client: Any = None,
+    kinesis_client: Any = None,
     metrics: TelemetryMetrics | None = None,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -395,13 +395,11 @@ def main(
             region_name=settings.aws_region,
             endpoint_url=settings.dynamodb_endpoint_url,
         )
-        producer: IngressQueueProducer | None = None
-        if settings.sqs_telemetry_ingress_queue_url:
-            sqs = sqs_client or boto3.client(
-                "sqs", region_name=settings.aws_region, endpoint_url=settings.sqs_endpoint_url
-            )
-            producer = SqsIngressQueue(
-                client=sqs, queue_url=settings.sqs_telemetry_ingress_queue_url
+        producer: IngressRecordProducer | None = None
+        if settings.telemetry_stream_name:
+            kinesis = kinesis_client or boto3.client("kinesis", **kinesis_client_kwargs(settings))
+            producer = KinesisIngressStream(
+                client=kinesis, stream_name=settings.telemetry_stream_name
             )
     except Exception:
         _emit(out, {"error": "settings"})

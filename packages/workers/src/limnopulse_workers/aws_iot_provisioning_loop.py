@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from limnopulse_core.domain.ingestion import MAX_VISIBILITY_SECONDS, IngressQueueMessage
+from limnopulse_core.domain.work_queue import MAX_VISIBILITY_SECONDS, WorkQueueMessage
 from limnopulse_workers.services.provisioning_messages import (
     MessageAction,
     MessageCategory,
@@ -26,20 +26,20 @@ def no_liveness() -> None:
 class ProvisioningConsumer(Protocol):
     async def receive(
         self, *, max_messages: int, wait_seconds: int, visibility_seconds: int
-    ) -> list[IngressQueueMessage]: ...
+    ) -> list[WorkQueueMessage]: ...
 
-    async def delete(self, message: IngressQueueMessage) -> None: ...
+    async def delete(self, message: WorkQueueMessage) -> None: ...
 
-    async def change_visibility(self, message: IngressQueueMessage, seconds: int) -> None: ...
+    async def change_visibility(self, message: WorkQueueMessage, seconds: int) -> None: ...
 
-    async def heartbeat(self, message: IngressQueueMessage, seconds: int) -> None: ...
+    async def heartbeat(self, message: WorkQueueMessage, seconds: int) -> None: ...
 
 
 class ProvisioningProcessor(Protocol):
     @property
     def retry(self) -> RetrySchedule: ...
 
-    async def process(self, message: IngressQueueMessage) -> MessageDecision: ...
+    async def process(self, message: WorkQueueMessage) -> MessageDecision: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +72,7 @@ class ProvisioningLoopConfig:
             raise ValueError("the reconcile interval and deadline must be positive")
 
 
-Work = list[tuple[ProvisioningLane, IngressQueueMessage]]
+Work = list[tuple[ProvisioningLane, WorkQueueMessage]]
 
 
 class ProvisioningWorkerLoop:
@@ -124,7 +124,7 @@ class ProvisioningWorkerLoop:
             stopped.cancel()
             await asyncio.wait({stopped})
 
-    async def _receive_all(self) -> list[list[IngressQueueMessage] | BaseException]:
+    async def _receive_all(self) -> list[list[WorkQueueMessage] | BaseException]:
         return await asyncio.gather(
             *(
                 lane.consumer.receive(
@@ -195,7 +195,7 @@ class ProvisioningWorkerLoop:
             if isinstance(outcome, BaseException):
                 logger.error("provisioning handler failed (%s)", type(outcome).__name__)
 
-    async def _handle(self, lane: ProvisioningLane, message: IngressQueueMessage) -> None:
+    async def _handle(self, lane: ProvisioningLane, message: WorkQueueMessage) -> None:
         heartbeat = asyncio.create_task(self._heartbeat(lane, message))
         try:
             decision = await self._decide(lane, message)
@@ -204,9 +204,7 @@ class ProvisioningWorkerLoop:
             await asyncio.wait({heartbeat})
         await self._finish(lane, message, decision)
 
-    async def _decide(
-        self, lane: ProvisioningLane, message: IngressQueueMessage
-    ) -> MessageDecision:
+    async def _decide(self, lane: ProvisioningLane, message: WorkQueueMessage) -> MessageDecision:
         try:
             return await asyncio.wait_for(
                 lane.processor.process(message), self.config.processing_deadline_seconds
@@ -217,7 +215,7 @@ class ProvisioningWorkerLoop:
             )
             return lane.processor.retry.retry(MessageCategory.UNEXPECTED, message.receive_count)
 
-    async def _heartbeat(self, lane: ProvisioningLane, message: IngressQueueMessage) -> None:
+    async def _heartbeat(self, lane: ProvisioningLane, message: WorkQueueMessage) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_every_seconds)
             try:
@@ -228,7 +226,7 @@ class ProvisioningWorkerLoop:
                 )
 
     async def _finish(
-        self, lane: ProvisioningLane, message: IngressQueueMessage, decision: MessageDecision
+        self, lane: ProvisioningLane, message: WorkQueueMessage, decision: MessageDecision
     ) -> None:
         try:
             if decision.action is MessageAction.DELETE:

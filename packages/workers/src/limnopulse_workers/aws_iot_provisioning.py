@@ -25,7 +25,7 @@ from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
 )
-from limnopulse_core.adapters.sqs_ingestion import SqsIngressQueue
+from limnopulse_core.adapters.sqs_work_queue import SqsWorkQueue
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
 from limnopulse_workers.aws_iot_provisioning_loop import (
     POLL_GRACE_SECONDS,
@@ -217,12 +217,12 @@ def build_worker(
         lanes=[
             ProvisioningLane(
                 COMMANDS_LANE,
-                SqsIngressQueue(client=sqs, queue_url=settings.provisioning_commands_queue_url),
+                SqsWorkQueue(client=sqs, queue_url=settings.provisioning_commands_queue_url),
                 CommandMessageProcessor(flows, retry=retry),
             ),
             ProvisioningLane(
                 CONNECTION_EVENTS_LANE,
-                SqsIngressQueue(client=sqs, queue_url=settings.device_connection_events_queue_url),
+                SqsWorkQueue(client=sqs, queue_url=settings.device_connection_events_queue_url),
                 ConnectionEventProcessor(flows, retry=retry),
             ),
         ],

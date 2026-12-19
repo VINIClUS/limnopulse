@@ -6,17 +6,17 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from typing import Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ConfigDict, Field
 
 from limnopulse_core.core.errors import TelemetryWriteError
+from limnopulse_core.domain.backoff import full_jitter_backoff_seconds
 from limnopulse_core.domain.ingestion import (
     INGRESS_ENVELOPE_SCHEMA,
     INGRESS_FAILURE_TABLE,
-    PERMANENT_VISIBILITY_SECONDS,
+    INGRESS_RETRY_ATTEMPTS,
     PROVIDER_PENDING_RETRY_FLOOR_SECONDS,
     CertificateGuard,
     IngressAcceptanceResult,
@@ -26,8 +26,8 @@ from limnopulse_core.domain.ingestion import (
     IngressEnvelope,
     IngressFailureCategory,
     IngressFence,
-    IngressMessageAction,
-    IngressQueueMessage,
+    IngressRecord,
+    IngressRecordAction,
     ProviderAdmission,
     ProviderAdmitted,
     ProviderPayloadRejection,
@@ -35,7 +35,6 @@ from limnopulse_core.domain.ingestion import (
     SequenceEvent,
     TrustedIngress,
     build_quarantine_entries,
-    ingress_backoff_seconds,
     provider_pending_may_retry,
     provider_rejection_quarantine_entry,
 )
@@ -60,43 +59,45 @@ _STORE_ERRORS = (BotoCoreError, ClientError)
 _DENIED = "ingest_admission_denied_total"
 
 
-class ProcessAction(StrEnum):
-    DELETE = "delete"
-    VISIBILITY = "visibility"
-
-
 @dataclass(frozen=True)
-class ProcessDecision:
-    """The final SQS action for one message; `seconds` is set only for `visibility`."""
-
-    action: ProcessAction
-    seconds: int | None
+class RecordDecision:
+    action: IngressRecordAction
+    delay_seconds: int | None
     category: IngressFailureCategory
+    counts_attempt: bool = True
 
 
 @dataclass(frozen=True)
 class RetryPolicy:
     base: int = 30
     cap: int = 900
-    permanent_visibility: int = PERMANENT_VISIBILITY_SECONDS
+    max_attempts: int = INGRESS_RETRY_ATTEMPTS
     random: Callable[[], float] = _random.random
 
-    def backoff(self, receive_count: int) -> int:
-        return ingress_backoff_seconds(
-            receive_count, base=self.base, cap=self.cap, random=self.random
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
+
+    def backoff(self, attempt: int) -> int:
+        return full_jitter_backoff_seconds(
+            attempt, base=self.base, cap=self.cap, random=self.random
         )
 
     def decision(
-        self, category: IngressFailureCategory, receive_count: int, *, floor: int = 0
-    ) -> ProcessDecision:
+        self,
+        category: IngressFailureCategory,
+        attempt: int,
+        *,
+        floor: int = 0,
+        counts_attempt: bool = True,
+    ) -> RecordDecision:
         action = INGRESS_FAILURE_TABLE[category][1]
-        if action is IngressMessageAction.DELETE:
-            return ProcessDecision(ProcessAction.DELETE, None, category)
-        if action is IngressMessageAction.PERMANENT:
-            return ProcessDecision(ProcessAction.VISIBILITY, self.permanent_visibility, category)
-        return ProcessDecision(
-            ProcessAction.VISIBILITY, max(floor, self.backoff(receive_count)), category
-        )
+        if action is not IngressRecordAction.RETRY:
+            return RecordDecision(action, None, category)
+        if counts_attempt and attempt >= self.max_attempts:
+            return RecordDecision(IngressRecordAction.DEAD_LETTER, None, category)
+        delay = max(floor, self.backoff(attempt)) if counts_attempt else max(floor, 1)
+        return RecordDecision(IngressRecordAction.RETRY, delay, category, counts_attempt)
 
 
 class IngestPipeline(Protocol):
@@ -117,7 +118,7 @@ class IngestState(Protocol):
         envelope: IngressEnvelope,
         outcome: PipelineOutcome,
         *,
-        receive_count: int,
+        attempt: int,
         certificate: CertificateGuard | None = None,
     ) -> RecordedOutcome: ...
 
@@ -147,6 +148,7 @@ class ProviderIngress:
 class _Verdict:
     category: IngressFailureCategory
     floor: int = 0
+    counts_attempt: bool = True
 
 
 class _SchemaProbe(BaseModel):
@@ -185,20 +187,22 @@ class IngestMessageProcessor:
         self.retry = retry or RetryPolicy()
         self.provider = provider
 
-    async def process(self, message: IngressQueueMessage) -> ProcessDecision:
-        verdict = await self._categorize(message)
+    async def process(self, record: IngressRecord) -> RecordDecision:
+        verdict = await self._categorize(record)
         category = verdict.category
         if category not in (_Category.PROCESSED, _Category.FENCED, _Category.DUPLICATE):
-            logger.warning("ingress message not processed: category=%s", category.value)
-        return self.retry.decision(category, message.receive_count, floor=verdict.floor)
+            logger.warning("ingress record not processed: category=%s", category.value)
+        return self.retry.decision(
+            category, record.attempt, floor=verdict.floor, counts_attempt=verdict.counts_attempt
+        )
 
-    async def _categorize(self, message: IngressQueueMessage) -> _Verdict:
-        schema = _schema_of(message.body)
+    async def _categorize(self, record: IngressRecord) -> _Verdict:
+        schema = _schema_of(record.body)
         try:
             if schema == INGRESS_ENVELOPE_SCHEMA:
-                return await self._categorize_envelope(message)
+                return await self._categorize_envelope(record)
             if schema == PROVIDER_INGRESS_SCHEMA:
-                return await self._categorize_provider(message, self.provider)
+                return await self._categorize_provider(record, self.provider)
             return _Verdict(_Category.ENVELOPE_INVALID)
         except TelemetryWriteError as error:
             self._increment(
@@ -214,9 +218,9 @@ class IngestMessageProcessor:
         except Exception:
             return _Verdict(_Category.UNEXPECTED)
 
-    async def _categorize_envelope(self, message: IngressQueueMessage) -> _Verdict:
+    async def _categorize_envelope(self, record: IngressRecord) -> _Verdict:
         try:
-            envelope = IngressEnvelope.model_validate_json(message.body)
+            envelope = IngressEnvelope.model_validate_json(record.body)
         except ValueError:
             return _Verdict(_Category.ENVELOPE_INVALID)
         if not envelope.replay:
@@ -228,20 +232,24 @@ class IngestMessageProcessor:
             return self._defer(result.reason)
         if isinstance(result, IngressFence):
             return await self._fence(envelope, result)
-        return await self._ingest(envelope, result, message.receive_count, None)
+        return await self._ingest(envelope, result, record.attempt, None)
 
     async def _categorize_provider(
-        self, message: IngressQueueMessage, provider: ProviderIngress
+        self, record: IngressRecord, provider: ProviderIngress
     ) -> _Verdict:
         try:
-            wire = ProviderIngressMessage.model_validate_json(message.body)
+            wire = ProviderIngressMessage.model_validate_json(record.body)
         except ValueError:
             return _Verdict(_Category.ENVELOPE_INVALID)
         retry_after = provider.limiter.try_acquire(
             wire.device_integration_id, now=provider.monotonic()
         )
         if retry_after is not None:
-            return self._defer(IngressDeferReason.RATE_LIMITED, floor=math.ceil(retry_after))
+            return self._defer(
+                IngressDeferReason.RATE_LIMITED,
+                floor=math.ceil(retry_after),
+                counts_attempt=False,
+            )
         if await self.state.is_completed(provider.mapping.ingress_id(wire)):
             return _Verdict(_Category.DUPLICATE)
         admission = await provider.mapping.admit(wire)
@@ -249,15 +257,13 @@ class IngestMessageProcessor:
             return await self._ingest(
                 admission.envelope,
                 admission.trusted,
-                message.receive_count,
+                record.attempt,
                 admission.certificate,
             )
         if isinstance(admission, ProviderPayloadRejection):
             return await self._reject_payload(admission)
         if isinstance(admission, ProviderPending):
-            if provider_pending_may_retry(
-                admission, now=self.clock(), receive_count=message.receive_count
-            ):
+            if provider_pending_may_retry(admission, now=self.clock(), attempt=record.attempt):
                 return self._defer(
                     IngressDeferReason.CREDENTIAL_PENDING,
                     floor=PROVIDER_PENDING_RETRY_FLOOR_SECONDS,
@@ -265,9 +271,11 @@ class IngestMessageProcessor:
             return self._reject(IngressAdmissionDenied.CREDENTIAL_INACTIVE)
         return self._reject(admission.reason)
 
-    def _defer(self, reason: IngressDeferReason, *, floor: int = 0) -> _Verdict:
+    def _defer(
+        self, reason: IngressDeferReason, *, floor: int = 0, counts_attempt: bool = True
+    ) -> _Verdict:
         self._increment("ingress_deferred_total", reason=reason.value)
-        return _Verdict(_Category.DEFERRED, floor)
+        return _Verdict(_Category.DEFERRED, floor, counts_attempt)
 
     def _reject(self, reason: IngressAdmissionDenied) -> _Verdict:
         self._increment(_DENIED, reason=reason.value)
@@ -295,7 +303,7 @@ class IngestMessageProcessor:
         self,
         envelope: IngressEnvelope,
         trusted: TrustedIngress,
-        receive_count: int,
+        attempt: int,
         certificate: CertificateGuard | None,
     ) -> _Verdict:
         await self.state.advance_horizons(envelope)
@@ -309,7 +317,7 @@ class IngestMessageProcessor:
         if rows:
             await self.quarantine.put_quarantine_entries(rows)
         recorded = await self.state.record_outcome(
-            envelope, outcome, receive_count=receive_count, certificate=certificate
+            envelope, outcome, attempt=attempt, certificate=certificate
         )
         if recorded.result is IngressAcceptanceResult.ACCEPTED:
             self._emit_processed(outcome, recorded.events, duration)

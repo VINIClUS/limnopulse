@@ -28,6 +28,7 @@ package = false
 
 [tool.uv.workspace]
 members = ["packages/*"]
+exclude = ["packages/stream"]
 
 [tool.uv.sources]
 limnopulse-api = { workspace = true }
@@ -40,13 +41,14 @@ pythonpath = [
   ".",
   "packages/api/src",
   "packages/core/src",
+  "packages/stream/src",
   "packages/workers/src",
 ]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = [".", "packages/api/src", "packages/core/src", "packages/workers/src"]
+src = [".", "packages/api/src", "packages/core/src", "packages/stream/src", "packages/workers/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"]
@@ -58,6 +60,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "ERA"]
 paths = [
   "packages/api/src",
   "packages/core/src",
+  "packages/stream/src",
   "packages/workers/src",
   "scripts",
   "tests",
@@ -93,8 +96,10 @@ ignore_names = [
   "LESS_THAN_OR_EQUAL",
   "MAX",
   "MEAN",
+  "MessageBody",
   "MessageId",
   "OBSERVED_AT_INVALID",
+  "QueueUrl",
   "R3",
   "R4",
   "SEQUENCE_GAP",
@@ -124,6 +129,7 @@ ignore_names = [
   "observation_count",
   "opened_at",
   "phone",
+  "process_element",
   "property_name",
   "pytest_collection_modifyitems",
   "pytest_plugins",
@@ -146,14 +152,19 @@ plugins = ["pydantic.mypy"]
 files = [
   "packages/api/src",
   "packages/core/src",
+  "packages/stream/src",
   "packages/workers/src",
   "scripts",
 ]
-mypy_path = "packages/api/src:packages/core/src:packages/workers/src"
+mypy_path = "packages/api/src:packages/core/src:packages/stream/src:packages/workers/src"
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 module = ["influxdb_client.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pyflink.*", "py4j.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

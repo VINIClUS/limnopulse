@@ -7,6 +7,7 @@ from limnopulse_core.domain.ingestion import (
     MQTT_DIRECT_PROVIDER_KEY,
     IngressAdmissionDenied,
     IngressFailureCategory,
+    IngressRecordAction,
 )
 from limnopulse_core.domain.integrations import DeviceIntegrationStatus
 from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ingress_id
@@ -17,10 +18,10 @@ from tests.support.provider_ingress_world import (
     NOW,
     RECEIVED_MS,
     ProviderWorld,
+    ingress_record,
     make_provider_world,
     payload_bytes,
     provider_body,
-    queue_message,
     reading,
 )
 
@@ -50,13 +51,13 @@ async def test_identical_bytes_published_twice_are_one_ingress() -> None:
     world = await make_provider_world()
     body = provider_body()
 
-    first = await world.processor.process(queue_message(body, message_id="a"))
+    first = await world.processor.process(ingress_record(body))
     world.clock[0] = NOW + timedelta(minutes=5)
     before = snapshot(world)
-    second = await world.processor.process(queue_message(body, message_id="b"))
+    second = await world.processor.process(ingress_record(body))
 
     assert first.category == IngressFailureCategory.PROCESSED
-    assert second.action == "delete"
+    assert second.action is IngressRecordAction.DONE
     assert second.category == IngressFailureCategory.DUPLICATE
     assert snapshot(world) == before
     assert len(world.writer.points) == 1
@@ -66,7 +67,7 @@ async def test_the_ingress_id_is_the_deterministic_provider_id() -> None:
     world = await make_provider_world()
     document = {"observations": [reading()]}
 
-    await world.processor.process(queue_message(provider_body(document)))
+    await world.processor.process(ingress_record(provider_body(document)))
 
     assert set(world.store.completions) == {
         provider_ingress_id(
@@ -83,11 +84,9 @@ async def test_identical_bytes_on_the_health_and_telemetry_streams_are_two_ingre
     document = {"observations": [reading(metric_key="device.rssi", value=-70, source_unit="dBm")]}
 
     telemetry = await world.processor.process(
-        queue_message(provider_body(document, stream="telemetry"), message_id="a")
+        ingress_record(provider_body(document, stream="telemetry"))
     )
-    health = await world.processor.process(
-        queue_message(provider_body(document, stream="health"), message_id="b")
-    )
+    health = await world.processor.process(ingress_record(provider_body(document, stream="health")))
 
     assert telemetry.category == IngressFailureCategory.PROCESSED
     assert health.category == IngressFailureCategory.PROCESSED
@@ -102,8 +101,8 @@ async def test_payloads_that_differ_only_in_observed_at_are_both_accepted() -> N
     early = {"observations": [reading(observed_at="2026-10-30T11:58:00Z")]}
     late = {"observations": [reading(observed_at="2026-10-30T11:59:00Z")]}
 
-    first = await world.processor.process(queue_message(provider_body(early), message_id="a"))
-    second = await world.processor.process(queue_message(provider_body(late), message_id="b"))
+    first = await world.processor.process(ingress_record(provider_body(early)))
+    second = await world.processor.process(ingress_record(provider_body(late)))
 
     assert first.category == IngressFailureCategory.PROCESSED
     assert second.category == IngressFailureCategory.PROCESSED
@@ -114,13 +113,13 @@ async def test_payloads_that_differ_only_in_observed_at_are_both_accepted() -> N
 async def test_a_redelivery_after_completion_changes_nothing_even_after_decommission() -> None:
     world = await make_provider_world()
     body = provider_body()
-    await world.processor.process(queue_message(body))
+    await world.processor.process(ingress_record(body))
     world.set_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
     world.set_binding(status="revoked")
     world.clock[0] = NOW + timedelta(hours=1)
     before = snapshot(world)
 
-    decision = await world.processor.process(queue_message(body, receive_count=2))
+    decision = await world.processor.process(ingress_record(body, attempt=2))
 
     assert decision.category == IngressFailureCategory.DUPLICATE
     assert snapshot(world) == before
@@ -131,9 +130,9 @@ async def test_a_redelivery_before_completion_is_processed_again_then_completes_
     body = provider_body()
     world.subject.fail_next("accept_ingress", throttled())
 
-    failed = await world.processor.process(queue_message(body))
-    retried = await world.processor.process(queue_message(body, receive_count=2))
-    replayed = await world.processor.process(queue_message(body, receive_count=3))
+    failed = await world.processor.process(ingress_record(body))
+    retried = await world.processor.process(ingress_record(body, attempt=2))
+    replayed = await world.processor.process(ingress_record(body, attempt=3))
 
     assert failed.category == IngressFailureCategory.STORE_UNAVAILABLE
     assert retried.category == IngressFailureCategory.PROCESSED
@@ -153,12 +152,12 @@ async def test_out_of_order_delivery_never_regresses_the_ingest_state() -> None:
         received_at_ms=RECEIVED_MS,
     )
 
-    await world.processor.process(queue_message(newer, message_id="newer"))
+    await world.processor.process(ingress_record(newer))
     after_newer = {
         "component": dict(world.store.component_states[DEFAULT_COMPONENT]),
         "device": dict(world.store.device_states[DEVICE]),
     }
-    decision = await world.processor.process(queue_message(older, message_id="older"))
+    decision = await world.processor.process(ingress_record(older))
 
     assert decision.category == IngressFailureCategory.PROCESSED
     component = world.store.component_states[DEFAULT_COMPONENT]
@@ -187,9 +186,9 @@ async def test_a_completion_recorded_while_processing_turns_the_late_worker_into
 
     world.writer.before_write = another_worker_completes
 
-    decision = await world.processor.process(queue_message(body))
+    decision = await world.processor.process(ingress_record(body))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.DUPLICATE
     assert world.store.connector_health == {}
     assert world.store.device_states == {}
@@ -200,8 +199,8 @@ async def test_a_duplicate_after_a_rejection_is_rejected_again_not_stored() -> N
     world.set_binding(status="revoked")
     body = provider_body()
 
-    first = await world.processor.process(queue_message(body))
-    second = await world.processor.process(queue_message(body, receive_count=2))
+    first = await world.processor.process(ingress_record(body))
+    second = await world.processor.process(ingress_record(body, attempt=2))
 
     assert first.category == second.category == IngressFailureCategory.REJECTED
     reason = IngressAdmissionDenied.CREDENTIAL_INACTIVE.value

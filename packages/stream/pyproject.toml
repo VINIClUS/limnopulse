@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "limnopulse-stream"
+version = "0.1.0"
+description = "Limnopulse telemetry stream job on a self-hosted Flink mini-cluster"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "apache-flink==2.2.2",
+  "limnopulse-core",
+  "limnopulse-workers",
+  "pydantic>=2.8",
+  "pydantic-settings>=2.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2",
+  "pytest-asyncio>=0.23",
+]
+
+[tool.uv]
+package = true
+
+[tool.uv.sources]
+limnopulse-core = { path = "../core", editable = true }
+limnopulse-workers = { path = "../workers", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/limnopulse_stream"]

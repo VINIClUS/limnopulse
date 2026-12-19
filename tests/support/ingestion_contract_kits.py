@@ -25,8 +25,8 @@ from limnopulse_core.adapters.dynamodb_v2 import (
 )
 from limnopulse_core.core.errors import (
     ConflictError,
-    IngressMessageTooLarge,
-    IngressQueueError,
+    IngressRecordTooLarge,
+    IngressStreamError,
     NotFoundError,
 )
 from limnopulse_core.domain.audit import AuditContext
@@ -41,8 +41,7 @@ from limnopulse_core.domain.devices_v2 import (
 )
 from limnopulse_core.domain.ids import default_component_id_for_legacy_device
 from limnopulse_core.domain.ingestion import (
-    INGRESS_SCHEMA_ATTRIBUTE_BYTES,
-    MAX_INGRESS_MESSAGE_BYTES,
+    MAX_INGRESS_RECORD_BYTES,
     MQTT_DIRECT_PROVIDER_KEY,
     QUARANTINE_TTL,
     BoundCredential,
@@ -51,6 +50,7 @@ from limnopulse_core.domain.ingestion import (
     ComponentMark,
     ConnectorHealth,
     ConnectorMark,
+    DeadLetter,
     DeviceIngestState,
     DeviceMark,
     IngestMarks,
@@ -60,6 +60,7 @@ from limnopulse_core.domain.ingestion import (
     IngressDefer,
     IngressDeferReason,
     IngressEnvelope,
+    IngressFailureCategory,
     IngressFence,
     IngressFenceReason,
     QuarantineEntry,
@@ -316,10 +317,6 @@ def canonical_observation(
             provenance=(QualityProvenance.SCHEMA_VALIDATION,),
         ),
     )
-
-
-def ingress_message_bytes(message: IngressEnvelope) -> int:
-    return len(message.to_json().encode("utf-8")) + INGRESS_SCHEMA_ATTRIBUTE_BYTES
 
 
 def kit_ids(scenarios: Sequence[Callable[..., Any]]) -> list[str]:
@@ -781,154 +778,158 @@ TRUSTED_MAPPING_CONTRACT = (
 # Ingress receipts ----------------------------------------------------------------------------
 
 
-# Ingress queue -------------------------------------------------------------------------------
+# Ingress stream ------------------------------------------------------------------------------
 
 
-class QueueKitSubject(FaultInjectable, Protocol):
-    producer: Any  # IngressQueueProducer
-    consumer: Any  # IngressQueueConsumer
+class StreamKitSubject(FaultInjectable, Protocol):
+    producer: Any  # IngressRecordProducer
+
+    def produced(self) -> list[tuple[str, str]]: ...
 
 
-async def _receive(subject: QueueKitSubject) -> list[Any]:
-    return list(
-        await subject.consumer.receive(max_messages=10, wait_seconds=0, visibility_seconds=30)
-    )
+def record_of_bytes(target: int, *, partition_key: str = "di") -> str:
+    overhead = len(partition_key.encode("utf-8"))
+    return "x" * (target - overhead)
 
 
-def oversized_envelope() -> IngressEnvelope:
-    observations = [
-        source_observation(
-            metric_key="m" * 64,
-            source_unit="u" * 16,
-            source_event_id="e" * 128,
-            sequence=index,
-            source_metadata={"firmware_version": EMOJI * 64},
-        )
-        for index in range(1_000)
-    ]
-    return envelope(observations=observations)
+async def stream_put_returns_a_sequence_and_keeps_the_body(subject: StreamKitSubject) -> None:
+    body = envelope().to_json()
+
+    first = await subject.producer.put(body, partition_key=INTEGRATION)
+    second = await subject.producer.put(body, partition_key=INTEGRATION)
+
+    assert first and second and first != second
+    assert subject.produced() == [(body, INTEGRATION), (body, INTEGRATION)]
 
 
-async def queue_send_and_receive(subject: QueueKitSubject) -> None:
-    message = envelope()
+async def stream_put_keeps_a_non_envelope_body_as_is(subject: StreamKitSubject) -> None:
+    body = '{"schema":"unknown@9","note":"replayed as-is"}'
 
-    message_id = await subject.producer.send(message)
-    (received,) = await _receive(subject)
+    await subject.producer.put(body, partition_key="_invalid")
 
-    assert received.message_id == message_id
-    assert received.body == message.to_json()
-    assert IngressEnvelope.model_validate_json(received.body) == message
-    assert received.receive_count == 1
-    assert received.sent_at.tzinfo is not None
-    assert received.receipt_handle
+    assert subject.produced() == [(body, "_invalid")]
 
 
-async def queue_visibility_and_delete(subject: QueueKitSubject) -> None:
-    await subject.producer.send(envelope())
-    (first,) = await _receive(subject)
-
-    assert await _receive(subject) == []
-    await subject.consumer.change_visibility(first, 0)
-    (second,) = await _receive(subject)
-    assert second.message_id == first.message_id
-    assert second.receive_count == 2
-    await subject.consumer.delete(second)
-    assert await _receive(subject) == []
-
-
-def envelope_of_message_bytes(target: int) -> IngressEnvelope:
-    """An envelope whose UTF-8 body bytes + the 31 attribute bytes equal `target` exactly."""
-
-    def build(event_lengths: Sequence[int]) -> IngressEnvelope:
-        return envelope(
-            observations=[
-                source_observation(
-                    metric_key="m" * 64, source_unit="u" * 16, source_event_id="e" * length
-                )
-                for length in event_lengths
-            ]
-        )
-
-    # Observations start with a 40-character source_event_id and may grow it to 128, so the
-    # target is reachable well within MAX_INGEST_OBSERVATIONS.
-    one = ingress_message_bytes(build([40]))
-    per_observation = ingress_message_bytes(build([40, 40])) - one
-    count = (target - one) // per_observation + 1
-    assert count <= 1_000
-    lengths = [40] * count
-    missing = target - ingress_message_bytes(build(lengths))
-    for index in range(count):
-        grow = min(missing, 88)
-        lengths[index] += grow
-        missing -= grow
-    assert missing == 0
-    exact = build(lengths)
-    assert ingress_message_bytes(exact) == target
-    return exact
-
-
-def multibyte_envelope() -> IngressEnvelope:
-    """Fewer than 262144 characters but more than 262144 UTF-8 bytes."""
-    message = envelope(
-        observations=[
-            source_observation(sequence=index, source_metadata={"firmware_version": EMOJI * 64})
-            for index in range(800)
-        ]
-    )
-    text = message.to_json()
-    assert len(text) + 31 <= MAX_INGRESS_MESSAGE_BYTES < len(text.encode("utf-8")) + 31
-    return message
-
-
-async def queue_rejects_oversized_envelopes(subject: QueueKitSubject) -> None:
-    for message in (
-        oversized_envelope(),
-        multibyte_envelope(),
-        envelope_of_message_bytes(MAX_INGRESS_MESSAGE_BYTES + 1),
+async def stream_rejects_oversized_records(subject: StreamKitSubject) -> None:
+    for body in (
+        record_of_bytes(MAX_INGRESS_RECORD_BYTES + 1, partition_key=INTEGRATION),
+        EMOJI * (MAX_INGRESS_RECORD_BYTES // 4 + 1),
     ):
-        with pytest.raises(IngressMessageTooLarge):
-            await subject.producer.send(message)
+        with pytest.raises(IngressRecordTooLarge):
+            await subject.producer.put(body, partition_key=INTEGRATION)
 
-    assert await _receive(subject) == []
-
-
-async def queue_accepts_an_envelope_at_the_exact_limit(subject: QueueKitSubject) -> None:
-    message = envelope_of_message_bytes(MAX_INGRESS_MESSAGE_BYTES)
-
-    await subject.producer.send(message)
-    (received,) = await _receive(subject)
-
-    assert received.body == message.to_json()
+    assert subject.produced() == []
 
 
-async def queue_receive_honours_max_messages(subject: QueueKitSubject) -> None:
-    for index in range(3):
-        await subject.producer.send(envelope(ingress_id=f"ing_{index:032x}"))
+async def stream_accepts_a_record_at_the_exact_limit(subject: StreamKitSubject) -> None:
+    body = record_of_bytes(MAX_INGRESS_RECORD_BYTES, partition_key=INTEGRATION)
 
-    first = await subject.consumer.receive(max_messages=2, wait_seconds=0, visibility_seconds=30)
-    rest = await _receive(subject)
+    await subject.producer.put(body, partition_key=INTEGRATION)
 
-    assert len(first) == 2
-    assert len(rest) == 1
-    assert len({item.message_id for item in [*first, *rest]}) == 3
+    assert subject.produced() == [(body, INTEGRATION)]
 
 
-async def queue_send_raw_keeps_the_body(subject: QueueKitSubject) -> None:
-    body = '{"schema":"unknown@9","note":"redriven as-is"}'
+async def stream_refuses_an_empty_partition_key(subject: StreamKitSubject) -> None:
+    with pytest.raises(IngressRecordTooLarge):
+        await subject.producer.put("{}", partition_key="")
 
-    message_id = await subject.producer.send_raw(body)
-    (received,) = await _receive(subject)
-
-    assert (received.message_id, received.body) == (message_id, body)
+    assert subject.produced() == []
 
 
-INGRESS_QUEUE_CONTRACT = (
-    queue_send_and_receive,
-    queue_visibility_and_delete,
-    queue_rejects_oversized_envelopes,
-    queue_accepts_an_envelope_at_the_exact_limit,
-    queue_receive_honours_max_messages,
-    queue_send_raw_keeps_the_body,
+INGRESS_STREAM_CONTRACT = (
+    stream_put_returns_a_sequence_and_keeps_the_body,
+    stream_put_keeps_a_non_envelope_body_as_is,
+    stream_rejects_oversized_records,
+    stream_accepts_a_record_at_the_exact_limit,
+    stream_refuses_an_empty_partition_key,
+)
+
+
+# Telemetry archive ---------------------------------------------------------------------------
+
+
+class ArchiveKitSubject(FaultInjectable, Protocol):
+    archive: Any  # DeadLetterSink and TelemetryArchive
+
+    def seed_archived(self, at: datetime, body: str) -> None: ...
+
+
+async def _collect(iterator: Any) -> list[Any]:
+    return [item async for item in iterator]
+
+
+def dead_letter(**overrides: Any) -> DeadLetter:
+    payload: dict[str, Any] = {
+        "body": '{"schema":"telemetry-ingress@1"}',
+        "category": IngressFailureCategory.ENVELOPE_INVALID,
+        "attempt": 1,
+        "dead_lettered_at": RECEIVED,
+    }
+    payload.update(overrides)
+    return DeadLetter.model_validate(payload)
+
+
+async def archive_dead_letter_round_trip(subject: ArchiveKitSubject) -> None:
+    letter = dead_letter()
+    other = dead_letter(body="{}", category=IngressFailureCategory.WRITE_PERMANENT, attempt=8)
+
+    await subject.archive.put_dead_letter(letter)
+    await subject.archive.put_dead_letter(other)
+
+    listed = await _collect(subject.archive.dead_letters())
+    assert sorted(listed, key=lambda item: item.key) == sorted(
+        [letter, other], key=lambda item: item.key
+    )
+    await subject.archive.delete_dead_letter(letter)
+    assert await _collect(subject.archive.dead_letters()) == [other]
+
+
+async def archive_dead_letter_put_is_idempotent_per_body(subject: ArchiveKitSubject) -> None:
+    letter = dead_letter()
+
+    await subject.archive.put_dead_letter(letter)
+    await subject.archive.put_dead_letter(letter)
+
+    assert await _collect(subject.archive.dead_letters()) == [letter]
+
+
+async def archive_dead_letter_delete_is_idempotent(subject: ArchiveKitSubject) -> None:
+    letter = dead_letter()
+
+    await subject.archive.delete_dead_letter(letter)
+    await subject.archive.put_dead_letter(letter)
+    await subject.archive.delete_dead_letter(letter)
+    await subject.archive.delete_dead_letter(letter)
+
+    assert await _collect(subject.archive.dead_letters()) == []
+
+
+async def archive_bodies_cover_the_hours_of_the_range(subject: ArchiveKitSubject) -> None:
+    hour = RECEIVED.replace(minute=0)
+    for offset, body in ((-1, "before"), (0, "first"), (1, "second"), (2, "after")):
+        subject.seed_archived(hour + timedelta(hours=offset, minutes=30), body)
+
+    bodies = await _collect(
+        subject.archive.archived_bodies(
+            start=hour + timedelta(minutes=45), end=hour + timedelta(hours=2)
+        )
+    )
+
+    assert bodies == ["first", "second"]
+
+
+async def archive_bodies_of_an_empty_range_are_empty(subject: ArchiveKitSubject) -> None:
+    subject.seed_archived(RECEIVED, "only")
+
+    assert await _collect(subject.archive.archived_bodies(start=RECEIVED, end=RECEIVED)) == []
+
+
+TELEMETRY_ARCHIVE_CONTRACT = (
+    archive_dead_letter_round_trip,
+    archive_dead_letter_put_is_idempotent_per_body,
+    archive_dead_letter_delete_is_idempotent,
+    archive_bodies_cover_the_hours_of_the_range,
+    archive_bodies_of_an_empty_range_are_empty,
 )
 
 
@@ -1577,7 +1578,7 @@ class MetricsKitSubject(Protocol):
 async def metrics_records_one_object_per_call(subject: MetricsKitSubject) -> None:
     subject.metrics.increment("ingress_fenced_total", reason="device_decommissioned")
     subject.metrics.increment("ingress_observations_total", 3, result="quarantined")
-    subject.metrics.observe("ingress_queue_age_seconds", 1.5)
+    subject.metrics.observe("ingress_normalization_duration_seconds", 1.5)
 
     assert subject.recorded() == [
         {
@@ -1586,7 +1587,7 @@ async def metrics_records_one_object_per_call(subject: MetricsKitSubject) -> Non
             "labels": {"reason": "device_decommissioned"},
         },
         {"metric": "ingress_observations_total", "value": 3, "labels": {"result": "quarantined"}},
-        {"metric": "ingress_queue_age_seconds", "value": 1.5, "labels": {}},
+        {"metric": "ingress_normalization_duration_seconds", "value": 1.5, "labels": {}},
     ]
 
 
@@ -1597,7 +1598,9 @@ async def metrics_refuse_open_names_and_labels(subject: MetricsKitSubject) -> No
         ),
         lambda: subject.metrics.increment("ingress_fenced_total", reason="bogus"),
         lambda: subject.metrics.increment("ingest_unknown_total"),
-        lambda: subject.metrics.observe("ingress_queue_age_seconds", 1.0, device_id=DEVICE),
+        lambda: subject.metrics.observe(
+            "ingress_normalization_duration_seconds", 1.0, device_id=DEVICE
+        ),
     ):
         with pytest.raises(ValueError):
             call()
@@ -1630,16 +1633,10 @@ async def _seed_quarantine(subject: Any) -> None:
     await subject.repository.put_quarantine_entries(fenced_entries())
 
 
-async def _seed_received_message(subject: Any) -> None:
-    await subject.producer.send(envelope())
-    (message,) = await _receive(subject)
-    subject.kit_received_message = message
-
-
-def queue_errors() -> tuple[BaseException, ...]:
+def stream_errors() -> tuple[BaseException, ...]:
     return (
-        IngressQueueError("transient send failure", retryable=True),
-        IngressQueueError("permanent send failure", retryable=False),
+        IngressStreamError("transient put failure", retryable=True),
+        IngressStreamError("permanent put failure", retryable=False),
     )
 
 
@@ -1703,27 +1700,34 @@ TRUSTED_MAPPING_CONTRACT += (
         prepare=_seed_full_mapping,
     ),
 )
-INGRESS_QUEUE_CONTRACT += (
+INGRESS_STREAM_CONTRACT += (
     _fault_scenario(
-        "queue_send", "send", lambda s: s.producer.send(envelope()), errors=queue_errors
+        "stream_put",
+        "put",
+        lambda s: s.producer.put("{}", partition_key=INTEGRATION),
+        errors=stream_errors,
+    ),
+)
+TELEMETRY_ARCHIVE_CONTRACT += (
+    _fault_scenario(
+        "archive_put_dead_letter",
+        "put_dead_letter",
+        lambda s: s.archive.put_dead_letter(dead_letter()),
     ),
     _fault_scenario(
-        "queue_send_raw", "send_raw", lambda s: s.producer.send_raw("{}"), errors=queue_errors
-    ),
-    _fault_scenario("queue_receive", "receive", _receive, errors=queue_errors),
-    _fault_scenario(
-        "queue_change_visibility",
-        "change_visibility",
-        lambda s: s.consumer.change_visibility(s.kit_received_message, 30),
-        prepare=_seed_received_message,
-        errors=queue_errors,
+        "archive_delete_dead_letter",
+        "delete_dead_letter",
+        lambda s: s.archive.delete_dead_letter(dead_letter()),
     ),
     _fault_scenario(
-        "queue_delete",
-        "delete",
-        lambda s: s.consumer.delete(s.kit_received_message),
-        prepare=_seed_received_message,
-        errors=queue_errors,
+        "archive_list_dead_letters", "dead_letters", lambda s: _collect(s.archive.dead_letters())
+    ),
+    _fault_scenario(
+        "archive_read_bodies",
+        "archived_bodies",
+        lambda s: _collect(
+            s.archive.archived_bodies(start=RECEIVED, end=RECEIVED + timedelta(hours=1))
+        ),
     ),
 )
 QUARANTINE_REPOSITORY_CONTRACT += (

@@ -8,16 +8,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
 from limnopulse_core.core.errors import ConflictError, NotFoundError
-from limnopulse_core.domain.ingestion import (
-    PERMANENT_VISIBILITY_SECONDS,
-    IngressQueueMessage,
-    ingress_backoff_seconds,
-)
+from limnopulse_core.domain.backoff import full_jitter_backoff_seconds
 from limnopulse_core.domain.provisioning import (
     MAX_PROVISIONING_COMMAND_BYTES,
     ConnectionEvent,
     parse_provisioning_command,
 )
+from limnopulse_core.domain.work_queue import PERMANENT_VISIBILITY_SECONDS, WorkQueueMessage
 from limnopulse_core.repositories.provisioning_commands import ProvisioningCommandStatus
 from limnopulse_core.services.device_identity import DeviceIdentityFailure
 from limnopulse_core.services.device_provisioning import TransitionOutcome
@@ -68,7 +65,7 @@ class RetrySchedule:
     random: Callable[[], float] = field(default=_random.random)
 
     def backoff(self, receive_count: int) -> int:
-        return ingress_backoff_seconds(
+        return full_jitter_backoff_seconds(
             receive_count, base=self.base, cap=self.cap, random=self.random
         )
 
@@ -85,7 +82,7 @@ class RetrySchedule:
 
 async def _guarded(
     retry: RetrySchedule,
-    message: IngressQueueMessage,
+    message: WorkQueueMessage,
     handle: Callable[[], Awaitable[MessageDecision]],
 ) -> MessageDecision:
     try:
@@ -118,7 +115,7 @@ class CommandMessageProcessor:
         self.flows = flows
         self.retry = retry
 
-    async def process(self, message: IngressQueueMessage) -> MessageDecision:
+    async def process(self, message: WorkQueueMessage) -> MessageDecision:
         if len(message.body.encode("utf-8")) > MAX_PROVISIONING_COMMAND_BYTES:
             return self.retry.park(MessageCategory.INVALID)
         try:
@@ -155,7 +152,7 @@ class ConnectionEventProcessor:
         self.flows = flows
         self.retry = retry
 
-    async def process(self, message: IngressQueueMessage) -> MessageDecision:
+    async def process(self, message: WorkQueueMessage) -> MessageDecision:
         if len(message.body.encode("utf-8")) > MAX_CONNECTION_EVENT_BYTES:
             return self.retry.park(MessageCategory.INVALID)
         try:

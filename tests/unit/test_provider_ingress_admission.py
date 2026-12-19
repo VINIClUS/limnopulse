@@ -14,13 +14,14 @@ from limnopulse_core.domain.ingestion import (
     MAX_INGEST_DISTINCT_COMPONENTS,
     MQTT_DIRECT_PROVIDER_KEY,
     PROVIDER_PENDING_ACTIVATION_WINDOW,
-    PROVIDER_PENDING_MAX_RECEIVES,
+    PROVIDER_PENDING_MAX_ATTEMPTS,
     PROVIDER_PENDING_RETRY_FLOOR_SECONDS,
     BoundCredential,
     IngressAdmissionDenied,
     IngressFailureCategory,
     IngressFence,
     IngressFenceReason,
+    IngressRecordAction,
     ProviderAdmitted,
     ProviderObservationBatch,
     ProviderPayloadRejection,
@@ -72,11 +73,11 @@ from tests.support.provider_ingress_world import (
     RECEIVED_MS,
     THING,
     ProviderWorld,
+    ingress_record,
     make_provider_world,
     mqtt_account,
     payload_bytes,
     provider_body,
-    queue_message,
     reading,
 )
 
@@ -638,7 +639,7 @@ async def test_a_health_message_writes_device_metrics_through_the_normalizer() -
     }
 
     decision = await world.processor.process(
-        queue_message(provider_body(document, stream="health"))
+        ingress_record(provider_body(document, stream="health"))
     )
 
     assert decision.category == IngressFailureCategory.PROCESSED
@@ -649,9 +650,9 @@ async def test_a_health_message_writes_device_metrics_through_the_normalizer() -
 async def test_an_admitted_message_runs_the_canonical_pipeline() -> None:
     world = await make_provider_world()
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.PROCESSED
     [point] = world.writer.points
     assert point.source.source_type == SourceType.MQTT
@@ -686,9 +687,9 @@ async def test_pre_trust_rejections_are_counted_and_dropped_not_stored(name: str
     overrides, reason = PRE_TRUST[name]
     document = {"tenant_id": OTHER_TENANT, "observations": [reading()]}
 
-    decision = await world.processor.process(queue_message(provider_body(document, **overrides)))
+    decision = await world.processor.process(ingress_record(provider_body(document, **overrides)))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, reason) == 1
     assert_nothing_stored(world)
@@ -698,7 +699,7 @@ async def test_a_decommissioned_integration_is_dropped_at_admission() -> None:
     world = await make_provider_world()
     world.set_integration(status=DeviceIntegrationStatus.DECOMMISSIONED)
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, IngressAdmissionDenied.INTEGRATION_INACTIVE) == 1
@@ -709,7 +710,7 @@ async def test_a_revoked_credential_is_dropped_at_admission() -> None:
     world = await make_provider_world()
     world.set_binding(status="revoked")
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, IngressAdmissionDenied.CREDENTIAL_INACTIVE) == 1
@@ -720,9 +721,9 @@ async def test_post_trust_ownership_fields_quarantine_under_the_mapped_tenant_on
     world = await make_provider_world()
     document = {"tenant_id": OTHER_TENANT, "observations": [reading(tenantId=OTHER_TENANT)]}
 
-    decision = await world.processor.process(queue_message(provider_body(document)))
+    decision = await world.processor.process(ingress_record(provider_body(document)))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.FENCED
     assert world.writer.points == []
     [row] = world.quarantine_rows
@@ -747,9 +748,7 @@ async def test_no_quarantine_key_ever_uses_a_payload_tenant() -> None:
     ]
 
     for index, document in enumerate(documents):
-        await world.processor.process(
-            queue_message(provider_body(document), message_id=f"msg-{index}")
-        )
+        await world.processor.process(ingress_record(provider_body(document)))
 
     assert world.quarantine_rows
     assert {tenant for tenant, _ in world.store.quarantine} == {TENANT}
@@ -760,12 +759,12 @@ async def test_a_pending_credential_is_retried_with_a_floored_backoff() -> None:
     world = await make_provider_world(random=lambda: 0.0)
     world.set_binding(status="issued")
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
-    assert decision.action == "visibility"
+    assert decision.action is IngressRecordAction.RETRY
     assert decision.category == IngressFailureCategory.DEFERRED
-    assert decision.seconds is not None
-    assert decision.seconds >= PROVIDER_PENDING_RETRY_FLOOR_SECONDS
+    assert decision.delay_seconds is not None
+    assert decision.delay_seconds >= PROVIDER_PENDING_RETRY_FLOOR_SECONDS
     assert world.count("ingress_deferred_total", reason="credential_pending") == 1
     assert_nothing_stored(world)
 
@@ -775,9 +774,9 @@ async def test_data_published_before_activation_is_kept_once_the_credential_is_e
     world.set_binding(status="issued")
     body = provider_body()
 
-    first = await world.processor.process(queue_message(body))
+    first = await world.processor.process(ingress_record(body))
     world.set_binding(status="enabled")
-    second = await world.processor.process(queue_message(body, receive_count=2))
+    second = await world.processor.process(ingress_record(body, attempt=2))
 
     assert first.category == IngressFailureCategory.DEFERRED
     assert second.category == IngressFailureCategory.PROCESSED
@@ -790,24 +789,24 @@ async def test_pending_retries_cover_the_window_even_with_unlucky_jitter() -> No
     body = provider_body()
     total = 0
 
-    for receive_count in range(1, PROVIDER_PENDING_MAX_RECEIVES):
-        decision = await world.processor.process(queue_message(body, receive_count=receive_count))
+    for attempt in range(1, PROVIDER_PENDING_MAX_ATTEMPTS):
+        decision = await world.processor.process(ingress_record(body, attempt=attempt))
         assert decision.category == IngressFailureCategory.DEFERRED
-        assert decision.seconds is not None
-        total += decision.seconds
+        assert decision.delay_seconds is not None
+        total += decision.delay_seconds
 
-    assert total >= (PROVIDER_PENDING_MAX_RECEIVES - 1) * PROVIDER_PENDING_RETRY_FLOOR_SECONDS
+    assert total >= (PROVIDER_PENDING_MAX_ATTEMPTS - 1) * PROVIDER_PENDING_RETRY_FLOOR_SECONDS
 
 
-async def test_a_pending_credential_is_dropped_after_the_receive_bound() -> None:
+async def test_a_pending_credential_is_dropped_after_the_attempt_bound() -> None:
     world = await make_provider_world()
     world.set_binding(status="issued")
 
     decision = await world.processor.process(
-        queue_message(provider_body(), receive_count=PROVIDER_PENDING_MAX_RECEIVES)
+        ingress_record(provider_body(), attempt=PROVIDER_PENDING_MAX_ATTEMPTS)
     )
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, IngressAdmissionDenied.CREDENTIAL_INACTIVE) == 1
     assert_nothing_stored(world)
@@ -818,7 +817,7 @@ async def test_a_pending_credential_is_dropped_after_the_age_window() -> None:
     world.set_binding(status="issued")
     world.clock[0] = NOW + PROVIDER_PENDING_ACTIVATION_WINDOW
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, IngressAdmissionDenied.CREDENTIAL_INACTIVE) == 1
@@ -826,22 +825,23 @@ async def test_a_pending_credential_is_dropped_after_the_age_window() -> None:
 
 async def test_the_pending_activation_window_covers_every_retry() -> None:
     assert PROVIDER_PENDING_ACTIVATION_WINDOW >= timedelta(
-        seconds=(PROVIDER_PENDING_MAX_RECEIVES - 1) * PROVIDER_PENDING_RETRY_FLOOR_SECONDS
+        seconds=(PROVIDER_PENDING_MAX_ATTEMPTS - 1) * PROVIDER_PENDING_RETRY_FLOOR_SECONDS
     )
 
 
 async def test_the_per_integration_token_bucket_defers_a_flooding_integration() -> None:
     world = await make_provider_world(capacity=1, per_minute=6)
 
-    first = await world.processor.process(queue_message(provider_body()))
+    first = await world.processor.process(ingress_record(provider_body()))
     second = await world.processor.process(
-        queue_message(provider_body({"observations": [reading(value=1.0)]}))
+        ingress_record(provider_body({"observations": [reading(value=1.0)]}))
     )
 
     assert first.category == IngressFailureCategory.PROCESSED
-    assert second.action == "visibility"
+    assert second.action is IngressRecordAction.RETRY
+    assert second.counts_attempt is False
     assert second.category == IngressFailureCategory.DEFERRED
-    assert second.seconds is not None and second.seconds >= 10
+    assert second.delay_seconds is not None and second.delay_seconds >= 10
     assert world.count("ingress_deferred_total", reason="rate_limited") == 1
     assert len(world.writer.points) == 1
 
@@ -860,10 +860,10 @@ async def test_the_token_bucket_is_per_integration_and_refills() -> None:
 async def test_revocation_in_the_store_is_the_cutoff_even_while_aws_keeps_the_connection() -> None:
     world = await make_provider_world()
 
-    before = await world.processor.process(queue_message(provider_body(), message_id="a"))
+    before = await world.processor.process(ingress_record(provider_body()))
     world.set_binding(status="revoked")
     after = await world.processor.process(
-        queue_message(provider_body({"observations": [reading(value=1.0)]}), message_id="b")
+        ingress_record(provider_body({"observations": [reading(value=1.0)]}))
     )
 
     assert before.category == IngressFailureCategory.PROCESSED
@@ -876,9 +876,9 @@ async def test_a_revocation_between_admission_and_acceptance_accepts_nothing() -
     world = await make_provider_world()
     world.writer.before_write = lambda: world.set_binding(status="revoked")
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
-    assert decision.action == "delete"
+    assert decision.action is IngressRecordAction.DONE
     assert decision.category == IngressFailureCategory.REJECTED
     assert denial(world, IngressAdmissionDenied.CREDENTIAL_INACTIVE) == 1
     assert world.store.completions == {}
@@ -894,7 +894,7 @@ async def test_a_decommission_between_admission_and_acceptance_fences_the_messag
         status=DeviceIntegrationStatus.DECOMMISSIONED
     )
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.FENCED
     assert "last_accepted_at" not in world.store.connector_health.get(ACCOUNT, {})
@@ -907,7 +907,7 @@ async def test_the_production_trusted_mapping_refences_a_decommissioned_mqtt_mes
         status=DeviceIntegrationStatus.DECOMMISSIONED
     )
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.FENCED
     assert "last_accepted_at" not in world.store.connector_health.get(ACCOUNT, {})
@@ -945,7 +945,7 @@ async def test_an_invalid_provider_wire_message_is_an_invalid_envelope() -> None
     body = json.loads(provider_body())
     body["payload_b64"] = base64.b64encode(b"x").decode() + "="
 
-    decision = await world.processor.process(queue_message(json.dumps(body)))
+    decision = await world.processor.process(ingress_record(json.dumps(body)))
 
     assert decision.category == IngressFailureCategory.ENVELOPE_INVALID
     assert_nothing_stored(world)
@@ -959,7 +959,7 @@ async def test_an_integration_whose_hash_row_points_at_another_tenant_is_rejecte
         INTEGRATION,
     )
 
-    decision = await world.processor.process(queue_message(provider_body()))
+    decision = await world.processor.process(ingress_record(provider_body()))
 
     assert decision.category == IngressFailureCategory.REJECTED
     assert_nothing_stored(world)

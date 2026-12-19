@@ -142,9 +142,9 @@ async def record(
     message: IngressEnvelope,
     accepted: PipelineOutcome,
     *,
-    receive_count: int,
+    attempt: int,
 ) -> tuple[SequenceEvent, ...]:
-    recorded = await service.record_outcome(message, accepted, receive_count=receive_count)
+    recorded = await service.record_outcome(message, accepted, attempt=attempt)
     assert recorded.result is IngressAcceptanceResult.ACCEPTED
     return recorded.events
 
@@ -189,10 +189,10 @@ async def test_events_follow_the_truth_table_against_stored_state(
         await service.record_outcome(
             envelope(ingress_id="ing_" + "1" * 32),
             outcome(reading(previous[0], previous[1])),
-            receive_count=1,
+            attempt=1,
         )
 
-    events = await record(service, envelope(), outcome(reading(*pair)), receive_count=1)
+    events = await record(service, envelope(), outcome(reading(*pair)), attempt=1)
 
     assert events == (expected,)
 
@@ -204,7 +204,7 @@ async def test_a_message_is_classified_pair_by_pair_and_per_component(
     await service.record_outcome(
         envelope(ingress_id="ing_" + "1" * 32),
         outcome(reading(T0, 10), reading(T0, 100, component_id=OTHER_COMPONENT)),
-        receive_count=1,
+        attempt=1,
     )
     message = outcome(
         reading(T0 - S, 5),  # LATE; does not move prev
@@ -217,7 +217,7 @@ async def test_a_message_is_classified_pair_by_pair_and_per_component(
         reading(T0 + 2 * S, 101, component_id=OTHER_COMPONENT),  # REGRESSION
     )
 
-    events = await record(service, envelope(), message, receive_count=1)
+    events = await record(service, envelope(), message, attempt=1)
 
     assert Counter(events) == Counter(
         {
@@ -239,7 +239,7 @@ async def test_observations_without_a_sequence_produce_no_event(
     service: IngestStateService,
 ) -> None:
     events = await record(
-        service, envelope(), outcome(reading(T0, None), reading(T0 + S, None)), receive_count=1
+        service, envelope(), outcome(reading(T0, None), reading(T0 + S, None)), attempt=1
     )
 
     assert events == ()
@@ -266,7 +266,7 @@ async def test_state_is_read_once_per_message_before_the_marks(
             reading(T0 + S, 11),
             reading(T0, 4, component_id=OTHER_COMPONENT),
         ),
-        receive_count=1,
+        attempt=1,
     )
 
     assert len(reads) == 1
@@ -284,14 +284,14 @@ async def test_state_is_read_once_per_message_before_the_marks(
 async def test_a_redelivery_is_not_classified_but_still_marks(
     subject: KitSubject, service: IngestStateService, clock: Clock
 ) -> None:
-    first = await record(service, envelope(), outcome(reading(T0, 10)), receive_count=1)
+    first = await record(service, envelope(), outcome(reading(T0, 10)), attempt=1)
     clock.now = NOW + timedelta(minutes=1)
 
     redelivery = await record(
         service,
         envelope(ingress_id="ing_" + "2" * 32, received_at=RECEIVED + S),
         outcome(reading(T0 + S, 11)),
-        receive_count=2,
+        attempt=2,
     )
 
     assert first == (SequenceEvent.FIRST,)
@@ -307,15 +307,15 @@ async def test_a_redriven_message_that_never_completed_is_classified_once(
 ) -> None:
     message = envelope()
     accepted = outcome(reading(T0, 10))
-    for receive_count in (1, 3):
+    for attempt in (1, 3):
         error = store_errors()[0]
         subject.fail_next("accept_ingress", error)
         with pytest.raises(type(error)):
-            await service.record_outcome(message, accepted, receive_count=receive_count)
+            await service.record_outcome(message, accepted, attempt=attempt)
     assert subject.store.component_states == {}
 
-    assert await record(service, message, accepted, receive_count=1) == (SequenceEvent.FIRST,)
-    assert await service.record_outcome(message, accepted, receive_count=1) == RecordedOutcome(
+    assert await record(service, message, accepted, attempt=1) == (SequenceEvent.FIRST,)
+    assert await service.record_outcome(message, accepted, attempt=1) == RecordedOutcome(
         IngressAcceptanceResult.ALREADY_COMPLETED, ()
     )
 
@@ -333,7 +333,7 @@ async def test_a_replay_never_writes_or_classifies(
             reading(T0 + timedelta(days=1), 99),
             quarantined=[quarantined(QuarantineReason.METRIC_UNKNOWN)],
         ),
-        receive_count=1,
+        attempt=1,
     )
     await service.record_fence(
         replay, IngressFence(reason=IngressFenceReason.ACCOUNT_REVOKED, account_verified=True)
@@ -350,7 +350,7 @@ async def test_a_replay_never_writes_or_classifies(
 async def test_a_replay_never_makes_a_device_look_current(
     subject: KitSubject, service: IngestStateService, clock: Clock
 ) -> None:
-    await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+    await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
     before = (
         dict(subject.store.component_states[COMPONENT]),
         dict(subject.store.device_states[DEVICE]),
@@ -366,7 +366,7 @@ async def test_a_replay_never_makes_a_device_look_current(
             received_at=RECEIVED + timedelta(days=2),
         ),
         outcome(reading(T0 + timedelta(days=2), 11)),
-        receive_count=1,
+        attempt=1,
     )
 
     assert (
@@ -383,7 +383,7 @@ async def test_a_replay_never_makes_a_device_look_current(
 async def test_marks_use_received_at_for_last_seen_and_the_clock_for_ingested(
     subject: KitSubject, service: IngestStateService
 ) -> None:
-    await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+    await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
 
     state = await component_state(subject)
     assert state == ComponentIngestState(
@@ -406,7 +406,7 @@ async def test_a_redelivery_of_a_completed_message_changes_nothing(
 ) -> None:
     message = envelope()
     accepted = outcome(reading(T0, 10), quarantined=[quarantined(QuarantineReason.VALUE_INVALID)])
-    await record(service, message, accepted, receive_count=1)
+    await record(service, message, accepted, attempt=1)
     first = (
         await component_state(subject),
         await subject.repository.get_connector_health(TENANT, ACCOUNT),
@@ -414,7 +414,7 @@ async def test_a_redelivery_of_a_completed_message_changes_nothing(
     )
     clock.now = NOW + timedelta(minutes=10)
 
-    again = await service.record_outcome(message, accepted, receive_count=2)
+    again = await service.record_outcome(message, accepted, attempt=2)
 
     assert again == RecordedOutcome(IngressAcceptanceResult.ALREADY_COMPLETED, ())
     assert (
@@ -432,7 +432,7 @@ async def test_an_inactive_integration_records_no_marks_and_no_events(
         status=DeviceIntegrationStatus.DECOMMISSIONED
     )
 
-    recorded = await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+    recorded = await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
 
     assert recorded == RecordedOutcome(IngressAcceptanceResult.INTEGRATION_NOT_ACTIVE, ())
     assert subject.store.component_states == {}
@@ -448,12 +448,12 @@ async def test_an_inactive_integration_records_no_marks_and_no_events(
 async def test_a_clock_skewed_observation_never_advances_the_observed_pair(
     subject: KitSubject, service: IngestStateService, flag: QualityFlag
 ) -> None:
-    await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+    await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
 
     await service.record_outcome(
         envelope(ingress_id="ing_" + "2" * 32, received_at=RECEIVED + S),
         outcome(reading(T0 + timedelta(days=365), 99, flags=[flag])),
-        receive_count=1,
+        attempt=1,
     )
 
     state = await component_state(subject)
@@ -473,7 +473,7 @@ async def test_within_a_message_skewed_pairs_are_ignored_for_the_observed_mark(
             reading(T0 + 2 * S, 30),
             reading(T0 - timedelta(days=9000), 900, flags=[QualityFlag.CLOCK_SKEW_PAST_EXTREME]),
         ),
-        receive_count=1,
+        attempt=1,
     )
 
     state = await component_state(subject)
@@ -487,7 +487,7 @@ async def test_within_a_message_skewed_pairs_are_ignored_for_the_observed_mark(
 async def test_connector_health_marks_accepted_messages(
     subject: KitSubject, service: IngestStateService
 ) -> None:
-    await service.record_outcome(envelope(), outcome(reading(T0, None)), receive_count=1)
+    await service.record_outcome(envelope(), outcome(reading(T0, None)), attempt=1)
 
     assert await subject.repository.get_connector_health(TENANT, ACCOUNT) == ConnectorHealth(
         tenant_id=TENANT,
@@ -505,7 +505,7 @@ async def test_connector_health_marks_unresolved_deployments(
     await service.record_outcome(
         envelope(),
         outcome(quarantined=[quarantined(QuarantineReason.DEPLOYMENT_UNRESOLVED)]),
-        receive_count=1,
+        attempt=1,
     )
 
     health = await subject.repository.get_connector_health(TENANT, ACCOUNT)
@@ -536,7 +536,7 @@ async def test_connector_health_keeps_the_greatest_reason_of_a_message(
                 quarantined(QuarantineReason.METRIC_UNKNOWN),
             ],
         ),
-        receive_count=1,
+        attempt=1,
     )
 
     health = await subject.repository.get_connector_health(TENANT, ACCOUNT)
@@ -593,7 +593,7 @@ async def test_store_failures_propagate_unwrapped(
     for error in store_errors():
         subject.fail_next(operation, error)
         with pytest.raises(type(error)) as raised:
-            await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+            await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
         assert raised.value is error
 
 
@@ -604,7 +604,7 @@ async def test_a_failed_state_read_applies_no_marks(
     subject.fail_next("get_component_states", store_errors()[0])
 
     with pytest.raises(type(store_errors()[0])):
-        await service.record_outcome(envelope(), outcome(reading(T0, 10)), receive_count=1)
+        await service.record_outcome(envelope(), outcome(reading(T0, 10)), attempt=1)
 
     assert subject.store.component_states == {}
     assert subject.store.connector_health == {}

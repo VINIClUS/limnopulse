@@ -49,11 +49,11 @@ class IngestStateService:
         envelope: IngressEnvelope,
         outcome: PipelineOutcome,
         *,
-        receive_count: int,
+        attempt: int,
         certificate: CertificateGuard | None = None,
     ) -> RecordedOutcome:
         events: tuple[SequenceEvent, ...] = ()
-        if not envelope.replay and receive_count == 1:
+        if not envelope.replay and attempt == 1:
             events = await self._classify(envelope, outcome)
         now = self.clock()
         result = await self.repository.accept_ingress(

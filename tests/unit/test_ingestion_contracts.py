@@ -19,11 +19,13 @@ from pydantic import BaseModel, ValidationError
 from limnopulse_api.api.v2.schemas import integrations as integration_schemas
 from limnopulse_core.adapters.dynamodb_v2 import canonical_timestamp_key
 from limnopulse_core.core.errors import (
-    IngressMessageTooLarge,
-    IngressQueueError,
+    IngressRecordTooLarge,
+    IngressStreamError,
     LimnopulseError,
+    WorkQueueError,
 )
-from limnopulse_core.domain import ingestion, v2_common
+from limnopulse_core.domain import ingestion, v2_common, work_queue
+from limnopulse_core.domain.backoff import full_jitter_backoff_seconds
 from limnopulse_core.domain.devices_v2 import DeviceStatus
 from limnopulse_core.domain.ids import (
     new_ingress_id,
@@ -50,9 +52,9 @@ from limnopulse_core.domain.ingestion import (
     IngressFailureCategory,
     IngressFence,
     IngressFenceReason,
-    IngressMessageAction,
     IngressMessageOutcome,
-    IngressQueueMessage,
+    IngressRecord,
+    IngressRecordAction,
     ProviderObservationBatch,
     QuarantineEntry,
     QuarantineEntryKind,
@@ -66,7 +68,6 @@ from limnopulse_core.domain.ingestion import (
     build_trusted_context,
     classify_fence,
     ingest_audit_item,
-    ingress_backoff_seconds,
     require_metric_labels,
     resolve_component_selectors,
 )
@@ -107,10 +108,7 @@ from tests.support.ingestion_contract_kits import (
     device,
     device_integration,
     envelope,
-    envelope_of_message_bytes,
-    ingress_message_bytes,
     integration_account,
-    multibyte_envelope,
     source_observation,
 )
 
@@ -133,16 +131,14 @@ def test_every_constant_has_its_exact_value() -> None:
     assert ingestion.MAX_INGEST_BODY_BYTES == 163_840
     assert ingestion.MAX_INGEST_OBSERVATIONS == 1_000 == MAX_OBSERVATIONS_PER_BATCH
     assert ingestion.MAX_INGEST_DISTINCT_COMPONENTS == 32
-    assert ingestion.MAX_INGRESS_MESSAGE_BYTES == 262_144
-    assert ingestion.INGRESS_SCHEMA_ATTRIBUTE_BYTES == 31
-    assert ingestion.INGRESS_SCHEMA_ATTRIBUTE_BYTES == len("schema") + len("String") + len(
-        "telemetry-ingress@1"
-    )
+    assert ingestion.MAX_INGRESS_RECORD_BYTES == 1_048_576
+    assert ingestion.INGRESS_RETRY_ATTEMPTS == 8
+    assert ingestion.PROVIDER_PENDING_MAX_ATTEMPTS == 7
     assert ingestion.MAX_ENVELOPE_EXCERPT_BYTES == 2_048
     assert ingestion.QUARANTINE_TTL == timedelta(days=14)
     assert ingestion.CONNECTOR_VERSION_PATTERN == r"^[\x21-\x7e]{1,64}$"
-    assert ingestion.PERMANENT_VISIBILITY_SECONDS == 60
-    assert ingestion.MAX_VISIBILITY_SECONDS == 43_200
+    assert work_queue.PERMANENT_VISIBILITY_SECONDS == 60
+    assert work_queue.MAX_VISIBILITY_SECONDS == 43_200
 
 
 def test_ingress_ids_use_their_prefix_and_are_random() -> None:
@@ -178,16 +174,19 @@ def test_replay_ingress_id_is_deterministic_over_the_sorted_group_keys() -> None
     assert expected == "ing_" + uuid5(NAMESPACE_URL, "limnopulse:replay:a#1,b#2").hex
 
 
-def test_queue_errors_are_application_errors() -> None:
-    retryable = IngressQueueError("send failed", retryable=True)
-    permanent = IngressQueueError("bad queue", retryable=False)
-    too_large = IngressMessageTooLarge("envelope too large")
+@pytest.mark.parametrize("error", [WorkQueueError, IngressStreamError])
+def test_transport_errors_are_application_errors(error: type[WorkQueueError]) -> None:
+    retryable = error("send failed", retryable=True)
+    permanent = error("bad transport", retryable=False)
 
     assert isinstance(retryable, LimnopulseError) and retryable.retryable is True
     assert permanent.retryable is False
-    assert isinstance(too_large, LimnopulseError)
     with pytest.raises(TypeError):
-        IngressQueueError("positional retryable", True)  # type: ignore[misc]
+        error("positional retryable", True)  # type: ignore[misc]
+
+
+def test_record_too_large_is_an_application_error() -> None:
+    assert isinstance(IngressRecordTooLarge("record too large"), LimnopulseError)
 
 
 # Enums and model shapes ----------------------------------------------------------------------
@@ -252,7 +251,7 @@ def test_queue_errors_are_application_errors() -> None:
                 "duplicate",
             },
         ),
-        (IngressMessageAction, {"delete", "permanent", "backoff"}),
+        (IngressRecordAction, {"done", "retry", "dead_letter"}),
         (IngressMessageOutcome, {"processed", "fenced", "retry", "permanent", "dropped"}),
     ],
     ids=lambda value: getattr(value, "__name__", ""),
@@ -361,7 +360,8 @@ MODEL_FIELDS: dict[type, set[str]] = {
     IngressDefer: {"reason"},
     IngressDenial: {"reason"},
     TrustedIngress: {"context", "observations"},
-    IngressQueueMessage: {"message_id", "receipt_handle", "body", "receive_count", "sent_at"},
+    IngressRecord: {"body", "attempt", "received_at"},
+    ingestion.DeadLetter: {"body", "category", "attempt", "dead_lettered_at"},
 }
 
 
@@ -721,22 +721,10 @@ def test_largest_valid_body_never_exceeds_the_message_guard(
         ],
     )
 
-    size = ingress_message_bytes(message)
+    size = len(message.to_json().encode("utf-8"))
 
     assert len(body) > ingestion.MAX_INGEST_BODY_BYTES - 4_096
-    assert size == len(message.to_json().encode("utf-8")) + ingestion.INGRESS_SCHEMA_ATTRIBUTE_BYTES
-    assert size <= ingestion.MAX_INGRESS_MESSAGE_BYTES
-
-
-def test_kit_size_helpers_build_exact_envelopes() -> None:
-    limit = ingestion.MAX_INGRESS_MESSAGE_BYTES
-
-    for target in (limit, limit + 1):
-        message = envelope_of_message_bytes(target)
-        assert len(message.to_json().encode("utf-8")) + 31 == target
-        assert len(message.observations) <= ingestion.MAX_INGEST_OBSERVATIONS
-    multibyte = multibyte_envelope().to_json()
-    assert len(multibyte) + 31 <= limit < len(multibyte.encode("utf-8")) + 31
+    assert size <= ingestion.MAX_INGRESS_RECORD_BYTES
 
 
 def test_unicode_expansion_vector_stays_within_the_bound() -> None:
@@ -754,7 +742,7 @@ def test_unicode_expansion_vector_stays_within_the_bound() -> None:
     text = message.to_json()
 
     assert EMOJI in text and "\\ud83d" not in text
-    assert ingress_message_bytes(message) <= ingestion.MAX_INGRESS_MESSAGE_BYTES
+    assert len(text.encode("utf-8")) <= ingestion.MAX_INGRESS_RECORD_BYTES
 
 
 # Quarantine rows -----------------------------------------------------------------------------
@@ -1311,26 +1299,26 @@ def test_bucket_refill_is_per_minute_over_sixty() -> None:
 def test_failure_table_is_frozen() -> None:
     category = IngressFailureCategory
     outcome = IngressMessageOutcome
-    action = IngressMessageAction
+    action = IngressRecordAction
 
     assert dict(INGRESS_FAILURE_TABLE) == {
-        category.ENVELOPE_INVALID: (outcome.PERMANENT, action.PERMANENT),
-        category.FENCED: (outcome.FENCED, action.DELETE),
-        category.FENCED_UNVERIFIED: (outcome.PERMANENT, action.PERMANENT),
-        category.DEFERRED: (outcome.RETRY, action.BACKOFF),
-        category.UNEXPECTED: (outcome.RETRY, action.BACKOFF),
-        category.STORE_UNAVAILABLE: (outcome.RETRY, action.BACKOFF),
-        category.WRITE_RETRYABLE: (outcome.RETRY, action.BACKOFF),
-        category.WRITE_PERMANENT: (outcome.PERMANENT, action.PERMANENT),
-        category.CONTRACT_VIOLATION: (outcome.PERMANENT, action.PERMANENT),
-        category.PROCESSED: (outcome.PROCESSED, action.DELETE),
-        category.REJECTED: (outcome.DROPPED, action.DELETE),
-        category.DUPLICATE: (outcome.PROCESSED, action.DELETE),
+        category.ENVELOPE_INVALID: (outcome.PERMANENT, action.DEAD_LETTER),
+        category.FENCED: (outcome.FENCED, action.DONE),
+        category.FENCED_UNVERIFIED: (outcome.PERMANENT, action.DEAD_LETTER),
+        category.DEFERRED: (outcome.RETRY, action.RETRY),
+        category.UNEXPECTED: (outcome.RETRY, action.RETRY),
+        category.STORE_UNAVAILABLE: (outcome.RETRY, action.RETRY),
+        category.WRITE_RETRYABLE: (outcome.RETRY, action.RETRY),
+        category.WRITE_PERMANENT: (outcome.PERMANENT, action.DEAD_LETTER),
+        category.CONTRACT_VIOLATION: (outcome.PERMANENT, action.DEAD_LETTER),
+        category.PROCESSED: (outcome.PROCESSED, action.DONE),
+        category.REJECTED: (outcome.DROPPED, action.DONE),
+        category.DUPLICATE: (outcome.PROCESSED, action.DONE),
     }
 
 
 @pytest.mark.parametrize(
-    ("receive_count", "draw", "base", "cap", "expected"),
+    ("attempt", "draw", "base", "cap", "expected"),
     [
         (1, 1.0, 30, 900, 30),
         (2, 1.0, 30, 900, 60),
@@ -1342,20 +1330,18 @@ def test_failure_table_is_frozen() -> None:
         (3, 0.0, 30, 900, 1),
         (2, 0.333, 30, 900, 20),
         (10, 1.0, 900, 43_200, 43_200),
-        (10, 1.0, 900, 50_000, 43_200),
+        (10, 1.0, 900, 50_000, 50_000),
     ],
 )
 def test_backoff_is_full_jitter_and_clamped(
-    receive_count: int, draw: float, base: int, cap: int, expected: int
+    attempt: int, draw: float, base: int, cap: int, expected: int
 ) -> None:
-    assert (
-        ingress_backoff_seconds(receive_count, base=base, cap=cap, random=lambda: draw) == expected
-    )
+    assert full_jitter_backoff_seconds(attempt, base=base, cap=cap, random=lambda: draw) == expected
 
 
 def test_backoff_defaults_are_thirty_and_nine_hundred() -> None:
-    assert ingress_backoff_seconds(1, random=lambda: 1.0) == 30
-    assert ingress_backoff_seconds(9, random=lambda: 1.0) == 900
+    assert full_jitter_backoff_seconds(1, random=lambda: 1.0) == 30
+    assert full_jitter_backoff_seconds(9, random=lambda: 1.0) == 900
 
 
 EXPECTED_METRICS = {
@@ -1372,8 +1358,8 @@ EXPECTED_METRICS = {
     "ingress_sequence_events_total": {"event": {item.value for item in SequenceEvent}},
     "ingress_write_failures_total": {"retryable": {"true", "false"}},
     "ingress_normalization_duration_seconds": {},
-    "ingress_queue_age_seconds": {},
-    "ingress_dlq_redriven_total": {"result": {"redriven", "failed"}},
+    "ingress_dead_lettered_total": {"category": {item.value for item in IngressFailureCategory}},
+    "ingress_replayed_total": {"result": {"replayed", "skipped", "failed"}},
     "ingress_quarantine_replayed_total": {"result": {"replayed", "skipped", "failed"}},
 }
 
@@ -1387,7 +1373,7 @@ def test_metric_names_and_label_values_are_closed() -> None:
 
 def test_require_metric_labels_accepts_only_closed_values() -> None:
     require_metric_labels("ingress_fenced_total", {"reason": "account_revoked"})
-    require_metric_labels("ingress_queue_age_seconds", {})
+    require_metric_labels("ingress_normalization_duration_seconds", {})
     require_metric_labels(
         "ingress_messages_total", {"outcome": "retry", "category": "store_unavailable"}
     )
@@ -1397,7 +1383,7 @@ def test_require_metric_labels_accepts_only_closed_values() -> None:
         ("ingress_fenced_total", {}),
         ("ingress_fenced_total", {"reason": "tenant-a"}),
         ("ingress_fenced_total", {"reason": "account_revoked", "tenant_id": TENANT}),
-        ("ingress_queue_age_seconds", {"device_id": DEVICE}),
+        ("ingress_normalization_duration_seconds", {"device_id": DEVICE}),
         ("ingress_messages_total", {"outcome": "retry"}),
     ]:
         with pytest.raises(ValueError):

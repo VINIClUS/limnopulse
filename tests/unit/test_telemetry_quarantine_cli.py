@@ -5,13 +5,13 @@ The CLI is driven through two seams:
 
 - `await run(argv, *, quarantine, ingest_state, producer, metrics, out, clock) -> int` over the
   P3-00 in-memory port fakes (`FakeQuarantineRepository`, `FakeIngestStateRepository`,
-  `FakeIngressQueue`, `RecordingTelemetryMetrics`);
-- `main(argv, *, settings, dynamodb_client, sqs_client, metrics, out, err, clock) -> int`, the
+  `FakeIngressStream`, `RecordingTelemetryMetrics`);
+- `main(argv, *, settings, dynamodb_client, kinesis_client, metrics, out, err, clock) -> int`, the
   composition: it reads only existing and P3-00 WorkerSettings fields, builds its own boto3 clients
   unless they are injected, and uses a JSON-lines stderr metrics sink unless `metrics` is given.
 
 Output is JSON lines on `out`: one object per entry and a final summary object carrying
-`"command"`. Exit codes: 0 ok (a dry run included), 1 error (usage, store, queue or settings),
+`"command"`. Exit codes: 0 ok (a dry run included), 1 error (usage, store, stream or settings),
 3 partial (an applied replay or dismiss with any skipped or failed entry). Dry run is the default;
 only `--apply` sends or writes. Errors are reported as a fixed category, never an exception text.
 
@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from limnopulse_core.core.errors import ConflictError, IngressMessageTooLarge, IngressQueueError
+from limnopulse_core.core.errors import ConflictError, IngressRecordTooLarge, IngressStreamError
 from limnopulse_core.domain.ids import replay_ingress_id
 from limnopulse_core.domain.ingestion import (
     IngressEnvelope,
@@ -76,7 +76,7 @@ from tests.support.ingestion_contract_kits import (
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 from tests.support.ingestion_fakes import (
     FakeIngestStateRepository,
-    FakeIngressQueue,
+    FakeIngressStream,
     FakeQuarantineRepository,
     Faults,
     IngestionStore,
@@ -103,7 +103,7 @@ class Harness:
         self.store.now = NOW
         self.quarantine = FakeQuarantineRepository(self.store)
         self.ingest_state = FakeIngestStateRepository(self.store)
-        self.queue = FakeIngressQueue(self.faults)
+        self.stream = FakeIngressStream(self.faults)
         self.metrics = RecordingTelemetryMetrics()
         self.out = io.StringIO()
 
@@ -117,7 +117,7 @@ class Harness:
             list(argv),
             quarantine=self.quarantine,
             ingest_state=self.ingest_state,
-            producer=self.queue,
+            producer=self.stream,
             metrics=self.metrics,
             out=self.out,
             clock=lambda: NOW,
@@ -135,10 +135,7 @@ class Harness:
         return summaries[0]
 
     def sent(self) -> list[IngressEnvelope]:
-        return [
-            IngressEnvelope.model_validate_json(message["body"])
-            for message in self.queue.messages.values()
-        ]
+        return [IngressEnvelope.model_validate_json(body) for _, body, _ in self.stream.records]
 
     def row(self, entry: QuarantineEntry) -> QuarantineEntry:
         return self.store.quarantine[(entry.tenant_id, entry.entry_key)]
@@ -285,7 +282,8 @@ async def test_replay_apply_sends_one_new_envelope_with_the_stored_fields(harnes
     assert replay.received_at == RECEIVED
     assert replay.mapping_versions == PINNED_VERSIONS
     assert replay.connector_version == "fw-1.2"
-    body = json.loads(next(iter(harness.queue.messages.values()))["body"])
+    body = json.loads(harness.stream.records[0][1])
+    assert harness.stream.records[0][2] == replay.device_integration_id
     assert body["replay"] is True and body["replay_of"] == INGRESS
     assert body["mapping_versions"] == PINNED_VERSIONS.model_dump(mode="json")
     for entry in entries:
@@ -432,14 +430,14 @@ async def test_replay_counts_a_repeated_entry_key_once(harness) -> None:
 
 
 @pytest.mark.parametrize(
-    "error", [IngressQueueError(SENTINEL, retryable=True), IngressMessageTooLarge(SENTINEL)]
+    "error", [IngressStreamError(SENTINEL, retryable=True), IngressRecordTooLarge(SENTINEL)]
 )
 @pytest.mark.asyncio
 async def test_replay_marks_nothing_when_the_send_fails(harness, error) -> None:
     failing, _ = _fenced(2)
     succeeding, _ = _fenced(1, ingress_id=OTHER_INGRESS)
     await harness.seed([*failing, *succeeding])
-    harness.faults.fail_next("send", error)
+    harness.faults.fail_next("put", error)
 
     keys = _keys([*failing, *succeeding])
     code = await harness.run("replay", "--tenant", TENANT, "--entry", *keys, "--apply")
@@ -537,7 +535,7 @@ async def test_replay_dry_run_is_the_default_and_sends_and_writes_nothing(harnes
     )
 
     assert code == 0
-    assert harness.queue.messages == {}
+    assert harness.stream.records == []
     assert harness.store.quarantine == before
     assert harness.metrics.records == []
     results = {line["entry_key"]: line for line in harness.entry_lines()}
@@ -559,7 +557,7 @@ async def test_replay_store_failure_exits_1_without_sending_or_leaking(harness) 
     code = await harness.run("replay", "--tenant", TENANT, "--entry", *_keys(entries), "--apply")
 
     assert code == telemetry_quarantine.EXIT_ERROR == 1
-    assert harness.queue.messages == {}
+    assert harness.stream.records == []
     assert {harness.row(entry).status for entry in entries} == {QuarantineEntryStatus.OPEN}
     assert SENTINEL not in harness.out.getvalue()
     assert harness.lines() and "error" in harness.lines()[-1]
@@ -586,7 +584,7 @@ async def test_dismiss_apply_transitions_with_the_read_version(harness) -> None:
     assert {line["result"] for line in harness.entry_lines()} == {"dismissed"}
     assert harness.summary()["command"] == "dismiss"
     assert harness.summary()["dismissed"] == 2
-    assert harness.queue.messages == {}
+    assert harness.stream.records == []
 
 
 class StaleReadQuarantine:
@@ -795,7 +793,7 @@ async def test_health_prints_the_connector_health_row_read_only(harness) -> None
     assert await harness.run("health", "--tenant", TENANT, "--account", ACCOUNT) == 0
 
     assert harness.store.connector_health == before
-    assert harness.store.quarantine == {} and harness.queue.messages == {}
+    assert harness.store.quarantine == {} and harness.stream.records == []
     (line,) = harness.lines()
     assert line["command"] == "health" and line["found"] is True
     health = line["health"]
@@ -858,20 +856,20 @@ async def test_output_never_carries_raw_identifiers_or_excerpts(harness) -> None
 def test_usage_errors_exit_1_without_echoing_argv(argv, capsys) -> None:
     out, err = io.StringIO(), io.StringIO()
 
-    dynamodb, sqs = IngestionDynamoClient(), RecordingSqsClient()
+    dynamodb, kinesis = IngestionDynamoClient(), RecordingKinesisClient()
 
     code = telemetry_quarantine.main(
         list(argv),
         settings=_settings(),
         dynamodb_client=dynamodb,
-        sqs_client=sqs,
+        kinesis_client=kinesis,
         metrics=RecordingTelemetryMetrics(),
         out=out,
         err=err,
     )
 
     assert code == 1
-    assert sqs.sent == [] and dynamodb.items == {}
+    assert kinesis.sent == [] and dynamodb.items == {}
     captured = capsys.readouterr()
     assert SENTINEL not in out.getvalue() + err.getvalue() + captured.out + captured.err
 
@@ -898,25 +896,23 @@ class RecordingClient:
         return call
 
 
-class RecordingSqsClient:
-    """A boto3 SQS client stand-in that records `send_message` calls."""
-
+class RecordingKinesisClient:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
 
-    def send_message(self, **kwargs: Any) -> dict[str, Any]:
+    def put_record(self, **kwargs: Any) -> dict[str, Any]:
         self.sent.append(kwargs)
-        return {"MessageId": f"msg-{len(self.sent)}"}
+        return {"SequenceNumber": f"{len(self.sent):056d}"}
 
 
 TABLE = "OperatorDomain"
-QUEUE_URL = "http://sqs.local/000000000000/limnopulse-telemetry-ingress"
+STREAM_NAME = "limnopulse-telemetry"
 
 
 def _settings(**overrides: Any) -> WorkerSettings:
     values: dict[str, Any] = {
         "dynamodb_domain_table": TABLE,
-        "sqs_telemetry_ingress_queue_url": QUEUE_URL,
+        "telemetry_stream_name": STREAM_NAME,
     }
     values.update(overrides)
     return WorkerSettings(_env_file=None, **values)
@@ -930,9 +926,9 @@ async def _seed_dynamo(client: IngestionDynamoClient) -> list[QuarantineEntry]:
 
 
 @pytest.mark.asyncio
-async def test_main_composes_dynamodb_and_sqs_from_settings() -> None:
+async def test_main_composes_dynamodb_and_kinesis_from_settings() -> None:
     raw = IngestionDynamoClient()
-    sqs = RecordingSqsClient()
+    kinesis = RecordingKinesisClient()
     entries = await _seed_dynamo(raw)
     dynamodb = RecordingClient(raw)
     metrics = RecordingTelemetryMetrics()
@@ -942,7 +938,7 @@ async def test_main_composes_dynamodb_and_sqs_from_settings() -> None:
         ["replay", "--tenant", TENANT, "--entry", *_keys(entries), "--apply"],
         settings=_settings(),
         dynamodb_client=dynamodb,
-        sqs_client=sqs,
+        kinesis_client=kinesis,
         metrics=metrics,
         out=out,
         err=io.StringIO(),
@@ -950,11 +946,13 @@ async def test_main_composes_dynamodb_and_sqs_from_settings() -> None:
     )
 
     assert code == 0
-    (call,) = sqs.sent
-    assert call["QueueUrl"] == QUEUE_URL
+    (call,) = kinesis.sent
+    assert call["StreamName"] == STREAM_NAME
     # The operator policy (P3-02 IAM) allows only Query, GetItem and UpdateItem on the domain table.
     assert dynamodb.operations and set(dynamodb.operations) <= {"query", "get_item", "update_item"}
-    assert IngressEnvelope.model_validate_json(call["MessageBody"]) == _expected_envelope(entries)
+    assert IngressEnvelope.model_validate_json(call["Data"].decode("utf-8")) == _expected_envelope(
+        entries
+    )
     repository = DynamoQuarantineRepository(TABLE, raw, clock=lambda: NOW)
     for entry in entries:
         row = await repository.get_quarantine_entry(TENANT, entry.entry_key)
@@ -963,16 +961,16 @@ async def test_main_composes_dynamodb_and_sqs_from_settings() -> None:
 
 
 @pytest.mark.asyncio
-async def test_main_without_a_queue_url_refuses_to_replay() -> None:
+async def test_main_without_a_stream_name_refuses_to_replay() -> None:
     dynamodb = IngestionDynamoClient()
-    sqs = RecordingSqsClient()
+    kinesis = RecordingKinesisClient()
     entries = await _seed_dynamo(dynamodb)
 
     code = await _main_in_thread(
         ["replay", "--tenant", TENANT, "--entry", *_keys(entries), "--apply"],
-        settings=_settings(sqs_telemetry_ingress_queue_url=""),
+        settings=_settings(telemetry_stream_name=""),
         dynamodb_client=dynamodb,
-        sqs_client=sqs,
+        kinesis_client=kinesis,
         metrics=RecordingTelemetryMetrics(),
         out=io.StringIO(),
         err=io.StringIO(),
@@ -980,7 +978,7 @@ async def test_main_without_a_queue_url_refuses_to_replay() -> None:
     )
 
     assert code == 1
-    assert sqs.sent == []
+    assert kinesis.sent == []
     repository = DynamoQuarantineRepository(TABLE, dynamodb, clock=lambda: NOW)
     row = await repository.get_quarantine_entry(TENANT, entries[0].entry_key)
     assert row is not None and row.status == QuarantineEntryStatus.OPEN
@@ -997,7 +995,7 @@ async def test_main_lists_through_dynamodb_and_emits_metrics_as_json_lines_on_st
             ["list", "--tenant", TENANT],
             settings=_settings(),
             dynamodb_client=dynamodb,
-            sqs_client=RecordingSqsClient(),
+            kinesis_client=RecordingKinesisClient(),
             out=out,
             err=err,
             clock=lambda: NOW,
@@ -1012,7 +1010,7 @@ async def test_main_lists_through_dynamodb_and_emits_metrics_as_json_lines_on_st
         ["replay", "--tenant", TENANT, "--entry", *_keys(entries), "--apply"],
         settings=_settings(),
         dynamodb_client=dynamodb,
-        sqs_client=RecordingSqsClient(),
+        kinesis_client=RecordingKinesisClient(),
         out=out,
         err=err,
         clock=lambda: NOW,
@@ -1040,17 +1038,17 @@ async def _main_in_thread(argv: list[str], **kwargs: Any) -> int:
 
 def test_main_builds_its_own_clients_from_settings(monkeypatch) -> None:
     built: list[dict[str, Any]] = []
-    dynamodb, sqs = IngestionDynamoClient(), RecordingSqsClient()
+    dynamodb, kinesis = IngestionDynamoClient(), RecordingKinesisClient()
 
     def client(service: str, **kwargs: Any) -> Any:
         built.append({"service": service, **kwargs})
-        return dynamodb if service == "dynamodb" else sqs
+        return dynamodb if service == "dynamodb" else kinesis
 
     monkeypatch.setattr(telemetry_quarantine.boto3, "client", client)
     settings = _settings(
         aws_region="sa-east-1",
         dynamodb_endpoint_url="http://dynamodb.local:8001",
-        sqs_endpoint_url="http://sqs.local:9324",
+        kinesis_endpoint_url="http://kinesis.local:4567",
     )
 
     code = telemetry_quarantine.main(
@@ -1066,6 +1064,5 @@ def test_main_builds_its_own_clients_from_settings(monkeypatch) -> None:
     by_service = {item["service"]: item for item in built}
     assert by_service["dynamodb"]["region_name"] == "sa-east-1"
     assert by_service["dynamodb"]["endpoint_url"] == "http://dynamodb.local:8001"
-    if "sqs" in by_service:
-        assert by_service["sqs"]["region_name"] == "sa-east-1"
-        assert by_service["sqs"]["endpoint_url"] == "http://sqs.local:9324"
+    assert by_service["kinesis"]["region_name"] == "sa-east-1"
+    assert by_service["kinesis"]["endpoint_url"] == "http://kinesis.local:4567"

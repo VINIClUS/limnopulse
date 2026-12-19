@@ -2,7 +2,7 @@
 methods beyond these. Every contract kit in `tests/support/ingestion_contract_kits.py` runs
 against the fakes and, in the owning task, against the real adapter."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -12,6 +12,7 @@ from limnopulse_core.domain.ingestion import (
     BoundCredential,
     ComponentIngestState,
     ConnectorHealth,
+    DeadLetter,
     IngestMarks,
     IngressAcceptance,
     IngressAcceptanceResult,
@@ -19,7 +20,6 @@ from limnopulse_core.domain.ingestion import (
     IngressDenial,
     IngressEnvelope,
     IngressFence,
-    IngressQueueMessage,
     QuarantineEntry,
     QuarantineEntryStatus,
     QuarantinePage,
@@ -34,20 +34,20 @@ from limnopulse_core.domain.integrations import (
 
 __all__ = [
     "ConsistentDeviceReader",
+    "DeadLetterSink",
     "ExternalIdentityResolver",
     "IngestMarks",
     "IngestStateRepository",
     "IngressDefer",
     "IngressDenial",
     "IngressFence",
-    "IngressQueueConsumer",
-    "IngressQueueMessage",
-    "IngressQueueProducer",
     "IngressRateLimiter",
+    "IngressRecordProducer",
     "IntegrationLifecycleRepository",
     "ProviderCredentialReader",
     "QuarantinePage",
     "QuarantineRepository",
+    "TelemetryArchive",
     "TelemetryMetrics",
     "TrustedIngress",
     "TrustedMapping",
@@ -108,25 +108,22 @@ class TrustedMapping(Protocol):
 
 
 @runtime_checkable
-class IngressQueueProducer(Protocol):
-    async def send(self, envelope: IngressEnvelope) -> str:
-        """Message id; `IngressMessageTooLarge` or `IngressQueueError`."""
-        ...
-
-    async def send_raw(self, body: str) -> str:
-        """Redrive only."""
-        ...
+class IngressRecordProducer(Protocol):
+    async def put(self, body: str, *, partition_key: str) -> str: ...
 
 
 @runtime_checkable
-class IngressQueueConsumer(Protocol):
-    async def receive(
-        self, *, max_messages: int, wait_seconds: int, visibility_seconds: int
-    ) -> list[IngressQueueMessage]: ...
+class DeadLetterSink(Protocol):
+    async def put_dead_letter(self, letter: DeadLetter) -> None: ...
 
-    async def delete(self, message: IngressQueueMessage) -> None: ...
 
-    async def change_visibility(self, message: IngressQueueMessage, seconds: int) -> None: ...
+@runtime_checkable
+class TelemetryArchive(Protocol):
+    def archived_bodies(self, *, start: datetime, end: datetime) -> AsyncIterator[str]: ...
+
+    def dead_letters(self) -> AsyncIterator[DeadLetter]: ...
+
+    async def delete_dead_letter(self, letter: DeadLetter) -> None: ...
 
 
 @runtime_checkable

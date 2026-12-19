@@ -48,9 +48,15 @@ def _is_scan_paginator_call(node: ast.Call) -> bool:
     )
 
 
+def _hidden(root: Path, path: Path) -> bool:
+    return any(part.startswith(".") for part in path.relative_to(root).parts)
+
+
 def python_offenders(root: Path) -> list[str]:
     offenders: list[str] = []
     for path in root.rglob("*.py"):
+        if _hidden(root, path):
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         scan_aliases: set[str] = set()
         for node in ast.walk(tree):
@@ -199,6 +205,19 @@ def test_python_offenders_detect_only_scan_attribute_calls(tmp_path, monkeypatch
     root.mkdir()
     (root / "offender.py").write_text("client . scan ({} )\n", encoding="utf-8")
     (root / "allowed.py").write_text("scan()\nclient.Scan()\n", encoding="utf-8")
+
+    assert python_offenders(root) == ["src/offender.py"]
+
+
+def test_python_offenders_skip_hidden_directories_such_as_a_local_venv(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    root = tmp_path / "src"
+    site = root / "stream" / ".venv" / "lib"
+    site.mkdir(parents=True)
+    (site / "vendored.py").write_text("client.scan()\n", encoding="utf-8")
+    (root / "offender.py").write_text("client.scan()\n", encoding="utf-8")
 
     assert python_offenders(root) == ["src/offender.py"]
 

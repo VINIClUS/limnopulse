@@ -771,10 +771,10 @@ def roles() -> dict[str, dict[str, Any]]:
 
 
 def test_the_identifiers_follow_the_role_table_conventions() -> None:
-    ingest = roles()["telemetry-ingest"]
+    stream = roles()["telemetry-stream"]
     role = ids.PROVISIONING_ROLE
 
-    assert ingest["iam_principal"] == "telemetry_ingest"
+    assert stream["iam_principal"] == "telemetry_stream"
     assert ids.PROVISIONING_COMPOSE_SERVICE == f"{role}-worker"
     assert ids.PROVISIONING_IAM_PRINCIPAL == role.replace("-", "_")
     assert ids.PROVISIONING_WORKER_MODULE == "limnopulse_workers." + role.replace("-", "_")

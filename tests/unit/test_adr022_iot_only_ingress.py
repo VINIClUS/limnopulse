@@ -10,7 +10,11 @@ from fastapi import FastAPI
 
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
-from limnopulse_core.domain.ingestion import IngressFailureCategory, IngressQueueMessage
+from limnopulse_core.domain.ingestion import (
+    IngressFailureCategory,
+    IngressRecord,
+    IngressRecordAction,
+)
 from limnopulse_workers.services.ingest_processor import IngestMessageProcessor
 from tests.support.ingestion_contract_kits import RECEIVED, envelope
 
@@ -301,14 +305,8 @@ def _processor() -> IngestMessageProcessor:
     )
 
 
-def _message(body: str) -> IngressQueueMessage:
-    return IngressQueueMessage(
-        message_id="msg-1",
-        receipt_handle="rh-1",
-        body=body,
-        receive_count=1,
-        sent_at=RECEIVED,
-    )
+def _message(body: str) -> IngressRecord:
+    return IngressRecord(body=body, attempt=1, received_at=RECEIVED)
 
 
 @pytest.mark.asyncio
@@ -321,7 +319,7 @@ async def test_the_worker_accepts_a_telemetry_ingress_message_only_from_a_replay
 
     assert accepted.category is IngressFailureCategory.DUPLICATE
     assert refused.category is IngressFailureCategory.ENVELOPE_INVALID
-    assert refused.action == "visibility"
+    assert refused.action is IngressRecordAction.DEAD_LETTER
 
 
 @pytest.mark.asyncio
