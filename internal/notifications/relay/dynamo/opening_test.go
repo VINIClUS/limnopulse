@@ -2,6 +2,7 @@ package dynamo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -235,6 +236,32 @@ func TestAMalformedMembershipIsCountedAndDoesNotSilenceTheOthers(t *testing.T) {
 		if err != nil || result != (relay.WorkResult{DeliveriesCreated: 1, RecipientsExamined: 2, RecipientsMalformed: 1}) ||
 			len(client.transactInputs[0].TransactItems) != 2 {
 			t.Errorf("%s: result = %+v, %v", field, result, err)
+		}
+	}
+}
+
+func TestAMalformedMembershipIsReportedBeforeThePageCommits(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	broken := member(relayTime, "sub_1")
+	broken["created_at"] = "yesterday"
+	for _, reportErr := range []error{nil, errors.New("cloudwatch is down")} {
+		client := &fakeClient{queryOutputs: []*awssdk.QueryOutput{{Items: []map[string]types.AttributeValue{marshalMap(t, broken)}}}}
+		reported := 0
+		_, err := Store{Table: "domain", Client: client}.ExpandIntent(
+			context.Background(), openingWork(t, relayTime), relay.ExpandRequest{
+				RelayTime: relayTime, PageSize: 20,
+				ReportMalformed: func(_ context.Context, count int) error {
+					reported += count
+					if len(client.transactInputs) != 0 {
+						t.Error("the page was committed before the report")
+					}
+					return reportErr
+				},
+			},
+		)
+		if reported != 1 || errors.Is(err, relay.ErrLossUnreported) != (reportErr != nil) ||
+			(len(client.transactInputs) == 0) != (reportErr != nil) {
+			t.Errorf("reported = %d, err = %v, writes = %d", reported, err, len(client.transactInputs))
 		}
 	}
 }

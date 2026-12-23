@@ -134,7 +134,8 @@ before it records the state. When CloudWatch refuses it, the delivery stays open
 with `loss_report`, and the next run tries again.
 
 The error categories `malformed_candidate` and `malformed_recipient` mean that the relay skipped a
-corrupt row and continued with the others. A skipped recipient also counts in the `failed` metric.
+corrupt row and continued with the others. A skipped recipient also counts in the `failed` metric. If
+CloudWatch refuses that count, the members of the same page wait until it is accepted.
 
 **`failed`** is final. Find the cause:
 

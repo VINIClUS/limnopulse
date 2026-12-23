@@ -124,7 +124,7 @@ func (run *deliveryRun) recordAttempt(runCtx context.Context, err error) {
 	switch class {
 	case notifications.HandoffErrorPermanent:
 		run.fail("handoff_permanent")
-		run.settle(runCtx, notifications.DeliveryStateFailed, notifications.ReasonRejected, 0)
+		run.settleRejected(runCtx, now, notifications.ReasonRejected)
 	case notifications.HandoffErrorRetryable:
 		run.fail("handoff_retryable")
 		next := progress.ResendAt()
@@ -132,7 +132,7 @@ func (run *deliveryRun) recordAttempt(runCtx context.Context, err error) {
 			next = hinted
 		}
 		if !progress.MayResend(next) {
-			run.settle(runCtx, notifications.DeliveryStateFailed, notifications.ReasonAttemptsExhausted, 0)
+			run.settleRejected(runCtx, now, notifications.ReasonAttemptsExhausted)
 			return
 		}
 		run.save(runCtx, DeliveryUpdate{
@@ -143,6 +143,19 @@ func (run *deliveryRun) recordAttempt(runCtx context.Context, err error) {
 		run.save(runCtx, DeliveryUpdate{
 			State: notifications.DeliveryStatePending, At: now,
 			NextAt: progress.LastAttemptAt.Add(notifications.AttemptSpacing),
+		})
+	}
+}
+
+func (run *deliveryRun) settleRejected(
+	runCtx context.Context,
+	now time.Time,
+	reason notifications.SettlementReason,
+) {
+	if !run.settle(runCtx, notifications.DeliveryStateFailed, reason, 0) {
+		run.save(runCtx, DeliveryUpdate{
+			State: notifications.DeliveryStatePending, At: now,
+			NextAt: run.work.Delivery.ResendAt(), Rejected: true,
 		})
 	}
 }
@@ -197,7 +210,7 @@ func (run *deliveryRun) settle(
 	state notifications.DeliveryState,
 	reason notifications.SettlementReason,
 	failedSteps int,
-) {
+) bool {
 	loss := Loss{}
 	switch state {
 	case notifications.DeliveryStateConfirmed:
@@ -209,12 +222,12 @@ func (run *deliveryRun) settle(
 	}
 	if err := run.runner.reportLoss(runCtx, run.config, loss); err != nil {
 		run.fail("loss_report")
-		return
+		return false
 	}
 	if !run.save(runCtx, DeliveryUpdate{
 		State: state, At: run.clock().UTC(), Reason: reason, FailedSteps: failedSteps,
 	}) {
-		return
+		return true
 	}
 	run.result.settled = true
 	switch state {
@@ -228,6 +241,7 @@ func (run *deliveryRun) settle(
 	case notifications.DeliveryStateCancelled:
 		run.result.cancelled++
 	}
+	return true
 }
 
 func (run *deliveryRun) save(runCtx context.Context, update DeliveryUpdate) bool {

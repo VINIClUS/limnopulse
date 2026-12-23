@@ -583,6 +583,20 @@ func TestALossIsReportedBeforeTheDeliverySettles(t *testing.T) {
 	}
 }
 
+func TestARejectionKeepsItsCauseWhileTheLossCannotBeReported(t *testing.T) {
+	harness := newDeliveryHarness()
+	harness.provider.accepts = false
+	harness.provider.triggerErr = &notifications.HandoffError{Class: notifications.HandoffErrorPermanent}
+	harness.losses.err = errors.New("cloudwatch is down")
+	harness.relay()
+	harness.check(t, notifications.DeliveryStatePending, 1)
+	harness.losses.err = nil
+	harness.relayUntilSettled(t)
+	if harness.losses.total != (Loss{Failed: 1}) || harness.store.settlement.Reason != notifications.ReasonRejected {
+		t.Fatalf("losses = %+v, settlement = %+v", harness.losses.total, harness.store.settlement)
+	}
+}
+
 func TestALeaseTooShortForTheCallLeavesTheDeliveryForLater(t *testing.T) {
 	harness := newDeliveryHarness()
 	harness.config.LeaseTTL = harness.config.RequestTimeout + 2*harness.config.RecordTimeout

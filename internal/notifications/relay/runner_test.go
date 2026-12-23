@@ -784,7 +784,14 @@ func (*singleStore) ExpandIntent(context.Context, Work, ExpandRequest) (WorkResu
 	return WorkResult{}, errors.New("unexpected intent")
 }
 
-func (store *singleStore) ExpandDependency(context.Context, Work, ExpandRequest) (WorkResult, error) {
+func (store *singleStore) ExpandDependency(
+	ctx context.Context, _ Work, request ExpandRequest,
+) (WorkResult, error) {
+	if store.dependencyResult.RecipientsMalformed > 0 {
+		if err := request.ReportMalformed(ctx, store.dependencyResult.RecipientsMalformed); err != nil {
+			return WorkResult{}, err
+		}
+	}
 	return store.dependencyResult, store.dependencyErr
 }
 

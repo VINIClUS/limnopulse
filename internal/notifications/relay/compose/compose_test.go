@@ -90,6 +90,17 @@ func (deniedMetrics) PutMetricData(
 	return nil, errors.New("denied")
 }
 
+func TestTheRunnerReportsLossesWheneverMetricsAreEnabled(t *testing.T) {
+	config := relayConfig(t, "prod")
+	runner := buildRunner(config, aws.Config{}, deniedMetrics{}, nil)
+	if runner.Losses == nil || runner.Losses.ReportLoss(context.Background(), relay.Loss{Failed: 1}) == nil {
+		t.Fatal("a hosted relay does not report its losses")
+	}
+	if buildRunner(config, aws.Config{}, nil, nil).Losses != nil {
+		t.Fatal("a local relay reports losses")
+	}
+}
+
 func TestAFailedPublishMakesASuccessfulRunPartial(t *testing.T) {
 	summary := relay.RunSummary{Result: "success", BacklogMeasured: true}
 	publishMetrics(context.Background(), deniedMetrics{}, time.Second, &summary)

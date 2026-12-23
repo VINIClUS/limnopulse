@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"sync"
 	"time"
 
@@ -540,23 +541,26 @@ func (runner Runner) processCandidate(
 	if !acquired {
 		return candidateResult{skipped: 1}
 	}
+	reportMalformed := func(reportCtx context.Context, count int) error {
+		return runner.reportLoss(reportCtx, config, Loss{Failed: count})
+	}
 	switch claimed.Kind {
 	case notifications.WorkKindIntent:
 		fanout, expandErr := runner.Store.ExpandIntent(itemCtx, claimed, ExpandRequest{
-			RelayTime: relayTime, PageSize: config.FanoutPageSize,
+			RelayTime: relayTime, PageSize: config.FanoutPageSize, ReportMalformed: reportMalformed,
 		})
 		if expandErr != nil {
 			return runner.retryResult(ctx, claimed, relayTime, expandErr, "intent")
 		}
-		return runner.fanoutResult(ctx, config, fanout, candidateResult{processed: 1, intents: 1})
+		return fanoutResult(fanout, candidateResult{processed: 1, intents: 1})
 	case notifications.WorkKindDependency:
 		fanout, expandErr := runner.Store.ExpandDependency(itemCtx, claimed, ExpandRequest{
-			RelayTime: relayTime, PageSize: config.FanoutPageSize,
+			RelayTime: relayTime, PageSize: config.FanoutPageSize, ReportMalformed: reportMalformed,
 		})
 		if expandErr != nil {
 			return runner.retryResult(ctx, claimed, relayTime, expandErr, "dependency")
 		}
-		return runner.fanoutResult(ctx, config, fanout, candidateResult{processed: 1, dependencies: 1})
+		return fanoutResult(fanout, candidateResult{processed: 1, dependencies: 1})
 	case notifications.WorkKindDelivery:
 		result := runner.processDelivery(ctx, itemCtx, claimed, config, clock)
 		if claimed.State == string(notifications.DeliveryStatePending) && result.accepted == 0 && !result.settled {
@@ -568,21 +572,12 @@ func (runner Runner) processCandidate(
 	}
 }
 
-func (runner Runner) fanoutResult(
-	ctx context.Context,
-	config relayconfig.RunConfig,
-	fanout WorkResult,
-	result candidateResult,
-) candidateResult {
+func fanoutResult(fanout WorkResult, result candidateResult) candidateResult {
 	result.fanout = fanout
-	if fanout.RecipientsMalformed == 0 {
-		return result
-	}
-	result.withError = 1
-	result.failed = fanout.RecipientsMalformed
-	result.categories = append(result.categories, "malformed_recipient")
-	if err := runner.reportLoss(ctx, config, Loss{Failed: fanout.RecipientsMalformed}); err != nil {
-		result.categories = append(result.categories, "loss_report")
+	if fanout.RecipientsMalformed > 0 {
+		result.withError = 1
+		result.failed = fanout.RecipientsMalformed
+		result.categories = append(result.categories, "malformed_recipient")
 	}
 	return result
 }
@@ -609,6 +604,9 @@ func (runner Runner) retryResult(
 		next = retryAt
 	}
 	age := int64(relayTime.Sub(work.CreatedAt) / time.Second)
+	if errors.Is(cause, ErrLossUnreported) {
+		category = "loss_report"
+	}
 	if err := runner.Store.Reschedule(ctx, work, next); err != nil {
 		return candidateResult{withError: 1, pendingAgeSeconds: age, categories: []string{"reschedule"}}
 	}

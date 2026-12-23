@@ -19,6 +19,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+func reportMalformed(ctx context.Context, request relay.ExpandRequest, count int) error {
+	if count == 0 || request.ReportMalformed == nil {
+		return nil
+	}
+	if err := request.ReportMalformed(ctx, count); err != nil {
+		return fmt.Errorf("%w: %w", relay.ErrLossUnreported, err)
+	}
+	return nil
+}
+
 func (store Store) commitFanoutPage(
 	ctx context.Context,
 	work relay.Work,
@@ -27,6 +37,9 @@ func (store Store) commitFanoutPage(
 	result relay.WorkResult,
 	nextCursor string,
 ) error {
+	if err := reportMalformed(ctx, request, result.RecipientsMalformed); err != nil {
+		return err
+	}
 	items := make([]types.TransactWriteItem, 0, len(deliveries)+1)
 	for _, delivery := range deliveries {
 		mutation, err := store.deliveryMutation(work, delivery, request.RelayTime)

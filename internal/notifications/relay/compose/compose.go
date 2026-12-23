@@ -14,6 +14,7 @@ import (
 	relaydynamo "github.com/VINIClUS/limnopulse/internal/notifications/relay/dynamo"
 	relaytelemetry "github.com/VINIClUS/limnopulse/internal/notifications/relay/telemetry"
 	"github.com/VINIClUS/limnopulse/internal/workercmd"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awscloudwatch "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
@@ -35,17 +36,7 @@ func Run(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLo
 	if err != nil {
 		return relay.RunSummary{}, err
 	}
-	var losses relay.LossReporter
-	if metrics != nil {
-		losses = relaycloudwatch.LossReporter{Client: metrics}
-	}
-	runner := relay.Runner{
-		Store: relaydynamo.Store{
-			Table: config.DynamoDBTable, Client: awsdynamodb.NewFromConfig(dynamoConfig), Links: config.WebLinks,
-		},
-		Courier: courier,
-		Losses:  losses,
-	}
+	runner := buildRunner(config, dynamoConfig, metrics, courier)
 	summary := runner.Run(ctx, config)
 	publishMetrics(ctx, metrics, config.MetricPublishTimeout, &summary)
 	flushCtx, cancel := TelemetryFlushContext(ctx, config.OTLPFlushTimeout)
@@ -62,6 +53,25 @@ func Run(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLo
 		}
 	}
 	return summary, nil
+}
+
+func buildRunner(
+	config relayconfig.RunConfig,
+	dynamoConfig aws.Config,
+	metrics relaycloudwatch.Client,
+	courier relay.Courier,
+) relay.Runner {
+	var losses relay.LossReporter
+	if metrics != nil {
+		losses = relaycloudwatch.LossReporter{Client: metrics}
+	}
+	return relay.Runner{
+		Store: relaydynamo.Store{
+			Table: config.DynamoDBTable, Client: awsdynamodb.NewFromConfig(dynamoConfig), Links: config.WebLinks,
+		},
+		Courier: courier,
+		Losses:  losses,
+	}
 }
 
 func publishMetrics(

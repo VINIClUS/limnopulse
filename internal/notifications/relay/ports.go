@@ -10,7 +10,10 @@ import (
 	"github.com/VINIClUS/limnopulse/internal/notifications"
 )
 
-var ErrInvalidSource = errors.New("notification source is invalid")
+var (
+	ErrInvalidSource  = errors.New("notification source is invalid")
+	ErrLossUnreported = errors.New("notification loss was not reported")
+)
 
 type EvaluationSnapshot struct {
 	WindowStart time.Time
@@ -87,8 +90,9 @@ type LeaseRequest struct {
 }
 
 type ExpandRequest struct {
-	RelayTime time.Time
-	PageSize  int
+	RelayTime       time.Time
+	PageSize        int
+	ReportMalformed func(context.Context, int) error
 }
 
 type WorkResult struct {
