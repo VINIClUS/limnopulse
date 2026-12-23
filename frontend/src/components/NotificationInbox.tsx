@@ -7,8 +7,8 @@ import {
 import { Bell } from "lucide-react";
 import { useCallback } from "react";
 import {
-  ApiError,
   createNotificationSession,
+  isAccessDenied,
   type NotificationSession,
 } from "../lib/api";
 const appearance = { variables: { colorPrimary: "#078552" } };
@@ -123,8 +123,7 @@ export default function NotificationInbox({
     try {
       return (await createNotificationSession(tenantId)).token;
     } catch (error) {
-      if (error instanceof ApiError && [401, 403].includes(error.status))
-        return null;
+      if (isAccessDenied(error)) return null;
       throw error;
     }
   }, [tenantId]);

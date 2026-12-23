@@ -7,6 +7,8 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export const isAccessDenied = (error: unknown) =>
+  error instanceof ApiError && [401, 403].includes(error.status);
 async function request<T>(
   url: string,
   options: RequestInit,
