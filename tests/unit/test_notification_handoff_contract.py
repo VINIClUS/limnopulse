@@ -92,3 +92,30 @@ def test_content_issues_fail_a_workflow_and_missing_integrations_do_not() -> Non
         "steps": [{"name": "Email", "issues": broken}, {"name": "Telegram", "issues": unconnected}]
     }
     assert novu_workflows.content_issues(remote) == ["Email.subject: Content compilation error"]
+
+
+ENABLED = {"enabled": True}
+SERVER_DEFAULT = {
+    "all": {"enabled": True, "readOnly": False},
+    "channels": {"email": ENABLED, "in_app": ENABLED, "chat": ENABLED, "push": ENABLED},
+}
+MUTED = {"enabled": False}
+
+
+@pytest.mark.parametrize(
+    "preferences",
+    [
+        {"user": {"all": MUTED, "channels": {}}, "default": SERVER_DEFAULT},
+        {"user": None, "default": {"all": MUTED, "channels": {}}},
+        {"user": None, "default": SERVER_DEFAULT | {"channels": {"email": MUTED}}},
+        {"user": None, "default": {"all": {"enabled": True, "readOnly": True}, "channels": {}}},
+    ],
+    ids=["muted-in-dashboard", "muted-by-default", "channel-muted", "read-only"],
+)
+def test_drift_reports_preferences_that_would_silence_an_alert(preferences) -> None:
+    definition = DEFINITIONS["alert-critical"]
+    unchanged = definition | {"preferences": {"user": None, "default": SERVER_DEFAULT}}
+    assert novu_workflows.drift(definition, unchanged) == []
+    assert novu_workflows.drift(definition, definition | {"preferences": preferences}) == [
+        "preferences"
+    ]

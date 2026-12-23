@@ -57,8 +57,22 @@ def _without_nulls(value: Any) -> Any:
     return value
 
 
+def effective_preferences(preferences: dict[str, Any]) -> dict[str, Any]:
+    chosen = (
+        preferences.get("user") or preferences.get("workflow") or preferences.get("default") or {}
+    )
+    everything = {"enabled": True, "readOnly": False, **(chosen.get("all") or {})}
+    exceptions = {
+        channel: setting["enabled"]
+        for channel, setting in (chosen.get("channels") or {}).items()
+        if setting["enabled"] != everything["enabled"]
+    }
+    return {"all": everything, "exceptions": exceptions}
+
+
 def normalized(workflow: dict[str, Any]) -> dict[str, Any]:
     result = {field: workflow.get(field) for field in COMPARED_FIELDS}
+    result["preferences"] = effective_preferences(workflow["preferences"])
     result["steps"] = [
         {
             "name": step["name"],
