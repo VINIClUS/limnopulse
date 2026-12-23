@@ -155,7 +155,12 @@ export async function visualApi(page: Page) {
           },
         },
       };
-    } else if (path === "/v1/leads")
+    } else if (path.endsWith("/me/notification-session"))
+      return route.fulfill({
+        status: 503,
+        json: { detail: "notifications disabled" },
+      });
+    else if (path === "/v1/leads")
       data = { lead_id: "lead_visual", status: "received" };
     else
       return route.fulfill({

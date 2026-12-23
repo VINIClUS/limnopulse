@@ -9,7 +9,6 @@ from limnopulse_api.domain import alerts as alerts_module
 from limnopulse_api.domain.alert_events import AlertEvent, AlertEventStatus
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
-    AlertChannel,
     AlertOperator,
     AlertRule,
     AlertSeverity,
@@ -34,7 +33,6 @@ def make_rule(**updates: object) -> AlertRule:
         "window": "5m",
         "duration": "3m",
         "severity": AlertSeverity.CRITICAL,
-        "channels": (AlertChannel.EMAIL, AlertChannel.TELEGRAM),
         "cooldown_seconds": 1_800,
         "enabled": True,
         "created_at": NOW,
@@ -84,13 +82,6 @@ def test_alert_rule_rejects_duration_outside_bounds_or_format(duration: str) -> 
 @pytest.mark.parametrize("duration", ["60s", "1m", "5m", "1h", "24h"])
 def test_alert_rule_accepts_canonical_duration_within_bounds(duration: str) -> None:
     assert make_rule(duration=duration).duration == duration
-
-
-def test_alert_rule_rejects_duplicate_or_empty_channels() -> None:
-    with pytest.raises(ValidationError):
-        make_rule(channels=())
-    with pytest.raises(ValidationError):
-        make_rule(channels=(AlertChannel.EMAIL, AlertChannel.EMAIL))
 
 
 def test_alert_rule_rejects_non_finite_threshold_and_invalid_cooldown() -> None:
@@ -184,7 +175,6 @@ def test_alert_rule_enums_match_phase_3a_contract() -> None:
         "last",
     }
     assert {severity.value for severity in AlertSeverity} == {"warning", "critical"}
-    assert {channel.value for channel in AlertChannel} == {"email", "telegram"}
 
 
 def test_alert_event_addresses_asset_component_and_metric_key() -> None:

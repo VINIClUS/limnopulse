@@ -5,7 +5,9 @@ from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
 
 
 class DomainRepository(Protocol):
-    async def get_membership(self, cognito_sub: str, tenant_id: str) -> Membership | None:
+    async def get_membership(
+        self, cognito_sub: str, tenant_id: str, *, consistent: bool = False
+    ) -> Membership | None:
         raise NotImplementedError
 
     async def list_memberships_for_user(self, cognito_sub: str) -> list[Membership]:

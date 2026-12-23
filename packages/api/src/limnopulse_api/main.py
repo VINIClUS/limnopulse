@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 
 import boto3
 import redis.asyncio as redis
@@ -18,12 +18,9 @@ from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.leads import DynamoLeadRepository
-from limnopulse_api.adapters.notification_preferences import (
-    DynamoNotificationPreferenceRepository,
-)
+from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.adapters.sqs_provisioning_commands import SqsProvisioningCommandPublisher
-from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
 from limnopulse_api.auth.providers import build_auth_provider
@@ -35,11 +32,6 @@ from limnopulse_api.core.config import (
 )
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
-from limnopulse_api.services.telegram_bindings import TelegramBindingService
-from limnopulse_api.services.telegram_webhook_secret import (
-    SecretsManagerTelegramWebhookSecretVerifier,
-    StaticTelegramWebhookSecretVerifier,
-)
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
@@ -82,10 +74,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "domain_repository",
                 "alert_rule_repository",
                 "alert_event_repository",
-                "notification_preference_repository",
-                "telegram_binding_repository",
-                "telegram_binding_service",
-                "telegram_webhook_secret_verifier",
                 "cognito_identity_verifier",
                 "cognito_client",
                 "membership_service",
@@ -104,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "device_provisioning_repository",
                 "provider_identity_naming",
                 "provisioning_command_publisher",
+                "subscriber_directory",
             )
         ):
             yield
@@ -131,15 +120,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.alert_event_repository = DynamoAlertEventRepository(
             domain_table_name=resolved_settings.dynamodb_domain_table,
             audit_table_name=resolved_settings.dynamodb_audit_table,
-            client=dynamodb_client,
-        )
-        app.state.notification_preference_repository = DynamoNotificationPreferenceRepository(
-            domain_table_name=resolved_settings.dynamodb_domain_table,
-            audit_table_name=resolved_settings.dynamodb_audit_table,
-            client=dynamodb_client,
-        )
-        app.state.telegram_binding_repository = DynamoTelegramBindingRepository(
-            table_name=resolved_settings.dynamodb_domain_table,
             client=dynamodb_client,
         )
         app.state.site_asset_repository = DynamoSiteAssetRepository(
@@ -189,30 +169,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cache=app.state.cache_repository,
             membership_ttl_seconds=resolved_settings.membership_cache_ttl_seconds,
         )
-        app.state.telegram_binding_service = TelegramBindingService(
-            app.state.telegram_binding_repository,
-            app.state.membership_service,
-            bot_username=resolved_settings.telegram_bot_username,
-        )
-        if resolved_settings.telegram_webhook_enabled:
-            if resolved_settings.app_env in {"local", "test"}:
-                app.state.telegram_webhook_secret_verifier = StaticTelegramWebhookSecretVerifier(
-                    resolved_settings.telegram_webhook_secret or "local-telegram-webhook-secret"
-                )
-            else:
-                secrets_client = boto3.client(
-                    "secretsmanager",
-                    region_name=resolved_settings.aws_region,
-                )
-                app.state.telegram_webhook_secret_verifier = (
-                    SecretsManagerTelegramWebhookSecretVerifier(
-                        secrets_client,
-                        resolved_settings.telegram_webhook_secret_arn or "",
-                        cache_ttl_seconds=(
-                            resolved_settings.telegram_webhook_secret_cache_ttl_seconds
-                        ),
-                    )
-                )
         app.state.auth_provider = build_auth_provider(
             resolved_settings,
             cache=app.state.cache_repository,
@@ -237,11 +193,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.observation_writer = observation_writer
         app.state.observation_write_service = ObservationWriteService(writer=observation_writer)
 
-        with closing(influxdb_client):
-            try:
-                yield
-            finally:
-                await redis_client.aclose()
+        async with AsyncExitStack() as provider_clients:
+            secret_key = resolved_settings.novu_secret_key
+            application_identifier = resolved_settings.novu_application_identifier
+            if secret_key is not None and application_identifier is not None:
+                app.state.subscriber_directory = NovuSubscriberDirectory(
+                    await provider_clients.enter_async_context(novu_http_client()),
+                    secret_key=secret_key.get_secret_value(),
+                    application_identifier=application_identifier,
+                )
+            with closing(influxdb_client):
+                try:
+                    yield
+                finally:
+                    await redis_client.aclose()
 
     app = FastAPI(title="Limnopulse API", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings
@@ -249,9 +214,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(ClientError, _handle_infrastructure_error)
     app.add_exception_handler(TelemetryQueryError, _handle_infrastructure_error)
     app.exception_handler(RequestValidationError)(v2_safe_request_validation_exception_handler)
-    app.include_router(
-        build_api_router(telegram_webhook_enabled=resolved_settings.telegram_webhook_enabled)
-    )
+    app.include_router(build_api_router())
     return app
 
 

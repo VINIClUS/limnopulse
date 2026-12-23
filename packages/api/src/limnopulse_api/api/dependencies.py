@@ -10,18 +10,12 @@ from limnopulse_api.auth.providers import build_auth_provider
 from limnopulse_api.repositories.alert_events import AlertEventRepository
 from limnopulse_api.repositories.alerts import AlertRuleRepository
 from limnopulse_api.repositories.domain import DomainRepository
-from limnopulse_api.repositories.notification_preferences import (
-    NotificationPreferenceRepository,
-)
-from limnopulse_api.repositories.telegram_bindings import TelegramBindingRepository
 from limnopulse_api.repositories.v1_pond_device_projection import V1PondDeviceProjection
-from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier
 from limnopulse_api.services.device_credentials import (
     DeviceCredentialService,
     ProvisioningCommandPublisher,
 )
 from limnopulse_api.services.memberships import MembershipService
-from limnopulse_api.services.telegram_bindings import TelegramBindingService
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import AuthError
 from limnopulse_core.domain.entities import TenantAccess
@@ -143,50 +137,12 @@ def get_alert_event_repository(request: Request) -> AlertEventRepository:
     return repository
 
 
-def get_notification_preference_repository(
-    request: Request,
-) -> NotificationPreferenceRepository:
-    repository: NotificationPreferenceRepository = _get_state_dependency(
-        request, "notification_preference_repository"
-    )
-    return repository
-
-
-def get_cognito_identity_verifier(request: Request) -> CognitoIdentityVerifier | None:
-    return getattr(request.app.state, "cognito_identity_verifier", None)
-
-
-def get_telegram_binding_repository(request: Request) -> TelegramBindingRepository | None:
-    return getattr(request.app.state, "telegram_binding_repository", None)
-
-
-def get_telegram_binding_service(request: Request) -> TelegramBindingService:
-    service: TelegramBindingService = _get_state_dependency(request, "telegram_binding_service")
-    return service
-
-
 DomainRepositoryDep = Annotated[DomainRepository, Depends(get_domain_repository)]
 V1PondDeviceProjectionDep = Annotated[
     V1PondDeviceProjection, Depends(get_v1_pond_device_projection)
 ]
 AlertRuleRepositoryDep = Annotated[AlertRuleRepository, Depends(get_alert_rule_repository)]
 AlertEventRepositoryDep = Annotated[AlertEventRepository, Depends(get_alert_event_repository)]
-NotificationPreferenceRepositoryDep = Annotated[
-    NotificationPreferenceRepository,
-    Depends(get_notification_preference_repository),
-]
-CognitoIdentityVerifierDep = Annotated[
-    CognitoIdentityVerifier | None,
-    Depends(get_cognito_identity_verifier),
-]
-TelegramBindingRepositoryDep = Annotated[
-    TelegramBindingRepository | None,
-    Depends(get_telegram_binding_repository),
-]
-TelegramBindingServiceDep = Annotated[
-    TelegramBindingService,
-    Depends(get_telegram_binding_service),
-]
 MembershipServiceDep = Annotated[MembershipService, Depends(get_membership_service)]
 
 

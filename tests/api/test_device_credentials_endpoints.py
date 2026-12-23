@@ -1223,7 +1223,6 @@ def test_the_api_settings_require_an_environment_name_in_prod() -> None:
     prod: dict[str, Any] = {
         "app_env": "prod",
         "auth_mode": "cognito",
-        "telegram_webhook_enabled": False,
         "provisioning_commands_queue_url": "https://sqs.invalid/provisioning-commands",
     }
 

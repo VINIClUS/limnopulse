@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import jwt
 import pytest
 from botocore.exceptions import EndpointConnectionError
@@ -12,20 +13,13 @@ from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.adapters.notification_preferences import (
-    DynamoNotificationPreferenceRepository,
-)
+from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
 from limnopulse_api.adapters.redis import RedisCacheRepository
-from limnopulse_api.adapters.telegram_bindings import DynamoTelegramBindingRepository
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
-from limnopulse_api.services.telegram_bindings import TelegramBindingService
-from limnopulse_api.services.telegram_webhook_secret import (
-    StaticTelegramWebhookSecretVerifier,
-)
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -174,7 +168,6 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
     assert influx_calls == []
     assert not hasattr(app.state, "domain_repository")
     assert not hasattr(app.state, "alert_rule_repository")
-    assert not hasattr(app.state, "notification_preference_repository")
     assert not hasattr(app.state, "cognito_identity_verifier")
     assert not hasattr(app.state, "membership_service")
     assert not hasattr(app.state, "auth_provider")
@@ -205,11 +198,6 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
         assert app.state.domain_repository.client is fake_dynamo
         assert isinstance(app.state.alert_rule_repository, DynamoAlertRuleRepository)
         assert app.state.alert_rule_repository.client is fake_dynamo
-        assert isinstance(
-            app.state.notification_preference_repository,
-            DynamoNotificationPreferenceRepository,
-        )
-        assert app.state.notification_preference_repository.client is fake_dynamo
         assert isinstance(app.state.cognito_identity_verifier, CognitoIdentityVerifier)
         assert app.state.cognito_identity_verifier.client is fake_cognito
         assert isinstance(app.state.cache_repository, RedisCacheRepository)
@@ -217,24 +205,11 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
         assert isinstance(app.state.membership_service, MembershipService)
         assert app.state.membership_service.domain_repository is app.state.domain_repository
         assert app.state.membership_service.cache is app.state.cache_repository
-        assert isinstance(
-            app.state.telegram_binding_repository,
-            DynamoTelegramBindingRepository,
-        )
-        assert app.state.telegram_binding_repository.client is fake_dynamo
         for name, repository_type in M1_REPOSITORY_TYPES.items():
             repository = getattr(app.state, name)
             assert isinstance(repository, repository_type)
             assert repository.client is fake_dynamo
             assert repository.table_name == "LimnopulseDomain"
-        assert isinstance(app.state.telegram_binding_service, TelegramBindingService)
-        assert app.state.telegram_binding_service.repository is (
-            app.state.telegram_binding_repository
-        )
-        assert isinstance(
-            app.state.telegram_webhook_secret_verifier,
-            StaticTelegramWebhookSecretVerifier,
-        )
         assert influx_calls == [
             {
                 "url": "http://localhost:8086",
@@ -262,7 +237,7 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
     assert app.state.influxdb_client.closed is True
 
 
-def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
+def test_prod_boots_with_cognito_identity_verification(monkeypatch) -> None:
     fake_redis = FakeRedisClient()
 
     class FakeInfluxClient:
@@ -290,16 +265,12 @@ def test_prod_boots_without_telegram_webhook_when_disabled(monkeypatch) -> None:
         aws_region="us-east-1",
         cognito_user_pool_id="pool_1",
         cognito_client_id="client_1",
-        telegram_webhook_enabled=False,
     )
 
     app = create_app(settings)
 
-    with TestClient(app) as client:
-        assert not hasattr(app.state, "telegram_webhook_secret_verifier")
-        response = client.post("/webhooks/telegram", json={})
-
-    assert response.status_code == 404
+    with TestClient(app):
+        assert isinstance(app.state.cognito_identity_verifier, CognitoIdentityVerifier)
 
 
 def test_lifespan_uses_only_official_influx_client_and_closes_it(monkeypatch) -> None:
@@ -414,7 +385,8 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(monkeypatch) ->
 
 
 @pytest.mark.parametrize(
-    "prewired_name", [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES]
+    "prewired_name",
+    [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES, "subscriber_directory"],
 )
 def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name: str) -> None:
     def fail(*args, **kwargs):
@@ -491,3 +463,98 @@ def test_membership_infra_failure_returns_503_and_skips_tenant_read() -> None:
     assert response.status_code == 503
     assert response.json() == {"detail": "service unavailable"}
     assert domain_repository.get_tenant_calls == 0
+
+
+class ClosableInfluxClient:
+    close_error: Exception | None = None
+
+    def __init__(self, **kwargs) -> None:
+        pass
+
+    def query_api(self):
+        return object()
+
+    def write_api(self, *, write_options):
+        return object()
+
+    def close(self) -> None:
+        if self.close_error is not None:
+            raise self.close_error
+
+
+def notification_runtime(monkeypatch) -> list[httpx.AsyncClient]:
+    created: list[httpx.AsyncClient] = []
+
+    def recording_client() -> httpx.AsyncClient:
+        created.append(novu_http_client())
+        return created[-1]
+
+    monkeypatch.delenv("NOVU_SECRET_KEY", raising=False)
+    monkeypatch.delenv("NOVU_APPLICATION_IDENTIFIER", raising=False)
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *args, **kwargs: object())
+    monkeypatch.setattr("limnopulse_api.main.redis.from_url", lambda url: FakeRedisClient())
+    monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", ClosableInfluxClient)
+    monkeypatch.setattr("limnopulse_api.main.novu_http_client", recording_client)
+    return created
+
+
+def prod_settings(**overrides: str) -> Settings:
+    return Settings(
+        _env_file=None,
+        app_env="prod",
+        auth_mode="cognito",
+        environment_name="cloud",
+        provisioning_commands_queue_url="http://sqs.example/000000000000/provisioning",
+        cognito_user_pool_id="pool_1",
+        cognito_client_id="client_1",
+        **overrides,
+    )
+
+
+CONFIGURED = {"novu_secret_key": "sk_test", "novu_application_identifier": "app_123"}
+
+
+def test_lifespan_wires_the_subscriber_directory_and_closes_its_client(monkeypatch) -> None:
+    created = notification_runtime(monkeypatch)
+    app = create_app(prod_settings(**CONFIGURED))
+
+    with TestClient(app):
+        assert isinstance(app.state.subscriber_directory, NovuSubscriberDirectory)
+        [client] = created
+        assert client.is_closed is False
+
+    assert client.is_closed is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"novu_secret_key": " ", "novu_application_identifier": ""},
+        {"novu_secret_key": "sk_test"},
+        {"novu_application_identifier": "app_123"},
+    ],
+    ids=["unset", "blank", "key-only", "application-only"],
+)
+def test_prod_boots_without_a_complete_notification_configuration(
+    monkeypatch, overrides: dict[str, str]
+) -> None:
+    created = notification_runtime(monkeypatch)
+    app = create_app(prod_settings(**overrides))
+
+    with TestClient(app):
+        assert not hasattr(app.state, "subscriber_directory")
+
+    assert created == []
+
+
+def test_the_notification_client_closes_when_another_close_fails(monkeypatch) -> None:
+    created = notification_runtime(monkeypatch)
+    monkeypatch.setattr(ClosableInfluxClient, "close_error", RuntimeError("influx close"))
+    app = create_app(prod_settings(**CONFIGURED))
+
+    with pytest.raises(RuntimeError, match="influx close"), TestClient(app):
+        pass
+
+    [client] = created
+    assert client.is_closed is True

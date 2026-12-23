@@ -2,6 +2,12 @@ from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
 
+from limnopulse_api.services.cognito_identity import VerifiedEmailReader
+from limnopulse_api.services.memberships import MembershipService
+from limnopulse_api.services.notification_inbox import (
+    NotificationInboxService,
+    SubscriberDirectory,
+)
 from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
@@ -57,6 +63,16 @@ def get_deployment_repository(request: Request) -> DeploymentRepository:
     return repository
 
 
+def get_notification_inbox_service(request: Request) -> NotificationInboxService:
+    memberships: MembershipService = _get_state_dependency(request, "membership_service")
+    emails: VerifiedEmailReader = _get_state_dependency(request, "cognito_identity_verifier")
+    directory: SubscriberDirectory = _get_state_dependency(request, "subscriber_directory")
+    return NotificationInboxService(memberships, emails, directory)
+
+
+NotificationInboxServiceDep = Annotated[
+    NotificationInboxService, Depends(get_notification_inbox_service)
+]
 SiteAssetRepositoryDep = Annotated[SiteAssetRepository, Depends(get_site_asset_repository)]
 SiteAssetReaderDep = Annotated[SiteAssetReader, Depends(get_site_asset_reader)]
 DeviceComponentRepositoryDep = Annotated[
