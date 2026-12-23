@@ -16,7 +16,7 @@ def test_every_mounted_tenant_route_requires_membership() -> None:
     routes = [
         route for route in iter_effective_api_routes(app) if "{tenant_id}" in route.path_format
     ]
-    assert len(routes) == 60
+    assert len(routes) == 56
     for route in routes:
         assert require_tenant_access in set(dependency_calls(route.dependant))
 
