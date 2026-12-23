@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	awssdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 type relayItem struct {
@@ -25,14 +24,12 @@ type relayItem struct {
 	RuleID                string                         `dynamodbav:"rule_id"`
 	DependsOnOutboxID     string                         `dynamodbav:"depends_on_outbox_id"`
 	Kind                  notifications.NotificationKind `dynamodbav:"kind"`
-	Channel               notifications.Channel          `dynamodbav:"channel"`
 	ExpansionStatus       string                         `dynamodbav:"expansion_status"`
 	ExpansionRevision     int64                          `dynamodbav:"expansion_revision"`
 	ExpansionCursor       string                         `dynamodbav:"expansion_cursor"`
 	ExpansionStartedAt    string                         `dynamodbav:"expansion_started_at"`
 	RecipientsExamined    int                            `dynamodbav:"recipients_examined"`
 	DeliveriesCreated     int                            `dynamodbav:"deliveries_created"`
-	DeliveriesCancelled   int                            `dynamodbav:"deliveries_cancelled"`
 	RecipientsFiltered    int                            `dynamodbav:"recipients_filtered"`
 	DeliveryState         string                         `dynamodbav:"state"`
 	DeliveryRevision      int64                          `dynamodbav:"delivery_revision"`
@@ -43,11 +40,19 @@ type relayItem struct {
 	RelaySK               string                         `dynamodbav:"relay_gsi_sk"`
 	RelayLeaseOwner       string                         `dynamodbav:"relay_lease_owner"`
 	RelayLeaseEpoch       int64                          `dynamodbav:"relay_lease_epoch"`
-	Traceparent           string                         `dynamodbav:"traceparent"`
 	EvaluationWindowStart string                         `dynamodbav:"evaluation_window_start"`
 	EvaluationWindowEnd   string                         `dynamodbav:"evaluation_window_end"`
 	EvaluatedAt           string                         `dynamodbav:"evaluated_at"`
 	EvaluationValue       *float64                       `dynamodbav:"evaluation_value"`
+	RecipientID           string                         `dynamodbav:"recipient_id"`
+	DependsOnDeliveryID   string                         `dynamodbav:"depends_on_delivery_id"`
+	CreatedAt             string                         `dynamodbav:"created_at"`
+	IntentCreatedAt       string                         `dynamodbav:"intent_created_at"`
+	AttemptCount          int                            `dynamodbav:"attempt_count"`
+	FirstAttemptAt        string                         `dynamodbav:"first_attempt_at"`
+	LastAttemptAt         string                         `dynamodbav:"last_attempt_at"`
+	LastAttemptOutcome    notifications.AttemptOutcome   `dynamodbav:"last_attempt_outcome"`
+	AcceptedAt            string                         `dynamodbav:"accepted_at"`
 }
 
 func (store Store) Reload(
@@ -79,8 +84,7 @@ func (store Store) Reload(
 		item.RelayPK != candidate.RelayPK || item.RelaySK != candidate.RelaySK {
 		return relay.Work{}, false, nil
 	}
-	wantSchemaVersion, schemaErr := notifications.RelaySchemaVersionForChannel(item.Channel)
-	if schemaErr != nil || item.RelaySchemaVersion != wantSchemaVersion {
+	if item.RelaySchemaVersion != notifications.RelaySchemaVersion {
 		return relay.Work{}, false, fmt.Errorf("unsupported relay schema version")
 	}
 	_, markerExists := output.Item["relay_work_kind"]
@@ -131,14 +135,18 @@ func (store Store) Reload(
 		itemID = item.DeliveryID
 		state = item.DeliveryState
 		revision = item.DeliveryRevision
-		if state != string(notifications.DeliveryStatePending) {
+		deliveryState := notifications.DeliveryState(state)
+		if err := deliveryState.Validate(); err != nil {
+			return relay.Work{}, false, err
+		}
+		if deliveryState.IsTerminal() {
 			return relay.Work{}, false, nil
 		}
 	default:
 		return relay.Work{}, false, candidate.Kind.Validate()
 	}
 	if itemID == "" || item.TenantID == "" || item.OutboxID == "" || item.EventID == "" || item.RuleID == "" ||
-		state == "" || item.Channel.Validate() != nil || item.Kind.Validate() != nil {
+		state == "" || item.Kind.Validate() != nil {
 		return relay.Work{}, false, fmt.Errorf("relay base item is incomplete")
 	}
 	wantIndex, err := notifications.BuildRelayIndexKey(candidate.Kind, item.TenantID, itemID, availableAt)
@@ -148,45 +156,80 @@ func (store Store) Reload(
 	if wantIndex.PartitionKey != item.RelayPK || wantIndex.SortKey != item.RelaySK {
 		return relay.Work{}, false, nil
 	}
-	var expansionStartedAt time.Time
-	if item.ExpansionStartedAt != "" {
-		expansionStartedAt, err = time.Parse(fixedUTCLayout, item.ExpansionStartedAt)
-		if err != nil {
-			return relay.Work{}, false, fmt.Errorf("decode expansion start time: %w", err)
-		}
-	}
-	evaluation, err := evaluationSnapshotFromItem(output.Item, item)
+	expansionStartedAt, err := optionalTime("expansion start time", item.ExpansionStartedAt)
 	if err != nil {
 		return relay.Work{}, false, err
+	}
+	createdAt, err := time.Parse(fixedUTCLayout, item.CreatedAt)
+	if err != nil {
+		return relay.Work{}, false, fmt.Errorf("decode relay created time: %w", err)
+	}
+	intentCreatedAt := createdAt
+	if candidate.Kind == notifications.WorkKindDelivery {
+		if intentCreatedAt, err = time.Parse(fixedUTCLayout, item.IntentCreatedAt); err != nil {
+			return relay.Work{}, false, fmt.Errorf("decode relay intent created time: %w", err)
+		}
+	}
+	evaluation, err := evaluationSnapshotFromItem(item)
+	if err != nil {
+		return relay.Work{}, false, err
+	}
+	progress, err := deliveryProgress(candidate.Kind, item)
+	if err != nil {
+		return relay.Work{}, false, fmt.Errorf("decode delivery progress: %w", err)
 	}
 	return relay.Work{
 		Candidate: candidate, TenantID: item.TenantID, ItemID: itemID,
 		OutboxID: item.OutboxID, DeliveryID: item.DeliveryID, EventID: item.EventID, RuleID: item.RuleID,
 		DependsOnOutboxID: item.DependsOnOutboxID, NotificationKind: item.Kind,
-		Channel: item.Channel, State: state, Revision: revision, Cursor: item.ExpansionCursor,
-		RelaySchemaVersion: item.RelaySchemaVersion,
+		State: state, Revision: revision, Cursor: item.ExpansionCursor,
 		ExpansionStartedAt: expansionStartedAt, RecipientsExamined: item.RecipientsExamined,
-		DeliveriesCreated: item.DeliveriesCreated, DeliveriesCancelled: item.DeliveriesCancelled,
+		DeliveriesCreated:  item.DeliveriesCreated,
 		RecipientsFiltered: item.RecipientsFiltered, LeaseOwner: item.RelayLeaseOwner,
-		LeaseEpoch: item.RelayLeaseEpoch, Traceparent: item.Traceparent,
-		Evaluation: evaluation,
+		LeaseEpoch: item.RelayLeaseEpoch, CreatedAt: createdAt, IntentCreatedAt: intentCreatedAt,
+		Evaluation: evaluation, Delivery: progress,
 	}, true, nil
 }
 
-func evaluationSnapshotFromItem(
-	attributes map[string]types.AttributeValue,
-	item relayItem,
-) (relay.EvaluationSnapshot, error) {
-	_, hasStart := attributes["evaluation_window_start"]
-	_, hasEnd := attributes["evaluation_window_end"]
-	_, hasEvaluatedAt := attributes["evaluated_at"]
-	_, hasValue := attributes["evaluation_value"]
-	if !hasStart && !hasEnd && !hasEvaluatedAt && !hasValue {
-		return relay.EvaluationSnapshot{}, nil
+func deliveryProgress(kind notifications.WorkKind, item relayItem) (notifications.DeliveryProgress, error) {
+	if kind != notifications.WorkKindDelivery {
+		return notifications.DeliveryProgress{}, nil
 	}
-	if !hasStart || !hasEnd || !hasEvaluatedAt {
-		return relay.EvaluationSnapshot{}, fmt.Errorf("relay evaluation snapshot is incomplete")
+	progress := notifications.DeliveryProgress{
+		RecipientID: item.RecipientID, DependsOnOutboxID: item.DependsOnOutboxID,
+		DependsOnDeliveryID: item.DependsOnDeliveryID, Attempts: item.AttemptCount,
+		LastAttemptOutcome: item.LastAttemptOutcome,
 	}
+	for _, field := range []struct {
+		name   string
+		value  string
+		target *time.Time
+	}{
+		{"first attempt time", item.FirstAttemptAt, &progress.FirstAttemptAt},
+		{"last attempt time", item.LastAttemptAt, &progress.LastAttemptAt},
+		{"accepted time", item.AcceptedAt, &progress.AcceptedAt},
+	} {
+		parsed, err := optionalTime(field.name, field.value)
+		if err != nil {
+			return notifications.DeliveryProgress{}, err
+		}
+		*field.target = parsed
+	}
+	return progress, progress.Validate(notifications.DeliveryState(item.DeliveryState))
+}
+
+func optionalTime(name, value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(fixedUTCLayout, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("decode %s: %w", name, err)
+	}
+	return parsed, nil
+}
+
+func evaluationSnapshotFromItem(item relayItem) (relay.EvaluationSnapshot, error) {
 	windowStart, err := time.Parse(fixedUTCLayout, item.EvaluationWindowStart)
 	if err != nil {
 		return relay.EvaluationSnapshot{}, fmt.Errorf("decode relay evaluation window start: %w", err)

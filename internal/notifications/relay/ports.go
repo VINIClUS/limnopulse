@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -9,16 +10,13 @@ import (
 	"github.com/VINIClUS/limnopulse/internal/notifications"
 )
 
+var ErrInvalidSource = errors.New("notification source is invalid")
+
 type EvaluationSnapshot struct {
 	WindowStart time.Time
 	WindowEnd   time.Time
 	EvaluatedAt time.Time
 	Value       *float64
-}
-
-func (snapshot EvaluationSnapshot) Present() bool {
-	return !snapshot.WindowStart.IsZero() || !snapshot.WindowEnd.IsZero() ||
-		!snapshot.EvaluatedAt.IsZero() || snapshot.Value != nil
 }
 
 func (snapshot EvaluationSnapshot) Validate() error {
@@ -56,28 +54,28 @@ type DuePage struct {
 
 type Work struct {
 	Candidate
-	TenantID            string
-	ItemID              string
-	OutboxID            string
-	DeliveryID          string
-	EventID             string
-	RuleID              string
-	DependsOnOutboxID   string
-	NotificationKind    notifications.NotificationKind
-	Channel             notifications.Channel
-	RelaySchemaVersion  int64
-	State               string
-	Revision            int64
-	Cursor              string
-	ExpansionStartedAt  time.Time
-	RecipientsExamined  int
-	DeliveriesCreated   int
-	DeliveriesCancelled int
-	RecipientsFiltered  int
-	LeaseOwner          string
-	LeaseEpoch          int64
-	Traceparent         string
-	Evaluation          EvaluationSnapshot
+	TenantID           string
+	ItemID             string
+	OutboxID           string
+	DeliveryID         string
+	EventID            string
+	RuleID             string
+	DependsOnOutboxID  string
+	NotificationKind   notifications.NotificationKind
+	State              string
+	Revision           int64
+	Cursor             string
+	CreatedAt          time.Time
+	IntentCreatedAt    time.Time
+	ExpansionStartedAt time.Time
+	RecipientsExamined int
+	DeliveriesCreated  int
+	RecipientsFiltered int
+	LeaseOwner         string
+	LeaseEpoch         int64
+	LeaseExpiresAt     time.Time
+	Evaluation         EvaluationSnapshot
+	Delivery           notifications.DeliveryProgress
 }
 
 type LeaseRequest struct {
@@ -93,21 +91,25 @@ type ExpandRequest struct {
 }
 
 type WorkResult struct {
-	DeliveriesCreated   int
-	DeliveriesCancelled int
-	RecipientsExamined  int
-	RecipientsFiltered  int
-	FilteredBySeverity  int
+	DeliveriesCreated  int
+	RecipientsExamined int
+	RecipientsFiltered int
 }
 
-type QueuedResult struct {
-	QueuedAt  time.Time
-	MessageID string
+type HandoffPlan struct {
+	Handoff           notifications.Handoff
+	WaitForOpening    bool
+	CancellationCause notifications.SettlementReason
 }
 
-type PublishRequest struct {
-	Job         notifications.JobEnvelope
-	Traceparent string
+type DeliveryUpdate struct {
+	State         notifications.DeliveryState
+	At            time.Time
+	NextAt        time.Time
+	StartsAttempt bool
+	Rejected      bool
+	Reason        notifications.SettlementReason
+	FailedSteps   int
 }
 
 type WorkStore interface {
@@ -116,10 +118,12 @@ type WorkStore interface {
 	Claim(context.Context, Work, LeaseRequest) (Work, bool, error)
 	ExpandIntent(context.Context, Work, ExpandRequest) (WorkResult, error)
 	ExpandDependency(context.Context, Work, ExpandRequest) (WorkResult, error)
-	MarkQueued(context.Context, Work, QueuedResult) error
+	PlanHandoff(context.Context, Work, time.Time) (HandoffPlan, error)
+	SaveDelivery(context.Context, Work, DeliveryUpdate) (Work, error)
 	Reschedule(context.Context, Work, time.Time) error
 }
 
-type Publisher interface {
-	Publish(context.Context, PublishRequest) (string, error)
+type Courier interface {
+	Trigger(context.Context, notifications.Handoff) error
+	LookupRun(context.Context, string) (notifications.Run, bool, error)
 }

@@ -1,5 +1,5 @@
 // Package compose builds the notification relay (ADR-020 notification-relay) from its run
-// configuration: the outbox store, the channel SQS lanes and the run's telemetry. The relay
+// configuration: the outbox store, the notification provider and the run's telemetry. The relay
 // stays a one-shot; its leases, fencing and conditional writes live in relay/dynamo.
 package compose
 
@@ -7,52 +7,42 @@ import (
 	"context"
 	"time"
 
-	"github.com/VINIClUS/limnopulse/internal/notifications"
+	"github.com/VINIClUS/limnopulse/internal/notifications/novu"
 	"github.com/VINIClUS/limnopulse/internal/notifications/relay"
+	relaycloudwatch "github.com/VINIClUS/limnopulse/internal/notifications/relay/cloudwatch"
 	relayconfig "github.com/VINIClUS/limnopulse/internal/notifications/relay/config"
 	relaydynamo "github.com/VINIClUS/limnopulse/internal/notifications/relay/dynamo"
-	relaysqs "github.com/VINIClUS/limnopulse/internal/notifications/relay/sqs"
 	relaytelemetry "github.com/VINIClUS/limnopulse/internal/notifications/relay/telemetry"
 	"github.com/VINIClUS/limnopulse/internal/workercmd"
+	awscloudwatch "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 )
 
-// Run performs one relay run and records its telemetry. An error means the relay could not
-// be composed; a finished run reports its outcome in the summary.
 func Run(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLoader) (relay.RunSummary, error) {
 	dynamoConfig, err := load(ctx, config.AWSRegion, config.DynamoDBEndpoint)
 	if err != nil {
 		return relay.RunSummary{}, err
 	}
-	sqsConfig, err := load(ctx, config.AWSRegion, config.SQSEndpoint)
+	var metrics relaycloudwatch.Client
+	if config.Hosted() {
+		metricsConfig, err := load(ctx, config.AWSRegion, "")
+		if err != nil {
+			return relay.RunSummary{}, err
+		}
+		metrics = awscloudwatch.NewFromConfig(metricsConfig)
+	}
+	courier, err := novu.NewClient(config.NovuBaseURL, config.NovuSecretKey, config.RequestTimeout)
 	if err != nil {
 		return relay.RunSummary{}, err
 	}
-	renderer, err := notifications.NewTemplateRenderer()
-	if err != nil {
-		return relay.RunSummary{}, err
-	}
-	sqsClient := awssqs.NewFromConfig(sqsConfig)
 	runner := relay.Runner{
 		Store: relaydynamo.Store{
-			Table: config.DynamoDBTable, Client: awsdynamodb.NewFromConfig(dynamoConfig), Renderer: renderer,
-			WebURL:              config.WebURL,
-			AllowInsecureWebURL: config.AppEnv == "local" || config.AppEnv == "test",
+			Table: config.DynamoDBTable, Client: awsdynamodb.NewFromConfig(dynamoConfig), Links: config.WebLinks,
 		},
-		Publisher: relaysqs.Router{
-			TelegramEnabled: config.TelegramDeliveryEnabled,
-			Email: relaysqs.Publisher{
-				Client: sqsClient, QueueURL: config.SQSQueueURL,
-				RequestTimeout: config.SQSRequestTimeout,
-			},
-			Telegram: relaysqs.Publisher{
-				Client: sqsClient, QueueURL: config.SQSTelegramQueueURL,
-				RequestTimeout: config.SQSRequestTimeout,
-			},
-		},
+		Courier: courier,
 	}
 	summary := runner.Run(ctx, config)
+	publishMetrics(ctx, metrics, config.MetricPublishTimeout, &summary)
 	flushCtx, cancel := TelemetryFlushContext(ctx, config.OTLPFlushTimeout)
 	defer cancel()
 	recorder, metricsErr := relaytelemetry.New(flushCtx, config.OTLPEndpoint)
@@ -67,6 +57,22 @@ func Run(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLo
 		}
 	}
 	return summary, nil
+}
+
+func publishMetrics(
+	ctx context.Context,
+	client relaycloudwatch.Client,
+	timeout time.Duration,
+	summary *relay.RunSummary,
+) {
+	if client == nil {
+		return
+	}
+	publishCtx, cancel := TelemetryFlushContext(ctx, timeout)
+	defer cancel()
+	if err := relaycloudwatch.Publish(publishCtx, client, *summary); err != nil {
+		summary.MetricPublishError = "publish_failed"
+	}
 }
 
 // TelemetryFlushContext gives the telemetry flush its own budget: the run's deadline has

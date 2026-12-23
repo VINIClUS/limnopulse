@@ -113,6 +113,7 @@ ignore_names = [
   "confirmed_open_window_end",
   "consent",
   "cooldown_seconds",
+  "do_GET",
   "do_POST",
   "integration_lifecycle_repository",
   "last_evaluated_at",

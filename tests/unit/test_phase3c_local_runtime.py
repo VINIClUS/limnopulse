@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 import yaml
 
-from scripts.dev.publish_ses_event import build_ses_event, publish_event
 from tests.support.local_workers import local_env
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,13 +17,6 @@ QUEUE_DEFAULTS = (
     "defaultVisibilityTimeout = 60 seconds",
     "delay = 0 seconds",
 )
-REDRIVEN_QUEUES = {
-    "limnopulse-notification-jobs": "limnopulse-notification-jobs-dlq",
-    "limnopulse-telegram-notification-jobs": "limnopulse-telegram-notification-jobs-dlq",
-    "limnopulse-ses-events": "limnopulse-ses-events-dlq",
-    "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
-    "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
-}
 PROVISIONING_QUEUES = {
     "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
     "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
@@ -65,16 +56,7 @@ def _elasticmq_queue_lines(config: str, queue: str) -> list[str]:
     return [line.strip() for line in body.splitlines() if line.strip()]
 
 
-class FakeSQS:
-    def __init__(self) -> None:
-        self.requests: list[dict[str, str]] = []
-
-    def send_message(self, **request: str) -> dict[str, str]:
-        self.requests.append(request)
-        return {"MessageId": "local-sqs-message-1"}
-
-
-def test_elasticmq_defines_notification_queues_and_redrive_deterministically() -> None:
+def test_elasticmq_defines_only_redriven_provisioning_queues() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     service = compose["services"]["elasticmq"]
     config = (ROOT / "compose" / "elasticmq" / "elasticmq.conf").read_text(encoding="utf-8")
@@ -85,17 +67,9 @@ def test_elasticmq_defines_notification_queues_and_redrive_deterministically() -
     assert "./compose/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro" in service["volumes"]
     assert "healthcheck" in service
     assert "Action=ListQueues" in " ".join(service["healthcheck"]["test"])
-    for queue in (
-        "limnopulse-notification-jobs",
-        "limnopulse-notification-jobs-dlq",
-        "limnopulse-telegram-notification-jobs",
-        "limnopulse-telegram-notification-jobs-dlq",
-        "limnopulse-ses-events",
-        "limnopulse-ses-events-dlq",
-        "limnopulse-ses-events-routing-dlq",
-    ):
-        assert f'"{queue}"' in config
-    for queue, dlq in REDRIVEN_QUEUES.items():
+    declared = re.findall(r'^\s*"([^"]+)"\s*\{', _elasticmq_queues_block(config), re.MULTILINE)
+    assert sorted(declared) == sorted([*PROVISIONING_QUEUES, *PROVISIONING_QUEUES.values()])
+    for queue, dlq in PROVISIONING_QUEUES.items():
         lines = _elasticmq_queue_lines(config, queue)
         assert lines[-4:] == [
             "deadLettersQueue {",
@@ -105,7 +79,7 @@ def test_elasticmq_defines_notification_queues_and_redrive_deterministically() -
         ], queue
         assert sum("deadLettersQueue" in line for line in lines) == 1, queue
         assert "deadLettersQueue" not in " ".join(_elasticmq_queue_lines(config, dlq)), dlq
-    assert config.count("maxReceiveCount = 8") == len(REDRIVEN_QUEUES)
+    assert config.count("maxReceiveCount = 8") == len(PROVISIONING_QUEUES)
 
 
 def test_elasticmq_defines_no_telemetry_queue() -> None:
@@ -137,29 +111,42 @@ def test_elasticmq_defines_each_provisioning_queue_and_dlq_exactly(queue: str, d
     assert dlq_at < _elasticmq_queue_header(config, queue).start()
 
 
-def test_local_notification_processes_use_real_sdk_endpoints_and_safe_fake_sender() -> None:
-    # ADR-020: the relay and both SES consumers run as executables (scripts/dev/run_worker.sh)
-    # against the emulators' host ports; Compose runs none of them.
+def test_the_local_relay_hands_off_to_the_loopback_provider_fake() -> None:
     services = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))["services"]
-    for legacy in ("notification-relay", "notification-worker", "telegram-notification-worker"):
+    for legacy in (
+        "notification-relay",
+        "notification-worker",
+        "telegram-notification-worker",
+        "telegram-bot-api-fake",
+    ):
         assert legacy not in services
-    relay, worker, feedback = (
-        local_env("notification-relay"),
-        local_env("email-worker"),
-        local_env("ses-feedback-worker"),
-    )
+    fake = services["novu-fake"]
+    relay = local_env("notification-relay")
 
-    assert relay["SQS_NOTIFICATION_JOBS_URL"].endswith("/limnopulse-notification-jobs")
-    assert worker["NOTIFICATION_EMAIL_SENDER_MODE"] == "success"
-    assert "NOTIFICATION_FAKE_MESSAGE_ID" not in worker
-    assert worker["SES_CONFIGURATION_SET_NAME"] == "limnopulse-notifications"
-    assert worker["SQS_ENDPOINT_URL"] == "http://127.0.0.1:9324"
-    assert worker["SQS_NOTIFICATION_JOBS_URL"].endswith("/limnopulse-notification-jobs")
-    assert "SES_ENDPOINT_URL" not in worker
-    # The SES feedback consumer is its own process with its own queue.
-    assert "SQS_SES_EVENTS_URL" not in worker
-    assert feedback["SQS_SES_EVENTS_URL"].endswith("/limnopulse-ses-events")
-    assert feedback["SQS_ENDPOINT_URL"] == "http://127.0.0.1:9324"
+    assert fake["profiles"] == ["notifications"]
+    assert fake["ports"] == ["127.0.0.1:8089:8080"]
+    assert fake["volumes"] == ["./compose/wiremock/novu:/home/wiremock/mappings:ro"]
+    assert relay["NOVU_BASE_URL"] == "http://127.0.0.1:8089"
+    assert relay["NOVU_SECRET_KEY"] == "local-novu-key"
+    assert relay["NOTIFICATION_HANDOFF_ENABLED"] == "true"
+    assert relay["LIMNOPULSE_WEB_URL"] == "http://localhost:3000"
+    assert not [key for key in relay if key.startswith(("SQS_", "SES_", "TELEGRAM_"))]
+
+
+def test_the_provider_fake_answers_the_two_calls_the_relay_makes() -> None:
+    mappings = ROOT / "compose" / "wiremock" / "novu"
+    trigger = json.loads((mappings / "trigger.json").read_text(encoding="utf-8"))
+    runs = json.loads((mappings / "runs.json").read_text(encoding="utf-8"))
+
+    assert sorted(path.name for path in mappings.iterdir()) == ["runs.json", "trigger.json"]
+    assert trigger["request"] == {"method": "POST", "urlPath": "/v1/events/trigger"}
+    assert trigger["response"]["status"] == 201
+    assert trigger["response"]["jsonBody"]["data"]["status"] == "processed"
+    assert runs["request"]["method"] == "GET"
+    assert runs["request"]["urlPath"] == "/v1/notifications"
+    assert set(runs["request"]["queryParameters"]) == {"transactionId"}
+    assert runs["response"]["status"] == 200
+    assert runs["response"]["jsonBody"] == {"data": []}
 
 
 def test_no_go_worker_has_a_container_image() -> None:
@@ -178,73 +165,15 @@ def test_no_go_worker_has_a_container_image() -> None:
     assert "go build" not in (ROOT / "Dockerfile.python-workers").read_text(encoding="utf-8")
 
 
-def test_synthetic_ses_helper_builds_every_supported_event_without_recipient_pii() -> None:
-    now = datetime(2026, 7, 17, 12, 0, tzinfo=UTC)
-    for event_type in (
-        "Send",
-        "DeliveryDelay",
-        "Delivery",
-        "Bounce",
-        "Complaint",
-        "Reject",
-    ):
-        event = build_ses_event(
-            event_type=event_type,
-            delivery_id="del_real_1",
-            attempt_id="att_real_1",
-            provider_message_id="provider_real_1",
-            event_id=f"evt_{event_type}",
-            occurred_at=now,
-        )
-        assert event["version"] == "0"
-        assert event["source"] == "aws.ses"
-        assert event["detail"]["eventType"] == event_type
-        assert event["detail"]["mail"]["tags"] == {
-            "delivery_id": ["del_real_1"],
-            "attempt_id": ["att_real_1"],
-        }
-        encoded = json.dumps(event)
-        assert "destination" not in encoded.lower()
-        assert "@" not in encoded
-
-
-def test_synthetic_ses_helper_publishes_exact_event_to_selected_queue() -> None:
-    client = FakeSQS()
-    event = build_ses_event(
-        event_type="Delivery",
-        delivery_id="del_1",
-        attempt_id="att_1",
-        provider_message_id="provider_1",
-        event_id="evt_1",
-    )
-
-    message_id = publish_event(
-        client=client,
-        queue_url="http://elasticmq:9324/000000000000/limnopulse-ses-events",
-        event=event,
-    )
-
-    assert message_id == "local-sqs-message-1"
-    assert client.requests == [
-        {
-            "QueueUrl": "http://elasticmq:9324/000000000000/limnopulse-ses-events",
-            "MessageBody": json.dumps(event, separators=(",", ":"), sort_keys=True),
-        }
-    ]
-
-
-def test_environment_example_exposes_notification_local_contract_without_real_email() -> None:
+def test_environment_example_exposes_the_relay_local_contract() -> None:
     environment = (ROOT / ".env.example").read_text(encoding="utf-8")
 
-    for key in (
-        "SQS_ENDPOINT_URL",
-        "SQS_NOTIFICATION_JOBS_URL",
-        "SQS_SES_EVENTS_URL",
-        "SES_FROM_EMAIL",
-        "SES_CONFIGURATION_SET_NAME",
-        "NOTIFICATION_EMAIL_SENDER_MODE",
-        "NOTIFICATION_FAKE_MESSAGE_ID",
+    for line in (
+        "NOVU_BASE_URL=http://localhost:8089",
+        "NOVU_SECRET_KEY=local-novu-key",
+        "NOTIFICATION_HANDOFF_ENABLED=true",
+        "LIMNOPULSE_WEB_URL=http://localhost:3000",
     ):
-        assert f"{key}=" in environment
-    assert "NOTIFICATION_EMAIL_SENDER_MODE=success" in environment
-    assert "@example.test" in environment
+        assert f"\n{line}\n" in environment
+    for retired in ("SQS_NOTIFICATION_JOBS_URL", "SQS_TELEGRAM_JOBS_URL", "SES_"):
+        assert retired not in environment

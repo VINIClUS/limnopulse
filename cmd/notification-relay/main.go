@@ -1,5 +1,5 @@
 // Command notification-relay is the ADR-020 notification-relay role: one bounded relay run
-// (outbox → channel SQS lanes) per invocation, started by its CronJob. It has no loop
+// (outbox → notification provider) per invocation, started by its CronJob. It has no loop
 // and no sleep; overlapping runs stay safe through the relay's leases and fencing.
 //
 // Exit codes: 0 success, 1 runtime failure, 2 partial run, 78 configuration error.
@@ -35,13 +35,19 @@ func main() {
 
 func runMain(ctx context.Context, args []string, deps dependencies) int {
 	budgetStartedAt := time.Now().UTC()
-	config, err := relayconfig.Load(args, deps.LookupEnv)
-	if err != nil {
-		return workercmd.Fail(deps.Output, workerproc.Configuration(err), "configuration")
-	}
-	load, _, err := workercmd.AWSLoaderFromEnv(deps.LookupEnv)
+	load, creds, err := workercmd.AWSLoaderFromEnv(deps.LookupEnv)
 	if err != nil {
 		return workercmd.Fail(deps.Output, err, "credentials")
+	}
+	lookup, err := workercmd.SecretLookup(
+		deps.LookupEnv, creds, workerproc.CredentialNovuSecretKey, "NOVU_SECRET_KEY",
+	)
+	if err != nil {
+		return workercmd.Fail(deps.Output, err, "credentials")
+	}
+	config, err := relayconfig.Load(args, lookup)
+	if err != nil {
+		return workercmd.Fail(deps.Output, workerproc.Configuration(err), "configuration")
 	}
 	config.BudgetStartedAt = &budgetStartedAt
 	runCtx, cancel := context.WithDeadline(ctx, budgetStartedAt.Add(config.GlobalDeadline))

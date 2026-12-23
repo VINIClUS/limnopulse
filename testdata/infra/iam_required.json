@@ -355,141 +355,6 @@
         "standalone": true
       },
       {
-        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._legacy_suppression_migration",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._legacy_suppression_migration",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository._telegram_eligibility_conditions",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository.save",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "audit"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/notification_preferences.py::DynamoNotificationPreferenceRepository.save",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.consume",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.issue",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.issue",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.revoke",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.revoke",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/api/src/limnopulse_api/adapters/telegram_bindings.py::DynamoTelegramBindingRepository.stop",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
         "site": "packages/api/src/limnopulse_api/migrations/default_site_asset.py::DefaultSiteAssetMigrator._drift_repair_actions",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",
@@ -987,58 +852,13 @@
         "standalone": true
       },
       {
-        "site": "internal/notifications/dynamo/backfill.go",
+        "site": "internal/notifications/relay/dynamo/delivery.go",
         "operation": "UpdateItem",
         "action": "dynamodb:UpdateItem",
         "tables": [
           "domain"
         ],
         "standalone": true
-      },
-      {
-        "site": "internal/notifications/feedback/dynamo/recovery_dependency.go",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/feedback/dynamo/recovery_dependency.go",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/feedback/dynamo/transaction.go",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/feedback/dynamo/transaction.go",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/feedback/dynamo/transaction.go",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
       },
       {
         "site": "internal/notifications/relay/dynamo/fanout_transaction.go",
@@ -1059,106 +879,16 @@
         "standalone": true
       },
       {
-        "site": "internal/notifications/relay/dynamo/publication.go",
+        "site": "internal/notifications/relay/dynamo/reschedule.go",
         "operation": "UpdateItem",
         "action": "dynamodb:UpdateItem",
         "tables": [
           "domain"
         ],
         "standalone": true
-      },
-      {
-        "site": "internal/notifications/relay/dynamo/recovery.go",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
       },
       {
         "site": "internal/notifications/relay/dynamo/store.go",
-        "operation": "UpdateItem",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": true
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/acquire.go",
-        "operation": "UpdateItem",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": true
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/attempts.go",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/attempts.go",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/attempts.go",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/mutations.go",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/mutations.go",
-        "operation": "UpdateItem",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": true
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/recovery_dependency.go",
-        "operation": "ConditionCheck",
-        "action": "dynamodb:ConditionCheckItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/recovery_dependency.go",
-        "operation": "Update",
-        "action": "dynamodb:UpdateItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "internal/notifications/worker/dynamo/store.go",
         "operation": "UpdateItem",
         "action": "dynamodb:UpdateItem",
         "tables": [
@@ -1254,17 +984,15 @@
         "INFLUXDB_TOKEN",
         "INFLUXDB_URL",
         "LIMNOPULSE_SUPERVISOR",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "TELEGRAM_DELIVERY_ENABLED"
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
       ]
     },
     "notification-relay": {
       "operations": [
-        "dynamodb:ConditionCheckItem",
+        "cloudwatch:PutMetricData",
         "dynamodb:GetItem",
         "dynamodb:Query",
-        "dynamodb:UpdateItem",
-        "sqs:SendMessage"
+        "dynamodb:UpdateItem"
       ],
       "queries": [
         "index/NotificationRelayByAvailableAt",
@@ -1278,113 +1006,10 @@
         "DYNAMODB_ENDPOINT_URL",
         "LIMNOPULSE_SUPERVISOR",
         "LIMNOPULSE_WEB_URL",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "SQS_ENDPOINT_URL",
-        "SQS_NOTIFICATION_JOBS_URL",
-        "SQS_TELEGRAM_JOBS_URL",
-        "TELEGRAM_DELIVERY_ENABLED"
-      ]
-    },
-    "email-worker": {
-      "operations": [
-        "dynamodb:ConditionCheckItem",
-        "dynamodb:GetItem",
-        "dynamodb:PutItem",
-        "dynamodb:UpdateItem",
-        "ses:SendEmail",
-        "sqs:ChangeMessageVisibility",
-        "sqs:DeleteMessage",
-        "sqs:ReceiveMessage"
-      ],
-      "queries": [],
-      "env_keys": [
-        "APP_ENV",
-        "AWS_REGION",
-        "CREDENTIALS_DIRECTORY",
-        "DYNAMODB_DOMAIN_TABLE",
-        "DYNAMODB_ENDPOINT_URL",
-        "LIMNOPULSE_SUPERVISOR",
-        "NOTIFICATION_EMAIL_SENDER_MODE",
-        "NOTIFICATION_FAKE_MESSAGE_ID",
-        "NOTIFICATION_MAX_SEND_RATE",
-        "NOTIFICATION_SEND_BURST",
-        "NOTIFICATION_SEND_CONCURRENCY",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "SES_CONFIGURATION_SET_NAME",
-        "SES_ENDPOINT_URL",
-        "SES_FROM_EMAIL",
-        "SQS_ENDPOINT_URL",
-        "SQS_NOTIFICATION_JOBS_URL"
-      ]
-    },
-    "ses-feedback-worker": {
-      "operations": [
-        "dynamodb:ConditionCheckItem",
-        "dynamodb:GetItem",
-        "dynamodb:PutItem",
-        "dynamodb:UpdateItem",
-        "sqs:ChangeMessageVisibility",
-        "sqs:DeleteMessage",
-        "sqs:ReceiveMessage"
-      ],
-      "queries": [],
-      "env_keys": [
-        "APP_ENV",
-        "AWS_REGION",
-        "CREDENTIALS_DIRECTORY",
-        "DYNAMODB_DOMAIN_TABLE",
-        "DYNAMODB_ENDPOINT_URL",
-        "LIMNOPULSE_SUPERVISOR",
-        "NOTIFICATION_EMAIL_SENDER_MODE",
-        "NOTIFICATION_FAKE_MESSAGE_ID",
-        "NOTIFICATION_FEEDBACK_CONCURRENCY",
-        "NOTIFICATION_MAX_SEND_RATE",
-        "NOTIFICATION_SEND_BURST",
-        "NOTIFICATION_SEND_CONCURRENCY",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "SES_CONFIGURATION_SET_NAME",
-        "SES_ENDPOINT_URL",
-        "SES_FROM_EMAIL",
-        "SQS_ENDPOINT_URL",
-        "SQS_NOTIFICATION_JOBS_URL",
-        "SQS_SES_EVENTS_URL"
-      ]
-    },
-    "telegram-worker": {
-      "operations": [
-        "dynamodb:ConditionCheckItem",
-        "dynamodb:GetItem",
-        "dynamodb:PutItem",
-        "dynamodb:UpdateItem",
-        "secretsmanager:GetSecretValue",
-        "sqs:ChangeMessageVisibility",
-        "sqs:DeleteMessage",
-        "sqs:ReceiveMessage"
-      ],
-      "queries": [],
-      "env_keys": [
-        "APP_ENV",
-        "AWS_REGION",
-        "CREDENTIALS_DIRECTORY",
-        "DYNAMODB_DOMAIN_TABLE",
-        "DYNAMODB_ENDPOINT_URL",
-        "LIMNOPULSE_SUPERVISOR",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "REDIS_ADDR",
-        "REDIS_DB",
-        "REDIS_PASSWORD",
-        "REDIS_TLS_ENABLED",
-        "SQS_ENDPOINT_URL",
-        "SQS_TELEGRAM_JOBS_URL",
-        "TELEGRAM_BOT_API_BASE_URL",
-        "TELEGRAM_BOT_TOKEN",
-        "TELEGRAM_BOT_TOKEN_SECRET_ARN",
-        "TELEGRAM_DELIVERY_ENABLED",
-        "TELEGRAM_DESTINATION_BURST",
-        "TELEGRAM_DESTINATION_RATE",
-        "TELEGRAM_GLOBAL_BURST",
-        "TELEGRAM_GLOBAL_RATE",
-        "TELEGRAM_SEND_CONCURRENCY"
+        "NOTIFICATION_HANDOFF_ENABLED",
+        "NOVU_BASE_URL",
+        "NOVU_SECRET_KEY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
       ]
     },
     "worker-monitor": {
@@ -1435,8 +1060,7 @@
         "INFLUXDB_TOKEN",
         "INFLUXDB_URL",
         "LIMNOPULSE_SUPERVISOR",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "TELEGRAM_DELIVERY_ENABLED"
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
       ]
     }
   },

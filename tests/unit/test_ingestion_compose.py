@@ -53,7 +53,7 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
     "dynamodb-local",
     "elasticmq",
     "influxdb",
-    "telegram-bot-api-fake",
+    "novu-fake",
 }
 # env name -> WorkerSettings field for every telemetry stream setting the env example documents.
 P3_SETTINGS = {

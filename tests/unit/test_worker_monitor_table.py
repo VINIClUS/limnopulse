@@ -72,10 +72,7 @@ def test_monitored_roles_are_exactly_the_go_workloads() -> None:
     roles = {role["name"]: role for role in load_roles()["roles"]}
     monitored = {name for name, role in roles.items() if role["unit_health"] == "kubernetes"}
     assert monitored == {
-        name
-        for name, role in roles.items()
-        if role["lifecycle"] in {"oneshot", "continuous"}
+        name for name, role in roles.items() if role["lifecycle"] == "oneshot"
     }
     for name in monitored:
-        kind = "CronJob" if roles[name]["lifecycle"] == "oneshot" else "Deployment"
-        assert roles[name]["workload"]["kind"] == kind, name
+        assert roles[name]["workload"]["kind"] == "CronJob", name

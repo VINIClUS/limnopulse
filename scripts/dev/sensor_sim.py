@@ -8,7 +8,7 @@ import random
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -114,6 +114,26 @@ class SensorProfile:
 
 
 @dataclass(frozen=True)
+class Excursion:
+    metric_key: str
+    value: float
+    first_step: int
+    steps: int
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.value):
+            raise ValueError("excursion value must be finite")
+        if self.first_step < 0 or self.steps < 1:
+            raise ValueError("an excursion covers at least one step from step 0 on")
+
+    def covers(self, step: int, metric_key: str) -> bool:
+        return (
+            metric_key == self.metric_key
+            and self.first_step <= step < self.first_step + self.steps
+        )
+
+
+@dataclass(frozen=True)
 class SimulationConfig:
     seed: int
     steps: int = 10
@@ -122,6 +142,7 @@ class SimulationConfig:
     metrics: tuple[str, ...] = DEFAULT_METRICS
     faults: tuple[Fault, ...] = ()
     first_sequence: int = 1
+    excursion: Excursion | None = None
 
     def __post_init__(self) -> None:
         if self.steps < 1:
@@ -139,12 +160,14 @@ class SimulationConfig:
             raise ValueError("the simulated span must stay inside the telemetry time window")
         if self.first_sequence < 0:
             raise ValueError("first_sequence must not be negative")
+        if self.excursion is not None and self.excursion.metric_key not in self.metrics:
+            raise ValueError("the excursion metric must be simulated")
 
     def fault(self, kind: FaultKind) -> Fault | None:
         return next((fault for fault in self.faults if fault.kind is kind), None)
 
     def fingerprint(self) -> str:
-        description = {
+        description: dict[str, Any] = {
             "seed": self.seed,
             "steps": self.steps,
             "interval_us": self.interval // timedelta(microseconds=1),
@@ -153,6 +176,8 @@ class SimulationConfig:
             "faults": [[fault.kind.value, fault.rate, fault.magnitude] for fault in self.faults],
             "first_sequence": self.first_sequence,
         }
+        if self.excursion is not None:
+            description["excursion"] = asdict(self.excursion)
         canonical = json.dumps(description, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
@@ -272,6 +297,14 @@ class _Simulation:
             self.last[key] = value
         return Reading(key, profile.emitted(value), profile.source_unit, frozenset(tags))
 
+    def during_excursion(self, reading: Reading, step: int) -> Reading:
+        excursion = self.config.excursion
+        if excursion is None or not excursion.covers(step, reading.metric_key):
+            return reading
+        profile = next(item for item in self.profiles if item.metric_key == reading.metric_key)
+        value = profile.emitted(profile.clamp(excursion.value))
+        return replace(reading, value=value, faults=frozenset())
+
     def frames(self) -> list[Frame]:
         config = self.config
         frames: list[Frame] = []
@@ -279,7 +312,9 @@ class _Simulation:
         after_gap = False
         for step in range(config.steps):
             at = config.start + config.interval * step
-            readings = tuple(self.reading(profile) for profile in self.profiles)
+            readings = tuple(
+                self.during_excursion(self.reading(profile), step) for profile in self.profiles
+            )
             tags: set[FaultKind] = set()
             observed = at
             if skew := self.fires(FaultKind.CLOCK_SKEW):
@@ -459,6 +494,16 @@ def parse_fault(text: str) -> Fault:
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def parse_excursion(text: str) -> Excursion:
+    try:
+        metric_key, value, first_step, steps = text.split(":")
+        return Excursion(metric_key, float(value), int(first_step), int(steps))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"an excursion is METRIC:VALUE:FIRST_STEP:STEPS ({error})"
+        ) from None
+
+
 def parse_start(text: str) -> datetime:
     if text == "now":
         return datetime.now(UTC).replace(microsecond=0)
@@ -485,6 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--start", type=parse_start, default=SIM_EPOCH)
     parser.add_argument("--metrics", default=",".join(DEFAULT_METRICS))
     parser.add_argument("--fault", type=parse_fault, action="append", default=[])
+    parser.add_argument("--excursion", type=parse_excursion)
     parser.add_argument("--component-id")
     parser.add_argument("--device-integration-id", default=DEFAULT_DEVICE_INTEGRATION_ID)
     parser.add_argument("--environment", default=DEFAULT_ENVIRONMENT)
@@ -519,6 +565,7 @@ def main(
             start=arguments.start,
             metrics=tuple(item.strip() for item in arguments.metrics.split(",") if item.strip()),
             faults=tuple(arguments.fault),
+            excursion=arguments.excursion,
         )
         identity = DeviceIdentity(
             component_id=arguments.component_id,

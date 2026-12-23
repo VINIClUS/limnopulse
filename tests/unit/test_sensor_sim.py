@@ -5,12 +5,14 @@ import re
 import shlex
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from limnopulse_api.core.config import Settings
 from limnopulse_core.adapters.aws_iot_naming import (
@@ -41,6 +43,7 @@ from scripts.dev import sensor_sim
 from scripts.dev.sensor_sim import (
     SIM_EPOCH,
     DeviceIdentity,
+    Excursion,
     Fault,
     FaultKind,
     Frame,
@@ -585,3 +588,58 @@ def test_the_default_environment_is_the_one_the_local_seed_and_worker_use(
     assert lines
     for line in lines:
         assert json.loads(line)["message"]["client_id"].startswith(f"lp-{worker}-")
+
+
+@settings(deadline=None)
+@given(simulation_configs(), st.integers(0, 24), st.integers(1, 24), st.floats(-1e3, 1e3))
+def test_an_excursion_changes_only_the_readings_it_covers(
+    config: SimulationConfig, first_step: int, steps: int, value: float
+) -> None:
+    metric_key = config.metrics[0]
+    excursion = Excursion(metric_key, value, first_step, steps)
+    profile = PROFILES[metric_key]
+    plain = simulate(config)
+    disturbed = simulate(replace(config, excursion=excursion))
+
+    assert len(plain) == len(disturbed)
+    for before, after in zip(plain, disturbed, strict=True):
+        assert replace(after, readings=before.readings) == before
+        for old, new in zip(before.readings, after.readings, strict=True):
+            if excursion.covers(after.step, new.metric_key):
+                assert new.value == profile.emitted(profile.clamp(value))
+            else:
+                assert new == old
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "water.ph:9",
+        "water.ph:nan:0:1",
+        "water.ph:9:-1:1",
+        "water.ph:9:0:0",
+        "water.ph:9:0:1:2",
+        "water.turbidity:9:0:1",
+    ],
+)
+def test_an_unusable_excursion_is_a_usage_error(
+    text: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--emit", "jsonl", "--excursion", text])
+
+    assert error.value.code == 2
+    assert "excursion" in capsys.readouterr().err
+
+
+def test_the_excursion_option_reaches_the_emitted_messages(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["--emit", "jsonl", "--steps", "3", "--excursion", "water.ph:4.5:1:1"]) == 0
+    values = [
+        observation["value"]
+        for line in capsys.readouterr().out.splitlines()
+        for observation in json.loads(line)["device_payload"]["observations"]
+        if observation["metric_key"] == "water.ph"
+    ]
+    assert values[1] == 4.5 and values[0] > 6 and values[2] > 6

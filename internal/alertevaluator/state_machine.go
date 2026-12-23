@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/VINIClUS/limnopulse/internal/notifications"
@@ -34,13 +33,6 @@ const (
 	StatusAcknowledged EventStatus = "acknowledged"
 	StatusSuppressed   EventStatus = "suppressed"
 	StatusResolved     EventStatus = "resolved"
-)
-
-type Channel string
-
-const (
-	ChannelEmail    Channel = "email"
-	ChannelTelegram Channel = "telegram"
 )
 
 type Transition string
@@ -73,7 +65,6 @@ type Rule struct {
 	EvaluationRevision int64
 	Duration           time.Duration
 	Cooldown           time.Duration
-	Channels           []Channel
 }
 
 type Evaluation struct {
@@ -116,7 +107,6 @@ type State struct {
 	ActiveEventID            string
 	ActiveStatus             EventStatus
 	ActiveOpenedAt           time.Time
-	OpeningOutboxes          map[Channel]string
 	CooldownUntil            time.Time
 	LastNotifiedEventID      string
 	SuppressionSourceEventID string
@@ -124,7 +114,6 @@ type State struct {
 
 type OutboxDecision struct {
 	OutboxID          string
-	Channel           Channel
 	Kind              OutboxKind
 	Status            OutboxStatus
 	DependsOnOutboxID string
@@ -135,12 +124,12 @@ type Decision struct {
 	Transition      Transition
 	EventID         string
 	ResolvedEventID string
-	Outboxes        []OutboxDecision
+	Outbox          *OutboxDecision
 }
 
 func Decide(rule Rule, current State, evaluation Evaluation, cadence time.Duration) Decision {
 	evaluation = evaluation.Normalized()
-	next := cloneState(current)
+	next := current
 	if next.Mode == "" {
 		next.Mode = ModeHealthy
 	}
@@ -159,7 +148,7 @@ func Decide(rule Rule, current State, evaluation Evaluation, cadence time.Durati
 		if evaluation.Breached {
 			return Decision{Next: next, Transition: TransitionNone}
 		}
-		return recoverIncident(rule, next, evaluation)
+		return recoverIncident(next, evaluation)
 	}
 
 	if !evaluation.Breached {
@@ -193,7 +182,6 @@ func openIncident(rule Rule, next State, evaluation Evaluation) Decision {
 	next.ActiveOpenedAt = evaluation.Slot
 	next.ConfirmedSlots = 0
 	next.PendingSince = time.Time{}
-	next.OpeningOutboxes = map[Channel]string{}
 
 	if next.CooldownUntil.After(evaluation.Slot) {
 		next.ActiveStatus = StatusSuppressed
@@ -205,55 +193,31 @@ func openIncident(rule Rule, next State, evaluation Evaluation) Decision {
 	next.SuppressionSourceEventID = ""
 	next.CooldownUntil = evaluation.Slot.Add(rule.Cooldown)
 	next.LastNotifiedEventID = eventID
-	outboxes := make([]OutboxDecision, 0, len(rule.Channels))
-	for _, channel := range rule.Channels {
-		outboxID := OutboxID(eventID, channel, OutboxOpening)
-		next.OpeningOutboxes[channel] = outboxID
-		outboxes = append(outboxes, OutboxDecision{
-			OutboxID: outboxID,
-			Channel:  channel,
-			Kind:     OutboxOpening,
-			Status:   OutboxReady,
-		})
-	}
-	return Decision{Next: next, Transition: TransitionOpened, EventID: eventID, Outboxes: outboxes}
+	return Decision{Next: next, Transition: TransitionOpened, EventID: eventID, Outbox: &OutboxDecision{
+		OutboxID: OutboxID(eventID, OutboxOpening), Kind: OutboxOpening, Status: OutboxReady,
+	}}
 }
 
-func recoverIncident(rule Rule, next State, evaluation Evaluation) Decision {
+func recoverIncident(next State, evaluation Evaluation) Decision {
 	resolvedEventID := next.ActiveEventID
-	outboxes := make([]OutboxDecision, 0, len(next.OpeningOutboxes))
+	var outbox *OutboxDecision
 	if next.ActiveStatus != StatusSuppressed {
-		channels := make([]Channel, 0, len(next.OpeningOutboxes))
-		for channel := range next.OpeningOutboxes {
-			channels = append(channels, channel)
-		}
-		sort.Slice(channels, func(i, j int) bool { return channels[i] < channels[j] })
-		for _, channel := range channels {
-			openingID := next.OpeningOutboxes[channel]
-			if openingID == "" {
-				continue
-			}
-			outboxes = append(outboxes, OutboxDecision{
-				OutboxID:          OutboxID(resolvedEventID, channel, OutboxRecovery),
-				Channel:           channel,
-				Kind:              OutboxRecovery,
-				Status:            OutboxBlocked,
-				DependsOnOutboxID: openingID,
-			})
+		outbox = &OutboxDecision{
+			OutboxID: OutboxID(resolvedEventID, OutboxRecovery), Kind: OutboxRecovery, Status: OutboxBlocked,
+			DependsOnOutboxID: OutboxID(resolvedEventID, OutboxOpening),
 		}
 	}
 	next.Mode = ModeHealthy
 	next.ActiveEventID = ""
 	next.ActiveStatus = ""
 	next.ActiveOpenedAt = time.Time{}
-	next.OpeningOutboxes = nil
 	next.SuppressionSourceEventID = ""
 	next.LastBreachSlot = time.Time{}
 	return Decision{
 		Next:            next,
 		Transition:      TransitionRecovered,
 		ResolvedEventID: resolvedEventID,
-		Outboxes:        outboxes,
+		Outbox:          outbox,
 	}
 }
 
@@ -271,18 +235,6 @@ func resetPending(state *State) {
 	state.LastBreachSlot = time.Time{}
 }
 
-func cloneState(state State) State {
-	if state.OpeningOutboxes == nil {
-		return state
-	}
-	original := state.OpeningOutboxes
-	state.OpeningOutboxes = make(map[Channel]string, len(original))
-	for channel, outboxID := range original {
-		state.OpeningOutboxes[channel] = outboxID
-	}
-	return state
-}
-
 func EventID(rule Rule, confirmedOpenWindowEnd time.Time) string {
 	canonical := fmt.Sprintf(
 		"%s\x00%s\x00%d\x00%d\x00%s",
@@ -295,12 +247,8 @@ func EventID(rule Rule, confirmedOpenWindowEnd time.Time) string {
 	return "alert_" + sha256Hex(canonical)
 }
 
-func OutboxID(eventID string, channel Channel, kind OutboxKind) string {
-	return notifications.OutboxID(
-		eventID,
-		notifications.Channel(channel),
-		notifications.NotificationKind(kind),
-	)
+func OutboxID(eventID string, kind OutboxKind) string {
+	return notifications.OutboxID(eventID, notifications.NotificationKind(kind))
 }
 
 func sha256Hex(value string) string {

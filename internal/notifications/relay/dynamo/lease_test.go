@@ -32,15 +32,15 @@ func TestClaimConditionsCurrentIndexStateRevisionCursorAndFencesLease(t *testing
 			Kind: notifications.WorkKindIntent, AvailableAt: available,
 		},
 		TenantID: "tnt_1", ItemID: "outbox_1", OutboxID: "outbox_1", EventID: "event_1",
-		NotificationKind: notifications.NotificationKindOpening, Channel: notifications.ChannelEmail,
-		State: "pending", Revision: 3, Cursor: "cursor_1",
+		NotificationKind: notifications.NotificationKindOpening,
+		State:            "pending", Revision: 3, Cursor: "cursor_1",
 	}
 	claimedItem := map[string]any{
 		"PK": work.PK, "SK": work.SK, "entity_type": "notification_outbox",
 		"tenant_id": work.TenantID, "outbox_id": work.OutboxID, "event_id": work.EventID,
-		"kind": "opening", "channel": "email", "expansion_status": work.State,
+		"kind": "opening", "expansion_status": work.State,
 		"expansion_revision": work.Revision, "expansion_cursor": work.Cursor,
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
+		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": notifications.RelaySchemaVersion,
 		"relay_work_kind": string(notifications.WorkKindIntent),
 		"relay_gsi_pk":    work.RelayPK, "relay_gsi_sk": work.RelaySK,
 		"relay_lease_owner": "run_1", "relay_lease_epoch": int64(4),
@@ -75,11 +75,17 @@ func TestClaimConditionsCurrentIndexStateRevisionCursorAndFencesLease(t *testing
 		"#relay_pk = :relay_pk", "#relay_sk = :relay_sk",
 		"#available_at <= :due", "#state = :state", "#revision = :revision",
 		"#cursor = :cursor", "attribute_not_exists(#lease_expires)",
-		"#lease_expires <= :now", "#lease_owner = :owner",
+		"#lease_expires <= :now",
 	} {
 		if !strings.Contains(condition, fragment) {
 			t.Fatalf("condition missing %q: %s", fragment, condition)
 		}
+	}
+	if strings.Contains(condition, "#lease_owner") {
+		t.Fatalf("a held lease can be taken again before it expires: %s", condition)
+	}
+	if !claimed.LeaseExpiresAt.Equal(now.Add(20 * time.Second)) {
+		t.Fatalf("lease expires at %s", claimed.LeaseExpiresAt)
 	}
 	update := aws.ToString(input.UpdateExpression)
 	for _, fragment := range []string{

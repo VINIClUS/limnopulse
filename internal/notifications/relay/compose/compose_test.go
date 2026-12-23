@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,12 +22,13 @@ func (client *refusingHTTPClient) Do(*http.Request) (*http.Response, error) {
 	return nil, errors.New("connection refused")
 }
 
-func relayConfig(t *testing.T) relayconfig.RunConfig {
+func relayConfig(t *testing.T, appEnv string) relayconfig.RunConfig {
 	t.Helper()
 	values := map[string]string{
 		"AWS_REGION": "us-east-1", "DYNAMODB_DOMAIN_TABLE": "domain",
-		"DYNAMODB_ENDPOINT_URL": "http://dynamodb.test", "SQS_ENDPOINT_URL": "http://sqs.test",
-		"SQS_NOTIFICATION_JOBS_URL": "http://sqs.test/queue/jobs",
+		"DYNAMODB_ENDPOINT_URL": "http://dynamodb.test",
+		"LIMNOPULSE_WEB_URL":    "https://app.example.com", "NOVU_SECRET_KEY": "key",
+		"APP_ENV": appEnv, "NOTIFICATION_HANDOFF_ENABLED": "true",
 	}
 	config, err := relayconfig.Load(nil, func(key string) (string, bool) {
 		value, ok := values[key]
@@ -40,39 +42,49 @@ func relayConfig(t *testing.T) relayconfig.RunConfig {
 	return config
 }
 
-func TestRunComposesTheStoreAndLanesFromTheirOwnEndpoints(t *testing.T) {
-	config := relayConfig(t)
-	config.OTLPEndpoint = "http://127.0.0.1:9"
-	config.OTLPFlushTimeout = 200 * time.Millisecond
-	client := &refusingHTTPClient{}
-	var endpoints []string
-	summary, err := Run(context.Background(), config, func(_ context.Context, region, endpoint string) (aws.Config, error) {
-		endpoints = append(endpoints, endpoint)
-		return aws.Config{
-			Region: region, BaseEndpoint: aws.String(endpoint), HTTPClient: client,
-			Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
-			Retryer:     func() aws.Retryer { return aws.NopRetryer{} },
-		}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
+func refusingLoader(client *refusingHTTPClient, endpoints *[]string) func(context.Context, string, string) (aws.Config, error) {
+	return func(_ context.Context, region, endpoint string) (aws.Config, error) {
+		*endpoints = append(*endpoints, endpoint)
+		config := aws.Config{
+			Region: region, HTTPClient: client, Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+			Retryer: func() aws.Retryer { return aws.NopRetryer{} },
+		}
+		if endpoint != "" {
+			config.BaseEndpoint = aws.String(endpoint)
+		}
+		return config, nil
 	}
-	if len(endpoints) != 2 || endpoints[0] != "http://dynamodb.test" || endpoints[1] != "http://sqs.test" {
-		t.Fatalf("endpoints = %v", endpoints)
-	}
-	// Discovery reached the composed DynamoDB client, which refused every call.
-	if client.calls.Load() == 0 || summary.ExitCode != relay.ExitFatal || summary.ErrorCategories["discovery"] != 1 {
-		t.Fatalf("calls=%d summary=%#v", client.calls.Load(), summary)
-	}
-	if summary.TelemetryExportError != "export_failed" {
-		t.Fatalf("telemetry = %q", summary.TelemetryExportError)
+}
+
+func TestRunPublishesMetricsOnlyWhenHostedAndSurvivesTheirFailure(t *testing.T) {
+	for appEnv, wantEndpoints := range map[string][]string{
+		"local": {"http://dynamodb.test"}, "prod": {"http://dynamodb.test", ""},
+	} {
+		t.Run(appEnv, func(t *testing.T) {
+			config := relayConfig(t, appEnv)
+			config.OTLPEndpoint = "http://127.0.0.1:9"
+			config.OTLPFlushTimeout = 200 * time.Millisecond
+			client := &refusingHTTPClient{}
+			var endpoints []string
+			summary, err := Run(context.Background(), config, refusingLoader(client, &endpoints))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(endpoints, wantEndpoints) || client.calls.Load() == 0 {
+				t.Fatalf("endpoints = %q, calls = %d", endpoints, client.calls.Load())
+			}
+			if summary.ExitCode != relay.ExitFatal || summary.ErrorCategories["discovery"] != 1 ||
+				summary.TelemetryExportError != "export_failed" || (summary.MetricPublishError != "") != (appEnv == "prod") {
+				t.Fatalf("summary = %#v", summary)
+			}
+		})
 	}
 }
 
 func TestRunReturnsTheLoaderError(t *testing.T) {
 	for failAt := 1; failAt <= 2; failAt++ {
 		calls := 0
-		_, err := Run(context.Background(), relayConfig(t), func(context.Context, string, string) (aws.Config, error) {
+		_, err := Run(context.Background(), relayConfig(t, "prod"), func(context.Context, string, string) (aws.Config, error) {
 			calls++
 			if calls == failAt {
 				return aws.Config{}, errors.New("no region")

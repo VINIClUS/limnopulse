@@ -35,9 +35,6 @@ FLINK_CONNECTOR_SHA256 = "204d13acc347dd70a385d2b0e384d7a2cdb3d7731ce31bfea5bd5f
 SETUP_JAVA = "actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880"
 ELASTICMQ_JAR_SHA256 = "30a81f56a40b670fafc3f32b0f09f3baf59ad2645edaf17bc2e79170c75479f2"
 DYNAMODB_LOCAL_SHA256 = "7a94eb65f81aee270738751a4e5e3e6a7ad02a5d25194f55b83e08ec2ba6342b"
-REDIS_IMAGE = (
-    "redis:7.4.12-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
-)
 WIREMOCK_IMAGE = (
     "wiremock/wiremock:3.13.1-alpine"
     "@sha256:59b04800ed8099194243f3dd1da728fd498df3ea9692a126de3ef9bf1c4aa9a2"
@@ -160,6 +157,7 @@ def test_verify_workflow_is_read_only_and_credential_free() -> None:
                 "actions/checkout",
                 "actions/setup-python",
                 "astral-sh/setup-uv",
+                "actions/setup-go",
                 "actions/setup-java",
                 "actions/cache",
             ],
@@ -666,12 +664,10 @@ def test_notifications_job_drains_the_role_executables_against_pinned_emulators(
     job = workflow["jobs"]["notifications"]
 
     services = {service["image"]: service for service in job["services"].values()}
-    assert set(services) == {ELASTICMQ_IMAGE, DYNAMODB_LOCAL_IMAGE, REDIS_IMAGE, WIREMOCK_IMAGE}
-    assert len(job["services"]) == 4
-    assert services[ELASTICMQ_IMAGE]["ports"] in (["9324:9324"], ["127.0.0.1:9324:9324"])
+    assert set(services) == {DYNAMODB_LOCAL_IMAGE, WIREMOCK_IMAGE}
+    assert set(job["services"]) == {"dynamodb", "novu-fake"}
     assert services[DYNAMODB_LOCAL_IMAGE]["ports"] in (["8001:8000"], ["127.0.0.1:8001:8000"])
-    assert services[REDIS_IMAGE]["ports"] in (["6379:6379"], ["127.0.0.1:6379:6379"])
-    # WireMock listens on 8080 in the container; the harness's Telegram fake is 8089.
+    # WireMock listens on 8080 in the container; the harness's provider fake is 8089.
     assert services[WIREMOCK_IMAGE]["ports"] in (["8089:8080"], ["127.0.0.1:8089:8080"])
     for service in services.values():
         image, _, digest = service["image"].partition("@")

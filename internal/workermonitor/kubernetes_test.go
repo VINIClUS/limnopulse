@@ -34,12 +34,12 @@ func kubernetesServer(t *testing.T, routes map[string]string) Kubernetes {
 
 func TestKubernetesReadsCronJobsAndDeployments(t *testing.T) {
 	source := kubernetesServer(t, map[string]string{
-		"/apis/batch/v1/namespaces/limnopulse/cronjobs/alert-evaluator":       `{"spec":{"suspend":false},"status":{"lastSuccessfulTime":"2026-11-01T12:00:00Z"}}`,
-		"/apis/batch/v1/namespaces/limnopulse/jobs":                           `{"items":[]}`,
-		"/apis/batch/v1/namespaces/limnopulse/cronjobs/notification-relay":    `{"spec":{"suspend":true},"status":{}}`,
-		"/apis/apps/v1/namespaces/limnopulse/deployments/email-worker":        `{"spec":{"replicas":2},"status":{"availableReplicas":1}}`,
-		"/apis/apps/v1/namespaces/limnopulse/deployments/telegram-worker":     `{"spec":{"replicas":0},"status":{}}`,
-		"/apis/apps/v1/namespaces/limnopulse/deployments/ses-feedback-worker": `{"spec":{},"status":{}}`,
+		"/apis/batch/v1/namespaces/limnopulse/cronjobs/alert-evaluator":    `{"spec":{"suspend":false},"status":{"lastSuccessfulTime":"2026-11-01T12:00:00Z"}}`,
+		"/apis/batch/v1/namespaces/limnopulse/jobs":                        `{"items":[]}`,
+		"/apis/batch/v1/namespaces/limnopulse/cronjobs/notification-relay": `{"spec":{"suspend":true},"status":{}}`,
+		"/apis/apps/v1/namespaces/limnopulse/deployments/sample-consumer":  `{"spec":{"replicas":2},"status":{"availableReplicas":1}}`,
+		"/apis/apps/v1/namespaces/limnopulse/deployments/idle-consumer":    `{"spec":{"replicas":0},"status":{}}`,
+		"/apis/apps/v1/namespaces/limnopulse/deployments/default-consumer": `{"spec":{},"status":{}}`,
 	})
 	cases := []struct {
 		kind, name string
@@ -47,9 +47,9 @@ func TestKubernetesReadsCronJobsAndDeployments(t *testing.T) {
 	}{
 		{KindCronJob, "alert-evaluator", WorkloadState{Found: true, DesiredReplicas: 1, LastSuccess: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}},
 		{KindCronJob, "notification-relay", WorkloadState{Found: true, Suspended: true, DesiredReplicas: 1}},
-		{KindDeployment, "email-worker", WorkloadState{Found: true, DesiredReplicas: 2, AvailableReplicas: 1}},
-		{KindDeployment, "telegram-worker", WorkloadState{Found: true, DesiredReplicas: 0}},
-		{KindDeployment, "ses-feedback-worker", WorkloadState{Found: true, DesiredReplicas: 1}},
+		{KindDeployment, "sample-consumer", WorkloadState{Found: true, DesiredReplicas: 2, AvailableReplicas: 1}},
+		{KindDeployment, "idle-consumer", WorkloadState{Found: true, DesiredReplicas: 0}},
+		{KindDeployment, "default-consumer", WorkloadState{Found: true, DesiredReplicas: 1}},
 		{KindCronJob, "worker-monitor", WorkloadState{}},
 	}
 	for _, tc := range cases {

@@ -22,7 +22,6 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 	}
 	want := map[string]string{
 		"alert-evaluator": KindCronJob, "notification-relay": KindCronJob, "worker-monitor": KindCronJob,
-		"email-worker": KindDeployment, "ses-feedback-worker": KindDeployment, "telegram-worker": KindDeployment,
 	}
 	if len(monitored) != len(want) {
 		t.Fatalf("monitored %v", monitored)
@@ -32,6 +31,22 @@ func TestEmbeddedTableIsValid(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, monitored[name], kind)
 		}
 	}
+}
+
+func tableWithDeployment(t *testing.T) Table {
+	t.Helper()
+	table, err := EmbeddedTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table.Roles = append(table.Roles, Role{
+		Name: "sample-consumer", Lifecycle: LifecycleContinuous, UnitHealth: UnitHealthKubernetes,
+		Workload: Workload{Kind: KindDeployment},
+	})
+	if err := table.validate(); err != nil {
+		t.Fatal(err)
+	}
+	return table
 }
 
 func mutatedTable(t *testing.T, mutate func(table map[string]any)) []byte {
@@ -67,13 +82,13 @@ func TestParseTableRejectsAnInvalidTableAsConfiguration(t *testing.T) {
 			table["unit_health"].(map[string]any)["oneshot_stale_after_intervals"] = 0
 		},
 		"no namespace":  func(table map[string]any) { table["unit_health"].(map[string]any)["namespace"] = "" },
-		"bad health":    func(table map[string]any) { roleNamed(table, "email-worker")["unit_health"] = "systemd" },
-		"bad role name": func(table map[string]any) { roleNamed(table, "email-worker")["name"] = "Email Worker" },
+		"bad health":    func(table map[string]any) { roleNamed(table, "notification-relay")["unit_health"] = "systemd" },
+		"bad role name": func(table map[string]any) { roleNamed(table, "notification-relay")["name"] = "Notification Relay" },
 		"deployment kind for a cronjob": func(table map[string]any) {
 			roleNamed(table, "alert-evaluator")["workload"] = map[string]any{"kind": "Deployment"}
 		},
 		"cronjob kind for a deployment": func(table map[string]any) {
-			roleNamed(table, "email-worker")["workload"] = map[string]any{"kind": "CronJob"}
+			roleNamed(table, "alert-evaluator")["lifecycle"] = LifecycleContinuous
 		},
 		"no schedule": func(table map[string]any) { roleNamed(table, "alert-evaluator")["schedule_seconds"] = 0 },
 		"no monitor": func(table map[string]any) {
@@ -81,7 +96,7 @@ func TestParseTableRejectsAnInvalidTableAsConfiguration(t *testing.T) {
 		},
 		"duplicate role": func(table map[string]any) {
 			roles := table["roles"].([]any)
-			table["roles"] = append(roles, roleNamed(table, "email-worker"))
+			table["roles"] = append(roles, roleNamed(table, "notification-relay"))
 		},
 	}
 	for name, mutate := range cases {

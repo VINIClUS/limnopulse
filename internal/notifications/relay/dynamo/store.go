@@ -17,9 +17,7 @@ type Client interface {
 }
 
 type Store struct {
-	Table               string
-	Client              Client
-	Renderer            *notifications.TemplateRenderer
-	WebURL              string
-	AllowInsecureWebURL bool
+	Table  string
+	Client Client
+	Links  notifications.WebLinks
 }

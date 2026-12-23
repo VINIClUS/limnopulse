@@ -13,9 +13,6 @@ ROLES_PATH = ROOT / "ops/workers/roles.yaml"
 ADR_ROLES = (
     "alert-evaluator",
     "notification-relay",
-    "email-worker",
-    "ses-feedback-worker",
-    "telegram-worker",
     "worker-monitor",
     "limnopulse-admin",
     "telemetry-stream",
@@ -28,14 +25,9 @@ EXIT_CODES = {
     "configuration_error": 78,
 }
 GO_UNIT_ENVIRONMENT = {"GOTRACEBACK": "crash", "LIMNOPULSE_SUPERVISOR": "kubernetes"}
-SES_ROUTING_ALARM = {
-    "name": "ses-events-routing-dlq",
-    "queue": "ses_events_routing_dlq",
-    "gate_variable": "email_delivery",
-}
 AWS_CREDENTIALS = ("aws-access-key-id", "aws-secret-access-key")
-LIFECYCLES = {"continuous", "oneshot", "cli", "python"}
-GO_LIFECYCLES = {"continuous", "oneshot", "cli"}
+LIFECYCLES = {"oneshot", "cli", "python"}
+GO_LIFECYCLES = {"oneshot", "cli"}
 GO_IMAGE = "go-workers"
 PYTHON_IMAGE = "python-workers"
 PYTHON_IMAGES = {"telemetry-stream": "telemetry-stream"}
@@ -53,15 +45,6 @@ LIFECYCLE_FIELDS = {
     "oneshot": (
         "schedule_seconds",
         "timeout_start_seconds",
-        "workload",
-        "credentials",
-        "enable_variable",
-        "rollback",
-    ),
-    "continuous": (
-        "single_instance",
-        "stall_after_seconds",
-        "timeout_stop_seconds",
         "workload",
         "credentials",
         "enable_variable",
@@ -96,12 +79,11 @@ WORKLOAD_FIELDS = {
 }
 CRONJOB_SCHEDULE = "* * * * *"
 CRONJOB_GRACE_SECONDS = 30
-GO_DEPLOYMENT_GRACE_SECONDS = 60
 PYTHON_DEPLOYMENT_GRACE_SECONDS = 90
 PYTHON_GRACE_SECONDS = {"telemetry-stream": 60}
 GO_COMMAND_ARGUMENTS = {"alert-evaluator": ["run"]}
 STRATEGIES = {"Recreate", "RollingUpdate"}
-WORKLOAD_HEALTH_ROLES = ("oneshot", "continuous")
+WORKLOAD_HEALTH_ROLES = ("oneshot",)
 QUEUE_ALARMS = ("queue-age", "queue-depth", "queue-dlq")
 SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
 KEBAB = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -164,9 +146,6 @@ def _validate_top_level(table: dict[str, Any]) -> list[str]:
     for removed in ("paths", "bundle", "activation", "deploy", "shared_lifecycles"):
         if removed in table:
             problems.append(f"{removed} no longer exists: delivery is Kubernetes only")
-    alarms = table.get("standalone_alarms", [])
-    if SES_ROUTING_ALARM not in alarms:
-        problems.append(f"the SES routing DLQ needs its own standalone alarm: {SES_ROUTING_ALARM}")
     return problems
 
 
@@ -211,26 +190,13 @@ def _validate_role(role: dict[str, Any]) -> list[str]:
             problems.append(f"{name}: one-shot roles run every 60 s")
         if not 0 < role["timeout_start_seconds"] < role["schedule_seconds"]:
             problems.append(f"{name}: a one-shot run must end before the next tick")
-    if lifecycle == "continuous":
-        if not 0 < role["stall_after_seconds"]:
-            problems.append(f"{name}: stall_after_seconds must be positive")
-        if role["timeout_stop_seconds"] <= 0:
-            problems.append(f"{name}: timeout_stop_seconds must be positive")
-        if not isinstance(role["single_instance"], bool):
-            problems.append(f"{name}: single_instance must be a boolean")
-        if not any(queue["access"] == "consume" for queue in role["queues"]):
-            problems.append(f"{name}: a continuous worker consumes a queue")
-    if lifecycle == "continuous" or (
-        lifecycle == "python" and any(queue["access"] == "consume" for queue in role["queues"])
-    ):
+    if lifecycle == "python" and any(queue["access"] == "consume" for queue in role["queues"]):
         missing = [alarm for alarm in QUEUE_ALARMS if alarm not in role["alarms"]]
         if missing:
             problems.append(f"{name}: consumer queue alarms missing: {missing}")
     if lifecycle == "python":
         if not str(role["liveness_file"]).startswith("/tmp/"):
             problems.append(f"{name}: liveness_file lives under the container's /tmp")
-    if name == "ses-feedback-worker" and role.get("single_instance") is not True:
-        problems.append("ses-feedback-worker runs as a single instance")
     return problems
 
 
@@ -300,7 +266,6 @@ def _validate_workload(name: str, role: dict[str, Any]) -> list[str]:
             problems.append(f"{name}: active_deadline_seconds must equal timeout_start_seconds")
     expected_grace = {
         "oneshot": CRONJOB_GRACE_SECONDS,
-        "continuous": GO_DEPLOYMENT_GRACE_SECONDS,
         "python": PYTHON_GRACE_SECONDS.get(name, PYTHON_DEPLOYMENT_GRACE_SECONDS),
     }[lifecycle]
     if workload["termination_grace_seconds"] != expected_grace:
@@ -308,14 +273,8 @@ def _validate_workload(name: str, role: dict[str, Any]) -> list[str]:
     if workload["strategy"] not in STRATEGIES:
         problems.append(f"{name}: workload strategy must be Recreate or RollingUpdate")
     elif kind == "Deployment":
-        single = lifecycle == "python" or role.get("single_instance") is True
-        expected_strategy = "Recreate" if single else "RollingUpdate"
-        if workload["strategy"] != expected_strategy:
-            problems.append(f"{name}: workload strategy must be {expected_strategy}")
-    if lifecycle == "continuous" and not (
-        role["timeout_stop_seconds"] < workload["termination_grace_seconds"]
-    ):
-        problems.append(f"{name}: the drain must end before the termination grace period")
+        if workload["strategy"] != "Recreate":
+            problems.append(f"{name}: workload strategy must be Recreate")
     return problems
 
 
@@ -333,8 +292,6 @@ def _validate_queues(table: dict[str, Any]) -> list[str]:
     for role in table["roles"]:
         name = role.get("name")
         for queue in role.get("queues", []):
-            if queue.get("queue") == SES_ROUTING_ALARM["queue"]:
-                problems.append(f"{name}: no role reads the SES routing DLQ")
             if queue.get("access") == "consume":
                 consumers.setdefault(queue.get("queue"), set()).add(name)
     for queue, members in consumers.items():

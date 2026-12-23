@@ -34,32 +34,6 @@ ARCHIVE_BUFFER_SIZE_MB = 128
 ARCHIVE_EXPIRATION_DAYS = 365
 ARCHIVE_HOUR_PATH = "!{timestamp:yyyy/MM/dd/HH}/"
 THING_IS_ATTACHED = {"Bool": {"iot:Connection.Thing.IsAttached": "true"}}
-SES_EVENT_PATHS = {
-    "version": "$.version",
-    "id": "$.id",
-    "detail_type": "$.detail-type",
-    "source": "$.source",
-    "event_type": "$.detail.eventType",
-    "message_id": "$.detail.mail.messageId",
-    "delivery_id": "$.detail.mail.tags.delivery_id[0]",
-    "attempt_id": "$.detail.mail.tags.attempt_id[0]",
-}
-SES_EVENT_TEMPLATE_HEAD = (
-    '{"version":<version>,"id":<id>,"detail-type":<detail_type>,"source":<source>,'
-    '"detail":{"eventType":<event_type>,"mail":{"messageId":<message_id>,'
-    '"tags":{"delivery_id":[<delivery_id>],"attempt_id":[<attempt_id>]}},'
-)
-SES_EVENT_TARGETS = {
-    "ses_events": ({}, '"deliveryDelay":{},"complaint":{}}}'),
-    "ses_events_bounce": (
-        {"bounce_type": "$.detail.bounce.bounceType"},
-        '"bounce":{"bounceType":<bounce_type>}}}',
-    ),
-    "ses_events_reject": (
-        {"reject_reason": "$.detail.reject.reason"},
-        '"reject":{"reason":<reject_reason>}}}',
-    ),
-}
 
 
 def _json(document: object) -> str:
@@ -89,16 +63,6 @@ def _device_policy() -> dict[str, object]:
                 "Condition": THING_IS_ATTACHED,
             },
         ],
-    }
-
-
-def _ses_feedback_templates() -> dict[str, dict[str, object]]:
-    return {
-        target: {
-            "input_paths": SES_EVENT_PATHS | extra_paths,
-            "input_template": SES_EVENT_TEMPLATE_HEAD + tail,
-        }
-        for target, (extra_paths, tail) in SES_EVENT_TARGETS.items()
     }
 
 
@@ -163,7 +127,6 @@ def render() -> dict[str, str]:
         "device_policy.json": _json(_device_policy()),
         "iam_required.json": _json(iam_scan.contract()),
         "streams.json": _json(_streams()),
-        "ses_feedback_templates.json": _json(_ses_feedback_templates()),
     }
 
 
