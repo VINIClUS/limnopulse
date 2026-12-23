@@ -1,0 +1,209 @@
+# Notifications Runbook (Novu Cloud)
+
+LimnoPulse decides who is notified and when; Novu Cloud renders and delivers
+([ADR-024](../adr/ADR-024-novu-cloud-delivers-notifications.md)). The `alert-evaluator` writes one
+outbox intent per alert transition, and the `notification-relay` makes one Novu trigger per active
+member. This runbook describes the procedures. It does not state what is enabled in an environment:
+read `limnopulse-gitops` for the workloads and the Novu dashboard for the integrations.
+
+## Secrets and access
+
+The Novu secret key belongs to one Novu environment. It has two uses: it authorizes API calls, and it
+signs the HMAC hash of the Inbox session. The relay and the API both need it. It lives in AWS SSM
+Parameter Store under `/limnopulse/cloud/` and reaches the workloads through External Secrets.
+
+Never put the key in a command argument, a ticket, a chat or a log. For a manual procedure, read it
+into the shell without echo, and unset it at the end:
+
+```bash
+read -rs NOVU_SECRET_KEY && export NOVU_SECRET_KEY
+```
+
+The `curl` examples below pass the header through a file descriptor, so the key does not appear in
+the process list. They need bash or zsh.
+
+## Workflows
+
+The definitions are `ops/novu/workflows/alert-warning.json` and `alert-critical.json`. Change them in
+the repository, never in the dashboard. `scripts/dev/novu_workflows.py` acts on the environment that
+owns the key.
+
+1. With the **Development** key, apply the definitions and check them:
+
+   ```bash
+   uv run --locked --extra dev python scripts/dev/novu_workflows.py apply
+   uv run --locked --extra dev python scripts/dev/novu_workflows.py check
+   ```
+
+2. Trigger a test in Development and look at the Inbox, email and Telegram output.
+3. Still with the Development key, publish to Production. The environment ID is in the Novu dashboard:
+
+   ```bash
+   uv run --locked --extra dev python scripts/dev/novu_workflows.py publish \
+     --target-environment-id <production-environment-id>
+   ```
+
+4. With the **Production** key, run `check` again.
+
+Every command exits 1 when a workflow is missing, differs from its definition or has a content error.
+`publish` skips a workflow that is not in sync, but still publishes the others, so always finish with
+step 4.
+
+`check` has limits:
+
+- It does not compare the default preferences.
+- It does not report a missing integration.
+- It does not report a workflow that exists only in Novu.
+
+A payload change needs an order. Novu rejects a field outside the schema with a 400, and the relay
+records that as `failed`. Publish a schema that accepts the new optional field first, and deploy the
+relay that sends it afterwards. To remove a field, do the opposite.
+
+## Email through SES
+
+1. In AWS, verify the sender domain in `us-east-2`, with DKIM, SPF and DMARC. While the account is in
+   the SES sandbox, only verified recipient addresses receive email.
+2. Create an IAM user for Novu that can only send with that identity. Novu's own guide suggests
+   `AmazonSESFullAccess`; do not use it.
+3. In the Novu integrations page, add Amazon SES with the access key, the sender address and the
+   region `us-east-2`. Set the region explicitly, because Novu defaults to `us-east-1`.
+4. Check that the account suppression list covers bounces and complaints. LimnoPulse does not record
+   them.
+
+The email address of a member reaches Novu when the member opens a session in the panel. A member who
+never opened it has only the Inbox.
+
+## Telegram
+
+1. Create the bot with @BotFather, one per environment, and treat the token as a secret.
+2. In the Novu integrations page, add Telegram under Chat and paste the token there.
+3. Each member connects a chat from the panel, once per tenant.
+
+Do not register another webhook or poller for the same bot: a Telegram bot has only one webhook.
+
+## Inbox
+
+Enable **Security HMAC encryption** in the Novu In-App integration of every environment. Without it,
+anyone who knows a subscriber ID can read that Inbox, because the application identifier is public.
+To verify it, open an Inbox session with a wrong hash: Novu must reject it.
+
+## Diagnosis by transactionId
+
+The delivery ID (`del_…`) is the Novu `transactionId`. Take it from the delivery row in DynamoDB and
+read the run. The filter keeps personal data out of the terminal:
+
+```bash
+curl -sS -H @<(printf 'Authorization: ApiKey %s' "$NOVU_SECRET_KEY") \
+  "https://api.novu.co/v1/notifications?transactionId=<delivery-id>" \
+  | jq '[.data[] | [.jobs[] | {type, status}]]'
+```
+
+| Result | Meaning |
+|---|---|
+| `[]` | Novu has no run: the trigger did not arrive, was rejected, or is older than the history of the plan. |
+| A step is `completed` | That channel was handed to its provider. The delivery is `confirmed`, even when another step failed. |
+| A step is `canceled` | The member has no destination for that channel. |
+| The first step is `skipped` | The member muted the workflow. |
+| Every step is `failed` or `canceled` | Nothing reached the member. The delivery is `failed`. |
+| More than one run | The delivery was triggered twice in parallel. Treat it as a bug in the relay lease. |
+
+A trigger answer of `processed` proves nothing about delivery. For the reason of a failed step, open
+the run in the Novu activity feed. The Free plan does not keep it longer than seven days, so
+diagnose early.
+
+## States `failed` and `unknown`
+
+There is no DLQ. Both states raise the relay metric and its alarm.
+
+**`failed`** is final. Find the cause:
+
+| Cause | Action |
+|---|---|
+| 401 | The key is wrong or was rotated. See the next section. |
+| 422 `workflow_not_found` | The workflow was not published to this environment. Publish it. |
+| 400 | The payload does not match the schema. Run `check`, then compare the release of the relay. |
+| Inactive workflow, or one without steps | Run `check` and apply the definition again. |
+| Attempts exhausted | Novu was unavailable or limited the rate for longer than the horizon of six hours. |
+| The run ended without a completed step | An integration is broken. Read the step in the activity feed. |
+
+**`unknown`** means the relay could not establish whether Novu accepted the trigger. Look the run up as
+above. If a run exists, the member was probably notified. If there is none, the member was not.
+
+Do not edit a delivery row to force another send, and do not trigger by hand with the same
+`transactionId` while the relay is active: parallel calls with one ID produce duplicates. The alert
+event stays visible in the panel. After you fix the cause, tell the affected tenant through the usual
+contact if the alert still matters.
+
+## Key rotation
+
+Novu can hold two keys during a rotation. The old one stays valid until you delete it.
+
+1. In the Novu dashboard, open the API keys of the environment and choose **Generate new key**.
+2. Write the new key to its SSM parameter and wait for External Secrets to update the cluster.
+3. Restart the API, and wait for the next run of the relay.
+4. Verify both uses of the key: open the panel Inbox, and confirm that a new delivery reaches
+   `confirmed`.
+5. Delete the old key.
+
+If the Inbox rejects hashes signed with the new key before step 5, delete the old key at once. Whether
+Novu accepts hashes from both keys during the overlap was not tested; rehearse it in Development.
+
+After a leak, choose **Regenerate all keys** instead. Every old key stops working, within about one
+minute, so suspend the relay first and resume it after step 3. A 401 is a definite rejection, and the
+relay would record those deliveries as `failed`.
+
+The SES access key and the Telegram token rotate inside their Novu integrations.
+
+## Kill switch
+
+| Goal | Action |
+|---|---|
+| Stop every notification | Suspend the `notification-relay` CronJob in `limnopulse-gitops`. |
+| Stop new alerts too | Suspend the `alert-evaluator` CronJob as well. |
+| Stop one channel | Disable its integration in Novu. The other channels continue. |
+
+Do not deactivate a workflow to stop notifications: the relay records every trigger of an inactive
+workflow as `failed`, and those notifications are lost. A run that Novu already accepted continues
+after the relay stops.
+
+The outbox keeps the pending work while the relay is suspended. Do not expect all of it to be
+delivered on return: the six-hour horizon also protects members from old alerts. Before you resume
+after a long stop, review what is pending.
+
+## Offboarding a member
+
+The order matters. A trigger for a subscriber that does not exist can create it again.
+
+1. Deactivate the membership in LimnoPulse. The relay checks it immediately before each trigger.
+2. Wait for the relay run in progress to end. A run lasts less than one minute.
+3. Compute the subscriber ID. Use the user ID of the membership row, and repeat for each tenant:
+
+   ```bash
+   uv run --locked --extra dev python -c \
+     'import sys; from limnopulse_core.domain.notification_handoff import notification_subscriber_id as f; print(f(*sys.argv[1:]))' \
+     <tenant-id> <user-id>
+   ```
+
+4. Delete the subscriber. Novu also deletes its messages, preferences and topic subscriptions:
+
+   ```bash
+   curl -sS -X DELETE -H @<(printf 'Authorization: ApiKey %s' "$NOVU_SECRET_KEY") \
+     "https://api.novu.co/v2/subscribers/<subscriber-id>"
+   ```
+
+5. Read it back with a `GET` on the same address. It must no longer exist.
+
+Deleting the subscriber does not erase the copies held by SES, Telegram or the activity feed.
+Retention is still open in [the PII backlog](../backlog/notification-pii-retention.md).
+
+## Rollback
+
+1. Suspend the relay and the evaluator in `limnopulse-gitops`.
+2. If one channel is at fault, disable its integration in Novu and keep the relay running instead.
+3. If a workflow is at fault, revert its definition in the repository, then apply, publish and check.
+4. If the release is at fault, promote the previous one with the `rollback` label.
+5. Resume the relay, then the evaluator, and confirm that a controlled alert reaches `confirmed`.
+
+Do not roll back to a release that still has the email, Telegram and SES feedback workers: it needs
+queues and secrets that this design removes. Never delete outbox or delivery rows as part of a
+rollback. They are the evidence of what was sent.
