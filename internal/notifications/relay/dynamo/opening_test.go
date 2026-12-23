@@ -58,6 +58,58 @@ func updateValues(t *testing.T, update *types.Update) map[string]any {
 	return values
 }
 
+func requireEveryPlaceholderUsed(t *testing.T, update *types.Update) {
+	t.Helper()
+	expressions := aws.ToString(update.UpdateExpression) + " " + aws.ToString(update.ConditionExpression) + " "
+	used := map[string]bool{}
+	for _, token := range strings.FieldsFunc(expressions, func(char rune) bool {
+		return strings.ContainsRune(" ,()=+", char)
+	}) {
+		used[token] = true
+	}
+	for name := range update.ExpressionAttributeNames {
+		if !used[name] {
+			t.Errorf("name %s is declared and never used", name)
+		}
+	}
+	for value := range update.ExpressionAttributeValues {
+		if !used[value] {
+			t.Errorf("value %s is declared and never used", value)
+		}
+	}
+}
+
+func TestFanoutUpdatesDeclareOnlyThePlaceholdersTheyUse(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	for _, last := range []map[string]types.AttributeValue{
+		nil, marshalMap(t, map[string]any{"PK": "TENANT#tnt_1", "SK": "MEMBER#sub_1"}),
+	} {
+		client := &fakeClient{queryOutputs: []*awssdk.QueryOutput{{
+			Items: []map[string]types.AttributeValue{marshalMap(t, member(relayTime, "sub_1"))}, LastEvaluatedKey: last,
+		}}}
+		if _, err := (Store{Table: "domain", Client: client}).ExpandIntent(
+			context.Background(), openingWork(t, relayTime), relay.ExpandRequest{RelayTime: relayTime, PageSize: 1},
+		); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range client.transactInputs[0].TransactItems {
+			requireEveryPlaceholderUsed(t, item.Update)
+		}
+	}
+}
+
+func TestFanoutTokenChangesWithTheRelayTimeOfAReleasedLease(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	work := openingWork(t, relayTime)
+	first := fanoutToken(work, nil, relayTime, "")
+	if first != fanoutToken(work, nil, relayTime, "") {
+		t.Fatal("the same request has two tokens")
+	}
+	if first == fanoutToken(work, nil, relayTime.Add(time.Minute), "") {
+		t.Fatal("two different requests share a token")
+	}
+}
+
 func TestExpandIntentReachesEveryActiveMemberWhateverTheirPreferences(t *testing.T) {
 	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
 	inactive := member(relayTime, "sub_inactive")

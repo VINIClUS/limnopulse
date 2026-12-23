@@ -43,7 +43,7 @@ func (store Store) commitFanoutPage(
 		return err
 	}
 	items = append(items, types.TransactWriteItem{Update: outboxMutation})
-	token := fanoutToken(work, deliveries, nextCursor)
+	token := fanoutToken(work, deliveries, request.RelayTime, nextCursor)
 	_, err = store.Client.TransactWriteItems(ctx, &awssdk.TransactWriteItemsInput{
 		TransactItems: items, ClientRequestToken: aws.String(token),
 	})
@@ -145,7 +145,7 @@ func (store Store) outboxMutation(
 		"#lease_epoch": "relay_lease_epoch", "#lease_expires": "relay_lease_expires_at",
 		"#relay_work_kind": "relay_work_kind", "#relay_pk": "relay_gsi_pk",
 		"#relay_sk": "relay_gsi_sk", "#available_at": "available_at",
-		"#started_at": "expansion_started_at", "#expanded_at": "expanded_at",
+		"#started_at":          "expansion_started_at",
 		"#recipients_examined": "recipients_examined", "#deliveries_created": "deliveries_created",
 		"#recipients_filtered": "recipients_filtered",
 	}
@@ -170,6 +170,7 @@ func (store Store) outboxMutation(
 	}
 	remove := []string{"#lease_owner", "#lease_epoch", "#lease_expires"}
 	if nextCursor == "" {
+		names["#expanded_at"] = "expanded_at"
 		values[":expanded"] = "expanded"
 		set = append(set, "#status = :expanded", "#expanded_at = :relay_time")
 		remove = append(remove, "#cursor", "#relay_pk", "#relay_sk", "#available_at")
@@ -198,10 +199,16 @@ func (store Store) outboxMutation(
 	}, nil
 }
 
-func fanoutToken(work relay.Work, deliveries []notifications.Delivery, nextCursor string) string {
+func fanoutToken(
+	work relay.Work,
+	deliveries []notifications.Delivery,
+	relayTime time.Time,
+	nextCursor string,
+) string {
 	canonical := strings.Join([]string{
 		work.PK, work.SK, strconv.FormatInt(work.LeaseEpoch, 10),
 		strconv.FormatInt(work.Revision, 10), work.Cursor, nextCursor,
+		relayTime.UTC().Format(fixedUTCLayout),
 	}, "\x00")
 	for _, delivery := range deliveries {
 		canonical += "\x00" + delivery.DeliveryID
