@@ -49,7 +49,7 @@ type harness struct {
 	cloudwatch *stubCloudWatch
 }
 
-// newHarness runs the entrypoint with one enabled, available deployment and the
+// newHarness runs the entrypoint with one enabled CronJob and the
 // process environment of a local run (no CREDENTIALS_DIRECTORY, not under Kubernetes).
 func newHarness(t *testing.T) *harness {
 	t.Helper()
@@ -58,7 +58,7 @@ func newHarness(t *testing.T) *harness {
 		vars:   make(map[string]string),
 		stdout: &bytes.Buffer{},
 		workloads: &stubWorkloads{states: map[string]workermonitor.WorkloadState{
-			"email-worker": {Found: true, DesiredReplicas: 1, AvailableReplicas: 1},
+			"worker-monitor": {Found: true},
 		}},
 		cloudwatch: &stubCloudWatch{},
 	}

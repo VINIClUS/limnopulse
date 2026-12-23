@@ -35,8 +35,8 @@ ADR-020 gives every Go worker role its own principal (`iam_principal` in `ops/wo
 declared in `workers.tf`). The shared `workers` user above is deprecated and keeps its tests until
 it is removed. Each per-role principal must grant exactly what its role's Go import closure,
 rooted at `cmd/<role>`, calls: every AWS operation and transaction item, the table or index each
-Query names, and each service's resources (queues, secret, SES identity and configuration set,
-the unit-health namespace). Nothing more, nothing less, and nothing the scan cannot model.
+Query names, and each service's resources (queues and the unit-health namespace). Nothing more,
+nothing less, and nothing the scan cannot model.
 
 The derivation is exported to `testdata/infra/iam_required.json`; limnopulse-infra checks the
 grants against it.
@@ -104,7 +104,6 @@ API_STANDALONE_FLOOR = {
     ("dynamodb:UpdateItem", "domain"),
 }
 WORKERS_FLOOR = {
-    ("dynamodb:ConditionCheckItem", "domain"),
     ("dynamodb:PutItem", "domain"),
     ("dynamodb:UpdateItem", "domain"),
 }
@@ -813,24 +812,9 @@ GO_ROLE_SCAN_FLOORS = {
         set(),
     ),
     "notification-relay": (
-        {"dynamodb:Query", "dynamodb:ConditionCheckItem", "sqs:SendMessage"},
+        {"dynamodb:Query", "dynamodb:UpdateItem", "cloudwatch:PutMetricData"},
         {"index/NotificationRelayByAvailableAt"},
-        {"SQS_NOTIFICATION_JOBS_URL", "SQS_TELEGRAM_JOBS_URL"},
-    ),
-    "email-worker": (
-        {"ses:SendEmail", "sqs:ReceiveMessage", "dynamodb:PutItem"},
-        set(),
-        {"SES_CONFIGURATION_SET_NAME", "SQS_NOTIFICATION_JOBS_URL"},
-    ),
-    "ses-feedback-worker": (
-        {"sqs:ReceiveMessage", "dynamodb:ConditionCheckItem", "dynamodb:PutItem"},
-        set(),
-        {"SQS_SES_EVENTS_URL"},
-    ),
-    "telegram-worker": (
-        {"secretsmanager:GetSecretValue", "sqs:ReceiveMessage", "dynamodb:PutItem"},
-        set(),
-        {"TELEGRAM_BOT_TOKEN_SECRET_ARN", "SQS_TELEGRAM_JOBS_URL"},
+        {"NOVU_BASE_URL", "NOVU_SECRET_KEY", "NOTIFICATION_HANDOFF_ENABLED"},
     ),
     "worker-monitor": ({"cloudwatch:PutMetricData"}, set(), set()),
     "limnopulse-admin": ({"dynamodb:Query", "dynamodb:UpdateItem"}, {"table"}, set()),
@@ -849,6 +833,21 @@ def test_each_go_role_scan_reaches_its_floor(role: str) -> None:
     assert derived.operations >= operations
     assert derived.queries >= queries
     assert derived.env_keys >= settings
+
+
+def test_the_relay_publishes_metrics_and_reaches_no_queue() -> None:
+    operations = _go_role("notification-relay").operations
+
+    assert "cloudwatch:PutMetricData" in operations
+    assert not {action for action in operations if action.startswith(("sqs:", "ses:"))}
+
+
+@pytest.mark.parametrize("service", ("sqs", "sesv2", "secretsmanager"))
+def test_go_role_scanner_rejects_a_retired_delivery_sdk(service: str) -> None:
+    linked = {f"github.com/aws/aws-sdk-go-v2/service/{service}"}
+
+    with pytest.raises(AssertionError, match="unmodelled AWS package"):
+        _derive_go_role(_fixture_files(_GO_FIXTURE), _GO_FIXTURE_LINKED | linked)
 
 
 def _fixture_files(source: str) -> list[go_sources.GoFile]:
@@ -933,13 +932,6 @@ def test_go_role_scanner_reads_operations_items_and_indexes() -> None:
             set(),
             "a waiter calls operations",
             id="waiter",
-        ),
-        pytest.param(
-            'import sestypes "github.com/aws/aws-sdk-go-v2/service/sesv2/types"\n'
-            "func s() { _ = sestypes.EmailContent{Template: &sestypes.Template{}} }",
-            {"github.com/aws/aws-sdk-go-v2/service/sesv2/types"},
-            "a templated send needs the SES template resource",
-            id="ses-template",
         ),
         pytest.param(
             "", {"github.com/aws/aws-sdk-go-v2/service/s3"}, "unmodelled AWS package", id="service"

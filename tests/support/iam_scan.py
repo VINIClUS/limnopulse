@@ -984,15 +984,6 @@ GO_AWS_OPERATIONS: dict[str, dict[str, str | None]] = {
         # Authorized per item (ITEM_ACTIONS); IAM has no action for the call itself.
         "TransactWriteItems": None,
     },
-    "sqs": {
-        "ReceiveMessage": "sqs:ReceiveMessage",
-        "DeleteMessage": "sqs:DeleteMessage",
-        "ChangeMessageVisibility": "sqs:ChangeMessageVisibility",
-        "SendMessage": "sqs:SendMessage",
-    },
-    # IAM authorizes the SES v2 API under the `ses:` prefix.
-    "sesv2": {"SendEmail": "ses:SendEmail"},
-    "secretsmanager": {"GetSecretValue": "secretsmanager:GetSecretValue"},
     "cloudwatch": {"PutMetricData": "cloudwatch:PutMetricData"},
 }
 # SDK packages that make no API call of their own. Any other AWS package fails the scan.
@@ -1180,10 +1171,6 @@ def _derive_go_role(
                             qualified + r"(Put|Update|Delete|ConditionCheck)\b", blank
                         ):
                             operations.add(ITEM_ACTIONS[match.group(1)])
-                    # SendEmail authorizes a template resource too, which no policy grants.
-                    assert service != "sesv2" or not re.search(qualified + r"Template\b", blank), (
-                        f"{file.relative}: a templated send needs the SES template resource"
-                    )
                     continue
                 for match in re.finditer(qualified + r"(\w+)Input\b", blank):
                     operation = match.group(1)
