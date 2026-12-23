@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -14,6 +15,8 @@ from limnopulse_core.core.errors import (
     NotificationInboxUnavailableError,
 )
 from limnopulse_core.domain.notification_handoff import notification_subscriber_id
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,12 @@ class NotificationInboxService:
             email = await self.emails.verify(principal)
         except IdentityEmailError:
             email = None
-        except (AuthError, IdentityServiceUnavailableError):
+        except (AuthError, IdentityServiceUnavailableError) as exc:
+            _LOGGER.warning(
+                "notification session identity check failed: %s (cause: %s)",
+                type(exc).__name__,
+                type(exc.__cause__).__name__,
+            )
             raise NotificationInboxUnavailableError("notification inbox unavailable") from None
         return await self.directory.open_session(
             notification_subscriber_id(tenant_id, principal.cognito_sub), email

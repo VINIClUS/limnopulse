@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -179,3 +180,24 @@ async def test_only_the_uncached_read_asks_dynamodb_for_consistency() -> None:
     await service.get_active_membership("user_1", "tnt_1")
 
     assert [read["ConsistentRead"] for read in client.reads] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_an_identity_failure_logs_only_the_error_classes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = IdentityServiceUnavailableError("owner@example.com secret-token")
+    error.__cause__ = TimeoutError("owner@example.com secret-token")
+
+    with pytest.raises(NotificationInboxUnavailableError):
+        await inbox(FakeRepository(membership()), FakeEmails(error), FakeDirectory()).open(
+            "tnt_1", PRINCIPAL
+        )
+
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert "IdentityServiceUnavailableError" in record.getMessage()
+    assert "TimeoutError" in record.getMessage()
+    for value in ("owner@example.com", "secret-token", "user_1", "tnt_1"):
+        assert value not in caplog.text

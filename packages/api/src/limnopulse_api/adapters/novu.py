@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from urllib.parse import quote
 
 import httpx
@@ -10,6 +12,7 @@ SUBSCRIBERS_URL = "https://api.novu.co/v2/subscribers"
 REQUEST_TIMEOUT_SECONDS = 5.0
 TOKEN_TTL_SECONDS = 900
 SUBSCRIBER_LOCALE = "pt-BR"
+_LOGGER = logging.getLogger(__name__)
 
 
 class _SubscriberToken(BaseModel):
@@ -40,6 +43,7 @@ def _parse_token(content: bytes) -> _SubscriberToken | None:
 
 
 def novu_http_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     return httpx.AsyncClient(
         transport=transport, timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False
     )
@@ -58,16 +62,19 @@ class NovuSubscriberDirectory:
         if email is not None:
             subscriber["email"] = email
         try:
-            response = await self._client.post(
-                f"{SUBSCRIBERS_URL}/{quote(subscriber_id, safe='')}/tokens",
-                headers={"Authorization": f"ApiKey {self._secret_key}"},
-                json={"expiresIn": TOKEN_TTL_SECONDS, "subscriber": subscriber},
-                follow_redirects=False,
-            )
-        except (httpx.HTTPError, httpx.InvalidURL):
+            async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+                response = await self._client.post(
+                    f"{SUBSCRIBERS_URL}/{quote(subscriber_id, safe='')}/tokens",
+                    headers={"Authorization": f"ApiKey {self._secret_key}"},
+                    json={"expiresIn": TOKEN_TTL_SECONDS, "subscriber": subscriber},
+                    follow_redirects=False,
+                )
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
+            _LOGGER.warning("subscriber token request failed: %s", type(exc).__name__)
             raise NotificationInboxUnavailableError("notification inbox unavailable") from None
         issued = _parse_token(response.content) if response.is_success else None
         if issued is None:
+            _LOGGER.warning("subscriber token response unusable: HTTP %d", response.status_code)
             raise NotificationInboxUnavailableError("notification inbox unavailable")
         return NotificationInboxSession(
             application_identifier=self._application_identifier,

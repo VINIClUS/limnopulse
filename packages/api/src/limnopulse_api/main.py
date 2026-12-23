@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 
@@ -46,9 +47,29 @@ from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
 
+_LOGGER = logging.getLogger(__name__)
 _PROVISIONING_SQS_CONFIG = Config(
     connect_timeout=3, read_timeout=5, retries={"mode": "standard", "total_max_attempts": 2}
 )
+_COGNITO_CONFIG = Config(
+    connect_timeout=0.5, read_timeout=1, retries={"mode": "standard", "total_max_attempts": 2}
+)
+
+
+def _notification_credentials(settings: Settings) -> tuple[str, str] | None:
+    secret_key = settings.novu_secret_key
+    application_identifier = settings.novu_application_identifier
+    if secret_key is None and application_identifier is None:
+        return None
+    if secret_key is not None and application_identifier is not None:
+        credentials = (secret_key.get_secret_value(), application_identifier)
+        if all(value.isascii() and value.isprintable() for value in credentials):
+            return credentials
+    _LOGGER.warning(
+        "notification inbox disabled: NOVU_SECRET_KEY and NOVU_APPLICATION_IDENTIFIER "
+        "must both be set to printable ASCII"
+    )
+    return None
 
 
 def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
@@ -161,6 +182,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cognito_client = boto3.client(
                 "cognito-idp",
                 **_cognito_client_kwargs(resolved_settings),
+                config=_COGNITO_CONFIG,
             )
             app.state.cognito_client = cognito_client
             app.state.cognito_identity_verifier = CognitoIdentityVerifier(cognito_client)
@@ -194,12 +216,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.observation_write_service = ObservationWriteService(writer=observation_writer)
 
         async with AsyncExitStack() as provider_clients:
-            secret_key = resolved_settings.novu_secret_key
-            application_identifier = resolved_settings.novu_application_identifier
-            if secret_key is not None and application_identifier is not None:
+            credentials = _notification_credentials(resolved_settings)
+            if credentials is not None:
+                secret_key, application_identifier = credentials
                 app.state.subscriber_directory = NovuSubscriberDirectory(
                     await provider_clients.enter_async_context(novu_http_client()),
-                    secret_key=secret_key.get_secret_value(),
+                    secret_key=secret_key,
                     application_identifier=application_identifier,
                 )
             with closing(influxdb_client):

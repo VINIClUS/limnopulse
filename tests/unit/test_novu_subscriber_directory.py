@@ -224,3 +224,50 @@ def test_any_json_body_yields_a_session_or_the_neutral_error(body: object) -> No
     else:
         assert session.token
         assert session.expires_at.utcoffset() is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "diagnostic"),
+    [
+        (answer(422, f"{EMAIL} {SECRET} {TOKEN}"), "422"),
+        (answer(201, f"{EMAIL} {SECRET} {TOKEN}"), "201"),
+        (failure(httpx.ConnectTimeout(f"{EMAIL} {SECRET}")), "ConnectTimeout"),
+    ],
+    ids=["status", "unusable-body", "transport"],
+)
+async def test_a_failure_logs_only_its_status_or_class(
+    handler: Handler, diagnostic: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(NotificationInboxUnavailableError):
+        await open_session(handler)
+
+    [record] = [entry for entry in caplog.records if entry.name == "limnopulse_api.adapters.novu"]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert diagnostic in record.getMessage()
+    for value in (*SENSITIVE, SUBSCRIBER, APPLICATION):
+        assert value not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_slow_provider_is_cut_at_the_total_deadline(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("limnopulse_api.adapters.novu.REQUEST_TIMEOUT_SECONDS", 0.05)
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(201, json=ISSUED)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        directory = NovuSubscriberDirectory(
+            client, secret_key=SECRET, application_identifier=APPLICATION
+        )
+        with pytest.raises(NotificationInboxUnavailableError) as raised:
+            await asyncio.wait_for(directory.open_session(SUBSCRIBER, EMAIL), 5)
+
+    assert_neutral(raised.value)
+    assert "TimeoutError" in caplog.text

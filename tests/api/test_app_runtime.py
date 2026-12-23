@@ -13,11 +13,15 @@ from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
-from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
+from limnopulse_api.adapters.novu import (
+    REQUEST_TIMEOUT_SECONDS,
+    NovuSubscriberDirectory,
+    novu_http_client,
+)
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.main import create_app
+from limnopulse_api.main import _COGNITO_CONFIG, create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
@@ -189,6 +193,7 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
             {
                 "service_name": "cognito-idp",
                 "region_name": "us-east-1",
+                "config": _COGNITO_CONFIG,
                 "aws_access_key_id": "local",
                 "aws_secret_access_key": "local",
             },
@@ -558,3 +563,56 @@ def test_the_notification_client_closes_when_another_close_fails(monkeypatch) ->
 
     [client] = created
     assert client.is_closed is True
+
+
+def test_identity_and_token_calls_fit_in_the_sdk_deadline() -> None:
+    retry = _COGNITO_CONFIG.retries
+    attempts = retry["total_max_attempts"]
+    longest_backoff = sum(2**retry_number for retry_number in range(attempts - 1))
+    identity = (
+        attempts * (_COGNITO_CONFIG.connect_timeout + _COGNITO_CONFIG.read_timeout)
+        + longest_backoff
+    )
+
+    assert retry["mode"] == "standard"
+    assert identity + REQUEST_TIMEOUT_SECONDS < 10
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"novu_secret_key": "sk_very_secret"},
+        {"novu_application_identifier": "app_very_public"},
+        {"novu_secret_key": "sk_very_secret", "novu_application_identifier": " "},
+        {"novu_secret_key": "sk_very_secret_é", "novu_application_identifier": "app_very_public"},
+        {"novu_secret_key": "sk_very\nsecret", "novu_application_identifier": "app_very_public"},
+        {"novu_secret_key": "sk_very_secret", "novu_application_identifier": "app_very_público"},
+    ],
+)
+def test_an_unusable_notification_configuration_warns_once_without_values(
+    monkeypatch, caplog, overrides: dict[str, str]
+) -> None:
+    created = notification_runtime(monkeypatch)
+    app = create_app(prod_settings(**overrides))
+
+    with TestClient(app):
+        assert not hasattr(app.state, "subscriber_directory")
+
+    assert created == []
+    [record] = [entry for entry in caplog.records if entry.name == "limnopulse_api.main"]
+    assert record.levelname == "WARNING"
+    assert "NOVU_SECRET_KEY" in record.getMessage()
+    for value in ("sk_very", "app_very"):
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize("overrides", [{}, {"novu_secret_key": " "}, CONFIGURED])
+def test_an_absent_or_complete_notification_configuration_is_silent(
+    monkeypatch, caplog, overrides: dict[str, str]
+) -> None:
+    notification_runtime(monkeypatch)
+
+    with TestClient(create_app(prod_settings(**overrides))):
+        pass
+
+    assert [entry for entry in caplog.records if entry.name == "limnopulse_api.main"] == []
