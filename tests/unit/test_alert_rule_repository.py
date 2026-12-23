@@ -1007,7 +1007,7 @@ async def test_list_rules_reads_rules_stored_with_channels() -> None:
 
 
 @pytest.mark.asyncio
-async def test_replacement_replay_reads_snapshots_stored_with_channels() -> None:
+async def test_legacy_replacement_snapshots_with_channels_remain_readable() -> None:
     client = RecordingDynamoClient()
     repository = make_repository(client)
     client.seed("LimnopulseDomain", repository._rule_to_item(make_rule()))

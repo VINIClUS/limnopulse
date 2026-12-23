@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import fc from "fast-check";
@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -146,14 +147,54 @@ it.each([
     badge,
   );
 });
-it("renders nothing when the session is unavailable", async () => {
+const settle = (milliseconds: number) =>
+  act(() => vi.advanceTimersByTimeAsync(milliseconds));
+it("shows the bell after a transient failure on mount", async () => {
+  vi.useFakeTimers();
+  fetchMock
+    .mockImplementationOnce(() => reply(503))
+    .mockImplementationOnce(() => Promise.reject(new TypeError("network")));
+  const { container } = renderCenter();
+  await settle(0);
+  expect(container.innerHTML).toBe("<p>painel</p>");
+  await settle(5000);
+  vi.useRealTimers();
+  expect(
+    await screen.findByRole("button", { name: "Notificações" }),
+  ).toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+it("backs off, then keeps checking at a low rate until the session recovers", async () => {
+  vi.useFakeTimers();
   fetchMock.mockImplementation(() => reply(503));
-  const { client, container } = renderCenter();
-  await waitFor(() =>
-    expect(client.getQueryCache().getAll()[0].state.status).toBe("error"),
-  );
+  const { container } = renderCenter();
+  await settle(60000);
+  expect(container.innerHTML).toBe("<p>painel</p>");
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  fetchMock.mockImplementation(() => reply(200));
+  await settle(5 * 60000);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+  await settle(60 * 60000);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+  vi.useRealTimers();
+  expect(
+    await screen.findByRole("button", { name: "Notificações" }),
+  ).toBeInTheDocument();
+});
+it("never retries a denied session", async () => {
+  vi.useFakeTimers();
+  fetchMock.mockImplementation(() => reply(403));
+  const { container } = renderCenter();
+  await settle(60 * 60000);
   expect(container.innerHTML).toBe("<p>painel</p>");
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+it("only refreshes the bearer once on 401 and then stops", async () => {
+  vi.useFakeTimers();
+  fetchMock.mockImplementation(() => reply(401));
+  renderCenter();
+  await settle(60 * 60000);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 it("keeps siblings rendered when the SDK throws", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});

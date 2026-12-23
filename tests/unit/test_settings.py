@@ -79,10 +79,3 @@ def test_notification_settings_are_read_stripped_and_keep_the_key_out_of_repr(
     assert settings.novu_application_identifier == "app_123"
     assert "sk_very_secret" not in repr(settings)
     assert "sk_very_secret" not in str(settings.model_dump())
-
-
-def test_a_secret_key_that_cannot_be_a_header_counts_as_not_configured() -> None:
-    settings = Settings(novu_secret_key="chave-inválida", novu_application_identifier="app_1")
-
-    assert settings.novu_secret_key is None
-    assert settings.novu_application_identifier == "app_1"

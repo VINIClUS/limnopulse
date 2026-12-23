@@ -15,7 +15,12 @@ const { api, v2, createNotificationSession, providers } = vi.hoisted(() => ({
   createNotificationSession: vi.fn(),
   providers: [] as { initialToken: string; getToken: () => Promise<string> }[],
 }));
-vi.mock("../lib/api", () => ({ api, v2, createNotificationSession }));
+vi.mock("../lib/api", () => ({
+  api,
+  v2,
+  createNotificationSession,
+  isAccessDenied: () => false,
+}));
 vi.mock("@novu/react", async () => {
   const { useState } = await import("react");
   return {
