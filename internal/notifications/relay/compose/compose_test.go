@@ -13,6 +13,7 @@ import (
 	relayconfig "github.com/VINIClUS/limnopulse/internal/notifications/relay/config"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	awscloudwatch "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 )
 
 type refusingHTTPClient struct{ calls atomic.Int32 }
@@ -56,7 +57,7 @@ func refusingLoader(client *refusingHTTPClient, endpoints *[]string) func(contex
 	}
 }
 
-func TestRunPublishesMetricsOnlyWhenHostedAndSurvivesTheirFailure(t *testing.T) {
+func TestAFailedDiscoveryPublishesNoBacklog(t *testing.T) {
 	for appEnv, wantEndpoints := range map[string][]string{
 		"local": {"http://dynamodb.test"}, "prod": {"http://dynamodb.test", ""},
 	} {
@@ -74,10 +75,26 @@ func TestRunPublishesMetricsOnlyWhenHostedAndSurvivesTheirFailure(t *testing.T) 
 				t.Fatalf("endpoints = %q, calls = %d", endpoints, client.calls.Load())
 			}
 			if summary.ExitCode != relay.ExitFatal || summary.ErrorCategories["discovery"] != 1 ||
-				summary.TelemetryExportError != "export_failed" || (summary.MetricPublishError != "") != (appEnv == "prod") {
+				summary.TelemetryExportError != "export_failed" || summary.BacklogMeasured || summary.MetricPublishError != "" {
 				t.Fatalf("summary = %#v", summary)
 			}
 		})
+	}
+}
+
+type deniedMetrics struct{}
+
+func (deniedMetrics) PutMetricData(
+	context.Context, *awscloudwatch.PutMetricDataInput, ...func(*awscloudwatch.Options),
+) (*awscloudwatch.PutMetricDataOutput, error) {
+	return nil, errors.New("denied")
+}
+
+func TestAFailedPublishMakesASuccessfulRunPartial(t *testing.T) {
+	summary := relay.RunSummary{Result: "success", BacklogMeasured: true}
+	publishMetrics(context.Background(), deniedMetrics{}, time.Second, &summary)
+	if summary.ExitCode != relay.ExitPartial || summary.Result != "partial_failure" || summary.MetricPublishError == "" {
+		t.Fatalf("summary = %+v", summary)
 	}
 }
 

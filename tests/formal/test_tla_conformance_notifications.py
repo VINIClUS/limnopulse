@@ -70,7 +70,7 @@ def test_attempt_and_run_outcomes_match_the_spec() -> None:
 def test_the_modelled_clock_keeps_the_order_of_the_real_budgets() -> None:
     config = go_source("relay/config/config.go")
     policy = go_source("handoff_policy.go")
-    call = go_seconds("RequestTimeout", config) + go_seconds("RecordTimeout", config)
+    call = go_seconds("RequestTimeout", config) + 2 * go_seconds("RecordTimeout", config)
     lease = go_seconds("LeaseTTL", config)
     spacing = go_seconds("AttemptSpacing", policy)
     horizon = go_seconds("HandoffHorizon", policy)

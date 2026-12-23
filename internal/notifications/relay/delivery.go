@@ -92,7 +92,7 @@ func (run *deliveryRun) handOff(runCtx, itemCtx context.Context) {
 		return
 	}
 	if deadline, bounded := itemCtx.Deadline(); !bounded || time.Until(deadline) < run.config.RequestTimeout ||
-		!now.Add(run.config.RequestTimeout+run.config.RecordTimeout).Before(run.work.LeaseExpiresAt) {
+		!now.Add(run.config.RequestTimeout+2*run.config.RecordTimeout).Before(run.work.LeaseExpiresAt) {
 		run.result.remaining++
 		run.result.deadline = true
 		return
@@ -198,6 +198,19 @@ func (run *deliveryRun) settle(
 	reason notifications.SettlementReason,
 	failedSteps int,
 ) {
+	loss := Loss{}
+	switch state {
+	case notifications.DeliveryStateConfirmed:
+		loss.ChannelFailures = failedSteps
+	case notifications.DeliveryStateFailed:
+		loss.Failed = 1
+	case notifications.DeliveryStateUnknown:
+		loss.Unknown = 1
+	}
+	if err := run.runner.reportLoss(runCtx, run.config, loss); err != nil {
+		run.fail("loss_report")
+		return
+	}
 	if !run.save(runCtx, DeliveryUpdate{
 		State: state, At: run.clock().UTC(), Reason: reason, FailedSteps: failedSteps,
 	}) {

@@ -62,20 +62,10 @@ func (store Store) QueryDue(ctx context.Context, request relay.DueRequest) (rela
 	page := relay.DuePage{Candidates: make([]relay.Candidate, 0, len(output.Items))}
 	for _, item := range output.Items {
 		marker, markerExists, markerErr := relayWorkKindMarker(item)
-		if markerErr != nil {
-			return relay.DuePage{}, fmt.Errorf("decode relay candidate marker: %w", markerErr)
-		}
 		candidate, decodeErr := candidateFromItem(item)
-		if decodeErr != nil {
-			return relay.DuePage{}, fmt.Errorf("decode relay candidate: %w", decodeErr)
-		}
-		if markerExists && (marker != candidate.Kind || marker != request.Kind) {
-			return relay.DuePage{}, fmt.Errorf(
-				"decode relay candidate: marker %q, work kind %q, and lane %q diverge",
-				marker, candidate.Kind, request.Kind,
-			)
-		}
-		if candidate.Kind != request.Kind {
+		if markerErr != nil || decodeErr != nil || candidate.Kind != request.Kind ||
+			(markerExists && marker != candidate.Kind) {
+			page.Malformed++
 			continue
 		}
 		page.Candidates = append(page.Candidates, candidate)

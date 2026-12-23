@@ -28,7 +28,7 @@ func (store Store) ExpandIntent(
 	if expansionStartedAt.IsZero() {
 		expansionStartedAt = request.RelayTime
 	}
-	result := relay.WorkResult{}
+	result := relay.WorkResult{RecipientsExamined: page.Malformed, RecipientsMalformed: page.Malformed}
 	deliveries := make([]notifications.Delivery, 0, len(page.Members))
 	for _, member := range page.Members {
 		result.RecipientsExamined++

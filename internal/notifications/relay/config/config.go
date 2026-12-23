@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	GlobalDeadline       = 40 * time.Second
-	SoftDeadline         = 32 * time.Second
+	GlobalDeadline       = 37 * time.Second
+	SoftDeadline         = 26 * time.Second
 	ItemTimeout          = 15 * time.Second
 	RequestTimeout       = 5 * time.Second
 	RecordTimeout        = 3 * time.Second

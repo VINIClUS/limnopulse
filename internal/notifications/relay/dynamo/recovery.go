@@ -31,7 +31,7 @@ func (store Store) ExpandDependency(
 	if err != nil {
 		return relay.WorkResult{}, err
 	}
-	result := relay.WorkResult{}
+	result := relay.WorkResult{RecipientsExamined: page.Malformed, RecipientsMalformed: page.Malformed}
 	deliveries := make([]notifications.Delivery, 0, len(page.Deliveries))
 	for _, opening := range page.Deliveries {
 		delivery, buildErr := deliveryFor(work, request, opening.RecipientID, opening.DeliveryID)

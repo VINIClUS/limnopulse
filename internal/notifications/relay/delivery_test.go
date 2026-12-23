@@ -234,10 +234,30 @@ func deliveryConfig(shard int) relayconfig.RunConfig {
 	}
 }
 
+type recordingLosses struct {
+	total  Loss
+	err    error
+	before func()
+}
+
+func (losses *recordingLosses) ReportLoss(_ context.Context, loss Loss) error {
+	if losses.before != nil {
+		losses.before()
+	}
+	if losses.err != nil {
+		return losses.err
+	}
+	losses.total.Failed += loss.Failed
+	losses.total.Unknown += loss.Unknown
+	losses.total.ChannelFailures += loss.ChannelFailures
+	return nil
+}
+
 type deliveryHarness struct {
 	clock    *manualClock
 	store    *deliveryStore
 	provider *scriptedProvider
+	losses   *recordingLosses
 	config   relayconfig.RunConfig
 	runs     int
 }
@@ -246,7 +266,7 @@ func newDeliveryHarness() *deliveryHarness {
 	clock := &manualClock{now: deliveryBase}
 	store := newDeliveryStore(clock)
 	return &deliveryHarness{
-		clock: clock, store: store, config: deliveryConfig(store.shard()),
+		clock: clock, store: store, config: deliveryConfig(store.shard()), losses: &recordingLosses{},
 		provider: &scriptedProvider{
 			clock: clock, accepts: true, run: notifications.Run{Outcome: notifications.RunOutcomeConfirmed},
 		},
@@ -256,7 +276,7 @@ func newDeliveryHarness() *deliveryHarness {
 func (harness *deliveryHarness) relay() RunSummary {
 	harness.runs++
 	return Runner{
-		Store: harness.store, Courier: harness.provider, Clock: harness.clock.Now,
+		Store: harness.store, Courier: harness.provider, Losses: harness.losses, Clock: harness.clock.Now,
 		IDFactory: func() string { return fmt.Sprintf("run_%d", harness.runs) },
 	}.Run(context.Background(), harness.config)
 }
@@ -524,9 +544,48 @@ func TestARetriedDeliveryReportsItsWholeAgeAsBacklog(t *testing.T) {
 	}
 }
 
+func TestALossIsReportedBeforeTheDeliverySettles(t *testing.T) {
+	for name, scenario := range map[string]struct {
+		run   notifications.Run
+		state notifications.DeliveryState
+		want  Loss
+	}{
+		"failed run": {
+			notifications.Run{Outcome: notifications.RunOutcomeFailed, FailedSteps: 3},
+			notifications.DeliveryStateFailed, Loss{Failed: 1},
+		},
+		"failed channel": {
+			notifications.Run{Outcome: notifications.RunOutcomeConfirmed, FailedSteps: 1},
+			notifications.DeliveryStateConfirmed, Loss{ChannelFailures: 1},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newDeliveryHarness()
+			harness.provider.run = scenario.run
+			harness.relay()
+			harness.losses.err = errors.New("cloudwatch is down")
+			for range 3 {
+				harness.clock.advance(notifications.AttemptSpacing)
+				if summary := harness.relay(); summary.ExitCode != ExitPartial || summary.ErrorCategories["loss_report"] != 1 {
+					t.Fatalf("summary = %+v", summary)
+				}
+				harness.check(t, notifications.DeliveryStateAccepted, 1)
+			}
+			harness.losses.err = nil
+			harness.losses.before = func() { harness.check(t, notifications.DeliveryStateAccepted, 1) }
+			harness.clock.advance(notifications.AttemptSpacing)
+			harness.relay()
+			harness.check(t, scenario.state, 1)
+			if harness.losses.total != scenario.want {
+				t.Fatalf("losses = %+v", harness.losses.total)
+			}
+		})
+	}
+}
+
 func TestALeaseTooShortForTheCallLeavesTheDeliveryForLater(t *testing.T) {
 	harness := newDeliveryHarness()
-	harness.config.LeaseTTL = harness.config.RequestTimeout + harness.config.RecordTimeout
+	harness.config.LeaseTTL = harness.config.RequestTimeout + 2*harness.config.RecordTimeout
 	summary := harness.relay()
 	harness.check(t, notifications.DeliveryStatePending, 0)
 	if summary.WorkRemaining != 1 || !summary.DeadlineReached || summary.ExitCode != ExitPartial {

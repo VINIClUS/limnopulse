@@ -559,6 +559,7 @@ type singleStore struct {
 	rescheduled      []time.Time
 	queryCount       int
 	onQuery          func(int)
+	malformed        int
 	dependencyResult WorkResult
 	dependencyErr    error
 }
@@ -572,7 +573,7 @@ func (store *singleStore) QueryDue(_ context.Context, request DueRequest) (DuePa
 	}
 	if request.Kind == store.candidate.Kind && request.Bucket == store.candidateBucket() && !store.served {
 		store.served = true
-		return DuePage{Candidates: []Candidate{store.candidate}}, nil
+		return DuePage{Candidates: []Candidate{store.candidate}, Malformed: store.malformed}, nil
 	}
 	return DuePage{}, nil
 }
@@ -844,5 +845,61 @@ func TestRunTreatsExpectedDependencyWaitAsHandledWork(t *testing.T) {
 		summary.WorkProcessed != 1 || summary.DependenciesProcessed != 1 ||
 		len(store.rescheduled) != 1 || !store.rescheduled[0].Equal(next) {
 		t.Fatalf("summary = %#v, rescheduled = %#v", summary, store.rescheduled)
+	}
+}
+
+func TestAStuckFanoutReportsItsWholeAgeAndMalformedRowsMakeTheRunPartial(t *testing.T) {
+	start := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
+	index, err := notifications.BuildRelayIndexKey(
+		notifications.WorkKindDependency, "tnt_1", "recovery_outbox", start.Add(-time.Minute),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := Candidate{
+		PK: "TENANT#tnt_1", SK: "NOTIFICATION_OUTBOX#recovery_outbox",
+		RelayPK: index.PartitionKey, RelaySK: index.SortKey,
+		Kind: notifications.WorkKindDependency, AvailableAt: start.Add(-time.Minute),
+	}
+	work := Work{
+		Candidate: candidate, TenantID: "tnt_1", ItemID: "recovery_outbox",
+		OutboxID: "recovery_outbox", EventID: "event_1", RuleID: "rule_1",
+		DependsOnOutboxID: "opening_outbox", NotificationKind: notifications.NotificationKindRecovery,
+		State: "pending",
+	}
+	work.CreatedAt = start.Add(-10 * time.Hour)
+	config := relayconfig.RunConfig{
+		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 250,
+		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
+	}
+
+	for name, scenario := range map[string]struct {
+		store *singleStore
+		age   int64
+		loss  Loss
+		cause string
+	}{
+		"stuck": {
+			&singleStore{candidate: candidate, work: work, dependencyErr: errors.New("malformed")},
+			36000, Loss{}, "dependency",
+		},
+		"malformed row": {
+			&singleStore{candidate: candidate, work: work, malformed: 1}, 60, Loss{}, "malformed_candidate",
+		},
+		"malformed recipient": {
+			&singleStore{candidate: candidate, work: work, dependencyResult: WorkResult{RecipientsMalformed: 1}},
+			60, Loss{Failed: 1}, "malformed_recipient",
+		},
+	} {
+		losses := &recordingLosses{}
+		summary := Runner{
+			Store: scenario.store, Courier: fakeCourier{}, Losses: losses, Clock: func() time.Time { return start },
+		}.Run(context.Background(), config)
+		if summary.ExitCode != ExitPartial || summary.OldestBacklogAgeSeconds != scenario.age || !summary.BacklogMeasured ||
+			losses.total != scenario.loss || summary.ErrorCategories[scenario.cause] != 1 || scenario.store.claims != 1 {
+			t.Errorf("%s: summary = %+v, losses = %+v", name, summary, losses.total)
+		}
 	}
 }

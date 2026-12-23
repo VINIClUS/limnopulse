@@ -13,7 +13,7 @@ These facts were measured against the Novu Development environment on 2026-12-23
 | Observation | Consequence |
 |---|---|
 | `POST /v1/events/trigger` answers 201 with `data.status="processed"` even when every step fails afterwards ("Bridge execution failed"). | The trigger response proves acceptance only. The result of the run is what confirms it. |
-| Repeating a trigger with the same `transactionId`, one call after the other and 0 to 30 s apart, produced a single run, although Novu answered `processed` again. Longer gaps were not measured. | A retry after a definite answer is safe within that interval. After an ambiguous one, the relay looks the run up first. |
+| Repeating a trigger with the same `transactionId`, one call after the other and 0 to 30 s apart, produced a single run, although Novu answered `processed` again. Longer gaps were not measured. | A retry after a definite answer is safe within that interval. After an ambiguous one, the relay looks the run up first. The protocol assumes that a call that timed out has created its run, or never will, by the time of that lookup, at least 60 s after the start of the attempt. A run created later could produce a duplicate. |
 | Eight concurrent triggers with the same `transactionId` produced seven runs. | Two calls for the same delivery must never be in flight together. |
 | `Idempotency-Key` is not enabled for this organization. | The protocol does not use it. |
 | `GET /v1/notifications?transactionId=` finds the run in about 0.3 s and returns `data=[]` when there is none. Each item lists `jobs[].type` and `jobs[].status`. A run ends in about 3 s. | The relay can look a delivery up by its own ID, without a webhook. |
@@ -96,7 +96,8 @@ V4 §§17, 24 Phases 7A–7C, 27 and 31 place policy, destinations, templates an
 - Before the first trigger of an opening, the relay must read the event again and record `cancelled` with the reason `incident_resolved` only when the incident is resolved and the intent is more than one hour old. Age alone must never cancel the opening of an open or acknowledged incident.
 - A trigger response must never be recorded as `confirmed`.
 - A recovery must not be sent unless its opening is `accepted` or `confirmed`.
-- Attempts must be bounded, and every `failed` or `unknown` delivery must be counted in a metric with an alarm.
+- Attempts must be bounded. Every `failed` or `unknown` delivery must be counted in a metric with an alarm before its final state is recorded, so a crash can count one twice but never lose it.
+- A malformed row must not stop the notifications of other members or tenants, and it must be counted.
 - `formal/tla/NotificationHandoff.tla` must model the protocol, including a crash between the acceptance by Novu and its record. Its expect-fail mutants must fail, and a conformance test must tie it to the relay.
 - Go and Python must assert `testdata/notification_handoff_vectors.json`, and `tests/unit/test_notification_handoff_contract.py` must keep every trigger inside the payload schema of its workflow.
 - Email addresses, Telegram chats, the Novu key and subscriber tokens must stay out of delivery rows, logs and metrics.

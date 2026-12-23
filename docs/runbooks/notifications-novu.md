@@ -129,7 +129,12 @@ diagnose early.
 
 ## States `failed` and `unknown`
 
-There is no DLQ. Both states raise the relay metric and its alarm.
+There is no DLQ. Both states raise the relay metric and its alarm. The relay publishes the metric
+before it records the state. When CloudWatch refuses it, the delivery stays open, the run ends partial
+with `loss_report`, and the next run tries again.
+
+The error categories `malformed_candidate` and `malformed_recipient` mean that the relay skipped a
+corrupt row and continued with the others. A skipped recipient also counts in the `failed` metric.
 
 **`failed`** is final. Find the cause:
 
@@ -138,7 +143,7 @@ There is no DLQ. Both states raise the relay metric and its alarm.
 | 422 `workflow_not_found` | The workflow was not published to this environment. Publish it. |
 | 400 | The payload does not match the schema. Run `check`, then compare the release of the relay. |
 | Inactive workflow, or one without steps | Run `check` and apply the definition again. |
-| Attempts exhausted | Novu answered every attempt with a 401, 402, 403 or 429. Eight attempts take about two hours. Check the key, the plan and the rate limit. |
+| Attempts exhausted | Novu answered every attempt with a 402, 403 or 429, and the lookups worked. Eight attempts take about two hours. Check the plan and the rate limit. |
 | The run ended without a completed step | An integration is broken. Read the step in the activity feed. |
 
 **`unknown`** is final too. The relay could not establish whether Novu accepted the trigger, or an
@@ -146,8 +151,9 @@ accepted run had no final outcome within six hours. Timeouts, 5xx answers and fa
 here. So does a wrong key, because it also breaks the lookup. Look the run up as above and read its
 steps. If there is no run, the member was not notified.
 
-While a 401 repeats, the delivery is still `pending`: fix the key before the attempts end, and the
-relay delivers it.
+While a 401 repeats, the lookup before each retry fails too, so the delivery stays `pending` without new
+attempts and ends as `unknown` six hours after the first one. Fix the key before that, and the relay
+delivers it.
 
 Do not edit a delivery row to force another send, and do not trigger by hand with the same
 `transactionId` while the relay is active: parallel calls with one ID produce duplicates. The alert
@@ -169,8 +175,8 @@ Rotation does not invalidate the subscriber tokens already issued. Open Inbox se
 their tokens expire within 15 minutes.
 
 After a leak, choose **Regenerate all keys** instead. Every old key stops working, within about one
-minute, so suspend the relay first and resume it after step 3. The relay retries a 401, but each one uses up
-an attempt. Whoever had the leaked key could mint tokens of up to one hour, the maximum that Novu allows,
+minute, so suspend the relay first and resume it after step 3. A delivery whose first
+attempt met a 401 waits for the lookup to work again, up to six hours. Whoever had the leaked key could mint tokens of up to one hour, the maximum that Novu allows,
 so treat the Inbox as exposed for one hour after the regeneration.
 
 The SES access key and the Telegram token rotate inside their Novu integrations.
@@ -234,9 +240,15 @@ Retention is still open in [the PII backlog](../backlog/notification-pii-retenti
 1. Suspend the relay and the evaluator in `limnopulse-gitops`.
 2. If one channel is at fault, disable its integration in Novu and keep the relay running instead.
 3. If a workflow is at fault, revert its definition in the repository, then apply, publish and check.
-4. If the release is at fault, promote the previous one with the `rollback` label.
+4. If the release is at fault, promote the previous one with the `rollback` label. This works between
+   releases that both deliver through Novu.
 5. Resume the relay, then the evaluator, and confirm that a controlled alert reaches `confirmed`.
 
-Do not roll back to a release that still has the email, Telegram and SES feedback workers: it needs
-queues and secrets that this design removes. Never delete outbox or delivery rows as part of a
+A rollback to `main-4b11b91` or earlier crosses the cutover, and an image change alone is not enough:
+
+- Revert the cutover manifests and the image pins in one `limnopulse-gitops` pull request. The policy
+  rejects either change without the other.
+- Alert rules created after the cutover have no `channels`, and one of them makes the old API fail to
+  list the rules of its tenant. Fix forward instead when such a rule exists.
+- The old release never sent notifications in production, so keep the relay and the evaluator suspended. Never delete outbox or delivery rows as part of a
 rollback. They are the evidence of what was sent.

@@ -21,24 +21,44 @@ type Client interface {
 	) (*awscloudwatch.PutMetricDataOutput, error)
 }
 
-func Publish(ctx context.Context, client Client, summary relay.RunSummary) error {
-	dimensions := []types.Dimension{{Name: aws.String("Role"), Value: aws.String(Role)}}
-	data := make([]types.MetricDatum, 0, 4)
+type LossReporter struct {
+	Client Client
+}
+
+func (reporter LossReporter) ReportLoss(ctx context.Context, loss relay.Loss) error {
+	data := make([]types.MetricDatum, 0, 3)
 	for _, metric := range []struct {
 		name  string
-		unit  types.StandardUnit
-		value float64
+		value int
 	}{
-		{"NotificationDeliveriesFailed", types.StandardUnitCount, float64(summary.Failed)},
-		{"NotificationDeliveriesUnknown", types.StandardUnitCount, float64(summary.Unknown)},
-		{"NotificationChannelFailures", types.StandardUnitCount, float64(summary.ChannelFailures)},
-		{"NotificationBacklogAgeSeconds", types.StandardUnitSeconds, float64(summary.OldestBacklogAgeSeconds)},
+		{"NotificationDeliveriesFailed", loss.Failed},
+		{"NotificationDeliveriesUnknown", loss.Unknown},
+		{"NotificationChannelFailures", loss.ChannelFailures},
 	} {
-		data = append(data, types.MetricDatum{
-			MetricName: aws.String(metric.name), Unit: metric.unit, Value: aws.Float64(metric.value),
-			Dimensions: dimensions,
-		})
+		if metric.value > 0 {
+			data = append(data, datum(metric.name, types.StandardUnitCount, float64(metric.value)))
+		}
 	}
+	if len(data) == 0 {
+		return nil
+	}
+	return publish(ctx, reporter.Client, data)
+}
+
+func PublishBacklog(ctx context.Context, client Client, summary relay.RunSummary) error {
+	return publish(ctx, client, []types.MetricDatum{
+		datum("NotificationBacklogAgeSeconds", types.StandardUnitSeconds, float64(summary.OldestBacklogAgeSeconds)),
+	})
+}
+
+func datum(name string, unit types.StandardUnit, value float64) types.MetricDatum {
+	return types.MetricDatum{
+		MetricName: aws.String(name), Unit: unit, Value: aws.Float64(value),
+		Dimensions: []types.Dimension{{Name: aws.String("Role"), Value: aws.String(Role)}},
+	}
+}
+
+func publish(ctx context.Context, client Client, data []types.MetricDatum) error {
 	if _, err := client.PutMetricData(ctx, &awscloudwatch.PutMetricDataInput{
 		Namespace: aws.String(Namespace), MetricData: data,
 	}); err != nil {

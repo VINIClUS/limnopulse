@@ -33,11 +33,15 @@ func (member memberSnapshot) validate(tenantID string) error {
 		member.RecipientID == "" || member.Role == "" || member.Status == "" || member.Version < 1 {
 		return fmt.Errorf("tenant membership is malformed")
 	}
+	if _, err := time.Parse(time.RFC3339Nano, member.CreatedAt); err != nil {
+		return fmt.Errorf("tenant membership timestamp is malformed")
+	}
 	return nil
 }
 
 type membershipPage struct {
 	Members    []memberSnapshot
+	Malformed  int
 	NextCursor string
 }
 
@@ -72,14 +76,9 @@ func (store Store) queryMemberships(
 	page := membershipPage{Members: make([]memberSnapshot, 0, len(output.Items))}
 	for _, item := range output.Items {
 		var member memberSnapshot
-		if err := attributevalue.UnmarshalMap(item, &member); err != nil {
-			return membershipPage{}, fmt.Errorf("decode tenant membership: %w", err)
-		}
-		if err := member.validate(work.TenantID); err != nil {
-			return membershipPage{}, err
-		}
-		if _, err := time.Parse(time.RFC3339Nano, member.CreatedAt); err != nil {
-			return membershipPage{}, fmt.Errorf("tenant membership timestamp is malformed")
+		if attributevalue.UnmarshalMap(item, &member) != nil || member.validate(work.TenantID) != nil {
+			page.Malformed++
+			continue
 		}
 		page.Members = append(page.Members, member)
 	}

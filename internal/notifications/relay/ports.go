@@ -49,6 +49,7 @@ type DueRequest struct {
 
 type DuePage struct {
 	Candidates []Candidate
+	Malformed  int
 	NextToken  string
 }
 
@@ -91,9 +92,10 @@ type ExpandRequest struct {
 }
 
 type WorkResult struct {
-	DeliveriesCreated  int
-	RecipientsExamined int
-	RecipientsFiltered int
+	DeliveriesCreated   int
+	RecipientsExamined  int
+	RecipientsFiltered  int
+	RecipientsMalformed int
 }
 
 type HandoffPlan struct {
@@ -121,6 +123,16 @@ type WorkStore interface {
 	PlanHandoff(context.Context, Work, time.Time) (HandoffPlan, error)
 	SaveDelivery(context.Context, Work, DeliveryUpdate) (Work, error)
 	Reschedule(context.Context, Work, time.Time) error
+}
+
+type Loss struct {
+	Failed          int
+	Unknown         int
+	ChannelFailures int
+}
+
+type LossReporter interface {
+	ReportLoss(context.Context, Loss) error
 }
 
 type Courier interface {

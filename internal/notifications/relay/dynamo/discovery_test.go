@@ -200,7 +200,7 @@ func TestQueryDueRoutesCanonicalMarkerlessRowsOnlyToTheirInferredLane(t *testing
 	}
 }
 
-func TestQueryDueRejectsNoncanonicalMarkerlessStorageAndIndexIdentity(t *testing.T) {
+func TestQueryDueSkipsAndCountsNoncanonicalMarkerlessStorageAndIndexIdentity(t *testing.T) {
 	due := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
 	tests := []struct {
 		name   string
@@ -249,7 +249,7 @@ func TestQueryDueRejectsNoncanonicalMarkerlessStorageAndIndexIdentity(t *testing
 			page, err := store.QueryDue(context.Background(), relay.DueRequest{
 				Bucket: indexKey.Bucket, Kind: test.kind, DueThrough: due, PageSize: 25,
 			})
-			if err == nil || len(page.Candidates) != 0 {
+			if err != nil || page.Malformed != 1 || len(page.Candidates) != 0 {
 				t.Fatalf("page = %#v, error = %v", page, err)
 			}
 		})

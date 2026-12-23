@@ -61,13 +61,13 @@ func TestBudgetsKeepTheProviderCallInsideTheLeaseAndTheRunInsideTheCronJob(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.LeaseTTL <= loaded.ItemTimeout+loaded.RequestTimeout+loaded.RecordTimeout {
+	if loaded.LeaseTTL <= loaded.ItemTimeout+loaded.RequestTimeout+2*loaded.RecordTimeout {
 		t.Errorf("the lease can expire during a provider call: %s", loaded.LeaseTTL)
 	}
-	if loaded.SoftDeadline+loaded.RequestTimeout+loaded.RecordTimeout > loaded.GlobalDeadline {
+	if loaded.SoftDeadline+loaded.RequestTimeout+2*loaded.RecordTimeout > loaded.GlobalDeadline {
 		t.Errorf("a call started at the soft deadline outlives the run")
 	}
-	if total := loaded.GlobalDeadline + loaded.MetricPublishTimeout + loaded.OTLPFlushTimeout; total >= cronJobDeadline {
+	if total := loaded.GlobalDeadline + 2*loaded.RecordTimeout + loaded.MetricPublishTimeout + loaded.OTLPFlushTimeout; total >= cronJobDeadline {
 		t.Errorf("the run needs %s of %s", total, cronJobDeadline)
 	}
 	if notifications.AttemptSpacing <= loaded.LeaseTTL {

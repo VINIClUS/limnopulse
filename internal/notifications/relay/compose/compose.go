@@ -35,11 +35,16 @@ func Run(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLo
 	if err != nil {
 		return relay.RunSummary{}, err
 	}
+	var losses relay.LossReporter
+	if metrics != nil {
+		losses = relaycloudwatch.LossReporter{Client: metrics}
+	}
 	runner := relay.Runner{
 		Store: relaydynamo.Store{
 			Table: config.DynamoDBTable, Client: awsdynamodb.NewFromConfig(dynamoConfig), Links: config.WebLinks,
 		},
 		Courier: courier,
+		Losses:  losses,
 	}
 	summary := runner.Run(ctx, config)
 	publishMetrics(ctx, metrics, config.MetricPublishTimeout, &summary)
@@ -65,13 +70,17 @@ func publishMetrics(
 	timeout time.Duration,
 	summary *relay.RunSummary,
 ) {
-	if client == nil {
+	if client == nil || !summary.BacklogMeasured {
 		return
 	}
 	publishCtx, cancel := TelemetryFlushContext(ctx, timeout)
 	defer cancel()
-	if err := relaycloudwatch.Publish(publishCtx, client, *summary); err != nil {
+	if err := relaycloudwatch.PublishBacklog(publishCtx, client, *summary); err != nil {
 		summary.MetricPublishError = "publish_failed"
+		if summary.ExitCode == relay.ExitSuccess {
+			summary.ExitCode = relay.ExitPartial
+			summary.Result = "partial_failure"
+		}
 	}
 }
 

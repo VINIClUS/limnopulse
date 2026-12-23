@@ -221,20 +221,36 @@ func TestExpandIntentNextPageRequiresExactCursorAndPreservesSnapshotCounters(t *
 	}
 }
 
-func TestExpandIntentRejectsMalformedMembershipsAndForeignWork(t *testing.T) {
+func TestAMalformedMembershipIsCountedAndDoesNotSilenceTheOthers(t *testing.T) {
 	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
-	for name, change := range map[string]func(map[string]any, *relay.Work, *relay.ExpandRequest){
-		"foreign tenant": func(item map[string]any, _ *relay.Work, _ *relay.ExpandRequest) { item["tenant_id"] = "tnt_2" },
-		"bad time":       func(item map[string]any, _ *relay.Work, _ *relay.ExpandRequest) { item["created_at"] = "yesterday" },
-		"no lease":       func(_ map[string]any, work *relay.Work, _ *relay.ExpandRequest) { work.LeaseOwner = "" },
-		"recovery": func(_ map[string]any, work *relay.Work, _ *relay.ExpandRequest) {
+	for field, value := range map[string]any{"tenant_id": "tnt_2", "created_at": "yesterday", "version": "one"} {
+		broken := member(relayTime, "sub_1")
+		broken[field] = value
+		client := &fakeClient{queryOutputs: []*awssdk.QueryOutput{{Items: []map[string]types.AttributeValue{
+			marshalMap(t, broken), marshalMap(t, member(relayTime, "sub_2")),
+		}}}}
+		result, err := Store{Table: "domain", Client: client}.ExpandIntent(
+			context.Background(), openingWork(t, relayTime), relay.ExpandRequest{RelayTime: relayTime, PageSize: 20},
+		)
+		if err != nil || result != (relay.WorkResult{DeliveriesCreated: 1, RecipientsExamined: 2, RecipientsMalformed: 1}) ||
+			len(client.transactInputs[0].TransactItems) != 2 {
+			t.Errorf("%s: result = %+v, %v", field, result, err)
+		}
+	}
+}
+
+func TestExpandIntentRejectsForeignWork(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	for name, change := range map[string]func(*relay.Work, *relay.ExpandRequest){
+		"no lease": func(work *relay.Work, _ *relay.ExpandRequest) { work.LeaseOwner = "" },
+		"recovery": func(work *relay.Work, _ *relay.ExpandRequest) {
 			work.NotificationKind = notifications.NotificationKindRecovery
 		},
-		"page size": func(_ map[string]any, _ *relay.Work, request *relay.ExpandRequest) { request.PageSize = 100 },
+		"page size": func(_ *relay.Work, request *relay.ExpandRequest) { request.PageSize = 100 },
 	} {
 		item, work := member(relayTime, "sub_1"), openingWork(t, relayTime)
 		request := relay.ExpandRequest{RelayTime: relayTime, PageSize: 20}
-		change(item, &work, &request)
+		change(&work, &request)
 		client := &fakeClient{queryOutputs: []*awssdk.QueryOutput{{Items: []map[string]types.AttributeValue{marshalMap(t, item)}}}}
 		if _, err := (Store{Table: "domain", Client: client}).ExpandIntent(context.Background(), work, request); err == nil ||
 			len(client.transactInputs) != 0 {

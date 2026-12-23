@@ -29,6 +29,8 @@ type RunSummary struct {
 	RetryRecommended        bool           `json:"retry_recommended"`
 	Backlog                 int            `json:"backlog"`
 	OldestBacklogAgeSeconds int64          `json:"oldest_backlog_age_seconds"`
+	BacklogMeasured         bool           `json:"backlog_measured"`
+	MalformedCandidates     int            `json:"malformed_candidates"`
 	WorkProcessed           int            `json:"work_processed"`
 	WorkSkipped             int            `json:"work_skipped"`
 	WorkErrors              int            `json:"work_errors"`
@@ -39,6 +41,7 @@ type RunSummary struct {
 	DeliveriesCancelled     int            `json:"deliveries_cancelled"`
 	RecipientsExamined      int            `json:"recipients_examined"`
 	RecipientsFiltered      int            `json:"recipients_filtered"`
+	RecipientsMalformed     int            `json:"recipients_malformed"`
 	Accepted                int            `json:"accepted"`
 	Confirmed               int            `json:"confirmed"`
 	Failed                  int            `json:"failed"`
@@ -57,6 +60,7 @@ type RunSummary struct {
 type Runner struct {
 	Store     WorkStore
 	Courier   Courier
+	Losses    LossReporter
 	Clock     func() time.Time
 	IDFactory func() string
 }
@@ -133,6 +137,13 @@ func (runner Runner) Run(parent context.Context, config relayconfig.RunConfig) R
 	}
 	candidates := discovery.candidates
 	summary.Backlog = len(candidates)
+	summary.BacklogMeasured = discovery.complete || len(candidates) > 0
+	if discovery.malformed > 0 {
+		summary.MalformedCandidates = discovery.malformed
+		summary.WorkErrors += discovery.malformed
+		summary.RetryRecommended = true
+		summary.ErrorCategories["malformed_candidate"] += discovery.malformed
+	}
 	for _, candidate := range candidates {
 		age := relayTime.Sub(candidate.AvailableAt)
 		if seconds := int64(age / time.Second); seconds > summary.OldestBacklogAgeSeconds {
@@ -188,6 +199,7 @@ func (runner Runner) Run(parent context.Context, config relayconfig.RunConfig) R
 		summary.DeliveriesCancelled += result.cancelled
 		summary.RecipientsExamined += result.fanout.RecipientsExamined
 		summary.RecipientsFiltered += result.fanout.RecipientsFiltered
+		summary.RecipientsMalformed += result.fanout.RecipientsMalformed
 		summary.Accepted += result.accepted
 		summary.Confirmed += result.confirmed
 		summary.Failed += result.failed
@@ -310,6 +322,7 @@ func (runner Runner) discover(
 	} {
 		lane := lanes[kind]
 		result.candidates = append(result.candidates, lane.candidates...)
+		result.malformed += lane.malformed
 		if lane.capReached {
 			result.capReached = true
 			result.complete = false
@@ -320,6 +333,7 @@ func (runner Runner) discover(
 
 type discoveryResult struct {
 	candidates      []Candidate
+	malformed       int
 	complete        bool
 	capReached      bool
 	deadlineReached bool
@@ -338,6 +352,7 @@ type discoveryLane struct {
 	cursors    []*discoveryCursor
 	nextCursor int
 	candidates []Candidate
+	malformed  int
 	capReached bool
 }
 
@@ -443,6 +458,7 @@ func (runner Runner) queryDiscoveryWave(
 			}
 			return 0, false, result.err
 		}
+		lane.malformed += result.page.Malformed
 		candidates := result.page.Candidates
 		remaining := config.MaxWork - len(lane.candidates)
 		if len(candidates) > remaining {
@@ -532,7 +548,7 @@ func (runner Runner) processCandidate(
 		if expandErr != nil {
 			return runner.retryResult(ctx, claimed, relayTime, expandErr, "intent")
 		}
-		return candidateResult{processed: 1, intents: 1, fanout: fanout}
+		return runner.fanoutResult(ctx, config, fanout, candidateResult{processed: 1, intents: 1})
 	case notifications.WorkKindDependency:
 		fanout, expandErr := runner.Store.ExpandDependency(itemCtx, claimed, ExpandRequest{
 			RelayTime: relayTime, PageSize: config.FanoutPageSize,
@@ -540,7 +556,7 @@ func (runner Runner) processCandidate(
 		if expandErr != nil {
 			return runner.retryResult(ctx, claimed, relayTime, expandErr, "dependency")
 		}
-		return candidateResult{processed: 1, dependencies: 1, fanout: fanout}
+		return runner.fanoutResult(ctx, config, fanout, candidateResult{processed: 1, dependencies: 1})
 	case notifications.WorkKindDelivery:
 		result := runner.processDelivery(ctx, itemCtx, claimed, config, clock)
 		if claimed.State == string(notifications.DeliveryStatePending) && result.accepted == 0 && !result.settled {
@@ -550,6 +566,34 @@ func (runner Runner) processCandidate(
 	default:
 		return runner.retryResult(ctx, claimed, relayTime, claimed.Kind.Validate(), "work_kind")
 	}
+}
+
+func (runner Runner) fanoutResult(
+	ctx context.Context,
+	config relayconfig.RunConfig,
+	fanout WorkResult,
+	result candidateResult,
+) candidateResult {
+	result.fanout = fanout
+	if fanout.RecipientsMalformed == 0 {
+		return result
+	}
+	result.withError = 1
+	result.failed = fanout.RecipientsMalformed
+	result.categories = append(result.categories, "malformed_recipient")
+	if err := runner.reportLoss(ctx, config, Loss{Failed: fanout.RecipientsMalformed}); err != nil {
+		result.categories = append(result.categories, "loss_report")
+	}
+	return result
+}
+
+func (runner Runner) reportLoss(ctx context.Context, config relayconfig.RunConfig, loss Loss) error {
+	if runner.Losses == nil || loss == (Loss{}) {
+		return nil
+	}
+	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.RecordTimeout)
+	defer cancel()
+	return runner.Losses.ReportLoss(reportCtx, loss)
 }
 
 func (runner Runner) retryResult(
@@ -564,11 +608,12 @@ func (runner Runner) retryResult(
 	if expectedWait {
 		next = retryAt
 	}
+	age := int64(relayTime.Sub(work.CreatedAt) / time.Second)
 	if err := runner.Store.Reschedule(ctx, work, next); err != nil {
-		return candidateResult{withError: 1, categories: []string{"reschedule"}}
+		return candidateResult{withError: 1, pendingAgeSeconds: age, categories: []string{"reschedule"}}
 	}
 	if expectedWait {
-		result := candidateResult{processed: 1}
+		result := candidateResult{processed: 1, pendingAgeSeconds: age}
 		if category == "dependency" {
 			result.dependencies = 1
 		}
@@ -577,7 +622,7 @@ func (runner Runner) retryResult(
 		}
 		return result
 	}
-	return candidateResult{withError: 1, categories: []string{category}}
+	return candidateResult{withError: 1, pendingAgeSeconds: age, categories: []string{category}}
 }
 
 func prioritizeCandidates(candidates []Candidate, relayTime time.Time) []Candidate {

@@ -120,31 +120,36 @@ func TestARecoveryWithoutAnOpeningOutboxClosesWithoutDeliveries(t *testing.T) {
 	}
 }
 
-func TestExpandDependencyRejectsForeignOpenings(t *testing.T) {
+func TestAMalformedOpeningDeliveryDoesNotSilenceTheOtherRecoveries(t *testing.T) {
 	relayTime := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
-	foreignDelivery := openingItem(t, "sub_1", notifications.DeliveryStateAccepted)
-	foreignDelivery["event_id"] = "event_2"
-	oldState := openingItem(t, "sub_1", "succeeded")
-	foreignOutbox := openingOutbox("expanded")
-	foreignOutbox["event_id"] = "event_2"
-	for name, scenario := range map[string]struct {
-		outbox   map[string]any
-		delivery map[string]any
-	}{
-		"other event":    {foreignOutbox, nil},
-		"other delivery": {openingOutbox("expanded"), foreignDelivery},
-		"old state":      {openingOutbox("expanded"), oldState},
-	} {
-		client := &fakeClient{getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, scenario.outbox)}}}
-		if scenario.delivery != nil {
-			client.queryOutputs = []*awssdk.QueryOutput{{Items: []map[string]types.AttributeValue{marshalMap(t, scenario.delivery)}}}
+	for field, value := range map[string]any{"event_id": "event_2", "state": "succeeded"} {
+		broken := openingItem(t, "sub_1", notifications.DeliveryStateAccepted)
+		broken[field] = value
+		client := &fakeClient{
+			getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, openingOutbox("expanded"))}},
+			queryOutputs: []*awssdk.QueryOutput{{Items: []map[string]types.AttributeValue{
+				marshalMap(t, broken), marshalMap(t, openingItem(t, "sub_2", notifications.DeliveryStateAccepted)),
+			}}},
 		}
-		_, err := Store{Table: "domain", Client: client}.ExpandDependency(
+		result, err := Store{Table: "domain", Client: client}.ExpandDependency(
 			context.Background(), recoveryWork(t, relayTime), relay.ExpandRequest{RelayTime: relayTime, PageSize: 20},
 		)
-		var wait *relay.RetryAtError
-		if err == nil || errors.As(err, &wait) || len(client.transactInputs) != 0 {
-			t.Errorf("%s: %v", name, err)
+		if err != nil || result != (relay.WorkResult{DeliveriesCreated: 1, RecipientsExamined: 2, RecipientsMalformed: 1}) {
+			t.Errorf("%s: result = %+v, %v", field, result, err)
 		}
+	}
+}
+
+func TestExpandDependencyRejectsForeignOpenings(t *testing.T) {
+	relayTime := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
+	foreignOutbox := openingOutbox("expanded")
+	foreignOutbox["event_id"] = "event_2"
+	client := &fakeClient{getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, foreignOutbox)}}}
+	_, err := Store{Table: "domain", Client: client}.ExpandDependency(
+		context.Background(), recoveryWork(t, relayTime), relay.ExpandRequest{RelayTime: relayTime, PageSize: 20},
+	)
+	var wait *relay.RetryAtError
+	if err == nil || errors.As(err, &wait) || len(client.transactInputs) != 0 {
+		t.Fatalf("error = %v", err)
 	}
 }

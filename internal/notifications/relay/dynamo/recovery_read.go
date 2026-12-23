@@ -41,6 +41,7 @@ func (delivery openingDelivery) validate(work relay.Work, outboxID string) error
 
 type openingDeliveryPage struct {
 	Deliveries []openingDelivery
+	Malformed  int
 	NextCursor string
 }
 
@@ -121,11 +122,10 @@ func (store Store) queryOpeningDeliveries(
 	page := openingDeliveryPage{Deliveries: make([]openingDelivery, 0, len(output.Items))}
 	for _, item := range output.Items {
 		var delivery openingDelivery
-		if err := attributevalue.UnmarshalMap(item, &delivery); err != nil {
-			return openingDeliveryPage{}, fmt.Errorf("decode opening delivery: %w", err)
-		}
-		if err := delivery.validate(work, work.DependsOnOutboxID); err != nil {
-			return openingDeliveryPage{}, err
+		if attributevalue.UnmarshalMap(item, &delivery) != nil ||
+			delivery.validate(work, work.DependsOnOutboxID) != nil {
+			page.Malformed++
+			continue
 		}
 		page.Deliveries = append(page.Deliveries, delivery)
 	}
