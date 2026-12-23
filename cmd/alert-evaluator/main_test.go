@@ -33,8 +33,6 @@ func TestNewRunnerWiresTheObservationWindowReader(t *testing.T) {
 		switch key {
 		case "INFLUXDB_BUCKET_RAW":
 			return "raw$archive", true
-		case "TELEGRAM_DELIVERY_ENABLED":
-			return "true", true
 		}
 		return "", false
 	})
@@ -43,7 +41,7 @@ func TestNewRunnerWiresTheObservationWindowReader(t *testing.T) {
 	}
 	runner := newRunner(config, dynamoClient, queryAPI)
 	store, ok := runner.Store.(dynamoadapter.Store)
-	if !ok || store.Table != config.DynamoDBTable || store.Client != dynamoClient || !store.TelegramDeliveryEnabled {
+	if !ok || store.Table != config.DynamoDBTable || store.Client != dynamoClient {
 		t.Fatalf("store = %#v", runner.Store)
 	}
 	reader, ok := runner.Windows.(influxadapter.WindowReader)

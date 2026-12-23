@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	outboxIDPattern   = regexp.MustCompile(`^outbox_[0-9a-f]{64}$`)
-	deliveryIDPattern = regexp.MustCompile(`^del_[0-9a-f]{64}$`)
+	outboxIDPattern     = regexp.MustCompile(`^outbox_[0-9a-f]{64}$`)
+	deliveryIDPattern   = regexp.MustCompile(`^del_[0-9a-f]{64}$`)
+	subscriberIDPattern = regexp.MustCompile(`^sub_[0-9a-f]{64}$`)
 )
 
 func identityValue() *rapid.Generator[string] {
@@ -40,66 +41,57 @@ func identityInstants() *rapid.Generator[time.Time] {
 	})
 }
 
-func swapASCIICase(value string) string {
-	return strings.Map(func(character rune) rune {
-		switch {
-		case character >= 'a' && character <= 'z':
-			return character - 'a' + 'A'
-		case character >= 'A' && character <= 'Z':
-			return character - 'A' + 'a'
-		default:
-			return character
-		}
-	}, value)
-}
-
 func TestOutboxIDsAreDeterministicAndInjective(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		event := identityValue().Draw(t, "event")
-		channel := rapid.SampledFrom(Channels()).Draw(t, "channel")
 		kind := rapid.SampledFrom(NotificationKinds()).Draw(t, "kind")
 		otherEvent := rapid.OneOf(rapid.Just(event), identityValue()).Draw(t, "other_event")
-		otherChannel := rapid.SampledFrom(Channels()).Draw(t, "other_channel")
 		otherKind := rapid.SampledFrom(NotificationKinds()).Draw(t, "other_kind")
 
-		outbox := OutboxID(event, channel, kind)
+		outbox := OutboxID(event, kind)
 
-		if !outboxIDPattern.MatchString(outbox) || OutboxID(event, channel, kind) != outbox {
-			t.Fatalf("OutboxID(%q, %q, %q) = %q", event, channel, kind, outbox)
+		if !outboxIDPattern.MatchString(outbox) || OutboxID(event, kind) != outbox {
+			t.Fatalf("OutboxID(%q, %q) = %q", event, kind, outbox)
 		}
-		same := event == otherEvent && channel == otherChannel && kind == otherKind
-		if (OutboxID(otherEvent, otherChannel, otherKind) == outbox) != same {
-			t.Fatalf("OutboxID collision between (%q %q %q) and (%q %q %q)", event, channel, kind, otherEvent, otherChannel, otherKind)
+		same := event == otherEvent && kind == otherKind
+		if (OutboxID(otherEvent, otherKind) == outbox) != same {
+			t.Fatalf("OutboxID collision between (%q %q) and (%q %q)", event, kind, otherEvent, otherKind)
 		}
 	})
 }
 
-func TestDeliveryIDsAreInjectiveAndRefuseInvalidParts(t *testing.T) {
+func TestDeliveryAndSubscriberIDsAreInjectiveAndRefuseInvalidParts(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		parts := [2]string{identityValue().Draw(t, "event"), identityValue().Draw(t, "recipient")}
+		parts := [2]string{identityValue().Draw(t, "scope"), identityValue().Draw(t, "recipient")}
 		other := [2]string{
-			rapid.OneOf(rapid.Just(parts[0]), identityValue()).Draw(t, "other_event"),
+			rapid.OneOf(rapid.Just(parts[0]), identityValue()).Draw(t, "other_scope"),
 			rapid.OneOf(rapid.Just(parts[1]), identityValue()).Draw(t, "other_recipient"),
 		}
 		kind := rapid.SampledFrom(NotificationKinds()).Draw(t, "kind")
-		channel := rapid.SampledFrom(Channels()).Draw(t, "channel")
-
-		delivery, err := NewDeliveryID(parts[0], kind, channel, parts[1])
-		if err != nil || !deliveryIDPattern.MatchString(delivery) {
-			t.Fatalf("NewDeliveryID(%q, %q) = %q, %v", parts[0], parts[1], delivery, err)
-		}
-		again, _ := NewDeliveryID(other[0], kind, channel, other[1])
-		if (again == delivery) != (parts == other) {
-			t.Fatalf("NewDeliveryID collision between %q and %q", parts, other)
+		builders := map[*regexp.Regexp]func([2]string) (string, error){
+			deliveryIDPattern: func(parts [2]string) (string, error) {
+				return NewDeliveryID(parts[0], kind, parts[1])
+			},
+			subscriberIDPattern: func(parts [2]string) (string, error) {
+				return NewSubscriberID(parts[0], parts[1])
+			},
 		}
 		bad := invalidIdentityValue().Draw(t, "bad")
-		if _, err := NewDeliveryID(bad, kind, channel, parts[1]); err == nil {
-			t.Fatalf("NewDeliveryID accepted event %q", bad)
+		for pattern, build := range builders {
+			id, err := build(parts)
+			if err != nil || !pattern.MatchString(id) {
+				t.Fatalf("identity of %q = %q, %v", parts, id, err)
+			}
+			if again, _ := build(other); (again == id) != (parts == other) {
+				t.Fatalf("identity collision between %q and %q", parts, other)
+			}
+			for _, invalid := range [][2]string{{bad, parts[1]}, {parts[0], bad}} {
+				if _, err := build(invalid); err == nil {
+					t.Fatalf("identity accepted %q", invalid)
+				}
+			}
 		}
-		if _, err := NewDeliveryID(parts[0], kind, channel, bad); err == nil {
-			t.Fatalf("NewDeliveryID accepted recipient %q", bad)
-		}
-		if _, err := NewDeliveryID(parts[0], NotificationKind(bad), channel, parts[1]); err == nil {
+		if _, err := NewDeliveryID(parts[0], NotificationKind(bad), parts[1]); err == nil {
 			t.Fatalf("NewDeliveryID accepted kind %q", bad)
 		}
 	})
@@ -140,44 +132,22 @@ func TestRelayIndexKeysDecodeBackToTheirIdentity(t *testing.T) {
 	})
 }
 
-func TestStorageKeysEmbedTheirIdentities(t *testing.T) {
+func TestDeliveryStorageKeyEmbedsItsIdentities(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		outbox := identityValue().Draw(t, "outbox")
 		delivery := identityValue().Draw(t, "delivery")
-		attempt := identityValue().Draw(t, "attempt")
 
-		deliveryKey, deliveryErr := DeliveryStorageKey(outbox, delivery)
-		attemptKey, attemptErr := AttemptStorageKey(delivery, attempt)
+		key, err := DeliveryStorageKey(outbox, delivery)
 
-		if deliveryErr != nil || deliveryKey != (StorageKey{PartitionKey: "NOTIFICATION_OUTBOX#" + outbox, SortKey: "DELIVERY#" + delivery}) {
-			t.Fatalf("DeliveryStorageKey(%q, %q) = %+v, %v", outbox, delivery, deliveryKey, deliveryErr)
-		}
-		if attemptErr != nil || attemptKey != (StorageKey{PartitionKey: "NOTIFICATION_DELIVERY#" + delivery, SortKey: "ATTEMPT#" + attempt}) {
-			t.Fatalf("AttemptStorageKey(%q, %q) = %+v, %v", delivery, attempt, attemptKey, attemptErr)
+		if err != nil || key != (StorageKey{PartitionKey: "NOTIFICATION_OUTBOX#" + outbox, SortKey: "DELIVERY#" + delivery}) {
+			t.Fatalf("DeliveryStorageKey(%q, %q) = %+v, %v", outbox, delivery, key, err)
 		}
 		bad := invalidIdentityValue().Draw(t, "bad")
 		if _, err := DeliveryStorageKey(outbox, bad); err == nil {
-			t.Fatalf("DeliveryStorageKey accepted %q", bad)
+			t.Fatalf("DeliveryStorageKey accepted delivery %q", bad)
 		}
-		if _, err := AttemptStorageKey(bad, attempt); err == nil {
-			t.Fatalf("AttemptStorageKey accepted %q", bad)
-		}
-	})
-}
-
-func TestDeliverabilityKeysIgnoreASCIICase(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		email := rapid.StringMatching(`[A-Za-z0-9._%+-]{1,20}@[A-Za-z0-9-]{1,12}\.[A-Za-z]{2,6}`).Draw(t, "email")
-
-		key, err := DeliverabilityStorageKey(email)
-		swapped, swappedErr := DeliverabilityStorageKey(swapASCIICase(email))
-		legacy, legacyErr := LegacyDeliverabilityStorageKey(email)
-
-		if err != nil || swappedErr != nil || legacyErr != nil || key != swapped || key.SortKey != "DELIVERABILITY" {
-			t.Fatalf("deliverability keys for %q: %+v %+v", email, key, swapped)
-		}
-		if (legacy == key) != (strings.ToLower(email) == email) {
-			t.Fatalf("legacy key for %q: %+v vs %+v", email, legacy, key)
+		if _, err := DeliveryStorageKey(bad, delivery); err == nil {
+			t.Fatalf("DeliveryStorageKey accepted outbox %q", bad)
 		}
 	})
 }

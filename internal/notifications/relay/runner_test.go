@@ -49,14 +49,22 @@ func (*fakeStore) ExpandDependency(context.Context, Work, ExpandRequest) (WorkRe
 	return WorkResult{}, nil
 }
 
-func (*fakeStore) MarkQueued(context.Context, Work, QueuedResult) error { return nil }
+func (*fakeStore) PlanHandoff(context.Context, Work, time.Time) (HandoffPlan, error) {
+	return HandoffPlan{}, nil
+}
+
+func (*fakeStore) SaveDelivery(_ context.Context, work Work, _ DeliveryUpdate) (Work, error) {
+	return work, nil
+}
 
 func (*fakeStore) Reschedule(context.Context, Work, time.Time) error { return nil }
 
-type fakePublisher struct{}
+type fakeCourier struct{}
 
-func (fakePublisher) Publish(context.Context, PublishRequest) (string, error) {
-	return "message-id", nil
+func (fakeCourier) Trigger(context.Context, notifications.Handoff) error { return nil }
+
+func (fakeCourier) LookupRun(context.Context, string) (notifications.Run, bool, error) {
+	return notifications.Run{}, false, nil
 }
 
 type lanePageKey struct {
@@ -71,19 +79,19 @@ type laneStore struct {
 	onQuery        func(DueRequest)
 	processedKinds []notifications.WorkKind
 	claimedIDs     []string
-	channels       map[string]notifications.Channel
 }
 
 func TestRunRejectsFutureRelayTimeBeforeDiscovery(t *testing.T) {
 	now := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
 	future := now.Add(time.Second)
 	store := &fakeStore{}
-	runner := Runner{Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return now }}
+	runner := Runner{Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return now }}
 	config := relayconfig.RunConfig{
 		RelayTime: &future, Shard: 0, ShardCount: 1,
 		QueryParallelism: 1, WorkParallelism: 1, MaxWork: 1, FanoutPageSize: 1,
 		GlobalDeadline: 45 * time.Second, SoftDeadline: 40 * time.Second,
-		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -139,14 +147,15 @@ func TestRunInterleavesLaneCursorsBeforeDiscoveryCutoff(t *testing.T) {
 		return start.Add(time.Duration(elapsedNanos.Load()))
 	}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: clock,
+		Store: store, Courier: fakeCourier{}, Clock: clock,
 		IDFactory: func() string { return "run_cutoff" },
 	}
 	config := relayconfig.RunConfig{
 		Shard: bucket, ShardCount: notifications.RelayBucketCount,
 		QueryParallelism: 1, WorkParallelism: 1, MaxWork: 2, FanoutPageSize: 20,
 		GlobalDeadline: 45 * time.Second, SoftDeadline: 40 * time.Second,
-		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -175,15 +184,11 @@ func TestRunInterleavesLaneCursorsBeforeDiscoveryCutoff(t *testing.T) {
 }
 
 func (store *laneStore) Reload(_ context.Context, candidate Candidate, _ time.Time) (Work, bool, error) {
-	channel := notifications.ChannelEmail
-	if configured, ok := store.channels[candidate.PK+"#"+candidate.SK]; ok {
-		channel = configured
-	}
 	work := Work{
 		Candidate: candidate, TenantID: "tnt_1", ItemID: candidate.SK,
 		OutboxID: "outbox_1", EventID: "event_1", RuleID: "rule_1",
 		NotificationKind: notifications.NotificationKindOpening,
-		Channel:          channel, State: "pending", Revision: 1,
+		State:            "pending", Revision: 1,
 	}
 	switch candidate.Kind {
 	case notifications.WorkKindIntent:
@@ -196,63 +201,6 @@ func (store *laneStore) Reload(_ context.Context, candidate Candidate, _ time.Ti
 		work.DeliveryID = candidate.SK
 	}
 	return work, true, nil
-}
-
-func TestRunFiltersDisabledTelegramBeforeDiscoveryCap(t *testing.T) {
-	start := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
-	const bucket = 0
-	telegram := laneCandidateInBucket(
-		t, notifications.WorkKindDelivery, "telegram", bucket, start.Add(-2*time.Minute),
-	)
-	email := laneCandidateInBucket(
-		t, notifications.WorkKindDelivery, "email", bucket, start.Add(-time.Minute),
-	)
-	store := &laneStore{
-		pages: map[lanePageKey][]DuePage{
-			{kind: notifications.WorkKindDelivery, bucket: bucket}: {
-				{Candidates: []Candidate{telegram}, NextToken: "telegram-page"},
-				{Candidates: []Candidate{email}},
-			},
-		},
-		channels: map[string]notifications.Channel{
-			telegram.PK + "#" + telegram.SK: notifications.ChannelTelegram,
-		},
-	}
-	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
-		IDFactory: func() string { return "run_disabled_telegram" },
-	}
-	config := relayconfig.RunConfig{
-		Shard: bucket, ShardCount: notifications.RelayBucketCount,
-		QueryParallelism: 1, WorkParallelism: 1, MaxWork: 1, FanoutPageSize: 1,
-		GlobalDeadline: 45 * time.Second, SoftDeadline: 40 * time.Second,
-		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
-		TelegramDeliveryEnabled: false, TelegramDeliveryConfigured: true,
-	}
-
-	summary := runner.Run(context.Background(), config)
-
-	if summary.ExitCode != ExitSuccess || summary.WorkProcessed != 1 ||
-		summary.DeliveriesProcessed != 1 || summary.WorkSkipped != 1 ||
-		summary.CapReached || !summary.ScopeCompleted {
-		t.Fatalf("summary = %#v", summary)
-	}
-	if len(store.processedKinds) != 1 || store.processedKinds[0] != notifications.WorkKindDelivery {
-		t.Fatalf("processed kinds = %#v", store.processedKinds)
-	}
-	if len(store.claimedIDs) != 1 || store.claimedIDs[0] != email.SK {
-		t.Fatalf("claimed work = %#v, want only email %q", store.claimedIDs, email.SK)
-	}
-	advanced := false
-	for _, query := range store.queries {
-		if query.Kind == notifications.WorkKindDelivery && query.NextToken == "telegram-page" {
-			advanced = true
-			break
-		}
-	}
-	if !advanced {
-		t.Fatalf("disabled Telegram page did not advance discovery: %#v", store.queries)
-	}
 }
 
 func (store *laneStore) Claim(_ context.Context, work Work, lease LeaseRequest) (Work, bool, error) {
@@ -274,9 +222,13 @@ func (store *laneStore) ExpandDependency(_ context.Context, work Work, _ ExpandR
 	return WorkResult{}, nil
 }
 
-func (store *laneStore) MarkQueued(_ context.Context, work Work, _ QueuedResult) error {
+func (*laneStore) PlanHandoff(context.Context, Work, time.Time) (HandoffPlan, error) {
+	return HandoffPlan{CancellationCause: notifications.ReasonMembershipInactive}, nil
+}
+
+func (store *laneStore) SaveDelivery(_ context.Context, work Work, _ DeliveryUpdate) (Work, error) {
 	store.recordProcessed(work.Kind)
-	return nil
+	return work, nil
 }
 
 func (*laneStore) Reschedule(context.Context, Work, time.Time) error { return nil }
@@ -335,13 +287,14 @@ func TestRunFindsDeliveryLaneAfterOlderIntentLaneReachesMaxWork(t *testing.T) {
 		},
 	}}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_test" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 2,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -381,13 +334,14 @@ func TestRunAppliesWeightedGlobalCapAcrossLaneBacklogs(t *testing.T) {
 		))
 	}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_weighted" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 6,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -461,13 +415,14 @@ func runContinuousLaneBacklog(
 		}
 	}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return relayTime },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return relayTime },
 		IDFactory: func() string { return "run_rotating_cap" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 3, WorkParallelism: 1, MaxWork: maxWork,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 	summary := runner.Run(context.Background(), config)
 	return summary, append([]notifications.WorkKind(nil), store.processedKinds...)
@@ -485,13 +440,14 @@ func TestRunUsesGlobalCapacityWhenWeightedLanesAreSparse(t *testing.T) {
 		))
 	}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_sparse" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 6,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -524,7 +480,7 @@ func TestRunQueriesEachOwnedBucketOnceAndTerminatesWithoutPolling(t *testing.T) 
 	start := time.Date(2026, 7, 16, 12, 34, 56, 0, time.UTC)
 	runner := Runner{
 		Store:     store,
-		Publisher: fakePublisher{},
+		Courier:   fakeCourier{},
 		Clock:     func() time.Time { return start },
 		IDFactory: func() string { return "run_test" },
 	}
@@ -532,7 +488,8 @@ func TestRunQueriesEachOwnedBucketOnceAndTerminatesWithoutPolling(t *testing.T) 
 		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 8, MaxWork: 250,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
 		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second,
-		LeaseTTL: 20 * time.Second,
+		LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -572,14 +529,15 @@ func TestRunConsumesSetupTimeFromGlobalAndSoftDeadlineBudgets(t *testing.T) {
 	budgetStartedAt := start.Add(-40 * time.Second)
 	store := &fakeStore{pages: make(map[lanePageKey][]DuePage)}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_test" },
 	}
 	config := relayconfig.RunConfig{
 		BudgetStartedAt: &budgetStartedAt, ShardCount: 1, QueryParallelism: 4,
 		WorkParallelism: 8, MaxWork: 250, FanoutPageSize: 20,
 		GlobalDeadline: 45 * time.Second, SoftDeadline: 40 * time.Second,
-		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -589,7 +547,7 @@ func TestRunConsumesSetupTimeFromGlobalAndSoftDeadlineBudgets(t *testing.T) {
 	}
 }
 
-type publicationStore struct {
+type singleStore struct {
 	mu               sync.Mutex
 	candidate        Candidate
 	work             Work
@@ -597,16 +555,15 @@ type publicationStore struct {
 	reloads          int
 	claims           int
 	claimRequests    []LeaseRequest
-	queued           []QueuedResult
+	saved            []DeliveryUpdate
 	rescheduled      []time.Time
 	queryCount       int
 	onQuery          func(int)
 	dependencyResult WorkResult
 	dependencyErr    error
-	markQueuedErr    error
 }
 
-func (store *publicationStore) QueryDue(_ context.Context, request DueRequest) (DuePage, error) {
+func (store *singleStore) QueryDue(_ context.Context, request DueRequest) (DuePage, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.queryCount++
@@ -631,13 +588,14 @@ func TestRunPaginatesBucketsAndRotatesTheFirstBucketDeterministically(t *testing
 		{kind: notifications.WorkKindDelivery, bucket: first}: {{NextToken: "page_2"}, {}},
 	}}
 	runner := Runner{
-		Store: store, Publisher: fakePublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_1" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 1, WorkParallelism: 1, MaxWork: 250,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -684,7 +642,7 @@ func TestRunPaginatesBucketsAndRotatesTheFirstBucketDeterministically(t *testing
 func TestRunStopsBeforeReloadOrLeaseAtSoftDeadline(t *testing.T) {
 	start := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
 	deliveryID, err := notifications.NewDeliveryID(
-		"event_1", notifications.NotificationKindOpening, notifications.ChannelEmail, "sub_1",
+		"event_1", notifications.NotificationKindOpening, "sub_1",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -701,7 +659,7 @@ func TestRunStopsBeforeReloadOrLeaseAtSoftDeadline(t *testing.T) {
 		Kind: notifications.WorkKindDelivery, AvailableAt: start.Add(-time.Minute),
 	}
 	var deadline atomic.Bool
-	store := &publicationStore{candidate: candidate, work: Work{Candidate: candidate}}
+	store := &singleStore{candidate: candidate, work: Work{Candidate: candidate}}
 	store.onQuery = func(count int) {
 		if count == 3*notifications.RelayBucketCount {
 			deadline.Store(true)
@@ -713,11 +671,12 @@ func TestRunStopsBeforeReloadOrLeaseAtSoftDeadline(t *testing.T) {
 		}
 		return start
 	}
-	runner := Runner{Store: store, Publisher: &publicationPublisher{}, Clock: clock}
+	runner := Runner{Store: store, Courier: fakeCourier{}, Clock: clock}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 1, WorkParallelism: 1, MaxWork: 250,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
@@ -730,7 +689,7 @@ func TestRunStopsBeforeReloadOrLeaseAtSoftDeadline(t *testing.T) {
 func TestRunNeverClaimsWithLeaseTimestampAtOrAfterSoftDeadline(t *testing.T) {
 	start := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
 	deliveryID, err := notifications.NewDeliveryID(
-		"event_1", notifications.NotificationKindOpening, notifications.ChannelEmail, "sub_1",
+		"event_1", notifications.NotificationKindOpening, "sub_1",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -746,7 +705,7 @@ func TestRunNeverClaimsWithLeaseTimestampAtOrAfterSoftDeadline(t *testing.T) {
 		RelayPK: index.PartitionKey, RelaySK: index.SortKey,
 		Kind: notifications.WorkKindDelivery, AvailableAt: start.Add(-time.Minute),
 	}
-	store := &publicationStore{candidate: candidate, work: Work{Candidate: candidate}}
+	store := &singleStore{candidate: candidate, work: Work{Candidate: candidate}}
 	var clockCalls atomic.Int32
 	clock := func() time.Time {
 		if clockCalls.Add(1) >= 9 {
@@ -755,49 +714,21 @@ func TestRunNeverClaimsWithLeaseTimestampAtOrAfterSoftDeadline(t *testing.T) {
 		return start
 	}
 	runner := Runner{
-		Store: store, Publisher: &publicationPublisher{}, Clock: clock,
+		Store: store, Courier: fakeCourier{}, Clock: clock,
 		IDFactory: func() string { return "run_1" },
 	}
 	config := relayconfig.RunConfig{
 		Shard: index.Bucket, ShardCount: notifications.RelayBucketCount,
 		QueryParallelism: 1, WorkParallelism: 1, MaxWork: 250, FanoutPageSize: 20,
 		GlobalDeadline: 45 * time.Second, SoftDeadline: 40 * time.Second,
-		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)
 	if store.reloads != 1 || store.claims != 1 || len(store.claimRequests) != 1 ||
 		!store.claimRequests[0].Now.Equal(start) || !store.claimRequests[0].Now.Before(start.Add(40*time.Second)) {
 		t.Fatalf("summary = %#v, reloads = %d, claims = %d", summary, store.reloads, store.claims)
-	}
-}
-
-func TestProcessCandidateSkipsTelegramWorkBeforeClaimWhenDeliveryIsDisabled(t *testing.T) {
-	start := time.Date(2026, 8, 13, 18, 0, 0, 0, time.UTC)
-	candidate := Candidate{
-		PK: "TENANT#tnt_1", SK: "NOTIFICATION_OUTBOX#telegram_outbox",
-		Kind: notifications.WorkKindIntent, AvailableAt: start.Add(-time.Minute),
-	}
-	store := &publicationStore{
-		candidate: candidate,
-		work: Work{
-			Candidate: candidate, TenantID: "tnt_1", ItemID: "telegram_outbox",
-			OutboxID: "telegram_outbox", EventID: "event_1", RuleID: "rule_1",
-			NotificationKind: notifications.NotificationKindOpening, Channel: notifications.ChannelTelegram,
-			State: "pending",
-		},
-	}
-	runner := Runner{Store: store, Clock: func() time.Time { return start }}
-
-	result := runner.processCandidate(
-		context.Background(), candidate,
-		relayconfig.RunConfig{ItemTimeout: time.Second, LeaseTTL: time.Second},
-		start, start.Add(time.Minute), "run_1", func() time.Time { return start },
-	)
-
-	if result.skipped != 1 || result.withError != 0 || store.claims != 0 ||
-		len(store.rescheduled) != 0 || len(store.queued) != 0 {
-		t.Fatalf("result=%#v claims=%d rescheduled=%#v queued=%#v", result, store.claims, store.rescheduled, store.queued)
 	}
 }
 
@@ -823,12 +754,12 @@ func TestCandidatePriorityFavorsDeliveryWithoutStarvingIntentOrDependency(t *tes
 	}
 }
 
-func (store *publicationStore) candidateBucket() int {
+func (store *singleStore) candidateBucket() int {
 	return int(store.candidate.RelayPK[len(store.candidate.RelayPK)-2]-'0')*10 +
 		int(store.candidate.RelayPK[len(store.candidate.RelayPK)-1]-'0')
 }
 
-func (store *publicationStore) Reload(_ context.Context, candidate Candidate, _ time.Time) (Work, bool, error) {
+func (store *singleStore) Reload(_ context.Context, candidate Candidate, _ time.Time) (Work, bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.reloads++
@@ -838,7 +769,7 @@ func (store *publicationStore) Reload(_ context.Context, candidate Candidate, _ 
 	return store.work, true, nil
 }
 
-func (store *publicationStore) Claim(_ context.Context, work Work, lease LeaseRequest) (Work, bool, error) {
+func (store *singleStore) Claim(_ context.Context, work Work, lease LeaseRequest) (Work, bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.claims++
@@ -848,108 +779,30 @@ func (store *publicationStore) Claim(_ context.Context, work Work, lease LeaseRe
 	return work, true, nil
 }
 
-func (*publicationStore) ExpandIntent(context.Context, Work, ExpandRequest) (WorkResult, error) {
+func (*singleStore) ExpandIntent(context.Context, Work, ExpandRequest) (WorkResult, error) {
 	return WorkResult{}, errors.New("unexpected intent")
 }
 
-func (store *publicationStore) ExpandDependency(context.Context, Work, ExpandRequest) (WorkResult, error) {
+func (store *singleStore) ExpandDependency(context.Context, Work, ExpandRequest) (WorkResult, error) {
 	return store.dependencyResult, store.dependencyErr
 }
 
-func (store *publicationStore) MarkQueued(_ context.Context, _ Work, result QueuedResult) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.queued = append(store.queued, result)
-	return store.markQueuedErr
+func (*singleStore) PlanHandoff(context.Context, Work, time.Time) (HandoffPlan, error) {
+	return HandoffPlan{}, errors.New("unexpected handoff")
 }
 
-func (store *publicationStore) Reschedule(_ context.Context, _ Work, next time.Time) error {
+func (store *singleStore) SaveDelivery(_ context.Context, work Work, update DeliveryUpdate) (Work, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.saved = append(store.saved, update)
+	return work, nil
+}
+
+func (store *singleStore) Reschedule(_ context.Context, _ Work, next time.Time) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.rescheduled = append(store.rescheduled, next)
 	return nil
-}
-
-type publicationPublisher struct {
-	requests []PublishRequest
-	message  string
-	err      error
-}
-
-func (publisher *publicationPublisher) Publish(_ context.Context, request PublishRequest) (string, error) {
-	publisher.requests = append(publisher.requests, request)
-	return publisher.message, publisher.err
-}
-
-func TestRunConfirmsQueuedOnlyAfterSQSConfirmationAndReindexesAmbiguity(t *testing.T) {
-	start := time.Date(2026, 7, 16, 13, 0, 0, 0, time.UTC)
-	deliveryID, err := notifications.NewDeliveryID(
-		"event_1", notifications.NotificationKindOpening, notifications.ChannelEmail, "sub_1",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index, err := notifications.BuildRelayIndexKey(
-		notifications.WorkKindDelivery, "tnt_1", deliveryID, start.Add(-time.Minute),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate := Candidate{
-		PK: "NOTIFICATION_OUTBOX#outbox_1", SK: "DELIVERY#" + deliveryID,
-		RelayPK: index.PartitionKey, RelaySK: index.SortKey,
-		Kind: notifications.WorkKindDelivery, AvailableAt: start.Add(-time.Minute),
-	}
-	work := Work{
-		Candidate: candidate, TenantID: "tnt_1", ItemID: deliveryID,
-		OutboxID: "outbox_1", DeliveryID: deliveryID, EventID: "event_1", RuleID: "rule_1",
-		NotificationKind: notifications.NotificationKindOpening, Channel: notifications.ChannelEmail,
-		State: "pending", Revision: 1,
-	}
-	tests := []struct {
-		name              string
-		message           string
-		publishErr        error
-		markQueuedErr     error
-		wantExit          int
-		wantQueued        int
-		wantRescheduled   int
-		wantPublishedJobs int
-		wantSQSErrors     int
-	}{
-		{name: "confirmed", message: "message_1", wantExit: ExitSuccess, wantQueued: 1, wantPublishedJobs: 1},
-		{name: "SQS success then Dynamo ambiguity", message: "message_1", markQueuedErr: errors.New("commit unconfirmed"), wantExit: ExitPartial, wantQueued: 1, wantPublishedJobs: 1},
-		{name: "ambiguous", publishErr: errors.New("unconfirmed"), wantExit: ExitPartial, wantRescheduled: 1, wantSQSErrors: 1},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			store := &publicationStore{candidate: candidate, work: work, markQueuedErr: test.markQueuedErr}
-			publisher := &publicationPublisher{message: test.message, err: test.publishErr}
-			runner := Runner{
-				Store: store, Publisher: publisher, Clock: func() time.Time { return start },
-				IDFactory: func() string { return "run_1" },
-			}
-			config := relayconfig.RunConfig{
-				ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 250,
-				FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-				SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
-			}
-
-			summary := runner.Run(context.Background(), config)
-			if summary.ExitCode != test.wantExit || len(store.queued) != test.wantQueued ||
-				len(store.rescheduled) != test.wantRescheduled || summary.PublishedJobs != test.wantPublishedJobs ||
-				summary.SQSErrors != test.wantSQSErrors || len(publisher.requests) != 1 {
-				t.Fatalf("summary = %#v, queued = %#v, rescheduled = %#v, published = %#v",
-					summary, store.queued, store.rescheduled, publisher.requests)
-			}
-			if test.wantRescheduled == 1 && !store.rescheduled[0].Equal(start.Add(time.Minute)) {
-				t.Fatalf("ambiguity rescheduled at %s", store.rescheduled[0])
-			}
-			if len(publisher.requests) == 1 && publisher.requests[0].Job.DeliveryID != deliveryID {
-				t.Fatalf("job = %#v", publisher.requests[0].Job)
-			}
-		})
-	}
 }
 
 func TestRunTreatsExpectedDependencyWaitAsHandledWork(t *testing.T) {
@@ -970,19 +823,20 @@ func TestRunTreatsExpectedDependencyWaitAsHandledWork(t *testing.T) {
 		Candidate: candidate, TenantID: "tnt_1", ItemID: "recovery_outbox",
 		OutboxID: "recovery_outbox", EventID: "event_1", RuleID: "rule_1",
 		DependsOnOutboxID: "opening_outbox", NotificationKind: notifications.NotificationKindRecovery,
-		Channel: notifications.ChannelEmail, State: "pending",
+		State: "pending",
 	}
-	store := &publicationStore{
+	store := &singleStore{
 		candidate: candidate, work: work, dependencyErr: &RetryAtError{At: next},
 	}
 	runner := Runner{
-		Store: store, Publisher: &publicationPublisher{}, Clock: func() time.Time { return start },
+		Store: store, Courier: fakeCourier{}, Clock: func() time.Time { return start },
 		IDFactory: func() string { return "run_1" },
 	}
 	config := relayconfig.RunConfig{
 		ShardCount: 1, QueryParallelism: 4, WorkParallelism: 1, MaxWork: 250,
 		FanoutPageSize: 20, GlobalDeadline: 45 * time.Second,
-		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second,
+		SoftDeadline: 40 * time.Second, ItemTimeout: 10 * time.Second, LeaseTTL: 20 * time.Second, HandoffEnabled: true,
+		RequestTimeout: 5 * time.Second, RecordTimeout: 3 * time.Second,
 	}
 
 	summary := runner.Run(context.Background(), config)

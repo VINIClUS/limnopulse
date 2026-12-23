@@ -300,11 +300,14 @@ func TestReloadReadsBaseConsistentlyAndSkipsMissingOrIndexDivergentRows(t *testi
 	base := map[string]any{
 		"PK": candidate.PK, "SK": candidate.SK, "entity_type": "notification_outbox",
 		"tenant_id": "tnt_1", "outbox_id": "outbox_1", "event_id": "event_1", "rule_id": "rule_1",
-		"kind": "opening", "channel": "email", "expansion_status": "pending",
+		"kind": "opening", "expansion_status": "pending",
 		"expansion_revision": int64(3), "expansion_cursor": "cursor_1",
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
+		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": notifications.RelaySchemaVersion,
+		"created_at":      available.Format(fixedUTCLayout),
 		"relay_work_kind": string(notifications.WorkKindIntent),
 		"relay_gsi_pk":    indexKey.PartitionKey, "relay_gsi_sk": indexKey.SortKey,
+		"evaluation_window_start": available.Add(-5 * time.Minute).Format(fixedUTCLayout),
+		"evaluation_window_end":   available.Format(fixedUTCLayout), "evaluated_at": available.Format(fixedUTCLayout),
 	}
 	divergent := make(map[string]any, len(base))
 	for key, value := range base {
@@ -359,7 +362,7 @@ func TestReloadReadsBaseConsistentlyAndSkipsMissingOrIndexDivergentRows(t *testi
 	if !current || work.TenantID != "tnt_1" || work.ItemID != "outbox_1" ||
 		work.OutboxID != "outbox_1" || work.EventID != "event_1" ||
 		work.NotificationKind != notifications.NotificationKindOpening ||
-		work.Channel != notifications.ChannelEmail || work.State != "pending" ||
+		work.State != "pending" ||
 		work.Revision != 3 || work.Cursor != "cursor_1" {
 		t.Fatalf("work = %#v", work)
 	}
@@ -397,8 +400,9 @@ func TestReloadCarriesImmutableOutboxEvaluationSnapshotAndRejectsPartialRows(t *
 	base := map[string]any{
 		"PK": candidate.PK, "SK": candidate.SK, "entity_type": "notification_outbox",
 		"tenant_id": "tnt_1", "outbox_id": "outbox_1", "event_id": "event_1", "rule_id": "rule_1",
-		"kind": "opening", "channel": "email", "expansion_status": "pending",
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
+		"kind": "opening", "expansion_status": "pending",
+		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": notifications.RelaySchemaVersion,
+		"created_at":      available.Format(fixedUTCLayout),
 		"relay_work_kind": string(notifications.WorkKindIntent),
 		"relay_gsi_pk":    indexKey.PartitionKey, "relay_gsi_sk": indexKey.SortKey,
 		"evaluation_window_start": relayTime.Add(-5 * time.Minute).Format(fixedUTCLayout),
@@ -445,10 +449,13 @@ func TestReloadAcceptsCanonicalMarkerlessPendingDelivery(t *testing.T) {
 	base := map[string]any{
 		"PK": candidate.PK, "SK": candidate.SK, "entity_type": "notification_delivery",
 		"tenant_id": "tnt_1", "outbox_id": "outbox_1", "delivery_id": deliveryID,
-		"event_id": "event_1", "rule_id": "rule_1", "kind": "opening", "channel": "email",
+		"event_id": "event_1", "rule_id": "rule_1", "kind": "opening",
 		"state": "pending", "delivery_revision": int64(1),
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
+		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": notifications.RelaySchemaVersion,
+		"created_at":   available.Format(fixedUTCLayout),
 		"relay_gsi_pk": indexKey.PartitionKey, "relay_gsi_sk": indexKey.SortKey,
+		"evaluation_window_start": available.Add(-5 * time.Minute).Format(fixedUTCLayout),
+		"evaluation_window_end":   available.Format(fixedUTCLayout), "evaluated_at": available.Format(fixedUTCLayout), "recipient_id": "sub_1", "intent_created_at": available.Add(-time.Minute).Format(fixedUTCLayout),
 	}
 	store := Store{Table: "domain", Client: &fakeClient{
 		getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, base)}},
@@ -456,7 +463,8 @@ func TestReloadAcceptsCanonicalMarkerlessPendingDelivery(t *testing.T) {
 
 	work, current, err := store.Reload(context.Background(), candidate, relayTime)
 	if err != nil || !current || work.Kind != notifications.WorkKindDelivery ||
-		work.DeliveryID != deliveryID || work.State != "pending" {
+		work.DeliveryID != deliveryID || work.State != "pending" ||
+		!work.IntentCreatedAt.Equal(available.Add(-time.Minute)) {
 		t.Fatalf("work = %#v, current = %t, error = %v", work, current, err)
 	}
 }
@@ -478,10 +486,13 @@ func TestReloadRejectsNoncanonicalBaseStorageKey(t *testing.T) {
 	base := map[string]any{
 		"PK": candidate.PK, "SK": candidate.SK, "entity_type": "notification_outbox",
 		"tenant_id": "tnt_1", "outbox_id": "outbox_1", "event_id": "event_1", "rule_id": "rule_1",
-		"kind": "opening", "channel": "email", "expansion_status": "pending",
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
+		"kind": "opening", "expansion_status": "pending",
+		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": notifications.RelaySchemaVersion,
+		"created_at":      available.Format(fixedUTCLayout),
 		"relay_work_kind": string(notifications.WorkKindIntent),
 		"relay_gsi_pk":    indexKey.PartitionKey, "relay_gsi_sk": indexKey.SortKey,
+		"evaluation_window_start": available.Add(-5 * time.Minute).Format(fixedUTCLayout),
+		"evaluation_window_end":   available.Format(fixedUTCLayout), "evaluated_at": available.Format(fixedUTCLayout),
 	}
 	store := Store{Table: "domain", Client: &fakeClient{
 		getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, base)}},
@@ -493,45 +504,31 @@ func TestReloadRejectsNoncanonicalBaseStorageKey(t *testing.T) {
 	}
 }
 
-func TestReloadRejectsV1TelegramWorkAndAcceptsCanonicalV2(t *testing.T) {
-	relayTime := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
-	available := relayTime.Add(-time.Minute)
-	indexKey, err := notifications.BuildRelayIndexKey(
-		notifications.WorkKindIntent, "tnt_1", "outbox_1", available,
-	)
-	if err != nil {
-		t.Fatal(err)
+func TestReloadRefusesItemsOfAnotherSchemaVersion(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, version := range []int64{0, 1, 2, notifications.RelaySchemaVersion + 1} {
+		work := openingWork(t, now)
+		item := outboxItem(work)
+		item["relay_schema_version"] = version
+		store := Store{Table: "domain", Client: &fakeClient{getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, item)}}}}
+		if _, current, err := store.Reload(context.Background(), work.Candidate, now); err == nil || current {
+			t.Errorf("schema %d: current = %t, error = %v", version, current, err)
+		}
 	}
-	candidate := relay.Candidate{
-		PK: "TENANT#tnt_1", SK: "NOTIFICATION_OUTBOX#outbox_1",
-		RelayPK: indexKey.PartitionKey, RelaySK: indexKey.SortKey,
-		Kind: notifications.WorkKindIntent, AvailableAt: available,
-	}
-	base := map[string]any{
-		"PK": candidate.PK, "SK": candidate.SK, "entity_type": "notification_outbox",
-		"tenant_id": "tnt_1", "outbox_id": "outbox_1", "event_id": "event_1", "rule_id": "rule_1",
-		"kind": "opening", "channel": "telegram", "expansion_status": "pending",
-		"available_at": available.Format(fixedUTCLayout), "relay_schema_version": int64(1),
-		"relay_work_kind": string(notifications.WorkKindIntent),
-		"relay_gsi_pk":    indexKey.PartitionKey, "relay_gsi_sk": indexKey.SortKey,
-	}
-	store := Store{Table: "domain", Client: &fakeClient{
-		getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, base)}},
-	}}
+}
 
-	work, current, err := store.Reload(context.Background(), candidate, relayTime)
-	if err == nil || current || work != (relay.Work{}) {
-		t.Fatalf("reload = %#v, current = %t, error = %v", work, current, err)
-	}
-
-	base["relay_schema_version"] = notifications.TelegramRelaySchemaVersion
-	store = Store{Table: "domain", Client: &fakeClient{
-		getOutputs: []*awssdk.GetItemOutput{{Item: marshalMap(t, base)}},
-	}}
-	work, current, err = store.Reload(context.Background(), candidate, relayTime)
-	if err != nil || !current || work.Channel != notifications.ChannelTelegram ||
-		work.RelaySchemaVersion != notifications.TelegramRelaySchemaVersion {
-		t.Fatalf("V2 reload = %#v, current = %t, error = %v", work, current, err)
+func outboxItem(work relay.Work) map[string]any {
+	return map[string]any{
+		"PK": work.PK, "SK": work.SK, "entity_type": "notification_outbox", "tenant_id": work.TenantID,
+		"outbox_id": work.OutboxID, "event_id": work.EventID, "rule_id": work.RuleID,
+		"kind": string(work.NotificationKind), "expansion_status": work.State,
+		"relay_schema_version": notifications.RelaySchemaVersion, "relay_work_kind": string(work.Kind),
+		"relay_gsi_pk": work.RelayPK, "relay_gsi_sk": work.RelaySK,
+		"available_at":            work.AvailableAt.Format(fixedUTCLayout),
+		"created_at":              work.AvailableAt.Format(fixedUTCLayout),
+		"evaluation_window_start": work.AvailableAt.Add(-5 * time.Minute).Format(fixedUTCLayout),
+		"evaluation_window_end":   work.AvailableAt.Format(fixedUTCLayout),
+		"evaluated_at":            work.AvailableAt.Format(fixedUTCLayout),
 	}
 }
 

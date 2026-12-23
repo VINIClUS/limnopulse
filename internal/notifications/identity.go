@@ -63,34 +63,36 @@ func BuildRelayIndexKey(
 	}, nil
 }
 
-func NewDeliveryID(
-	eventID string,
-	kind NotificationKind,
-	channel Channel,
-	recipientID string,
-) (string, error) {
+func OutboxID(eventID string, kind NotificationKind) string {
+	return "outbox_" + identityDigest("limnopulse:outbox:v2", eventID, string(kind))
+}
+
+func NewDeliveryID(eventID string, kind NotificationKind, recipientID string) (string, error) {
 	if err := validateIdentityField("event ID", eventID); err != nil {
 		return "", err
 	}
 	if err := kind.Validate(); err != nil {
 		return "", err
 	}
-	if err := channel.Validate(); err != nil {
+	if err := validateIdentityField("recipient ID", recipientID); err != nil {
+		return "", err
+	}
+	return "del_" + identityDigest("limnopulse:delivery:v2", eventID, string(kind), recipientID), nil
+}
+
+func NewSubscriberID(tenantID, recipientID string) (string, error) {
+	if err := validateIdentityField("tenant ID", tenantID); err != nil {
 		return "", err
 	}
 	if err := validateIdentityField("recipient ID", recipientID); err != nil {
 		return "", err
 	}
-	canonical := "limnopulse:delivery:v1\x00" + eventID + "\x00" + string(kind) +
-		"\x00" + string(channel) + "\x00" + recipientID
-	digest := sha256.Sum256([]byte(canonical))
-	return "del_" + hex.EncodeToString(digest[:]), nil
+	return "sub_" + identityDigest("limnopulse:subscriber:v1", tenantID, recipientID), nil
 }
 
-func OutboxID(eventID string, channel Channel, kind NotificationKind) string {
-	canonical := eventID + "\x00" + string(channel) + "\x00" + string(kind)
-	digest := sha256.Sum256([]byte(canonical))
-	return "outbox_" + hex.EncodeToString(digest[:])
+func identityDigest(fields ...string) string {
+	digest := sha256.Sum256([]byte(strings.Join(fields, "\x00")))
+	return hex.EncodeToString(digest[:])
 }
 
 func DeliveryStorageKey(outboxID, deliveryID string) (StorageKey, error) {
@@ -103,43 +105,6 @@ func DeliveryStorageKey(outboxID, deliveryID string) (StorageKey, error) {
 	return StorageKey{
 		PartitionKey: "NOTIFICATION_OUTBOX#" + outboxID,
 		SortKey:      "DELIVERY#" + deliveryID,
-	}, nil
-}
-
-func AttemptStorageKey(deliveryID, attemptID string) (StorageKey, error) {
-	if err := validateIdentityField("delivery ID", deliveryID); err != nil {
-		return StorageKey{}, err
-	}
-	if err := validateIdentityField("attempt ID", attemptID); err != nil {
-		return StorageKey{}, err
-	}
-	return StorageKey{
-		PartitionKey: "NOTIFICATION_DELIVERY#" + deliveryID,
-		SortKey:      "ATTEMPT#" + attemptID,
-	}, nil
-}
-
-func DeliverabilityStorageKey(normalizedEmail string) (StorageKey, error) {
-	if err := validateIdentityField("normalized email", normalizedEmail); err != nil {
-		return StorageKey{}, err
-	}
-	digest := sha256.Sum256([]byte(strings.ToLower(normalizedEmail)))
-	return StorageKey{
-		PartitionKey: "EMAIL_IDENTITY#" + hex.EncodeToString(digest[:]),
-		SortKey:      "DELIVERABILITY",
-	}, nil
-}
-
-// LegacyDeliverabilityStorageKey preserves read compatibility for rows written
-// before deliverability identities were canonicalized to lowercase.
-func LegacyDeliverabilityStorageKey(email string) (StorageKey, error) {
-	if err := validateIdentityField("normalized email", email); err != nil {
-		return StorageKey{}, err
-	}
-	digest := sha256.Sum256([]byte(email))
-	return StorageKey{
-		PartitionKey: "EMAIL_IDENTITY#" + hex.EncodeToString(digest[:]),
-		SortKey:      "DELIVERABILITY",
 	}, nil
 }
 

@@ -2,9 +2,8 @@ package notifications
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -29,29 +28,14 @@ func TestNotificationEnumsExposeOnlyContractValues(t *testing.T) {
 			want: []string{"opening", "recovery"},
 		},
 		{
-			name: "channels",
-			got:  stringsOf(Channels()),
-			want: []string{"email", "telegram"},
-		},
-		{
-			name: "email deliverability",
-			got:  stringsOf(EmailDeliverabilities()),
-			want: []string{"unknown", "deliverable", "suppressed"},
+			name: "severities",
+			got:  stringsOf(Severities()),
+			want: []string{"warning", "critical"},
 		},
 		{
 			name: "delivery states",
 			got:  stringsOf(DeliveryStates()),
-			want: []string{"pending", "waiting_dependency", "queued", "processing", "retryable_failed", "succeeded", "permanent_failed", "cancelled", "unknown"},
-		},
-		{
-			name: "attempt outcomes",
-			got:  stringsOf(AttemptOutcomes()),
-			want: []string{"started", "succeeded", "retryable", "ambiguous", "permanent_failed"},
-		},
-		{
-			name: "provider outcomes",
-			got:  stringsOf(ProviderOutcomes()),
-			want: []string{"accepted", "delivered_to_mail_server", "delayed", "soft_bounced", "hard_bounced", "complained", "rejected"},
+			want: []string{"pending", "accepted", "confirmed", "failed", "cancelled", "unknown"},
 		},
 	}
 	for _, tt := range tests {
@@ -70,11 +54,9 @@ func TestNotificationEnumsRejectUnknownAndNULValues(t *testing.T) {
 	}{
 		{name: "work kind", value: WorkKind("OTHER")},
 		{name: "notification kind", value: NotificationKind("opening\x00")},
-		{name: "channel", value: Channel("sms")},
-		{name: "email deliverability", value: EmailDeliverability("blocked")},
+		{name: "severity", value: Severity("info")},
 		{name: "delivery state", value: DeliveryState("finished")},
 		{name: "attempt outcome", value: AttemptOutcome("failed")},
-		{name: "provider outcome", value: ProviderOutcome("bounce")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,11 +74,6 @@ func TestNotificationEnumsRejectUnknownJSON(t *testing.T) {
 	}{
 		{name: "work kind", target: new(WorkKind)},
 		{name: "notification kind", target: new(NotificationKind)},
-		{name: "channel", target: new(Channel)},
-		{name: "email deliverability", target: new(EmailDeliverability)},
-		{name: "delivery state", target: new(DeliveryState)},
-		{name: "attempt outcome", target: new(AttemptOutcome)},
-		{name: "provider outcome", target: new(ProviderOutcome)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,54 +86,32 @@ func TestNotificationEnumsRejectUnknownJSON(t *testing.T) {
 	}
 }
 
-func TestEmailDeliverabilityMatchesSharedPythonContract(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "email_deliverability_values.json"))
-	if err != nil {
-		t.Fatal(err)
+func TestDeliveryStateTransitionsMatchTheHandoffContract(t *testing.T) {
+	want := map[DeliveryState][]DeliveryState{
+		DeliveryStatePending: {
+			DeliveryStatePending, DeliveryStateAccepted, DeliveryStateFailed,
+			DeliveryStateCancelled, DeliveryStateUnknown,
+		},
+		DeliveryStateAccepted: {
+			DeliveryStateAccepted, DeliveryStateConfirmed, DeliveryStateFailed, DeliveryStateUnknown,
+		},
 	}
-	var fixture struct {
-		Values []string `json:"values"`
-	}
-	if err := json.Unmarshal(data, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	if got := stringsOf(EmailDeliverabilities()); !reflect.DeepEqual(got, fixture.Values) {
-		t.Fatalf("Go values = %v, shared values = %v", got, fixture.Values)
-	}
-}
-
-func TestProviderOutcomeReconciliationIsMonotonic(t *testing.T) {
-	tests := []struct {
-		name     string
-		current  ProviderOutcome
-		incoming ProviderOutcome
-		want     ProviderOutcome
-	}{
-		{name: "first outcome", incoming: ProviderOutcomeAccepted, want: ProviderOutcomeAccepted},
-		{name: "forward progress", current: ProviderOutcomeDelayed, incoming: ProviderOutcomeDeliveredToMailServer, want: ProviderOutcomeDeliveredToMailServer},
-		{name: "no downgrade", current: ProviderOutcomeHardBounced, incoming: ProviderOutcomeDeliveredToMailServer, want: ProviderOutcomeHardBounced},
-		{name: "complaint outranks hard bounce", current: ProviderOutcomeHardBounced, incoming: ProviderOutcomeComplained, want: ProviderOutcomeComplained},
-		{name: "hard bounce cannot overwrite complaint", current: ProviderOutcomeComplained, incoming: ProviderOutcomeHardBounced, want: ProviderOutcomeComplained},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ReconcileProviderOutcome(tt.current, tt.incoming)
-			if err != nil {
-				t.Fatalf("ReconcileProviderOutcome() error = %v", err)
+	for _, from := range DeliveryStates() {
+		for _, next := range DeliveryStates() {
+			if got := from.CanBecome(next); got != slices.Contains(want[from], next) {
+				t.Errorf("%s can become %s = %t", from, next, got)
 			}
-			if got != tt.want {
-				t.Fatalf("ReconcileProviderOutcome() = %q, want %q", got, tt.want)
-			}
-		})
+		}
+		if from.IsTerminal() != (len(want[from]) == 0) {
+			t.Errorf("%s terminal = %t", from, from.IsTerminal())
+		}
+		reached := from == DeliveryStateAccepted || from == DeliveryStateConfirmed
+		if from.ReachedTheProvider() != reached {
+			t.Errorf("%s reached the provider = %t", from, from.ReachedTheProvider())
+		}
 	}
-}
-
-func TestProviderOutcomeReconciliationRejectsUnknownValues(t *testing.T) {
-	if _, err := ReconcileProviderOutcome("invalid", ProviderOutcomeAccepted); err == nil {
-		t.Fatal("invalid current outcome accepted")
-	}
-	if _, err := ReconcileProviderOutcome(ProviderOutcomeAccepted, "invalid"); err == nil {
-		t.Fatal("invalid incoming outcome accepted")
+	if DeliveryState("finished").IsTerminal() || DeliveryState("finished").CanBecome(DeliveryStatePending) {
+		t.Error("an unknown state takes part in the state machine")
 	}
 }
 

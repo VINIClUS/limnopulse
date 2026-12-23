@@ -15,7 +15,6 @@ func testRule() Rule {
 		EvaluationRevision: 2,
 		Duration:           2 * time.Minute,
 		Cooldown:           30 * time.Minute,
-		Channels:           []Channel{ChannelEmail, ChannelTelegram},
 	}
 }
 
@@ -34,12 +33,15 @@ func TestDurationOpensExactlyOnceAfterRequiredSlots(t *testing.T) {
 	if second.Transition != TransitionOpened || second.Next.Mode != ModeActive || second.Next.ActiveStatus != StatusOpen {
 		t.Fatalf("second decision = %#v", second)
 	}
-	if len(second.Outboxes) != 2 || second.Next.ActiveEventID == "" {
-		t.Fatalf("opening did not create event and per-channel outboxes: %#v", second)
+	wantOpening := OutboxDecision{
+		OutboxID: OutboxID(second.EventID, OutboxOpening), Kind: OutboxOpening, Status: OutboxReady,
+	}
+	if second.Next.ActiveEventID == "" || second.Outbox == nil || *second.Outbox != wantOpening {
+		t.Fatalf("opening did not create the event and one outbox: %#v", second)
 	}
 
 	repeated := Decide(rule, second.Next, sufficient(testSlot.Add(2*time.Minute), true), time.Minute)
-	if repeated.Transition != TransitionNone || len(repeated.Outboxes) != 0 || repeated.Next.ActiveEventID != second.Next.ActiveEventID {
+	if repeated.Transition != TransitionNone || repeated.Outbox != nil || repeated.Next.ActiveEventID != second.Next.ActiveEventID {
 		t.Fatalf("repeated decision = %#v", repeated)
 	}
 }
@@ -97,59 +99,29 @@ func TestCooldownCreatesDurableSuppressedEpisodeWithoutOutbox(t *testing.T) {
 	if opened.Transition != TransitionSuppressed || opened.Next.ActiveStatus != StatusSuppressed {
 		t.Fatalf("suppressed decision = %#v", opened)
 	}
-	if len(opened.Outboxes) != 0 || opened.Next.SuppressionSourceEventID != "alert_previous" {
+	if opened.Outbox != nil || opened.Next.SuppressionSourceEventID != "alert_previous" {
 		t.Fatalf("suppressed outbox/source = %#v", opened)
 	}
+	recovered := Decide(rule, opened.Next, sufficient(testSlot.Add(2*time.Minute), false), time.Minute)
+	if recovered.Transition != TransitionRecovered || recovered.Outbox != nil {
+		t.Fatalf("suppressed episode recovery = %#v", recovered)
+	}
 }
 
-func TestCleanWindowResolvesAndCreatesBlockedChannelDependencies(t *testing.T) {
+func TestCleanWindowResolvesAndCreatesOneBlockedOutbox(t *testing.T) {
 	rule := testRule()
 	pending := Decide(rule, State{}, sufficient(testSlot, true), time.Minute).Next
-	opened := Decide(rule, pending, sufficient(testSlot.Add(time.Minute), true), time.Minute).Next
-	recovered := Decide(rule, opened, sufficient(testSlot.Add(2*time.Minute), false), time.Minute)
-	if recovered.Transition != TransitionRecovered || recovered.Next.Mode != ModeHealthy || recovered.ResolvedEventID != opened.ActiveEventID {
+	opened := Decide(rule, pending, sufficient(testSlot.Add(time.Minute), true), time.Minute)
+	recovered := Decide(rule, opened.Next, sufficient(testSlot.Add(2*time.Minute), false), time.Minute)
+	if recovered.Transition != TransitionRecovered || recovered.Next.Mode != ModeHealthy || recovered.ResolvedEventID != opened.EventID {
 		t.Fatalf("recovery = %#v", recovered)
 	}
-	if len(recovered.Outboxes) != 2 {
-		t.Fatalf("recovery outboxes = %#v", recovered.Outboxes)
+	want := OutboxDecision{
+		OutboxID: OutboxID(opened.EventID, OutboxRecovery), Kind: OutboxRecovery, Status: OutboxBlocked,
+		DependsOnOutboxID: opened.Outbox.OutboxID,
 	}
-	for _, outbox := range recovered.Outboxes {
-		if outbox.Status != OutboxBlocked || outbox.DependsOnOutboxID == "" {
-			t.Fatalf("recovery dependency = %#v", outbox)
-		}
-	}
-}
-
-func TestRecoveryUsesPersistedOpeningChannelsInStableOrder(t *testing.T) {
-	rule := testRule()
-	rule.Channels = []Channel{ChannelTelegram, Channel("webhook")}
-	state := State{
-		Mode:          ModeActive,
-		ActiveEventID: "alert_episode",
-		ActiveStatus:  StatusOpen,
-		OpeningOutboxes: map[Channel]string{
-			ChannelTelegram: "outbox_open_telegram",
-			ChannelEmail:    "outbox_open_email",
-		},
-	}
-
-	recovered := Decide(rule, state, sufficient(testSlot, false), time.Minute)
-
-	if len(recovered.Outboxes) != 2 {
-		t.Fatalf("recovery outboxes = %#v", recovered.Outboxes)
-	}
-	want := []struct {
-		channel   Channel
-		openingID string
-	}{
-		{channel: ChannelEmail, openingID: "outbox_open_email"},
-		{channel: ChannelTelegram, openingID: "outbox_open_telegram"},
-	}
-	for index, expected := range want {
-		outbox := recovered.Outboxes[index]
-		if outbox.Channel != expected.channel || outbox.DependsOnOutboxID != expected.openingID {
-			t.Fatalf("recovery outbox %d = %#v", index, outbox)
-		}
+	if recovered.Outbox == nil || *recovered.Outbox != want {
+		t.Fatalf("recovery outbox = %#v, want %#v", recovered.Outbox, want)
 	}
 }
 
@@ -180,7 +152,7 @@ func TestAbsentValueWithoutGapNeverConfirmsOpensOrResetsPendingIncident(t *testi
 
 	for _, breached := range []bool{true, false} {
 		decision := Decide(rule, pending, absentButSufficient(testSlot.Add(time.Minute), breached), time.Minute)
-		if decision.Transition != TransitionNone || len(decision.Outboxes) != 0 || decision.EventID != "" {
+		if decision.Transition != TransitionNone || decision.Outbox != nil || decision.EventID != "" {
 			t.Fatalf("breached=%v absent value moved the incident: %#v", breached, decision)
 		}
 		next := decision.Next
@@ -204,11 +176,11 @@ func TestAbsentValueNeverResolvesActiveIncident(t *testing.T) {
 
 	decision := Decide(rule, opened, absentButSufficient(testSlot.Add(2*time.Minute), false), time.Minute)
 
-	if decision.Transition != TransitionNone || decision.ResolvedEventID != "" || len(decision.Outboxes) != 0 {
+	if decision.Transition != TransitionNone || decision.ResolvedEventID != "" || decision.Outbox != nil {
 		t.Fatalf("absent clean value resolved the incident: %#v", decision)
 	}
 	if decision.Next.Mode != ModeActive || decision.Next.ActiveEventID != opened.ActiveEventID ||
-		decision.Next.ActiveStatus != StatusOpen || len(decision.Next.OpeningOutboxes) != len(opened.OpeningOutboxes) {
+		decision.Next.ActiveStatus != StatusOpen {
 		t.Fatalf("absent clean value changed the active episode: %#v", decision.Next)
 	}
 	if value, ok := decision.Next.LastValue.Get(); !ok || value != 4.2 {

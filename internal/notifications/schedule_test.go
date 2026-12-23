@@ -43,8 +43,8 @@ func TestEachRelayBucketHasExactlyOneOwner(t *testing.T) {
 }
 
 func TestClassifyOutboxRelayWorkCentralizesCanonicalPairs(t *testing.T) {
-	if RelaySchemaVersion != 1 {
-		t.Fatalf("relay schema version = %d, want 1", RelaySchemaVersion)
+	if RelaySchemaVersion != 3 {
+		t.Fatalf("relay schema version = %d, want 3", RelaySchemaVersion)
 	}
 	tests := []struct {
 		kind   NotificationKind

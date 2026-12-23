@@ -109,34 +109,34 @@ func TestAWSLoaderFromEnvRefusesAMissingCredentialsDirectoryUnderSystemd(t *test
 }
 
 func TestSecretLookupServesTheCredentialAndNeverTheEnvFile(t *testing.T) {
-	plain := env(map[string]string{"REDIS_ADDR": "redis:6379", "REDIS_PASSWORD": "env-file-password"})
-	unchanged, err := SecretLookup(plain, workerproc.Credentials{}, workerproc.CredentialRedisPassword, "REDIS_PASSWORD")
+	plain := env(map[string]string{"NOVU_API_URL": "http://novu:3000", "NOVU_SECRET_KEY": "env-file-password"})
+	unchanged, err := SecretLookup(plain, workerproc.Credentials{}, workerproc.CredentialNovuSecretKey, "NOVU_SECRET_KEY")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value, _ := unchanged("REDIS_PASSWORD"); value != "env-file-password" {
+	if value, _ := unchanged("NOVU_SECRET_KEY"); value != "env-file-password" {
 		t.Fatalf("local run lost its env value: %q", value)
 	}
 
-	creds := credentialsDirectory(t, map[string]string{workerproc.CredentialRedisPassword: "credential-password\n"})
-	if _, err := SecretLookup(plain, creds, workerproc.CredentialRedisPassword, "REDIS_PASSWORD"); !workerproc.IsConfiguration(err) ||
+	creds := credentialsDirectory(t, map[string]string{workerproc.CredentialNovuSecretKey: "credential-password\n"})
+	if _, err := SecretLookup(plain, creds, workerproc.CredentialNovuSecretKey, "NOVU_SECRET_KEY"); !workerproc.IsConfiguration(err) ||
 		strings.Contains(err.Error(), "env-file-password") || strings.Contains(err.Error(), "credential-password") {
 		t.Fatalf("both sources set: %v", err)
 	}
-	served, err := SecretLookup(env(map[string]string{"REDIS_ADDR": "redis:6379"}), creds,
-		workerproc.CredentialRedisPassword, "REDIS_PASSWORD")
+	served, err := SecretLookup(env(map[string]string{"NOVU_API_URL": "http://novu:3000"}), creds,
+		workerproc.CredentialNovuSecretKey, "NOVU_SECRET_KEY")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value, ok := served("REDIS_PASSWORD"); !ok || value != "credential-password" {
+	if value, ok := served("NOVU_SECRET_KEY"); !ok || value != "credential-password" {
 		t.Fatalf("served %q, %t", value, ok)
 	}
-	if value, ok := served("REDIS_ADDR"); !ok || value != "redis:6379" {
+	if value, ok := served("NOVU_API_URL"); !ok || value != "http://novu:3000" {
 		t.Fatalf("other keys: %q, %t", value, ok)
 	}
 
 	missing := credentialsDirectory(t, nil)
-	if _, err := SecretLookup(plain, missing, workerproc.CredentialRedisPassword, "REDIS_PASSWORD"); !workerproc.IsConfiguration(err) {
+	if _, err := SecretLookup(plain, missing, workerproc.CredentialNovuSecretKey, "NOVU_SECRET_KEY"); !workerproc.IsConfiguration(err) {
 		t.Fatalf("missing credential: %v", err)
 	}
 }
@@ -178,7 +178,7 @@ func TestFailNamesTheSettingsOfAConfigurationErrorButNeverItsValue(t *testing.T)
 		{err: errors.New(`--relay-time: parsing time "PRIVATE_VALUE" as "2006": cannot parse`), want: []string{"relay-time"}},
 		{err: errors.New(`NOTIFICATION_SEND_CONCURRENCY: strconv.Atoi: parsing "SECRET_TOKEN": invalid syntax`), want: []string{"NOTIFICATION_SEND_CONCURRENCY"}},
 		{err: errors.New("INFLUXDB_TOKEN must not be set when the influxdb-token credential is loaded"), want: []string{"INFLUXDB_TOKEN", "influxdb-token"}},
-		{err: errors.New("credential redis-password is empty"), want: []string{"redis-password"}},
+		{err: errors.New("credential novu-secret-key is empty"), want: []string{"novu-secret-key"}},
 		{err: errors.New("global-deadline must be positive and less than the cadence"), want: []string{"global-deadline"}},
 		{err: errors.New("--page-size is out of range; --page-size again"), want: []string{"page-size"}},
 		{err: errors.New("queue private-queue is missing")},

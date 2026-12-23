@@ -16,12 +16,13 @@ import (
 	"github.com/VINIClUS/limnopulse/internal/workercmd"
 )
 
-const privateQueue = "http://sqs:9324/queue/private-jobs"
+const privateKey = "private-novu-key"
 
 func relayEnvironment(extra map[string]string) func(string) (string, bool) {
 	values := map[string]string{
 		"AWS_REGION": "us-east-1", "DYNAMODB_DOMAIN_TABLE": "private-domain",
-		"DYNAMODB_ENDPOINT_URL": "http://dynamodb:8000", "SQS_NOTIFICATION_JOBS_URL": privateQueue,
+		"DYNAMODB_ENDPOINT_URL": "http://dynamodb:8000", "NOVU_SECRET_KEY": privateKey,
+		"LIMNOPULSE_WEB_URL": "http://private-web:5173",
 	}
 	for key, value := range extra {
 		values[key] = value
@@ -61,14 +62,15 @@ func TestRelayRunsOneBoundedRunAndWritesNoPIISummary(t *testing.T) {
 			}, nil
 		},
 	})
-	if exitCode != relay.ExitSuccess || captured.Shard != 1 || captured.ShardCount != 2 || captured.MaxWork != 77 {
+	if exitCode != relay.ExitSuccess || captured.Shard != 1 || captured.ShardCount != 2 || captured.MaxWork != 77 ||
+		captured.NovuSecretKey != privateKey {
 		t.Fatalf("exit=%d config=%#v output=%s", exitCode, captured, output.String())
 	}
-	if captured.BudgetStartedAt == nil || capturedDeadline.After(captured.BudgetStartedAt.Add(45*time.Second)) ||
-		capturedDeadline.Before(captured.BudgetStartedAt.Add(44*time.Second)) {
+	if captured.BudgetStartedAt == nil || capturedDeadline.After(captured.BudgetStartedAt.Add(relayconfig.GlobalDeadline)) ||
+		capturedDeadline.Before(captured.BudgetStartedAt.Add(relayconfig.GlobalDeadline-time.Second)) {
 		t.Fatalf("budget start=%v deadline=%s", captured.BudgetStartedAt, capturedDeadline)
 	}
-	for _, private := range []string{privateQueue, "private-domain", "dynamodb:8000"} {
+	for _, private := range []string{privateKey, "private-web", "private-domain", "dynamodb:8000"} {
 		if strings.Contains(output.String(), private) {
 			t.Fatalf("relay summary leaked %q: %s", private, output.String())
 		}
@@ -151,20 +153,30 @@ func TestRelayKeepsItsRunExitCodes(t *testing.T) {
 	}
 }
 
-func TestRelayUsesTheLoadCredentialKeys(t *testing.T) {
+func TestRelayUsesTheMountedCredentials(t *testing.T) {
 	dir := t.TempDir()
-	for name, value := range map[string]string{"aws-access-key-id": "AKIDRELAY", "aws-secret-access-key": "relay-secret"} {
+	for name, value := range map[string]string{"aws-access-key-id": "AKIDRELAY", "aws-secret-access-key": "relay-secret",
+		"novu-secret-key": "mounted-key"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var output bytes.Buffer
+	environment := relayEnvironment(map[string]string{
+		"LIMNOPULSE_SUPERVISOR": "kubernetes", "CREDENTIALS_DIRECTORY": dir,
+	})
 	exitCode := runMain(context.Background(), nil, dependencies{
 		Output: &output,
-		LookupEnv: relayEnvironment(map[string]string{
-			"LIMNOPULSE_SUPERVISOR": "kubernetes", "CREDENTIALS_DIRECTORY": dir,
-		}),
+		LookupEnv: func(key string) (string, bool) {
+			if key == "NOVU_SECRET_KEY" {
+				return "", false
+			}
+			return environment(key)
+		},
 		RunRelay: func(ctx context.Context, config relayconfig.RunConfig, load workercmd.AWSLoader) (relay.RunSummary, error) {
+			if config.NovuSecretKey != "mounted-key" {
+				t.Error("the mounted key was not used")
+			}
 			awsConfig, err := load(ctx, config.AWSRegion, config.DynamoDBEndpoint)
 			if err != nil {
 				return relay.RunSummary{}, err

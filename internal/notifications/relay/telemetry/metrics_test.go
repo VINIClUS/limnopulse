@@ -20,7 +20,7 @@ func TestRecorderEmitsNoPIIRelayRunMetrics(t *testing.T) {
 		Result: "partial_failure", Backlog: 9, OldestBacklogAgeSeconds: 120,
 		DeadlineReached: true, CapReached: true, IntentsProcessed: 2, DependenciesProcessed: 1,
 		DeliveriesCreated: 4, DeliveriesCancelled: 3, RecipientsFiltered: 5,
-		RecipientFilteredBySeverity: 2, PublishedJobs: 6, SQSErrors: 1, WorkErrors: 1,
+		Accepted: 6, Confirmed: 5, Failed: 1, Unknown: 1, ChannelFailures: 2, Attempts: 7, WorkErrors: 1,
 		Duration: 1250 * time.Millisecond,
 	})
 	var collected metricdata.ResourceMetrics
@@ -38,8 +38,10 @@ func TestRecorderEmitsNoPIIRelayRunMetrics(t *testing.T) {
 		"notification_relay_deadline_reached_total", "notification_relay_cap_reached_total",
 		"notification_relay_intents_processed_total", "notification_relay_dependencies_processed_total",
 		"notification_relay_deliveries_created_total", "notification_relay_deliveries_cancelled_total",
-		"notification_relay_recipients_filtered_total", "notification_relay_recipient_filtered_by_severity_total",
-		"notification_relay_jobs_published_total", "notification_relay_sqs_errors_total",
+		"notification_relay_recipients_filtered_total", "notification_relay_deliveries_accepted_total",
+		"notification_relay_deliveries_confirmed_total", "notification_relay_deliveries_failed_total",
+		"notification_relay_deliveries_unknown_total", "notification_relay_channel_failures_total",
+		"notification_relay_attempts_total",
 		"notification_relay_work_errors_total", "notification_relay_run_duration_ms",
 	} {
 		if !names[name] {

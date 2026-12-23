@@ -18,40 +18,45 @@ const (
 )
 
 type RunSummary struct {
-	RunID                       string         `json:"run_id"`
-	RelayTime                   time.Time      `json:"relay_time"`
-	Shard                       int            `json:"shard"`
-	ShardCount                  int            `json:"shard_count"`
-	Duration                    time.Duration  `json:"duration"`
-	Result                      string         `json:"result"`
-	ExitCode                    int            `json:"exit_code"`
-	ScopeCompleted              bool           `json:"scope_completed"`
-	RetryRecommended            bool           `json:"retry_recommended"`
-	Backlog                     int            `json:"backlog"`
-	OldestBacklogAgeSeconds     int64          `json:"oldest_backlog_age_seconds"`
-	WorkProcessed               int            `json:"work_processed"`
-	WorkSkipped                 int            `json:"work_skipped"`
-	WorkErrors                  int            `json:"work_errors"`
-	IntentsProcessed            int            `json:"intents_processed"`
-	DependenciesProcessed       int            `json:"dependencies_processed"`
-	DeliveriesProcessed         int            `json:"deliveries_processed"`
-	DeliveriesCreated           int            `json:"deliveries_created"`
-	DeliveriesCancelled         int            `json:"deliveries_cancelled"`
-	RecipientsExamined          int            `json:"recipients_examined"`
-	RecipientsFiltered          int            `json:"recipients_filtered"`
-	RecipientFilteredBySeverity int            `json:"recipient_filtered_by_severity"`
-	PublishedJobs               int            `json:"published_jobs"`
-	SQSErrors                   int            `json:"sqs_errors"`
-	WorkRemaining               int            `json:"work_remaining"`
-	CapReached                  bool           `json:"cap_reached"`
-	DeadlineReached             bool           `json:"deadline_reached"`
-	ErrorCategories             map[string]int `json:"error_categories,omitempty"`
-	TelemetryExportError        string         `json:"telemetry_export_error,omitempty"`
+	RunID                   string         `json:"run_id"`
+	RelayTime               time.Time      `json:"relay_time"`
+	Shard                   int            `json:"shard"`
+	ShardCount              int            `json:"shard_count"`
+	Duration                time.Duration  `json:"duration"`
+	Result                  string         `json:"result"`
+	ExitCode                int            `json:"exit_code"`
+	ScopeCompleted          bool           `json:"scope_completed"`
+	RetryRecommended        bool           `json:"retry_recommended"`
+	Backlog                 int            `json:"backlog"`
+	OldestBacklogAgeSeconds int64          `json:"oldest_backlog_age_seconds"`
+	WorkProcessed           int            `json:"work_processed"`
+	WorkSkipped             int            `json:"work_skipped"`
+	WorkErrors              int            `json:"work_errors"`
+	IntentsProcessed        int            `json:"intents_processed"`
+	DependenciesProcessed   int            `json:"dependencies_processed"`
+	DeliveriesProcessed     int            `json:"deliveries_processed"`
+	DeliveriesCreated       int            `json:"deliveries_created"`
+	DeliveriesCancelled     int            `json:"deliveries_cancelled"`
+	RecipientsExamined      int            `json:"recipients_examined"`
+	RecipientsFiltered      int            `json:"recipients_filtered"`
+	Accepted                int            `json:"accepted"`
+	Confirmed               int            `json:"confirmed"`
+	Failed                  int            `json:"failed"`
+	Unknown                 int            `json:"unknown"`
+	ChannelFailures         int            `json:"channel_failures"`
+	Attempts                int            `json:"attempts"`
+	HandoffDisabled         bool           `json:"handoff_disabled"`
+	WorkRemaining           int            `json:"work_remaining"`
+	CapReached              bool           `json:"cap_reached"`
+	DeadlineReached         bool           `json:"deadline_reached"`
+	ErrorCategories         map[string]int `json:"error_categories,omitempty"`
+	TelemetryExportError    string         `json:"telemetry_export_error,omitempty"`
+	MetricPublishError      string         `json:"metric_publish_error,omitempty"`
 }
 
 type Runner struct {
 	Store     WorkStore
-	Publisher Publisher
+	Courier   Courier
 	Clock     func() time.Time
 	IDFactory func() string
 }
@@ -85,7 +90,7 @@ func (runner Runner) Run(parent context.Context, config relayconfig.RunConfig) R
 		summary.ErrorCategories["configuration"]++
 		return finishSummary(summary, ExitFatal, budgetStartedAt, clock().UTC())
 	}
-	if runner.Store == nil {
+	if runner.Store == nil || runner.Courier == nil {
 		summary.ScopeCompleted = false
 		summary.RetryRecommended = true
 		summary.ErrorCategories["configuration"]++
@@ -128,12 +133,15 @@ func (runner Runner) Run(parent context.Context, config relayconfig.RunConfig) R
 	}
 	candidates := discovery.candidates
 	summary.Backlog = len(candidates)
-	summary.WorkSkipped += discovery.skipped
 	for _, candidate := range candidates {
 		age := relayTime.Sub(candidate.AvailableAt)
 		if seconds := int64(age / time.Second); seconds > summary.OldestBacklogAgeSeconds {
 			summary.OldestBacklogAgeSeconds = seconds
 		}
+	}
+	if !config.HandoffEnabled {
+		candidates = nil
+		summary.HandoffDisabled = true
 	}
 	ordered := prioritizeCandidates(candidates, relayTime)
 	if len(ordered) > config.MaxWork {
@@ -177,19 +185,23 @@ func (runner Runner) Run(parent context.Context, config relayconfig.RunConfig) R
 		summary.DependenciesProcessed += result.dependencies
 		summary.DeliveriesProcessed += result.deliveries
 		summary.DeliveriesCreated += result.fanout.DeliveriesCreated
-		summary.DeliveriesCancelled += result.fanout.DeliveriesCancelled
+		summary.DeliveriesCancelled += result.cancelled
 		summary.RecipientsExamined += result.fanout.RecipientsExamined
 		summary.RecipientsFiltered += result.fanout.RecipientsFiltered
-		summary.RecipientFilteredBySeverity += result.fanout.FilteredBySeverity
-		summary.PublishedJobs += result.published
-		summary.SQSErrors += result.sqsErrors
+		summary.Accepted += result.accepted
+		summary.Confirmed += result.confirmed
+		summary.Failed += result.failed
+		summary.Unknown += result.unknown
+		summary.ChannelFailures += result.channelFailures
+		summary.Attempts += result.attempts
+		summary.OldestBacklogAgeSeconds = max(summary.OldestBacklogAgeSeconds, result.pendingAgeSeconds)
 		summary.WorkRemaining += result.remaining
 		if result.deadline {
 			summary.DeadlineReached = true
 			summary.ScopeCompleted = false
 		}
-		if result.category != "" {
-			summary.ErrorCategories[result.category]++
+		for _, category := range result.categories {
+			summary.ErrorCategories[category]++
 		}
 		if result.withError > 0 || result.remaining > 0 {
 			summary.RetryRecommended = true
@@ -244,7 +256,7 @@ func (runner Runner) discover(
 			}
 			end := min(offset+config.QueryParallelism, len(baseKinds))
 			_, stopped, err := runner.queryDiscoveryWave(
-				ctx, lanes, baseKinds[offset:end], config, relayTime, discoveryCutoff, clock,
+				ctx, lanes, baseKinds[offset:end], config, relayTime,
 			)
 			if err != nil {
 				return discoveryResult{}, err
@@ -269,7 +281,7 @@ func (runner Runner) discover(
 				kinds[index] = notifications.WorkKindDelivery
 			}
 			queried, stopped, err := runner.queryDiscoveryWave(
-				ctx, lanes, kinds, config, relayTime, discoveryCutoff, clock,
+				ctx, lanes, kinds, config, relayTime,
 			)
 			if err != nil {
 				return discoveryResult{}, err
@@ -298,7 +310,6 @@ func (runner Runner) discover(
 	} {
 		lane := lanes[kind]
 		result.candidates = append(result.candidates, lane.candidates...)
-		result.skipped += lane.skipped
 		if lane.capReached {
 			result.capReached = true
 			result.complete = false
@@ -309,7 +320,6 @@ func (runner Runner) discover(
 
 type discoveryResult struct {
 	candidates      []Candidate
-	skipped         int
 	complete        bool
 	capReached      bool
 	deadlineReached bool
@@ -328,7 +338,6 @@ type discoveryLane struct {
 	cursors    []*discoveryCursor
 	nextCursor int
 	candidates []Candidate
-	skipped    int
 	capReached bool
 }
 
@@ -400,8 +409,6 @@ func (runner Runner) queryDiscoveryWave(
 	kinds []notifications.WorkKind,
 	config relayconfig.RunConfig,
 	relayTime time.Time,
-	discoveryCutoff time.Time,
-	clock func() time.Time,
 ) (int, bool, error) {
 	queries := make([]dueQueryResult, 0, len(kinds))
 	for _, kind := range kinds {
@@ -436,10 +443,7 @@ func (runner Runner) queryDiscoveryWave(
 			}
 			return 0, false, result.err
 		}
-		candidates, skipped := runner.filterDisabledTelegramCandidates(
-			ctx, result.page.Candidates, config, relayTime, discoveryCutoff, clock,
-		)
-		lane.skipped += skipped
+		candidates := result.page.Candidates
 		remaining := config.MaxWork - len(lane.candidates)
 		if len(candidates) > remaining {
 			lane.candidates = append(lane.candidates, candidates[:remaining]...)
@@ -464,59 +468,26 @@ func (runner Runner) queryDiscoveryWave(
 	return len(queries), stopped, nil
 }
 
-// filterDisabledTelegramCandidates reloads only when Telegram is disabled so
-// candidates of that channel cannot consume a discovery lane or the global
-// work cap. The work is reloaded again before claim, preserving the existing
-// conditional lease boundary while letting a paginated Query advance past a
-// disabled Telegram backlog.
-func (runner Runner) filterDisabledTelegramCandidates(
-	ctx context.Context,
-	candidates []Candidate,
-	config relayconfig.RunConfig,
-	relayTime time.Time,
-	discoveryCutoff time.Time,
-	clock func() time.Time,
-) ([]Candidate, int) {
-	if config.TelegramDeliveryEnabled || !config.TelegramDeliveryConfigured || len(candidates) == 0 {
-		return candidates, 0
-	}
-	eligible := make([]Candidate, 0, len(candidates))
-	skipped := 0
-	for index, candidate := range candidates {
-		if discoveryStopped(ctx, discoveryCutoff, clock) {
-			return append(eligible, candidates[index:]...), skipped
-		}
-		itemCtx, cancel := context.WithTimeout(ctx, config.ItemTimeout)
-		work, current, err := runner.Store.Reload(itemCtx, candidate, relayTime)
-		cancel()
-		if err != nil {
-			// Keep invalid or unavailable items in the normal path so their
-			// failure remains observable in the run summary and retry logic.
-			eligible = append(eligible, candidate)
-			continue
-		}
-		if !current || work.Channel == notifications.ChannelTelegram {
-			skipped++
-			continue
-		}
-		eligible = append(eligible, candidate)
-	}
-	return eligible, skipped
-}
-
 type candidateResult struct {
-	processed    int
-	skipped      int
-	withError    int
-	intents      int
-	dependencies int
-	deliveries   int
-	published    int
-	sqsErrors    int
-	remaining    int
-	deadline     bool
-	category     string
-	fanout       WorkResult
+	processed         int
+	skipped           int
+	withError         int
+	intents           int
+	dependencies      int
+	deliveries        int
+	remaining         int
+	accepted          int
+	confirmed         int
+	failed            int
+	unknown           int
+	cancelled         int
+	channelFailures   int
+	attempts          int
+	pendingAgeSeconds int64
+	deadline          bool
+	settled           bool
+	categories        []string
+	fanout            WorkResult
 }
 
 func (runner Runner) processCandidate(
@@ -535,12 +506,9 @@ func (runner Runner) processCandidate(
 	defer cancel()
 	work, current, err := runner.Store.Reload(itemCtx, candidate, relayTime)
 	if err != nil {
-		return candidateResult{withError: 1, category: "reload"}
+		return candidateResult{withError: 1, categories: []string{"reload"}}
 	}
 	if !current {
-		return candidateResult{skipped: 1}
-	}
-	if work.Channel == notifications.ChannelTelegram && !config.TelegramDeliveryEnabled {
 		return candidateResult{skipped: 1}
 	}
 	now := clock().UTC()
@@ -551,7 +519,7 @@ func (runner Runner) processCandidate(
 		Owner: runID, Now: now, ExpiresAt: now.Add(config.LeaseTTL), DueThrough: relayTime,
 	})
 	if err != nil {
-		return candidateResult{withError: 1, category: "claim"}
+		return candidateResult{withError: 1, categories: []string{"claim"}}
 	}
 	if !acquired {
 		return candidateResult{skipped: 1}
@@ -574,32 +542,11 @@ func (runner Runner) processCandidate(
 		}
 		return candidateResult{processed: 1, dependencies: 1, fanout: fanout}
 	case notifications.WorkKindDelivery:
-		job, jobErr := notifications.NewDeliveryJob(
-			claimed.TenantID, claimed.OutboxID, claimed.DeliveryID, claimed.EventID,
-			claimed.NotificationKind, claimed.Channel,
-		)
-		if jobErr != nil {
-			return runner.retryResult(ctx, claimed, relayTime, jobErr, "job")
+		result := runner.processDelivery(ctx, itemCtx, claimed, config, clock)
+		if claimed.State == string(notifications.DeliveryStatePending) && result.accepted == 0 && !result.settled {
+			result.pendingAgeSeconds = int64(clock().Sub(claimed.CreatedAt) / time.Second)
 		}
-		if runner.Publisher == nil {
-			return runner.retryResult(ctx, claimed, relayTime, context.Canceled, "sqs")
-		}
-		messageID, publishErr := runner.Publisher.Publish(itemCtx, PublishRequest{
-			Job: job, Traceparent: claimed.Traceparent,
-		})
-		if publishErr != nil {
-			result := runner.retryResult(ctx, claimed, relayTime, publishErr, "sqs")
-			result.sqsErrors = 1
-			return result
-		}
-		if markErr := runner.Store.MarkQueued(itemCtx, claimed, QueuedResult{
-			QueuedAt: relayTime, MessageID: messageID,
-		}); markErr != nil {
-			return candidateResult{
-				withError: 1, published: 1, category: "publication_commit",
-			}
-		}
-		return candidateResult{processed: 1, deliveries: 1, published: 1}
+		return result
 	default:
 		return runner.retryResult(ctx, claimed, relayTime, claimed.Kind.Validate(), "work_kind")
 	}
@@ -618,7 +565,7 @@ func (runner Runner) retryResult(
 		next = retryAt
 	}
 	if err := runner.Store.Reschedule(ctx, work, next); err != nil {
-		return candidateResult{withError: 1, category: "reschedule"}
+		return candidateResult{withError: 1, categories: []string{"reschedule"}}
 	}
 	if expectedWait {
 		result := candidateResult{processed: 1}
@@ -630,7 +577,7 @@ func (runner Runner) retryResult(
 		}
 		return result
 	}
-	return candidateResult{withError: 1, category: category}
+	return candidateResult{withError: 1, categories: []string{category}}
 }
 
 func prioritizeCandidates(candidates []Candidate, relayTime time.Time) []Candidate {

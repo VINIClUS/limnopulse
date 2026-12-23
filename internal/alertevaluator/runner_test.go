@@ -121,7 +121,7 @@ func runnableWork(slot time.Time) Work {
 	return Work{
 		PK: "TENANT#tnt_1", SK: "ALERT_RULE#rule_1",
 		Rule: EvaluationRule{
-			Rule:    Rule{TenantID: "tnt_1", RuleID: "rule_1", Version: 1, EvaluationRevision: 1, Duration: time.Minute, Cooldown: 30 * time.Minute, Channels: []Channel{ChannelEmail}},
+			Rule:    Rule{TenantID: "tnt_1", RuleID: "rule_1", Version: 1, EvaluationRevision: 1, Duration: time.Minute, Cooldown: 30 * time.Minute},
 			AssetID: "ast_1", ComponentID: "cmp_1", MetricKey: "water.dissolved_oxygen", Operator: "<", Threshold: 5, Aggregation: AggregationMin, Window: time.Minute,
 		},
 		NextEvaluationAt: slot,
@@ -384,7 +384,7 @@ func TestRunnerDowngradesSufficientWindowWithoutUsableValue(t *testing.T) {
 	// 1e200 and 5e-324 lie outside DynamoDB's number range.
 	active := VersionedState{State: State{
 		Mode: ModeActive, ActiveEventID: "alert_1", ActiveStatus: StatusOpen,
-		OpeningOutboxes: map[Channel]string{ChannelEmail: "outbox_open_email"}, LastValue: Measured(4.2),
+		LastValue: Measured(4.2),
 	}, Revision: 3}
 	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e200, -1e26, 5e-324} {
 		_, commit := runSingleRule(t, runnableWork,

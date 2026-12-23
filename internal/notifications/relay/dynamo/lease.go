@@ -32,15 +32,8 @@ func (store Store) Claim(
 	if err != nil {
 		return relay.Work{}, false, fmt.Errorf("marshal relay lease key: %w", err)
 	}
-	schemaVersion := work.RelaySchemaVersion
-	if schemaVersion == 0 {
-		schemaVersion, err = notifications.RelaySchemaVersionForChannel(work.Channel)
-		if err != nil {
-			return relay.Work{}, false, err
-		}
-	}
 	values := map[string]any{
-		":schema": schemaVersion, ":relay_work_kind": string(work.Kind),
+		":schema": notifications.RelaySchemaVersion, ":relay_work_kind": string(work.Kind),
 		":relay_pk": work.RelayPK, ":relay_sk": work.RelaySK,
 		":due": lease.DueThrough.UTC().Format(fixedUTCLayout), ":state": work.State,
 		":revision": work.Revision, ":owner": lease.Owner,
@@ -65,7 +58,7 @@ func (store Store) Claim(
 	} else {
 		condition += "AND #revision = :revision "
 	}
-	condition += "AND (attribute_not_exists(#lease_expires) OR #lease_expires <= :now OR #lease_owner = :owner)"
+	condition += "AND (attribute_not_exists(#lease_expires) OR #lease_expires <= :now)"
 	if cursorName != "" {
 		names["#cursor"] = cursorName
 		values[":cursor"] = work.Cursor
@@ -112,6 +105,7 @@ func (store Store) Claim(
 	}
 	work.LeaseEpoch = claimed.RelayLeaseEpoch
 	work.LeaseOwner = lease.Owner
+	work.LeaseExpiresAt = lease.ExpiresAt.UTC()
 	return work, true, nil
 }
 
