@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Protocol
 
 from limnopulse_api.services.cognito_identity import VerifiedEmailReader
@@ -18,8 +19,8 @@ from limnopulse_core.domain.notification_handoff import notification_subscriber_
 @dataclass(frozen=True)
 class NotificationInboxSession:
     application_identifier: str
-    subscriber_id: str
-    subscriber_hash: str = field(repr=False)
+    token: str = field(repr=False)
+    expires_at: datetime
 
 
 class SubscriberDirectory(Protocol):

@@ -36,6 +36,6 @@ async def create_notification_session(
     response.headers["Cache-Control"] = "no-store"
     return NotificationSessionResponse(
         application_identifier=session.application_identifier,
-        subscriber_id=session.subscriber_id,
-        subscriber_hash=session.subscriber_hash,
+        token=session.token,
+        expires_at=session.expires_at,
     )

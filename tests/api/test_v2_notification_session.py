@@ -1,9 +1,12 @@
+import logging
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
 from limnopulse_api.api.v2.router import build_v2_router
 from limnopulse_api.auth.dev import DevAuthProvider
 from limnopulse_api.services.memberships import MembershipService
@@ -79,7 +82,7 @@ class FakeDirectory:
         self.calls += 1
         if self.error is not None:
             raise self.error
-        return NotificationInboxSession("app_123", subscriber_id, "f" * 64)
+        return NotificationInboxSession("app_123", "header.payload.signature", NOW)
 
 
 def build_app(emails: FakeEmails, directory: FakeDirectory | None) -> FastAPI:
@@ -99,27 +102,69 @@ def client_for(
     return TestClient(build_app(emails or FakeEmails(), directory or FakeDirectory()))
 
 
-@pytest.mark.parametrize("tenant_id", ["tnt_a", "tnt_b"])
-def test_returns_the_tenant_scoped_session_uncacheable(tenant_id: str) -> None:
-    response = client_for().post(path(tenant_id), headers=HEADERS)
+def test_returns_only_the_token_session_uncacheable() -> None:
+    response = client_for().post(path("tnt_a"), headers=HEADERS)
 
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json() == {
         "application_identifier": "app_123",
-        "subscriber_id": notification_subscriber_id(tenant_id, "user_1"),
-        "subscriber_hash": "f" * 64,
+        "token": "header.payload.signature",
+        "expires_at": "2026-12-23T00:00:00.000000Z",
     }
 
 
-def test_subscriber_differs_per_tenant() -> None:
-    client = client_for()
-    first, second = (
-        client.post(path(tenant_id), headers=HEADERS).json()["subscriber_id"]
-        for tenant_id in ("tnt_a", "tnt_b")
-    )
+def test_the_provider_is_asked_for_the_subscriber_of_each_tenant() -> None:
+    paths: list[str] = []
 
-    assert first != second
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(
+            201, json={"data": {"token": "jwt", "expiresAt": "2026-12-23T00:15:00.000Z"}}
+        )
+
+    app = build_app(FakeEmails(), None)
+    app.state.subscriber_directory = NovuSubscriberDirectory(
+        novu_http_client(httpx.MockTransport(handler)),
+        secret_key="sk_test_very_secret",
+        application_identifier="app_123",
+    )
+    client = TestClient(app)
+
+    for tenant_id in ("tnt_a", "tnt_b"):
+        assert client.post(path(tenant_id), headers=HEADERS).status_code == 200
+
+    expected = [
+        f"/v2/subscribers/{notification_subscriber_id(tenant_id, 'user_1')}/tokens"
+        for tenant_id in ("tnt_a", "tnt_b")
+    ]
+    assert paths == expected
+    assert len(set(paths)) == 2
+
+
+@pytest.mark.parametrize("status_code", [200, 500])
+def test_an_unusable_provider_answer_never_leaks_its_token(
+    status_code: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json={"data": {"token": "leaked.jwt.value"}})
+
+    directory = NovuSubscriberDirectory(
+        novu_http_client(httpx.MockTransport(handler)),
+        secret_key="sk_test_very_secret",
+        application_identifier="app_123",
+    )
+    app = build_app(FakeEmails(), None)
+    app.state.subscriber_directory = directory
+
+    response = TestClient(app).post(path("tnt_a"), headers=HEADERS)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "service unavailable"}
+    for value in ("leaked.jwt.value", "sk_test_very_secret", "owner@example.com"):
+        assert value not in caplog.text
 
 
 def test_unauthenticated_is_401_even_when_the_inbox_is_not_configured() -> None:

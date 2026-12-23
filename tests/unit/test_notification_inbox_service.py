@@ -21,6 +21,7 @@ from limnopulse_core.domain.notification_handoff import notification_subscriber_
 from limnopulse_core.domain.roles import TenantRole
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
+SESSION = NotificationInboxSession("app", "jwt", NOW)
 PRINCIPAL = Principal(cognito_sub="user_1")
 
 
@@ -81,7 +82,7 @@ class FakeDirectory:
 
     async def open_session(self, subscriber_id: str, email: str | None) -> NotificationInboxSession:
         self.calls.append((subscriber_id, email))
-        return NotificationInboxSession("app", subscriber_id, "hash")
+        return SESSION
 
 
 def inbox(
@@ -113,9 +114,24 @@ async def test_opens_the_tenant_scoped_subscriber_with_the_verified_email() -> N
     session = await inbox(repository, FakeEmails(), directory).open("tnt_1", PRINCIPAL)
 
     subscriber_id = notification_subscriber_id("tnt_1", "user_1")
-    assert session == NotificationInboxSession("app", subscriber_id, "hash")
+    assert session == SESSION
     assert directory.calls == [(subscriber_id, "owner@example.com")]
     assert repository.reads == [("user_1", "tnt_1", True)]
+
+
+@pytest.mark.asyncio
+async def test_each_tenant_opens_its_own_subscriber() -> None:
+    directory = FakeDirectory()
+    service = inbox(FakeRepository(membership()), FakeEmails(), directory)
+
+    await service.open("tnt_1", PRINCIPAL)
+    await service.open("tnt_2", PRINCIPAL)
+
+    assert [subscriber_id for subscriber_id, _ in directory.calls] == [
+        notification_subscriber_id("tnt_1", "user_1"),
+        notification_subscriber_id("tnt_2", "user_1"),
+    ]
+    assert len({subscriber_id for subscriber_id, _ in directory.calls}) == 2
 
 
 @pytest.mark.asyncio
