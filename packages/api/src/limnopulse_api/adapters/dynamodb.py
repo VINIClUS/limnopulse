@@ -92,10 +92,13 @@ class DynamoDomainRepository:
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
 
-    async def get_membership(self, cognito_sub: str, tenant_id: str) -> Membership | None:
+    async def get_membership(
+        self, cognito_sub: str, tenant_id: str, *, consistent: bool = False
+    ) -> Membership | None:
         response = self.client.get_item(
             TableName=self.table_name,
             Key=self._serialize_item(self.keys.membership(cognito_sub, tenant_id)),
+            ConsistentRead=consistent,
         )
         item = self._response_item(response)
         if item is None:

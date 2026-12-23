@@ -6,20 +6,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VINIClUS/limnopulse/internal/notifications"
 	"github.com/VINIClUS/limnopulse/internal/workerflag"
 )
 
 func TestLoadAcceptsRelayFlagsAndRequiredEnvironment(t *testing.T) {
 	environment := map[string]string{
-		"AWS_REGION":                  "sa-east-1",
-		"DYNAMODB_DOMAIN_TABLE":       "domain",
-		"DYNAMODB_ENDPOINT_URL":       "http://dynamodb:8000",
-		"SQS_NOTIFICATION_JOBS_URL":   "http://sqs:9324/queue/jobs",
-		"SQS_TELEGRAM_JOBS_URL":       "http://sqs:9324/queue/telegram-jobs",
-		"TELEGRAM_DELIVERY_ENABLED":   "true",
-		"LIMNOPULSE_WEB_URL":          "https://app.example.com",
-		"SQS_ENDPOINT_URL":            "http://sqs:9324",
-		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4318",
+		"AWS_REGION":                   "sa-east-1",
+		"DYNAMODB_DOMAIN_TABLE":        "domain",
+		"DYNAMODB_ENDPOINT_URL":        "http://dynamodb:8000",
+		"APP_ENV":                      "prod",
+		"LIMNOPULSE_WEB_URL":           "https://app.example.com",
+		"NOVU_BASE_URL":                "https://eu.api.novu.co",
+		"NOVU_SECRET_KEY":              " key ",
+		"NOTIFICATION_HANDOFF_ENABLED": "false",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":  "http://otel:4318",
 	}
 	lookup := func(key string) (string, bool) {
 		value, ok := environment[key]
@@ -46,37 +47,65 @@ func TestLoadAcceptsRelayFlagsAndRequiredEnvironment(t *testing.T) {
 		loaded.WorkParallelism != 7 || loaded.MaxWork != 99 || loaded.FanoutPageSize != 17 {
 		t.Fatalf("flags not loaded: %#v", loaded)
 	}
-	if loaded.GlobalDeadline != 45*time.Second || loaded.SoftDeadline != 40*time.Second ||
-		loaded.DrainBudget != 5*time.Second || loaded.ItemTimeout != 10*time.Second ||
-		loaded.LeaseTTL != 20*time.Second || loaded.SQSRequestTimeout != 5*time.Second ||
-		loaded.OTLPFlushTimeout != 2*time.Second {
-		t.Fatalf("fixed deadlines changed: %#v", loaded)
-	}
 	if loaded.AWSRegion != "sa-east-1" || loaded.DynamoDBTable != "domain" ||
-		loaded.DynamoDBEndpoint != "http://dynamodb:8000" ||
-		loaded.SQSQueueURL != "http://sqs:9324/queue/jobs" ||
-		loaded.SQSTelegramQueueURL != "http://sqs:9324/queue/telegram-jobs" ||
-		!loaded.TelegramDeliveryEnabled || !loaded.TelegramDeliveryConfigured || loaded.WebURL != "https://app.example.com" ||
-		loaded.SQSEndpoint != "http://sqs:9324" || loaded.OTLPEndpoint != "http://otel:4318" {
+		loaded.DynamoDBEndpoint != "http://dynamodb:8000" || loaded.OTLPEndpoint != "http://otel:4318" ||
+		loaded.WebLinks.BaseURL != "https://app.example.com" || loaded.WebLinks.AllowInsecure || !loaded.Hosted() ||
+		loaded.NovuBaseURL != "https://eu.api.novu.co" || loaded.NovuSecretKey != "key" || loaded.HandoffEnabled {
 		t.Fatalf("environment not loaded: %#v", loaded)
 	}
 }
 
-func TestLoadKeepsTelegramFeatureOffWithoutQueueAndRequiresDependenciesWhenEnabled(t *testing.T) {
+func TestBudgetsKeepTheProviderCallInsideTheLeaseAndTheRunInsideTheCronJob(t *testing.T) {
+	const cronJobDeadline = 50 * time.Second
 	loaded, err := Load(nil, requiredLookup())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.TelegramDeliveryEnabled || loaded.TelegramDeliveryConfigured || loaded.SQSTelegramQueueURL != "" {
-		t.Fatalf("Telegram defaults = %#v", loaded)
+	if loaded.LeaseTTL <= loaded.ItemTimeout+loaded.RequestTimeout+2*loaded.RecordTimeout {
+		t.Errorf("the lease can expire during a provider call: %s", loaded.LeaseTTL)
 	}
-	values := map[string]string{
-		"AWS_REGION": "us-east-1", "DYNAMODB_DOMAIN_TABLE": "domain",
-		"SQS_NOTIFICATION_JOBS_URL": "email", "TELEGRAM_DELIVERY_ENABLED": "true",
+	if loaded.SoftDeadline+loaded.RequestTimeout+2*loaded.RecordTimeout > loaded.GlobalDeadline {
+		t.Errorf("a call started at the soft deadline outlives the run")
 	}
-	_, err = Load(nil, func(key string) (string, bool) { value, ok := values[key]; return value, ok })
-	if err == nil || !strings.Contains(err.Error(), "SQS_TELEGRAM_JOBS_URL") {
-		t.Fatalf("enabled Telegram missing queue error = %v", err)
+	if total := loaded.GlobalDeadline + 2*loaded.RecordTimeout + loaded.MetricPublishTimeout + loaded.OTLPFlushTimeout; total >= cronJobDeadline {
+		t.Errorf("the run needs %s of %s", total, cronJobDeadline)
+	}
+	if notifications.AttemptSpacing <= loaded.LeaseTTL {
+		t.Errorf("an attempt can repeat while its lease is alive")
+	}
+}
+
+func TestHostedEnvironmentsNeedAnExplicitSwitchAndSecureEndpoints(t *testing.T) {
+	hosted := map[string]string{
+		"AWS_REGION": "sa-east-1", "DYNAMODB_DOMAIN_TABLE": "domain", "APP_ENV": "staging",
+		"LIMNOPULSE_WEB_URL": "https://app.example.com", "NOVU_SECRET_KEY": "private-key",
+		"NOTIFICATION_HANDOFF_ENABLED": "true",
+	}
+	load := func(changes map[string]string) (RunConfig, error) {
+		return Load(nil, func(key string) (string, bool) {
+			value, ok := changes[key]
+			if !ok {
+				value, ok = hosted[key]
+			}
+			return value, ok && value != "unset"
+		})
+	}
+	if loaded, err := load(nil); err != nil || !loaded.HandoffEnabled || loaded.NovuBaseURL != DefaultNovuBaseURL {
+		t.Fatalf("hosted = %#v, %v", loaded, err)
+	}
+	for name, changes := range map[string]map[string]string{
+		"implicit switch":     {"NOTIFICATION_HANDOFF_ENABLED": "unset"},
+		"unreadable switch":   {"NOTIFICATION_HANDOFF_ENABLED": "maybe"},
+		"insecure provider":   {"NOVU_BASE_URL": "http://api.novu.co"},
+		"provider with login": {"NOVU_BASE_URL": "https://user:private-key@api.novu.co"},
+		"insecure links":      {"LIMNOPULSE_WEB_URL": "http://app.example.com"},
+		"missing links":       {"LIMNOPULSE_WEB_URL": "unset"},
+		"missing key":         {"NOVU_SECRET_KEY": "unset"},
+		"unknown environment": {"APP_ENV": "production"},
+	} {
+		if _, err := load(changes); err == nil || strings.Contains(err.Error(), "private-key") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -95,7 +124,7 @@ func TestLoadDefaultsOneShotLimitsAndAllowsClockCapturedRelayTime(t *testing.T) 
 func TestLoadAllowsCloudDynamoWithoutLocalEndpoint(t *testing.T) {
 	values := map[string]string{
 		"AWS_REGION": "sa-east-1", "DYNAMODB_DOMAIN_TABLE": "domain",
-		"SQS_NOTIFICATION_JOBS_URL": "https://sqs.sa-east-1.amazonaws.com/123/jobs",
+		"LIMNOPULSE_WEB_URL": "https://app.example.com", "NOVU_SECRET_KEY": "key",
 	}
 	loaded, err := Load(nil, func(key string) (string, bool) {
 		value, ok := values[key]
@@ -104,7 +133,7 @@ func TestLoadAllowsCloudDynamoWithoutLocalEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.DynamoDBEndpoint != "" || loaded.SQSEndpoint != "" {
+	if loaded.DynamoDBEndpoint != "" {
 		t.Fatalf("cloud endpoints = %#v", loaded)
 	}
 }
@@ -134,8 +163,8 @@ func TestLoadRejectsMissingEnvironmentAndInvalidFlags(t *testing.T) {
 			if err == nil {
 				t.Fatal("Load() error = nil")
 			}
-			if strings.Contains(err.Error(), "http://sqs:9324/queue/private") {
-				t.Fatalf("configuration error leaked queue URL: %v", err)
+			if strings.Contains(err.Error(), "private-key") {
+				t.Fatalf("configuration error leaked the key: %v", err)
 			}
 		})
 	}
@@ -143,10 +172,11 @@ func TestLoadRejectsMissingEnvironmentAndInvalidFlags(t *testing.T) {
 
 func requiredLookup() LookupEnv {
 	values := map[string]string{
-		"AWS_REGION":                "us-east-1",
-		"DYNAMODB_DOMAIN_TABLE":     "domain",
-		"DYNAMODB_ENDPOINT_URL":     "http://dynamodb:8000",
-		"SQS_NOTIFICATION_JOBS_URL": "http://sqs:9324/queue/private",
+		"AWS_REGION":            "us-east-1",
+		"DYNAMODB_DOMAIN_TABLE": "domain",
+		"DYNAMODB_ENDPOINT_URL": "http://dynamodb:8000",
+		"LIMNOPULSE_WEB_URL":    "http://localhost:5173",
+		"NOVU_SECRET_KEY":       "private-key",
 	}
 	return func(key string) (string, bool) {
 		value, ok := values[key]

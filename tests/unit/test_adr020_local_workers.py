@@ -20,9 +20,6 @@ from tests.support.worker_roles import load_roles, roles_by_name
 LOCAL_ROLES = (
     "alert-evaluator",
     "notification-relay",
-    "email-worker",
-    "ses-feedback-worker",
-    "telegram-worker",
     "limnopulse-admin",
 )
 SUPERVISION = (
@@ -39,7 +36,7 @@ COMPOSE_HOSTS = (
     "elasticmq",
     "influxdb",
     "redis:",
-    "telegram-bot-api-fake",
+    "novu-fake",
     "kinesis-mock",
     "s3-emulator",
 )
@@ -97,7 +94,8 @@ def _run(tmp_path, *args, **env):
     environment = {
         key: value
         for key, value in os.environ.items()
-        if key not in SUPERVISION and not key.startswith(("SQS_", "AWS_", "DYNAMODB_"))
+        if key not in SUPERVISION
+        and not key.startswith(("AWS_", "DYNAMODB_", "LIMNOPULSE_", "NOTIFICATION_", "NOVU_"))
     }
     environment.update(GO=str(go), XDG_CACHE_HOME=str(tmp_path / "cache"), **env)
     result = subprocess.run(
@@ -114,31 +112,33 @@ def _run(tmp_path, *args, **env):
 def test_run_worker_builds_the_role_and_runs_it_with_the_local_settings(tmp_path):
     result, record = _run(
         tmp_path,
-        "email-worker",
-        "--receive-wait=0s",
+        "notification-relay",
+        "--max-work=1",
         NOTIFY_SOCKET="/run/systemd/notify",
         CREDENTIALS_DIRECTORY="/run/credentials/x",
         LIMNOPULSE_SUPERVISOR="kubernetes",
-        SQS_NOTIFICATION_JOBS_URL="http://127.0.0.1:9324/000000000000/other-jobs",
+        NOVU_BASE_URL="http://127.0.0.1:1",
     )
     assert result.returncode == 0, result.stderr
     cwd, *build = record.read_text().splitlines()
-    binary = tmp_path / "cache/limnopulse/workers/bin/email-worker"
+    binary = tmp_path / "cache/limnopulse/workers/bin/notification-relay"
     assert cwd == str(ROOT)
-    assert build == ["build", "-trimpath", "-o", str(binary), "./cmd/email-worker"]
+    assert build == ["build", "-trimpath", "-o", str(binary), "./cmd/notification-relay"]
     lines = result.stdout.splitlines()
-    assert lines[0] == "--receive-wait=0s"
+    assert lines[0] == "--max-work=1"
     environment = dict(line.split("=", 1) for line in lines[1:] if "=" in line)
     for key in SUPERVISION:
         assert key not in environment, key
     # The caller's value wins over the local setting; the rest come from the file.
-    assert environment["SQS_NOTIFICATION_JOBS_URL"].endswith("/other-jobs")
-    for key, value in local_env("email-worker").items():
-        if key != "SQS_NOTIFICATION_JOBS_URL":
+    assert environment["NOVU_BASE_URL"] == "http://127.0.0.1:1"
+    for key, value in local_env("notification-relay").items():
+        if key != "NOVU_BASE_URL":
             assert environment[key] == value, key
 
 
-@pytest.mark.parametrize("role", ["worker-monitor", "notifications", "../email-worker", ""])
+@pytest.mark.parametrize(
+    "role", ["worker-monitor", "notifications", "../notification-relay", "email-worker", ""]
+)
 def test_run_worker_refuses_a_role_without_local_settings(tmp_path, role):
     result, record = _run(tmp_path, role)
     assert result.returncode == 2

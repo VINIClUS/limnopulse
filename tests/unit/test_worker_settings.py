@@ -47,12 +47,7 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "aws_iot_reconcile_deadline_seconds": (300, 30, 3_600),
 }
 BOUNDED = [(name, low, high) for name, (_, low, high) in WORKER_FIELDS.items() if low is not None]
-API_ONLY_ENVIRONMENT = {
-    "AUTH_MODE": "dev",
-    "TELEGRAM_WEBHOOK_ENABLED": "true",
-    "TELEGRAM_WEBHOOK_SECRET": "only-local",
-    "TELEGRAM_BOT_USERNAME": "limnopulse_local_bot",
-}
+API_ONLY_ENVIRONMENT = {"AUTH_MODE": "dev"}
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +157,6 @@ def test_the_api_validators_never_apply_to_the_worker(
 
     assert settings.app_env == app_env
     assert not hasattr(settings, "auth_mode")
-    assert not hasattr(settings, "telegram_webhook_enabled")
 
 
 def test_worker_settings_errors_never_echo_values(monkeypatch: pytest.MonkeyPatch) -> None:

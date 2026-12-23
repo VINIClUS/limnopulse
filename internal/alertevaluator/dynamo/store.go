@@ -31,9 +31,8 @@ type Client interface {
 }
 
 type Store struct {
-	Table                   string
-	Client                  Client
-	TelegramDeliveryEnabled bool
+	Table  string
+	Client Client
 }
 
 func (store Store) QueryDue(ctx context.Context, request alertevaluator.DueRequest) (alertevaluator.DuePage, error) {
@@ -207,8 +206,8 @@ func (store Store) commitItems(request alertevaluator.CommitRequest) ([]types.Tr
 			items = append(items, types.TransactWriteItem{Update: metadata})
 		}
 	}
-	for _, outbox := range request.Decision.Outboxes {
-		put, err := store.outboxPut(request, outbox)
+	if outbox := request.Decision.Outbox; outbox != nil {
+		put, err := store.outboxPut(request, *outbox)
 		if err != nil {
 			return nil, err
 		}
@@ -334,50 +333,38 @@ func (store Store) outboxPut(request alertevaluator.CommitRequest, outbox alerte
 	if eventID == "" {
 		eventID = request.Decision.ResolvedEventID
 	}
+	workKind, err := notifications.ClassifyOutboxRelayWork(
+		notifications.NotificationKind(outbox.Kind),
+		notifications.OutboxStatus(outbox.Status),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("classify notification relay work: %w", err)
+	}
+	relayKey, err := notifications.BuildRelayIndexKey(
+		workKind, request.Work.Rule.TenantID, outbox.OutboxID, request.Slot,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("build notification relay index key: %w", err)
+	}
 	createdAt := alertevaluator.FixedUTCTimestamp(request.Slot)
 	values := map[string]any{
 		"PK": request.Work.PK, "SK": "NOTIFICATION_OUTBOX#" + outbox.OutboxID,
 		"entity_type": "notification_outbox", "outbox_id": outbox.OutboxID,
 		"event_id": eventID, "tenant_id": request.Work.Rule.TenantID, "rule_id": request.Work.Rule.RuleID,
-		"channel": string(outbox.Channel), "kind": string(outbox.Kind), "status": string(outbox.Status),
+		"kind": string(outbox.Kind), "status": string(outbox.Status),
 		"depends_on_outbox_id": outbox.DependsOnOutboxID, "created_at": createdAt,
 		"evaluation_window_start": alertevaluator.FixedUTCTimestamp(request.Slot.Add(-request.Work.Rule.Window)),
-		"evaluation_window_end":   alertevaluator.FixedUTCTimestamp(request.Slot),
-		"evaluated_at":            alertevaluator.FixedUTCTimestamp(request.Slot),
+		"evaluation_window_end":   createdAt,
+		"evaluated_at":            createdAt,
+		"relay_schema_version":    notifications.RelaySchemaVersion,
+		"expansion_status":        "pending",
+		"available_at":            createdAt,
+		"relay_work_kind":         string(workKind),
+		"relay_gsi_pk":            relayKey.PartitionKey,
+		"relay_gsi_sk":            relayKey.SortKey,
 	}
 	if value, ok := determinateValue(request.Evaluation); ok {
 		values["evaluation_value"] = value
-	}
-	if outbox.Channel == alertevaluator.ChannelEmail ||
-		(outbox.Channel == alertevaluator.ChannelTelegram && store.TelegramDeliveryEnabled) {
-		workKind, err := notifications.ClassifyOutboxRelayWork(
-			notifications.NotificationKind(outbox.Kind),
-			notifications.OutboxStatus(outbox.Status),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("classify notification relay work: %w", err)
-		}
-		relayKey, err := notifications.BuildRelayIndexKey(
-			workKind,
-			request.Work.Rule.TenantID,
-			outbox.OutboxID,
-			request.Slot,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("build notification relay index key: %w", err)
-		}
-		relaySchemaVersion := notifications.RelaySchemaVersion
-		if outbox.Channel == alertevaluator.ChannelTelegram {
-			relaySchemaVersion = notifications.TelegramRelaySchemaVersion
-		}
-		values["relay_schema_version"] = relaySchemaVersion
-		values["expansion_status"] = "pending"
-		values["available_at"] = createdAt
-		values["relay_work_kind"] = string(workKind)
-		values["relay_gsi_pk"] = relayKey.PartitionKey
-		values["relay_gsi_sk"] = relayKey.SortKey
-	} else if outbox.Channel == alertevaluator.ChannelTelegram {
-		values["expansion_status"] = "deferred_unsupported_channel"
 	}
 	item, err := attributevalue.MarshalMap(values)
 	if err != nil {
@@ -484,27 +471,26 @@ func addActiveAlertIndex(item map[string]types.AttributeValue, tenantID, eventID
 }
 
 type rawRule struct {
-	PK                 string   `dynamodbav:"PK"`
-	SK                 string   `dynamodbav:"SK"`
-	TenantID           string   `dynamodbav:"tenant_id"`
-	RuleID             string   `dynamodbav:"rule_id"`
-	Name               string   `dynamodbav:"name"`
-	AssetID            string   `dynamodbav:"asset_id"`
-	ComponentID        string   `dynamodbav:"component_id"`
-	MetricKey          string   `dynamodbav:"metric_key"`
-	Operator           string   `dynamodbav:"operator"`
-	Threshold          float64  `dynamodbav:"threshold"`
-	Aggregation        string   `dynamodbav:"aggregation"`
-	Window             string   `dynamodbav:"window"`
-	Duration           string   `dynamodbav:"duration"`
-	Severity           string   `dynamodbav:"severity"`
-	Channels           []string `dynamodbav:"channels"`
-	CooldownSeconds    int64    `dynamodbav:"cooldown_seconds"`
-	Version            int64    `dynamodbav:"version"`
-	EvaluationRevision int64    `dynamodbav:"evaluation_revision"`
-	NextEvaluationAt   string   `dynamodbav:"next_evaluation_at"`
-	LeaseOwner         string   `dynamodbav:"lease_owner"`
-	LeaseEpoch         int64    `dynamodbav:"lease_epoch"`
+	PK                 string  `dynamodbav:"PK"`
+	SK                 string  `dynamodbav:"SK"`
+	TenantID           string  `dynamodbav:"tenant_id"`
+	RuleID             string  `dynamodbav:"rule_id"`
+	Name               string  `dynamodbav:"name"`
+	AssetID            string  `dynamodbav:"asset_id"`
+	ComponentID        string  `dynamodbav:"component_id"`
+	MetricKey          string  `dynamodbav:"metric_key"`
+	Operator           string  `dynamodbav:"operator"`
+	Threshold          float64 `dynamodbav:"threshold"`
+	Aggregation        string  `dynamodbav:"aggregation"`
+	Window             string  `dynamodbav:"window"`
+	Duration           string  `dynamodbav:"duration"`
+	Severity           string  `dynamodbav:"severity"`
+	CooldownSeconds    int64   `dynamodbav:"cooldown_seconds"`
+	Version            int64   `dynamodbav:"version"`
+	EvaluationRevision int64   `dynamodbav:"evaluation_revision"`
+	NextEvaluationAt   string  `dynamodbav:"next_evaluation_at"`
+	LeaseOwner         string  `dynamodbav:"lease_owner"`
+	LeaseEpoch         int64   `dynamodbav:"lease_epoch"`
 }
 
 func workFromItem(item map[string]types.AttributeValue) (alertevaluator.Work, error) {
@@ -527,17 +513,13 @@ func workFromItem(item map[string]types.AttributeValue) (alertevaluator.Work, er
 	if err != nil {
 		return alertevaluator.Work{}, fmt.Errorf("next_evaluation_at: %w", err)
 	}
-	channels := make([]alertevaluator.Channel, 0, len(raw.Channels))
-	for _, channel := range raw.Channels {
-		channels = append(channels, alertevaluator.Channel(channel))
-	}
 	return alertevaluator.Work{
 		PK: raw.PK, SK: raw.SK, NextEvaluationAt: nextDue.UTC(), LeaseOwner: raw.LeaseOwner, LeaseEpoch: raw.LeaseEpoch,
 		Rule: alertevaluator.EvaluationRule{
 			Rule: alertevaluator.Rule{
 				TenantID: raw.TenantID, RuleID: raw.RuleID, Version: raw.Version,
 				EvaluationRevision: raw.EvaluationRevision, Duration: duration,
-				Cooldown: time.Duration(raw.CooldownSeconds) * time.Second, Channels: channels,
+				Cooldown: time.Duration(raw.CooldownSeconds) * time.Second,
 			},
 			Name: raw.Name, AssetID: raw.AssetID, ComponentID: raw.ComponentID, MetricKey: raw.MetricKey,
 			Operator: raw.Operator, Threshold: raw.Threshold, Aggregation: alertevaluator.Aggregation(raw.Aggregation),
@@ -563,11 +545,6 @@ func validateRawRule(raw rawRule) error {
 		alertevaluator.AggregationMean, alertevaluator.AggregationLast:
 	default:
 		return fmt.Errorf("unsupported alert aggregation %q", raw.Aggregation)
-	}
-	for _, channel := range raw.Channels {
-		if channel != string(alertevaluator.ChannelEmail) && channel != string(alertevaluator.ChannelTelegram) {
-			return fmt.Errorf("unsupported alert channel %q", channel)
-		}
 	}
 	return nil
 }

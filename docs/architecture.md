@@ -19,8 +19,7 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 | Phase 2D | Current scaffold | OpenTofu for DynamoDB, Cognito and base cloud resources |
 | Phase 3A | Current | Alert Rule configuration, optimistic updates, replacement idempotency, transactional audit, TTL |
 | Phase 3B | Current | one-shot Go evaluator, 64-bucket due index, InfluxDB windows, durable Alert Events and notification outboxes |
-| Phase 3C-A | Current | one-shot outbox relay, SQS email jobs, continuous email and SES-feedback workers, durable deliveries and attempts |
-| Phase 3C-B | Current | FastAPI Telegram binding/webhook, isolated queue/worker, durable snapshots/attempts, Redis rate limit |
+| Phase 3C | Current | one-shot outbox relay with one Novu trigger per active member, run confirmation, notification session for the panel Inbox (ADR-024) |
 
 “Current” means implemented in this repository. “Target” is architectural direction and must not be interpreted as a deployed capability.
 
@@ -48,19 +47,12 @@ flowchart LR
     Redis --> Evaluator
     Evaluator -->|AlertEvent + Outbox transaction| Dynamo
     Dynamo --> Relay[One-shot Notification Relay]
-    Relay --> EmailJobs[SQS Email Jobs]
-    Relay --> TelegramJobs[SQS Telegram Jobs]
-    EmailJobs --> EmailWorker[Continuous Email Worker]
-    TelegramJobs --> TelegramWorker[Continuous Telegram Worker]
-    EmailWorker --> Dynamo
-    TelegramWorker --> Dynamo
-    EmailWorker --> SES
-    TelegramWorker --> Telegram[Telegram Bot API]
-    SES --> EventBridge
-    EventBridge --> Feedback[SQS SES Events]
-    Feedback --> FeedbackWorker[Continuous SES Feedback Worker]
-    FeedbackWorker --> Dynamo
-    TelegramWebhook[Telegram Webhook] -->|secret header| API
+    Relay -->|trigger and run lookup| Novu[Novu Cloud]
+    Relay -->|handoff state| Dynamo
+    API -->|signed subscriber token| Novu
+    Novu --> Inbox[Panel Inbox] --> User
+    Novu --> SES[Amazon SES]
+    Novu --> Telegram[Telegram Bot API]
     API --> ProvisioningCommands[SQS Provisioning Commands]
     ProvisioningCommands --> ProvisioningWorker[AWS IoT Provisioning Worker]
     ConnectionEvents --> ProvisioningWorker
@@ -70,7 +62,7 @@ flowchart LR
 ```
 
 All shown edges are present repository responsibilities or local/cloud
-scaffolds. Webhook registration remains environment-specific deployment work.
+scaffolds. The Novu integrations remain environment-specific configuration.
 AWS IoT Core is the only device ingress
 ([ADR-022](adr/ADR-022-iot-core-is-the-only-device-ingress.md)); its edges exist
 while the OpenTofu variable `telemetry_ingress` is on.
@@ -83,8 +75,7 @@ configuration, IAM principal and alarms
 [`ops/workers/roles.yaml`](../ops/workers/roles.yaml) is the role table.
 
 - **Go roles** are static executables in the `go-workers` image. The evaluator, the relay
-  and worker-monitor are Kubernetes CronJobs that run every minute, and the email,
-  SES-feedback and Telegram workers are Deployments probed by their `healthcheck` subcommand.
+  and worker-monitor are Kubernetes CronJobs that run every minute.
   `limnopulse-admin` is an operator CLI with no workload.
 - **The telemetry stream job** is a Deployment from the `telemetry-stream` image (a PyFlink job in a
   local Flink mini-cluster, ADR-023) and **the AWS IoT provisioning worker** a Deployment from the
@@ -130,13 +121,6 @@ Core `LimnopulseDomain` keys:
 | Alert Event | `TENANT#<tenant_id>` | `ALERT_EVENT#<event_id>` |
 | Notification Outbox | `TENANT#<tenant_id>` | `NOTIFICATION_OUTBOX#<outbox_id>` |
 | Notification Delivery | `NOTIFICATION_OUTBOX#<outbox_id>` | `DELIVERY#<delivery_id>` |
-| Notification Attempt | `NOTIFICATION_DELIVERY#<delivery_id>` | `ATTEMPT#<attempt_id>` |
-| Email suppression | `EMAIL_IDENTITY#<sha256(normalized_email)>` | `DELIVERABILITY` |
-| Telegram binding | `TENANT#<tenant_id>` | `TELEGRAM_BINDING#USER#<recipient_id>` |
-| Telegram binding request | `TENANT#<tenant_id>` | `TELEGRAM_BINDING_REQUEST#USER#<recipient_id>` |
-| Telegram binding token | `TELEGRAM_BINDING_TOKEN#<sha256(token)>` | `META` |
-| Telegram destination | `TELEGRAM_DESTINATION#<sha256(chat_id)>` | `META` |
-| Telegram update dedupe | `TELEGRAM_UPDATE#<update_id>` | `META` |
 
 Critical list paths use `Query` or known-key reads. Application code does not use DynamoDB `Scan`.
 
@@ -212,7 +196,7 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 ## V4 P3 telemetry ingest worker
 
-Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, has 60 tenant routes (24 `/v1`, 36 `/v2`); `/v1` and its OpenAPI golden are unchanged.
+Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, had 60 tenant routes (24 `/v1`, 36 `/v2`), with `/v1` and its OpenAPI golden unchanged. ADR-024 later removed the five `/v1` preference and Telegram binding routes and added one `/v2` route, which leaves 56 (19 `/v1`, 37 `/v2`).
 
 Job (ADR-020, ADR-023): `python -m limnopulse_stream` runs from its own image (`limnopulse_stream` in `packages/stream`, with its own lock, `Dockerfile.telemetry-stream`, `ghcr.io/viniclus/limnopulse/telemetry-stream`), as the `telemetry-stream` compose service in profile `ingestion` locally and as the `telemetry-stream` Deployment in production. It starts a PyFlink job in a local Flink mini-cluster with parallelism 1: the connector's `KinesisStreamsSource`, built through the PyFlink gateway, reads the stream; records are keyed by DeviceIntegration; and a keyed process function delegates every record and timer to `KeyedRetryQueue`, which holds each key's pending records in order in Flink state. `build_ingest_queue(settings)` composes the DynamoDB and S3 clients (finite botocore timeouts), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories and `IngestMessageProcessor`; it never calls `create_app`. Checkpoints go to the pod's volume every 60 s, are retained on cancellation, and a start restores the newest one. `main()` exits 78 (a configuration error) unless the stream ARN is set, and a missing archive bucket fails the Flink job when its function opens; SIGTERM cancels the job and exits 0, and a failed job exits 1. The supervisor marks a liveness stamp while the job runs, and the `healthcheck` subcommand answers from the stamp alone. In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
@@ -251,7 +235,7 @@ Owner and admin roles may mutate Alert Rules. Member and viewer roles may list t
 
 ## Phase 3A: Alert Rule configuration
 
-Alert Rule identity consists of tenant, asset, optional component, and metric key. These fields cannot be patched. Mutable fields are name, operator, threshold, aggregation, window, duration, severity, channels, cooldown, and enabled state.
+Alert Rule identity consists of tenant, asset, optional component, and metric key. These fields cannot be patched. Mutable fields are name, operator, threshold, aggregation, window, duration, severity, cooldown, and enabled state.
 
 Supported metric keys are those of the metric catalog (`domain/metric_catalog.py`); a `device.*` key requires a component:
 
@@ -265,7 +249,7 @@ device.battery_voltage
 device.rssi
 ```
 
-Rules support `<`, `<=`, `>`, and `>=`; `min`, `max`, `mean`, and `last`; warning/critical severity; and email/Telegram channel declarations. Channel declarations are configuration only in Phase 3A.
+Rules support `<`, `<=`, `>`, and `>=`; `min`, `max`, `mean`, and `last`; and warning/critical severity. A rule does not name channels: severity selects the Novu workflow, and each member chooses channels in the Inbox preferences (ADR-024).
 
 Windows and durations use compact values from 60 seconds through 24 hours, such as `60s`, `5m`, and `24h`. Cooldown is 60 through 86,400 seconds.
 
@@ -289,49 +273,39 @@ The one-shot Go evaluator:
 
 One AlertEvent represents one continuous episode. Opening requires `duration`;
 recovery occurs on the first complete, sufficiently covered, fresh and valid
-clean window. No-data or query failure never resolves an incident. Phase 3B does
-not publish SQS and does not change the Phase 3A API identity or replacement
+clean window. No-data or query failure never resolves an incident. Each
+transition creates one outbox intent, without a channel. Phase 3B does not call
+a notification provider and does not change the Phase 3A API identity or replacement
 contract.
 
-## Phase 3C-A: email delivery
+## Phase 3C: notification handoff to Novu
 
-The one-shot relay expands an email outbox into deterministic immutable
-deliveries, publishes compact SQS jobs, and conditionally records publication.
-The continuous email worker uses fenced DynamoDB leases and attempt
-transactions, rechecks membership/suppression, rate limits SES calls and retries
-typed transient failures. A separate continuous SES-feedback worker, with its
-own process and principal (ADR-020), reconciles SES feedback routed by
-EventBridge. Duplicate jobs are safe; DynamoDB, not SQS or Redis, owns identity
-and state.
+LimnoPulse decides who is notified and when; Novu Cloud owns content, channels,
+preferences and delivery
+([ADR-024](adr/ADR-024-novu-cloud-delivers-notifications.md)). The one-shot relay
+expands each outbox intent into one deterministic Delivery per active member and
+calls Novu with the delivery ID as `transactionId`. Before each call it takes a
+lease, checks the membership and the alert event again and records the start of
+the attempt. After an ambiguous result it looks the run up before it sends again.
 
-Opening and recovery are separate deliveries. A recovery delivery depends on a
-succeeded opening delivery and is cancelled when the opening was not sent.
-Hard bounce and complaint feedback create a hashed suppression record without a
-plain address. The normalized address and rendered content remain durable only
-on the Delivery snapshot; Attempt rows and telemetry do not duplicate them.
+A Delivery moves `pending → accepted → confirmed | failed | unknown`, or
+`pending → cancelled | failed | unknown`. Novu accepts a trigger even when every
+step fails later, so the relay reads the run after acceptance and only
+then records `confirmed`. A recovery is sent only when its opening was accepted
+or confirmed. `failed` and `unknown` raise a metric and an alarm; there is no
+notification queue and no DLQ.
 
-Neither worker consumes any DLQ automatically, and the EventBridge routing DLQ
-is not a worker input. Phase 3C-A exposes no public Delivery/Attempt API.
+Severity selects the workflow, `alert-warning` or `alert-critical`. Their
+definitions are versioned in `ops/novu/workflows/` and applied with
+`scripts/dev/novu_workflows.py`. Each workflow has Inbox, email (SES) and
+Telegram steps. LimnoPulse keeps no delivery or bounce record per channel.
 
-## Phase 3C-B: Telegram binding and delivery
-
-FastAPI exposes a Cognito-exempt `POST /webhooks/telegram` whose Telegram secret
-header is checked before the bounded body. A separate one-time token establishes
-a durable verified binding; authenticated preference updates retain active
-tenant membership and optimistic locking. The webhook never enables delivery.
-
-The relay expands Telegram schema-v2 outboxes into immutable plain-text
-Deliveries and sends compact, chat-ID-free jobs to a dedicated queue. The
-Telegram worker rechecks membership, preference, binding, destination and Alert
-Event state, transactionally fences each Attempt, uses Redis only for atomic
-global/destination rate limiting, and calls Bot API `sendMessage` without parse
-mode or link preview. Definite destination failures suppress the destination;
-unconfirmed sends become terminal `unknown` without automatic resend.
-
-Deferred Telegram outboxes are migrated through explicit-tenant paginated
-`Query` with `limnopulse-admin backfill-telegram`; no Scan is used. Email remains
-schema v1 and keeps its prior identity, queue, SES and feedback semantics.
-WhatsApp, SMS and mobile push remain later commercial/product decisions.
+`POST /v2/tenants/{tenant_id}/me/notification-session` gives an active member a
+signed subscriber token for the panel Inbox, valid for 15 minutes. The token
+carries the verified Cognito email, which Novu saves when the panel signs in.
+Push and SMS are deferred, and SMS stays blocked until
+budget and country checks run before the trigger. Procedures are in the
+[notifications runbook](runbooks/notifications-novu.md).
 
 ## Security boundaries
 
@@ -339,13 +313,12 @@ WhatsApp, SMS and mobile push remain later commercial/product decisions.
 - Redis is cache/ephemeral coordination, never source of truth or durable queue.
 - Tenant/pond/device target mismatches return `404` to avoid cross-tenant disclosure.
 - Conditional writes and expected versions prevent silent lost updates.
-- Notification jobs and SES events are at-least-once; deterministic identities,
-  leases, fencing and transactions make duplicate processing safe.
-- SES feedback associations trust only provider message ID plus exact
-  `delivery_id`/`attempt_id` tags; provider destination arrays are discarded.
+- The outbox lease and fencing allow at most one Novu call in flight per delivery;
+  concurrent calls with one `transactionId` would duplicate the notification.
+- The Inbox session needs a signed token of 15 minutes, minted by the API for an
+  active member; the subscriber ID is opaque and different in each tenant.
 - Secrets, raw tokens, and idempotency keys are excluded from domain/audit records.
-- Telegram webhook secret, binding token and Cognito token have disjoint trust
-  boundaries; only the binding-token digest is stored.
-- Private Telegram chat IDs and rendered text remain only on durable Delivery
-  snapshots and never enter jobs, logs or metrics.
+- Email addresses, Telegram chats and rendered content are held by Novu and never
+  enter delivery rows, logs or metrics. The Novu secret key stays in the relay and
+  the API.
 - IAM, network exposure, real remote state, and secret management require environment-specific hardening before production deployment.

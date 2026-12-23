@@ -34,27 +34,26 @@ def test_every_adr_role_is_listed_once_in_adr_order(table):
     assert tuple(role["name"] for role in table["roles"]) == ADR_ROLES
 
 
-def test_the_ses_consumers_are_separate_workloads_principals_and_alarms(table):
-    roles = roles_by_name(table)
-    email, feedback = roles["email-worker"], roles["ses-feedback-worker"]
-    assert email["iam_principal"] != feedback["iam_principal"]
-    assert {queue["queue"] for queue in email["queues"]} == {"notification_jobs"}
-    assert {queue["queue"] for queue in feedback["queues"]} == {"ses_events"}
-    for role in (email, feedback):
-        assert {"unit-health", "queue-age", "queue-depth", "queue-dlq"} <= set(role["alarms"])
-    assert feedback["single_instance"] is True
+def test_only_the_iot_rule_dlq_has_a_standalone_alarm(table):
     assert table["standalone_alarms"] == [
-        {
-            "name": "ses-events-routing-dlq",
-            "queue": "ses_events_routing_dlq",
-            "gate_variable": "email_delivery",
-        },
         {
             "name": "iot-rule-errors",
             "queue": "iot_rule_errors",
             "gate_variable": "telemetry_ingress",
         },
     ]
+
+
+def test_the_relay_holds_the_provider_key_and_no_queue(table):
+    relay = roles_by_name(table)["notification-relay"]
+
+    assert relay["work"] == "outbox → notification provider"
+    assert relay["credentials"] == [
+        "aws-access-key-id",
+        "aws-secret-access-key",
+        "novu-secret-key",
+    ]
+    assert relay["queues"] == []
 
 
 def test_the_delivery_sections_of_the_systemd_world_are_gone(table):
@@ -81,25 +80,6 @@ def test_the_evaluator_and_relay_are_every_minute_cronjobs(table):
             "termination_grace_seconds": 30,
             "strategy": "RollingUpdate",
         }
-
-
-@pytest.mark.parametrize(
-    ("name", "strategy"),
-    (
-        ("email-worker", "RollingUpdate"),
-        ("ses-feedback-worker", "Recreate"),
-        ("telegram-worker", "RollingUpdate"),
-    ),
-)
-def test_the_go_consumers_are_deployments(table, name, strategy):
-    assert roles_by_name(table)[name]["workload"] == {
-        "kind": "Deployment",
-        "image": "go-workers",
-        "command": [f"/usr/local/bin/{name}"],
-        "healthcheck": [f"/usr/local/bin/{name}", "healthcheck"],
-        "termination_grace_seconds": 60,
-        "strategy": strategy,
-    }
 
 
 @pytest.mark.parametrize(
@@ -132,9 +112,8 @@ def test_the_cli_role_has_no_workload(table):
 @pytest.mark.parametrize(
     ("role", "field"),
     (
-        ("email-worker", "iam_principal"),
-        ("email-worker", "credentials"),
-        ("email-worker", "workload"),
+        ("notification-relay", "iam_principal"),
+        ("notification-relay", "credentials"),
         ("alert-evaluator", "workload"),
         ("worker-monitor", "enable_variable"),
         ("telemetry-stream", "unit_health_reason"),
@@ -158,10 +137,6 @@ def test_a_missing_field_is_rejected(table, role, field):
             "exit_codes must be exactly",
         ),
         (
-            lambda t: roles_by_name(t)["email-worker"].update(timeout_stop_seconds=60),
-            "email-worker: the drain must end before the termination grace period",
-        ),
-        (
             lambda t: roles_by_name(t)["alert-evaluator"].update(timeout_start_seconds=60),
             "alert-evaluator: a one-shot run must end before the next tick",
         ),
@@ -182,30 +157,28 @@ def test_a_missing_field_is_rejected(table, role, field):
             "alert-evaluator: a Deployment workload declares exactly",
         ),
         (
-            lambda t: roles_by_name(t)["email-worker"]["workload"].update(image="python-workers"),
-            "email-worker: workload image must be go-workers",
-        ),
-        (
-            lambda t: roles_by_name(t)["email-worker"]["workload"].update(
-                command=["/bin/email-worker"]
+            lambda t: roles_by_name(t)["alert-evaluator"]["workload"].update(
+                image="python-workers"
             ),
-            "email-worker: workload command must be",
+            "alert-evaluator: workload image must be go-workers",
         ),
         (
-            lambda t: roles_by_name(t)["email-worker"]["workload"].update(healthcheck=["true"]),
-            "email-worker: workload healthcheck must be",
-        ),
-        (
-            lambda t: roles_by_name(t)["email-worker"]["workload"].update(
-                termination_grace_seconds=30
+            lambda t: roles_by_name(t)["alert-evaluator"]["workload"].update(
+                command=["/bin/alert-evaluator"]
             ),
-            "email-worker: termination_grace_seconds must be 60",
+            "alert-evaluator: workload command must be",
         ),
         (
-            lambda t: roles_by_name(t)["ses-feedback-worker"]["workload"].update(
-                strategy="RollingUpdate"
+            lambda t: roles_by_name(t)["aws-iot-provisioning"]["workload"].update(
+                healthcheck=["true"]
             ),
-            "ses-feedback-worker: workload strategy must be Recreate",
+            "aws-iot-provisioning: workload healthcheck must be",
+        ),
+        (
+            lambda t: roles_by_name(t)["alert-evaluator"]["workload"].update(
+                termination_grace_seconds=60
+            ),
+            "alert-evaluator: termination_grace_seconds must be 30",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-stream"]["workload"].update(
@@ -220,44 +193,32 @@ def test_a_missing_field_is_rejected(table, role, field):
             "telemetry-stream: termination_grace_seconds must be 60",
         ),
         (
-            lambda t: roles_by_name(t)["telegram-worker"].update(iam_principal="email_worker"),
-            "duplicate iam_principal: email_worker",
+            lambda t: roles_by_name(t)["worker-monitor"].update(
+                iam_principal="alert_evaluator"
+            ),
+            "duplicate iam_principal: alert_evaluator",
         ),
         (
             lambda t: roles_by_name(t)["telemetry-stream"].update(unit_health="kubernetes"),
             "telemetry-stream: a python role publishes no workload health",
         ),
         (
-            lambda t: roles_by_name(t)["ses-feedback-worker"].update(single_instance=False),
-            "ses-feedback-worker runs as a single instance",
+            lambda t: roles_by_name(t)["notification-relay"]["rollback"].update(floor=2),
+            "notification-relay: rollback needs integers with 0 <= floor <= epoch >= 1",
         ),
         (
-            lambda t: roles_by_name(t)["ses-feedback-worker"]["rollback"].update(floor=2),
-            "ses-feedback-worker: rollback needs integers with 0 <= floor <= epoch >= 1",
+            lambda t: t.pop("standalone_alarms"),
+            "missing top-level field: standalone_alarms",
         ),
         (
-            lambda t: t.update(standalone_alarms=[]),
-            "the SES routing DLQ needs its own standalone alarm",
+            lambda t: roles_by_name(t)["aws-iot-provisioning"].update(alarms=[]),
+            "aws-iot-provisioning: consumer queue alarms missing",
         ),
         (
-            lambda t: t["standalone_alarms"][0].update(gate_variable="telegram_delivery"),
-            "the SES routing DLQ needs its own standalone alarm",
-        ),
-        (
-            lambda t: t["standalone_alarms"][0].update(queue="ses_events_dlq"),
-            "the SES routing DLQ needs its own standalone alarm",
-        ),
-        (
-            lambda t: roles_by_name(t)["ses-feedback-worker"]["queues"].append(
-                {"queue": "ses_events_routing_dlq", "access": "consume"}
+            lambda t: roles_by_name(t)["alert-evaluator"]["queues"].append(
+                {"queue": "provisioning_commands", "access": "consume"}
             ),
-            "ses-feedback-worker: no role reads the SES routing DLQ",
-        ),
-        (
-            lambda t: roles_by_name(t)["ses-feedback-worker"]["queues"].append(
-                {"queue": "notification_jobs", "access": "consume"}
-            ),
-            "queue notification_jobs has more than one consumer role",
+            "queue provisioning_commands has more than one consumer role",
         ),
         (
             lambda t: t["unit_health"].update(treat_missing_data="notBreaching"),

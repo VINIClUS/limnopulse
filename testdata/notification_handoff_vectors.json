@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "vectors": [
+    {
+      "name": "critical_opening_whole_asset",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "event_id": "alert_01",
+        "kind": "opening",
+        "severity": "critical",
+        "rule_name": "Oxigênio baixo",
+        "asset_id": "ast_1",
+        "component_id": null,
+        "metric_key": "water.dissolved_oxygen",
+        "operator": "<",
+        "threshold": 4.0,
+        "observed_value": 3.25,
+        "window_start": "2026-12-23T12:00:00Z",
+        "window_end": "2026-12-23T12:05:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_752a4d6d19ab9b799b9b48ce70cfa03fcb8a4b3f689d989bf5fdde18785f879a",
+      "delivery_id": "del_d648c5f0ad1ca379739994e00606cd4da881a185fdfcdb15321440ef332904f7",
+      "trigger": {
+        "name": "alert-critical",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "opening",
+          "eventId": "alert_01",
+          "ruleName": "Oxigênio baixo",
+          "assetId": "ast_1",
+          "metricLabel": "Oxigênio dissolvido",
+          "condition": "< 4 mg/L",
+          "windowStart": "2026-12-23T12:00:00Z",
+          "windowEnd": "2026-12-23T12:05:00Z",
+          "url": "https://limnopulse.com/tenants/tnt_1/alert-events/alert_01",
+          "observedValue": "3,25 mg/L"
+        },
+        "transactionId": "del_d648c5f0ad1ca379739994e00606cd4da881a185fdfcdb15321440ef332904f7"
+      }
+    },
+    {
+      "name": "critical_recovery_whole_asset",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "event_id": "alert_01",
+        "kind": "recovery",
+        "severity": "critical",
+        "rule_name": "Oxigênio baixo",
+        "asset_id": "ast_1",
+        "component_id": null,
+        "metric_key": "water.dissolved_oxygen",
+        "operator": "<",
+        "threshold": 4.0,
+        "observed_value": 6.0,
+        "window_start": "2026-12-23T12:30:00Z",
+        "window_end": "2026-12-23T12:35:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_d853f04bff915d87aa5a0bad91ce39ccf060416393e17de8f99e3adbeb2fdc6e",
+      "delivery_id": "del_642f5c967f9b5cdfbf84760d4e80ff37e9e847f7f872443fc70124b96ab6a3f9",
+      "trigger": {
+        "name": "alert-critical",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "recovery",
+          "eventId": "alert_01",
+          "ruleName": "Oxigênio baixo",
+          "assetId": "ast_1",
+          "metricLabel": "Oxigênio dissolvido",
+          "condition": "< 4 mg/L",
+          "windowStart": "2026-12-23T12:30:00Z",
+          "windowEnd": "2026-12-23T12:35:00Z",
+          "url": "https://limnopulse.com/tenants/tnt_1/alert-events/alert_01",
+          "observedValue": "6 mg/L"
+        },
+        "transactionId": "del_642f5c967f9b5cdfbf84760d4e80ff37e9e847f7f872443fc70124b96ab6a3f9"
+      }
+    },
+    {
+      "name": "warning_opening_component_without_value",
+      "input": {
+        "tenant_id": "tenant#br",
+        "recipient_id": "recipient#south/1",
+        "event_id": "alert/02",
+        "kind": "opening",
+        "severity": "warning",
+        "rule_name": "<b>pH</b> & \"alto\" {{subscriber.email}}",
+        "asset_id": "ast_2",
+        "component_id": "cmp_7",
+        "metric_key": "water.temperature",
+        "operator": ">=",
+        "threshold": 1234.5,
+        "observed_value": null,
+        "window_start": "2026-12-31T23:55:00Z",
+        "window_end": "2027-01-01T00:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_7089a56dca2f208fe3257ecbbf47562076da57e51dec6d57d0206f2da24e9734",
+      "delivery_id": "del_86053b53846d9f2fd4f2fc8a3becaad874bcaeedc5a49c635518cdc2d4339d16",
+      "trigger": {
+        "name": "alert-warning",
+        "to": {
+          "subscriberId": "sub_56d54b6481df44eaab345cc13605fe3eb7a7014d2a5ec9de4593feb53768cdaf"
+        },
+        "payload": {
+          "kind": "opening",
+          "eventId": "alert/02",
+          "ruleName": "<b>pH</b> & \"alto\" {{subscriber.email}}",
+          "assetId": "ast_2",
+          "metricLabel": "Temperatura da água",
+          "condition": ">= 1.234,5 °C",
+          "windowStart": "2026-12-31T23:55:00Z",
+          "windowEnd": "2027-01-01T00:00:00Z",
+          "url": "https://limnopulse.com/tenants/tenant%23br/alert-events/alert%2F02",
+          "componentId": "cmp_7"
+        },
+        "transactionId": "del_86053b53846d9f2fd4f2fc8a3becaad874bcaeedc5a49c635518cdc2d4339d16"
+      }
+    }
+  ],
+  "run_outcomes": [
+    {
+      "name": "not_started",
+      "job_statuses": [],
+      "outcome": "processing",
+      "failed_steps": 0
+    },
+    {
+      "name": "still_running",
+      "job_statuses": [
+        "completed",
+        "running",
+        "pending"
+      ],
+      "outcome": "processing",
+      "failed_steps": 0
+    },
+    {
+      "name": "inbox_only",
+      "job_statuses": [
+        "completed",
+        "canceled",
+        "canceled"
+      ],
+      "outcome": "confirmed",
+      "failed_steps": 0
+    },
+    {
+      "name": "one_channel_failed",
+      "job_statuses": [
+        "completed",
+        "failed",
+        "canceled"
+      ],
+      "outcome": "confirmed",
+      "failed_steps": 1
+    },
+    {
+      "name": "muted_by_the_subscriber",
+      "job_statuses": [
+        "skipped",
+        "canceled",
+        "canceled"
+      ],
+      "outcome": "confirmed",
+      "failed_steps": 0
+    },
+    {
+      "name": "every_channel_failed",
+      "job_statuses": [
+        "failed",
+        "failed",
+        "failed"
+      ],
+      "outcome": "failed",
+      "failed_steps": 3
+    },
+    {
+      "name": "nothing_reached_the_subscriber",
+      "job_statuses": [
+        "canceled",
+        "failed",
+        "canceled"
+      ],
+      "outcome": "failed",
+      "failed_steps": 1
+    },
+    {
+      "name": "unrecognized_status",
+      "job_statuses": [
+        "completed",
+        "status_added_later"
+      ],
+      "outcome": "processing",
+      "failed_steps": 0
+    }
+  ]
+}

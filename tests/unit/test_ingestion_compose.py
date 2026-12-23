@@ -42,7 +42,7 @@ STREAM_ONLY_SETTINGS = frozenset(
 AWS_SDK_VARIABLES = frozenset(
     {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"}
 )
-API_ONLY_SETTINGS = frozenset({"AUTH_MODE", "TELEGRAM_WEBHOOK_ENABLED", "DYNAMODB_AUDIT_TABLE"})
+API_ONLY_SETTINGS = frozenset({"AUTH_MODE", "DYNAMODB_AUDIT_TABLE"})
 WORKER_PLACEHOLDERS = (
     "TELEMETRY_INGEST_AWS_ACCESS_KEY_ID",
     "TELEMETRY_INGEST_AWS_SECRET_ACCESS_KEY",
@@ -53,7 +53,7 @@ LOCAL_SERVICES_BESIDES_THE_WORKER = {
     "dynamodb-local",
     "elasticmq",
     "influxdb",
-    "telegram-bot-api-fake",
+    "novu-fake",
 }
 # env name -> WorkerSettings field for every telemetry stream setting the env example documents.
 P3_SETTINGS = {
@@ -414,8 +414,7 @@ ARCHITECTURE_HEADINGS_BEFORE_P3_10 = (
     "## Authentication and tenant authorization",
     "## Phase 3A: Alert Rule configuration",
     "## Phase 3B: evaluation",
-    "## Phase 3C-A: email delivery",
-    "## Phase 3C-B: Telegram binding and delivery",
+    "## Phase 3C: notification handoff to Novu",
     "## Security boundaries",
 )
 

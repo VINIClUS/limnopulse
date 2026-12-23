@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,24 +19,35 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+func reportMalformed(ctx context.Context, request relay.ExpandRequest, count int) error {
+	if count == 0 || request.ReportMalformed == nil {
+		return nil
+	}
+	if err := request.ReportMalformed(ctx, count); err != nil {
+		return fmt.Errorf("%w: %w", relay.ErrLossUnreported, err)
+	}
+	return nil
+}
+
 func (store Store) commitFanoutPage(
 	ctx context.Context,
 	work relay.Work,
 	request relay.ExpandRequest,
 	deliveries []notifications.Delivery,
-	dependencyChecks []types.TransactWriteItem,
 	result relay.WorkResult,
 	nextCursor string,
 ) error {
-	items := make([]types.TransactWriteItem, 0, len(deliveries)+len(dependencyChecks)+1)
+	if err := reportMalformed(ctx, request, result.RecipientsMalformed); err != nil {
+		return err
+	}
+	items := make([]types.TransactWriteItem, 0, len(deliveries)+1)
 	for _, delivery := range deliveries {
-		mutation, err := store.deliveryMutation(delivery, request.RelayTime)
+		mutation, err := store.deliveryMutation(work, delivery, request.RelayTime)
 		if err != nil {
 			return err
 		}
 		items = append(items, types.TransactWriteItem{Update: mutation})
 	}
-	items = append(items, dependencyChecks...)
 	if len(items) >= 100 {
 		return fmt.Errorf("relay fanout page exceeds DynamoDB transaction capacity")
 	}
@@ -43,7 +56,7 @@ func (store Store) commitFanoutPage(
 		return err
 	}
 	items = append(items, types.TransactWriteItem{Update: outboxMutation})
-	token := fanoutToken(work, deliveries, nextCursor)
+	token := fanoutToken(work, deliveries, request.RelayTime, nextCursor)
 	_, err = store.Client.TransactWriteItems(ctx, &awssdk.TransactWriteItemsInput{
 		TransactItems: items, ClientRequestToken: aws.String(token),
 	})
@@ -54,15 +67,11 @@ func (store Store) commitFanoutPage(
 }
 
 func (store Store) deliveryMutation(
+	work relay.Work,
 	delivery notifications.Delivery,
 	availableAt time.Time,
 ) (*types.Update, error) {
-	snapshot := delivery.Snapshot()
-	relaySchemaVersion, err := notifications.RelaySchemaVersionForChannel(snapshot.Channel)
-	if err != nil {
-		return nil, err
-	}
-	key, err := notifications.DeliveryStorageKey(snapshot.OutboxID, snapshot.DeliveryID)
+	key, err := notifications.DeliveryStorageKey(delivery.OutboxID, delivery.DeliveryID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,134 +79,51 @@ func (store Store) deliveryMutation(
 	if err != nil {
 		return nil, err
 	}
-	values := map[string]any{
-		":entity_type": "notification_delivery", ":relay_schema": relaySchemaVersion,
-		":tenant_id": snapshot.TenantID, ":outbox_id": snapshot.OutboxID,
-		":delivery_id": snapshot.DeliveryID, ":event_id": snapshot.EventID,
-		":rule_id": snapshot.RuleID, ":kind": string(snapshot.Kind), ":channel": string(snapshot.Channel),
-		":recipient_id": snapshot.RecipientID,
-		":membership": map[string]any{
-			"role": snapshot.MembershipSnapshot.Role, "status": snapshot.MembershipSnapshot.Status,
-			"version": snapshot.MembershipSnapshot.Version,
-		},
-		":state": string(snapshot.State), ":revision": int64(1),
-		":created_at": snapshot.CreatedAt.UTC().Format(fixedUTCLayout),
-		":updated_at": snapshot.UpdatedAt.UTC().Format(fixedUTCLayout),
+	index, err := notifications.BuildRelayIndexKey(
+		notifications.WorkKindDelivery, delivery.TenantID, delivery.DeliveryID, availableAt,
+	)
+	if err != nil {
+		return nil, err
 	}
-	fields := []struct {
-		name  string
-		value string
-	}{
-		{"entity_type", ":entity_type"}, {"relay_schema_version", ":relay_schema"},
-		{"tenant_id", ":tenant_id"}, {"outbox_id", ":outbox_id"}, {"delivery_id", ":delivery_id"},
-		{"event_id", ":event_id"}, {"rule_id", ":rule_id"}, {"kind", ":kind"},
-		{"channel", ":channel"}, {"recipient_id", ":recipient_id"},
-		{"membership_snapshot", ":membership"}, {"state", ":state"},
-		{"delivery_revision", ":revision"}, {"created_at", ":created_at"}, {"updated_at", ":updated_at"},
+	createdAt := delivery.CreatedAt.UTC().Format(fixedUTCLayout)
+	attributes := map[string]any{
+		"entity_type": "notification_delivery", "relay_schema_version": notifications.RelaySchemaVersion,
+		"tenant_id": delivery.TenantID, "outbox_id": delivery.OutboxID, "delivery_id": delivery.DeliveryID,
+		"event_id": delivery.EventID, "rule_id": delivery.RuleID, "kind": string(delivery.Kind),
+		"recipient_id": delivery.RecipientID, "state": string(notifications.DeliveryStatePending),
+		"delivery_revision": int64(1), "attempt_count": 0, "created_at": createdAt, "updated_at": createdAt,
+		"intent_created_at":       work.CreatedAt.UTC().Format(fixedUTCLayout),
+		"evaluation_window_start": work.Evaluation.WindowStart.UTC().Format(fixedUTCLayout),
+		"evaluation_window_end":   work.Evaluation.WindowEnd.UTC().Format(fixedUTCLayout),
+		"evaluated_at":            work.Evaluation.EvaluatedAt.UTC().Format(fixedUTCLayout),
+		"available_at":            availableAt.UTC().Format(fixedUTCLayout),
+		"relay_work_kind":         string(notifications.WorkKindDelivery),
+		"relay_gsi_pk":            index.PartitionKey, "relay_gsi_sk": index.SortKey,
 	}
-	destinationConditions := []string{}
-	if snapshot.Channel == notifications.ChannelEmail {
-		values[":email"] = snapshot.NormalizedEmail
-		fields = append(fields, struct{ name, value string }{"normalized_email", ":email"})
-		destinationConditions = append(destinationConditions, "#normalized_email = :email")
-	} else {
-		values[":destination_id"] = snapshot.DestinationID
-		values[":telegram_chat_id"] = snapshot.TelegramChatID
-		fields = append(fields,
-			struct{ name, value string }{"destination_id", ":destination_id"},
-			struct{ name, value string }{"telegram_chat_id", ":telegram_chat_id"},
-		)
-		destinationConditions = append(destinationConditions,
-			"#destination_id = :destination_id", "#telegram_chat_id = :telegram_chat_id",
-		)
+	if work.Evaluation.Value != nil {
+		attributes["evaluation_value"] = *work.Evaluation.Value
 	}
-	dependencyConditions := []string{}
-	if snapshot.DependsOnOutboxID != "" || snapshot.DependsOnDeliveryID != "" {
-		values[":depends_on_outbox_id"] = snapshot.DependsOnOutboxID
-		values[":depends_on_delivery_id"] = snapshot.DependsOnDeliveryID
-		fields = append(fields,
-			struct{ name, value string }{"depends_on_outbox_id", ":depends_on_outbox_id"},
-			struct{ name, value string }{"depends_on_delivery_id", ":depends_on_delivery_id"},
-		)
-		dependencyConditions = append(dependencyConditions,
-			"#depends_on_outbox_id = :depends_on_outbox_id",
-			"#depends_on_delivery_id = :depends_on_delivery_id",
-		)
+	if delivery.Kind == notifications.NotificationKindRecovery {
+		attributes["depends_on_outbox_id"] = delivery.DependsOnOutboxID
+		attributes["depends_on_delivery_id"] = delivery.DependsOnDeliveryID
 	}
-	payloadCondition := "#cancellation_reason = :cancellation_reason"
-	if snapshot.State == notifications.DeliveryStatePending ||
-		snapshot.State == notifications.DeliveryStateWaitingDependency {
-		if snapshot.Channel == notifications.ChannelEmail {
-			content := snapshot.Content
-			values[":content"] = map[string]any{
-				"template_id": string(content.TemplateID), "template_version": content.TemplateVersion,
-				"locale": string(content.Locale), "subject": content.Subject, "text": content.Text,
-				"html": content.HTML, "content_hash": content.ContentHash,
-			}
-		} else {
-			content := snapshot.TelegramContent
-			values[":content"] = map[string]any{
-				"template_id": string(content.TemplateID), "template_version": content.TemplateVersion,
-				"locale": string(content.Locale), "body_text": content.BodyText,
-				"content_hash": content.ContentHash,
-			}
-		}
-		fields = append(fields, struct{ name, value string }{"content", ":content"})
-		if snapshot.State == notifications.DeliveryStatePending {
-			index, indexErr := notifications.BuildRelayIndexKey(
-				notifications.WorkKindDelivery, snapshot.TenantID, snapshot.DeliveryID, availableAt,
-			)
-			if indexErr != nil {
-				return nil, indexErr
-			}
-			values[":available_at"] = availableAt.UTC().Format(fixedUTCLayout)
-			values[":relay_work_kind"] = string(notifications.WorkKindDelivery)
-			values[":relay_pk"] = index.PartitionKey
-			values[":relay_sk"] = index.SortKey
-			fields = append(fields,
-				struct{ name, value string }{"available_at", ":available_at"},
-				struct{ name, value string }{"relay_work_kind", ":relay_work_kind"},
-				struct{ name, value string }{"relay_gsi_pk", ":relay_pk"},
-				struct{ name, value string }{"relay_gsi_sk", ":relay_sk"},
-			)
-		}
-		payloadCondition = "#content = :content"
-	} else {
-		values[":cancellation_reason"] = string(snapshot.CancellationReason)
-		fields = append(fields, struct{ name, value string }{"cancellation_reason", ":cancellation_reason"})
-	}
-	names := make(map[string]string, len(fields))
-	set := make([]string, 0, len(fields))
-	for _, field := range fields {
-		token := "#" + field.name
-		names[token] = field.name
-		set = append(set, token+" = if_not_exists("+token+", "+field.value+")")
+	names := make(map[string]string, len(attributes))
+	values := make(map[string]any, len(attributes))
+	set := make([]string, 0, len(attributes))
+	for _, name := range slices.Sorted(maps.Keys(attributes)) {
+		names["#"+name] = name
+		values[":"+name] = attributes[name]
+		set = append(set, fmt.Sprintf("#%s = :%s", name, name))
 	}
 	encodedValues, err := attributevalue.MarshalMap(values)
 	if err != nil {
 		return nil, err
 	}
-	existingConditions := []string{
-		"#entity_type = :entity_type", "#relay_schema_version = :relay_schema",
-		"#tenant_id = :tenant_id", "#outbox_id = :outbox_id", "#delivery_id = :delivery_id",
-		"#event_id = :event_id", "#rule_id = :rule_id", "#kind = :kind", "#channel = :channel",
-		"#recipient_id = :recipient_id",
-		"#membership_snapshot = :membership", "#state = :state",
-		"#delivery_revision = :revision", "#created_at = :created_at", "#updated_at = :updated_at",
-	}
-	existingConditions = append(existingConditions, destinationConditions...)
-	if snapshot.State == notifications.DeliveryStatePending {
-		existingConditions = append(existingConditions, "#relay_work_kind = :relay_work_kind")
-	}
-	existingConditions = append(existingConditions, dependencyConditions...)
-	existingConditions = append(existingConditions, payloadCondition)
-	condition := "attribute_not_exists(#delivery_id) OR (" +
-		strings.Join(existingConditions, " AND ") + ")"
 	return &types.Update{
 		TableName: aws.String(store.Table), Key: encodedKey,
-		UpdateExpression:    aws.String("SET " + strings.Join(set, ", ")),
-		ConditionExpression: aws.String(condition), ExpressionAttributeNames: names,
-		ExpressionAttributeValues: encodedValues,
+		UpdateExpression:         aws.String("SET " + strings.Join(set, ", ")),
+		ConditionExpression:      aws.String("attribute_not_exists(#delivery_id)"),
+		ExpressionAttributeNames: names, ExpressionAttributeValues: encodedValues,
 	}, nil
 }
 
@@ -219,13 +145,12 @@ func (store Store) outboxMutation(
 		":state": work.State, ":revision": work.Revision, ":cursor": work.Cursor,
 		":lease_owner": work.LeaseOwner, ":lease_epoch": work.LeaseEpoch,
 		":relay_work_kind": string(work.Kind), ":relay_pk": work.RelayPK, ":relay_sk": work.RelaySK,
-		":started_at":           startedAt.UTC().Format(fixedUTCLayout),
-		":next_revision":        work.Revision + 1,
-		":recipients_examined":  work.RecipientsExamined + page.RecipientsExamined,
-		":deliveries_created":   work.DeliveriesCreated + page.DeliveriesCreated,
-		":deliveries_cancelled": work.DeliveriesCancelled + page.DeliveriesCancelled,
-		":recipients_filtered":  work.RecipientsFiltered + page.RecipientsFiltered,
-		":relay_time":           request.RelayTime.UTC().Format(fixedUTCLayout),
+		":started_at":          startedAt.UTC().Format(fixedUTCLayout),
+		":next_revision":       work.Revision + 1,
+		":recipients_examined": work.RecipientsExamined + page.RecipientsExamined,
+		":deliveries_created":  work.DeliveriesCreated + page.DeliveriesCreated,
+		":recipients_filtered": work.RecipientsFiltered + page.RecipientsFiltered,
+		":relay_time":          request.RelayTime.UTC().Format(fixedUTCLayout),
 	}
 	names := map[string]string{
 		"#status": "expansion_status", "#revision": "expansion_revision",
@@ -233,9 +158,9 @@ func (store Store) outboxMutation(
 		"#lease_epoch": "relay_lease_epoch", "#lease_expires": "relay_lease_expires_at",
 		"#relay_work_kind": "relay_work_kind", "#relay_pk": "relay_gsi_pk",
 		"#relay_sk": "relay_gsi_sk", "#available_at": "available_at",
-		"#started_at": "expansion_started_at", "#expanded_at": "expanded_at",
+		"#started_at":          "expansion_started_at",
 		"#recipients_examined": "recipients_examined", "#deliveries_created": "deliveries_created",
-		"#deliveries_cancelled": "deliveries_cancelled", "#recipients_filtered": "recipients_filtered",
+		"#recipients_filtered": "recipients_filtered",
 	}
 	condition := "#status = :state "
 	if work.Revision == 0 {
@@ -254,10 +179,11 @@ func (store Store) outboxMutation(
 		"#relay_work_kind = :relay_work_kind",
 		"#started_at = if_not_exists(#started_at, :started_at)", "#revision = :next_revision",
 		"#recipients_examined = :recipients_examined", "#deliveries_created = :deliveries_created",
-		"#deliveries_cancelled = :deliveries_cancelled", "#recipients_filtered = :recipients_filtered",
+		"#recipients_filtered = :recipients_filtered",
 	}
 	remove := []string{"#lease_owner", "#lease_epoch", "#lease_expires"}
 	if nextCursor == "" {
+		names["#expanded_at"] = "expanded_at"
 		values[":expanded"] = "expanded"
 		set = append(set, "#status = :expanded", "#expanded_at = :relay_time")
 		remove = append(remove, "#cursor", "#relay_pk", "#relay_sk", "#available_at")
@@ -286,18 +212,19 @@ func (store Store) outboxMutation(
 	}, nil
 }
 
-func fanoutToken(work relay.Work, deliveries []notifications.Delivery, nextCursor string) string {
+func fanoutToken(
+	work relay.Work,
+	deliveries []notifications.Delivery,
+	relayTime time.Time,
+	nextCursor string,
+) string {
 	canonical := strings.Join([]string{
 		work.PK, work.SK, strconv.FormatInt(work.LeaseEpoch, 10),
 		strconv.FormatInt(work.Revision, 10), work.Cursor, nextCursor,
+		relayTime.UTC().Format(fixedUTCLayout),
 	}, "\x00")
 	for _, delivery := range deliveries {
-		snapshot := delivery.Snapshot()
-		contentHash := snapshot.Content.ContentHash
-		if snapshot.Channel == notifications.ChannelTelegram {
-			contentHash = snapshot.TelegramContent.ContentHash
-		}
-		canonical += "\x00" + snapshot.DeliveryID + "\x00" + string(snapshot.State) + "\x00" + contentHash
+		canonical += "\x00" + delivery.DeliveryID
 	}
 	digest := sha256.Sum256([]byte(canonical))
 	return "nrel-" + hex.EncodeToString(digest[:])[:31]

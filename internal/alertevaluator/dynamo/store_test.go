@@ -3,6 +3,7 @@ package dynamo
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -371,7 +372,7 @@ func TestWorkDecodeRejectsUnknownOperatorInsteadOfTreatingItAsClean(t *testing.T
 	}
 }
 
-func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
+func TestCommitOpeningAtomicallyWritesEventTransitionAndOneOutbox(t *testing.T) {
 	client := &fakeClient{}
 	store := Store{Table: "domain", Client: client}
 	slot := time.Date(2026, 7, 15, 12, 0, 45, 0, time.UTC)
@@ -391,10 +392,10 @@ func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := client.transactInput.TransactItems
-	if len(items) != 6 {
-		t.Fatalf("transaction has %d items, want rule + state + event + transition + 2 outboxes", len(items))
+	if len(items) != 5 {
+		t.Fatalf("transaction has %d items, want rule + state + event + transition + outbox", len(items))
 	}
-	if items[0].Update == nil || items[1].Put == nil || items[2].Put == nil || items[3].Put == nil || items[4].Put == nil || items[5].Put == nil {
+	if items[0].Update == nil || items[1].Put == nil || items[2].Put == nil || items[3].Put == nil || items[4].Put == nil {
 		t.Fatalf("transaction shape = %#v", items)
 	}
 	if client.transactInput.ClientRequestToken == nil || len(*client.transactInput.ClientRequestToken) > 36 {
@@ -424,57 +425,136 @@ func TestCommitOpeningAtomicallyWritesEventTransitionAndOutboxes(t *testing.T) {
 		t.Fatalf("event attributes = %v, want %v", gotKeys, wantKeys)
 	}
 
-	email := unmarshalItem(t, items[4].Put.Item)
-	wantRelay, err := notifications.BuildRelayIndexKey(
-		notifications.WorkKindIntent,
-		work.Rule.TenantID,
-		decision.Outboxes[0].OutboxID,
-		slot,
-	)
+	assertOutboxItem(t, unmarshalItem(t, items[4].Put.Item), work, slot, outboxExpectation{
+		outboxID: decision.Outbox.OutboxID, eventID: decision.EventID, kind: "opening", status: "ready",
+		workKind: notifications.WorkKindIntent, value: "4.2",
+	})
+}
+
+type outboxExpectation struct {
+	outboxID, eventID, kind, status, dependsOn, value string
+	workKind                                          notifications.WorkKind
+}
+
+func assertOutboxItem(t *testing.T, got map[string]any, work alertevaluator.Work, slot time.Time, want outboxExpectation) {
+	t.Helper()
+	relayKey, err := notifications.BuildRelayIndexKey(want.workKind, work.Rule.TenantID, want.outboxID, slot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(email["relay_schema_version"]) != "1" ||
-		email["expansion_status"] != "pending" ||
-		email["available_at"] != alertevaluator.FixedUTCTimestamp(slot) ||
-		email["relay_work_kind"] != string(notifications.WorkKindIntent) ||
-		email["relay_gsi_pk"] != wantRelay.PartitionKey ||
-		email["relay_gsi_sk"] != wantRelay.SortKey {
-		t.Fatalf("email outbox relay fields = %#v", email)
+	timestamp := alertevaluator.FixedUTCTimestamp(slot)
+	expected := map[string]string{
+		"PK": work.PK, "SK": "NOTIFICATION_OUTBOX#" + want.outboxID, "entity_type": "notification_outbox",
+		"outbox_id": want.outboxID, "event_id": want.eventID, "tenant_id": work.Rule.TenantID,
+		"rule_id": work.Rule.RuleID, "kind": want.kind, "status": want.status,
+		"depends_on_outbox_id": want.dependsOn, "created_at": timestamp,
+		"evaluation_window_start": alertevaluator.FixedUTCTimestamp(slot.Add(-work.Rule.Window)),
+		"evaluation_window_end":   timestamp, "evaluated_at": timestamp, "evaluation_value": want.value,
+		"relay_schema_version": "3", "expansion_status": "pending", "available_at": timestamp,
+		"relay_work_kind": string(want.workKind), "relay_gsi_pk": relayKey.PartitionKey,
+		"relay_gsi_sk": relayKey.SortKey,
 	}
-	if email["channel"] != "email" || email["kind"] != "opening" || email["status"] != "ready" {
-		t.Fatalf("email outbox legacy fields changed = %#v", email)
+	actual := make(map[string]string, len(got))
+	for name, value := range got {
+		actual[name] = fmt.Sprint(value)
 	}
-	telegram := unmarshalItem(t, items[5].Put.Item)
-	for _, snapshot := range []map[string]any{email, telegram} {
-		if snapshot["evaluation_window_start"] != alertevaluator.FixedUTCTimestamp(slot.Add(-work.Rule.Window)) ||
-			snapshot["evaluation_window_end"] != alertevaluator.FixedUTCTimestamp(slot) ||
-			snapshot["evaluated_at"] != alertevaluator.FixedUTCTimestamp(slot) ||
-			fmt.Sprint(snapshot["evaluation_value"]) != "4.2" {
-			t.Fatalf("opening outbox evaluation snapshot = %#v", snapshot)
-		}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("outbox item = %#v, want %#v", actual, expected)
 	}
-	if len(email) != 22 || email["outbox_id"] != decision.Outboxes[0].OutboxID ||
-		email["event_id"] != decision.EventID || email["rule_id"] != work.Rule.RuleID ||
-		email["created_at"] != alertevaluator.FixedUTCTimestamp(slot) {
-		t.Fatalf("email outbox identity or field set changed = %#v", email)
-	}
+}
 
-	if telegram["expansion_status"] != "deferred_unsupported_channel" {
-		t.Fatalf("disabled Telegram opening outbox = %#v", telegram)
+func TestStoredRuleChannelsAreIgnoredAndYieldOneOutbox(t *testing.T) {
+	for name, channels := range map[string]any{
+		"every former channel": []string{"email", "telegram", "webhook"},
+		"unknown values":       []string{"pigeon", ""},
+		"empty list":           []string{},
+		"not a list":           "email",
+		"a number":             7,
+		"null":                 nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := ruleItem()
+			item["channels"] = channels
+			item["duration"] = "1m"
+			item["lease_owner"] = "run_1"
+			item["lease_epoch"] = int64(4)
+			attributes, err := attributevalue.MarshalMap(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &fakeClient{updateOutput: &dynamodb.UpdateItemOutput{Attributes: attributes}}
+			store := Store{Table: "domain", Client: client}
+			slot := time.Date(2026, 7, 15, 12, 0, 45, 0, time.UTC)
+			work, err := store.Claim(context.Background(), alertevaluator.Candidate{
+				PK: "TENANT#tnt_1", SK: "ALERT_RULE#rule_1", RuleID: "rule_1",
+			}, alertevaluator.LeaseRequest{Owner: "run_1", Now: slot, ExpiresAt: slot.Add(time.Minute), DueThrough: slot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			evaluation := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Breached: true, Value: alertevaluator.Measured(4.2)}
+			decision := alertevaluator.Decide(work.Rule.Rule, alertevaluator.State{}, evaluation, time.Minute)
+			if err := store.Commit(context.Background(), alertevaluator.CommitRequest{
+				Work: work, Evaluation: evaluation, Decision: decision, Slot: slot, NextDue: slot.Add(time.Minute),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			outboxes := outboxItems(t, client.transactInput.TransactItems)
+			if len(outboxes) != 1 {
+				t.Fatalf("outboxes = %#v, want one", outboxes)
+			}
+			if _, exists := outboxes[0]["channel"]; exists {
+				t.Fatalf("outbox carries a channel: %#v", outboxes[0])
+			}
+		})
 	}
-	for _, field := range []string{"relay_schema_version", "available_at", "relay_work_kind", "relay_gsi_pk", "relay_gsi_sk"} {
-		if _, exists := telegram[field]; exists {
-			t.Fatalf("telegram outbox unexpectedly has %s: %#v", field, telegram)
+}
+
+func outboxItems(t *testing.T, items []types.TransactWriteItem) []map[string]any {
+	t.Helper()
+	var outboxes []map[string]any
+	for _, item := range items {
+		if item.Put == nil {
+			continue
+		}
+		if value := unmarshalItem(t, item.Put.Item); value["entity_type"] == "notification_outbox" {
+			outboxes = append(outboxes, value)
 		}
 	}
-	if telegram["channel"] != "telegram" || telegram["kind"] != "opening" || telegram["status"] != "ready" {
-		t.Fatalf("telegram outbox changed = %#v", telegram)
+	return outboxes
+}
+
+func TestCommitSuppressedEpisodeWritesNoOutbox(t *testing.T) {
+	work, err := workFromItem(ruleItemWithLease())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(telegram) != 17 || telegram["outbox_id"] != decision.Outboxes[1].OutboxID ||
-		telegram["event_id"] != decision.EventID || telegram["rule_id"] != work.Rule.RuleID ||
-		telegram["created_at"] != alertevaluator.FixedUTCTimestamp(slot) {
-		t.Fatalf("telegram outbox identity or field set changed = %#v", telegram)
+	work.Rule.Duration = time.Minute
+	slot := time.Date(2026, 7, 15, 12, 0, 45, 0, time.UTC)
+	current := alertevaluator.State{CooldownUntil: slot.Add(time.Hour), LastNotifiedEventID: "alert_previous"}
+	for _, step := range []struct {
+		breached   bool
+		transition alertevaluator.Transition
+	}{
+		{true, alertevaluator.TransitionSuppressed},
+		{false, alertevaluator.TransitionRecovered},
+	} {
+		evaluation := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Breached: step.breached, Value: alertevaluator.Measured(4.2)}
+		decision := alertevaluator.Decide(work.Rule.Rule, current, evaluation, time.Minute)
+		if decision.Transition != step.transition {
+			t.Fatalf("decision = %#v, want %s", decision, step.transition)
+		}
+		items, err := (Store{Table: "domain"}).commitItems(alertevaluator.CommitRequest{
+			Work: work, PreviousState: alertevaluator.VersionedState{State: current, Revision: 1},
+			Evaluation: evaluation, Decision: decision, Slot: slot, NextDue: slot.Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outboxes := outboxItems(t, items); len(outboxes) != 0 {
+			t.Fatalf("%s wrote outboxes %#v", step.transition, outboxes)
+		}
+		current = decision.Next
+		slot = slot.Add(time.Minute)
 	}
 }
 
@@ -501,7 +581,7 @@ func TestCommitOpeningWritesNullComponentForAssetWideRule(t *testing.T) {
 	}
 }
 
-func TestCommitRecoveryAddsDependencyRelayIndexOnlyToEmailOutbox(t *testing.T) {
+func TestCommitRecoveryWritesOneDependencyOutbox(t *testing.T) {
 	client := &fakeClient{}
 	store := Store{Table: "domain", Client: client}
 	slot := time.Date(2026, 7, 15, 12, 5, 45, 0, time.UTC)
@@ -513,10 +593,6 @@ func TestCommitRecoveryAddsDependencyRelayIndexOnlyToEmailOutbox(t *testing.T) {
 		Mode:          alertevaluator.ModeActive,
 		ActiveEventID: "alert_existing",
 		ActiveStatus:  alertevaluator.StatusOpen,
-		OpeningOutboxes: map[alertevaluator.Channel]string{
-			alertevaluator.ChannelEmail:    "outbox_open_email",
-			alertevaluator.ChannelTelegram: "outbox_open_telegram",
-		},
 	}
 	evaluation := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Value: alertevaluator.Measured(8.1)}
 	decision := alertevaluator.Decide(work.Rule.Rule, current, evaluation, time.Minute)
@@ -529,122 +605,16 @@ func TestCommitRecoveryAddsDependencyRelayIndexOnlyToEmailOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := client.transactInput.TransactItems
-	if len(items) != 6 {
-		t.Fatalf("transaction has %d items, want rule + state + event update + transition + 2 outboxes", len(items))
+	if len(items) != 5 {
+		t.Fatalf("transaction has %d items, want rule + state + event update + transition + outbox", len(items))
 	}
 
-	email := unmarshalItem(t, items[4].Put.Item)
-	wantRelay, err := notifications.BuildRelayIndexKey(
-		notifications.WorkKindDependency,
-		work.Rule.TenantID,
-		decision.Outboxes[0].OutboxID,
-		slot,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if email["status"] != "blocked" || email["depends_on_outbox_id"] != "outbox_open_email" ||
-		fmt.Sprint(email["relay_schema_version"]) != "1" || email["expansion_status"] != "pending" ||
-		email["available_at"] != alertevaluator.FixedUTCTimestamp(slot) ||
-		email["relay_work_kind"] != string(notifications.WorkKindDependency) ||
-		email["relay_gsi_pk"] != wantRelay.PartitionKey || email["relay_gsi_sk"] != wantRelay.SortKey {
-		t.Fatalf("email recovery outbox = %#v", email)
-	}
-	telegram := unmarshalItem(t, items[5].Put.Item)
-	for _, snapshot := range []map[string]any{email, telegram} {
-		if snapshot["evaluation_window_start"] != alertevaluator.FixedUTCTimestamp(slot.Add(-work.Rule.Window)) ||
-			snapshot["evaluation_window_end"] != alertevaluator.FixedUTCTimestamp(slot) ||
-			snapshot["evaluated_at"] != alertevaluator.FixedUTCTimestamp(slot) ||
-			fmt.Sprint(snapshot["evaluation_value"]) != "8.1" {
-			t.Fatalf("recovery outbox evaluation snapshot = %#v", snapshot)
-		}
-	}
-	if len(email) != 22 || email["outbox_id"] != decision.Outboxes[0].OutboxID ||
-		email["event_id"] != decision.ResolvedEventID || email["kind"] != "recovery" {
-		t.Fatalf("email recovery identity or field set changed = %#v", email)
-	}
-
-	if telegram["expansion_status"] != "deferred_unsupported_channel" {
-		t.Fatalf("disabled Telegram recovery outbox = %#v", telegram)
-	}
-	for _, field := range []string{"relay_schema_version", "available_at", "relay_work_kind", "relay_gsi_pk", "relay_gsi_sk"} {
-		if _, exists := telegram[field]; exists {
-			t.Fatalf("telegram recovery unexpectedly has %s: %#v", field, telegram)
-		}
-	}
-	if telegram["status"] != "blocked" || telegram["depends_on_outbox_id"] != "outbox_open_telegram" {
-		t.Fatalf("telegram recovery changed = %#v", telegram)
-	}
-	if len(telegram) != 17 || telegram["outbox_id"] != decision.Outboxes[1].OutboxID ||
-		telegram["event_id"] != decision.ResolvedEventID || telegram["kind"] != "recovery" {
-		t.Fatalf("telegram recovery identity or field set changed = %#v", telegram)
-	}
-}
-
-func TestCommitIndexesTelegramOutboxWithV2OnlyWhenWriterEnabled(t *testing.T) {
-	client := &fakeClient{}
-	store := Store{Table: "domain", Client: client, TelegramDeliveryEnabled: true}
-	slot := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
-	work, err := workFromItem(ruleItemWithLease())
-	if err != nil {
-		t.Fatal(err)
-	}
-	work.Rule.Duration = time.Minute
-	evaluation := alertevaluator.Evaluation{
-		Slot: slot, Quality: alertevaluator.QualitySufficient, Breached: true, Value: alertevaluator.Measured(4.2),
-	}
-	decision := alertevaluator.Decide(work.Rule.Rule, alertevaluator.State{}, evaluation, time.Minute)
-	if err := store.Commit(context.Background(), alertevaluator.CommitRequest{
-		Work: work, Evaluation: evaluation, Decision: decision,
-		Slot: slot, NextDue: slot.Add(time.Minute),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	telegram := unmarshalItem(t, client.transactInput.TransactItems[5].Put.Item)
-	wantRelay, err := notifications.BuildRelayIndexKey(
-		notifications.WorkKindIntent, work.Rule.TenantID, decision.Outboxes[1].OutboxID, slot,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(telegram["relay_schema_version"]) != "2" ||
-		telegram["expansion_status"] != "pending" ||
-		telegram["relay_gsi_pk"] != wantRelay.PartitionKey ||
-		telegram["relay_gsi_sk"] != wantRelay.SortKey {
-		t.Fatalf("Telegram v2 relay fields = %#v", telegram)
-	}
-}
-
-func TestCommitMarksDisabledTelegramOutboxForBackfill(t *testing.T) {
-	client := &fakeClient{}
-	store := Store{Table: "domain", Client: client}
-	slot := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
-	work, err := workFromItem(ruleItemWithLease())
-	if err != nil {
-		t.Fatal(err)
-	}
-	work.Rule.Duration = time.Minute
-	evaluation := alertevaluator.Evaluation{
-		Slot: slot, Quality: alertevaluator.QualitySufficient, Breached: true, Value: alertevaluator.Measured(4.2),
-	}
-	decision := alertevaluator.Decide(work.Rule.Rule, alertevaluator.State{}, evaluation, time.Minute)
-	if err := store.Commit(context.Background(), alertevaluator.CommitRequest{
-		Work: work, Evaluation: evaluation, Decision: decision,
-		Slot: slot, NextDue: slot.Add(time.Minute),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	telegram := unmarshalItem(t, client.transactInput.TransactItems[5].Put.Item)
-	if telegram["expansion_status"] != "deferred_unsupported_channel" {
-		t.Fatalf("disabled Telegram outbox = %#v", telegram)
-	}
-	for _, field := range []string{
-		"relay_schema_version", "available_at", "relay_work_kind", "relay_gsi_pk", "relay_gsi_sk",
-	} {
-		if _, exists := telegram[field]; exists {
-			t.Fatalf("disabled Telegram outbox unexpectedly has %s: %#v", field, telegram)
-		}
-	}
+	assertOutboxItem(t, unmarshalItem(t, items[4].Put.Item), work, slot, outboxExpectation{
+		outboxID: alertevaluator.OutboxID("alert_existing", alertevaluator.OutboxRecovery),
+		eventID:  "alert_existing", kind: "recovery", status: "blocked",
+		dependsOn: alertevaluator.OutboxID("alert_existing", alertevaluator.OutboxOpening),
+		workKind:  notifications.WorkKindDependency, value: "8.1",
+	})
 }
 
 func TestCommitStoresEvaluationValueOnlyForSufficientQuality(t *testing.T) {
@@ -711,7 +681,7 @@ func ruleItem() map[string]any {
 		"name": "Low oxygen", "asset_id": "ast_1", "component_id": "cmp_1", "metric_key": "water.dissolved_oxygen",
 		"operator": "<", "threshold": 5.0,
 		"aggregation": "min", "window": "1m", "duration": "2m", "severity": "critical",
-		"channels": []string{"email", "telegram"}, "cooldown_seconds": int64(1800), "enabled": true,
+		"channels": []string{"email", "telegram", "webhook"}, "cooldown_seconds": int64(1800), "enabled": true,
 		"status": "active", "version": int64(2), "evaluation_revision": int64(3),
 		"next_evaluation_at": "2026-07-15T12:00:45.000000000Z",
 	}

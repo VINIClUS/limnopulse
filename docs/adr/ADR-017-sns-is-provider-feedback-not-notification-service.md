@@ -1,6 +1,6 @@
 # ADR-017 — SNS is a narrow provider-event primitive, not the LimnoPulse notification service.
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-024](ADR-024-novu-cloud-delivers-notifications.md)
 
 ## Context
 

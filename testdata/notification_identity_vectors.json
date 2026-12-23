@@ -28,21 +28,5 @@
       "gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#55",
       "gsi_sk": "DELIVERY#2026-12-31T23:59:59.999999999Z#dG50X8OhZ3Vhcw#ZGVsX-KYgw"
     }
-  ],
-  "delivery_vectors": [
-    {
-      "event_id": "alert_01",
-      "kind": "opening",
-      "channel": "email",
-      "recipient_id": "user_01",
-      "delivery_id": "del_cd9fe119d214ba2da36a8f6febb463781955a03b0940cf4b1dad2fc8d23b1889"
-    },
-    {
-      "event_id": "alert_deadbeef",
-      "kind": "recovery",
-      "channel": "email",
-      "recipient_id": "recipient#south/1",
-      "delivery_id": "del_8960699de5c6208f6905c227347b300f8be0be0fbf60b7837f22cae05dc14b03"
-    }
   ]
 }

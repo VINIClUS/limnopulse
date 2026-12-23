@@ -18,7 +18,7 @@ const (
 	CredentialAWSAccessKeyID     = "aws-access-key-id"
 	CredentialAWSSecretAccessKey = "aws-secret-access-key"
 	CredentialInfluxDBToken      = "influxdb-token"
-	CredentialRedisPassword      = "redis-password"
+	CredentialNovuSecretKey      = "novu-secret-key"
 )
 
 type LookupEnv func(string) (string, bool)

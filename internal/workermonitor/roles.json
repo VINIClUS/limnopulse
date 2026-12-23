@@ -52,23 +52,15 @@
       ],
       "credentials": [
         "aws-access-key-id",
-        "aws-secret-access-key"
+        "aws-secret-access-key",
+        "novu-secret-key"
       ],
       "enable_variable": "notification_relay_enabled",
       "entrypoint": "cmd/notification-relay",
       "iam_principal": "notification_relay",
       "lifecycle": "oneshot",
       "name": "notification-relay",
-      "queues": [
-        {
-          "access": "produce",
-          "queue": "notification_jobs"
-        },
-        {
-          "access": "produce",
-          "queue": "telegram_notification_jobs"
-        }
-      ],
+      "queues": [],
       "rollback": {
         "epoch": 1,
         "floor": 0
@@ -76,7 +68,7 @@
       "schedule_seconds": 60,
       "timeout_start_seconds": 50,
       "unit_health": "kubernetes",
-      "work": "outbox \u2192 channel SQS lanes",
+      "work": "outbox \u2192 notification provider",
       "workload": {
         "active_deadline_seconds": 50,
         "command": [
@@ -87,142 +79,6 @@
         "schedule": "* * * * *",
         "strategy": "RollingUpdate",
         "termination_grace_seconds": 30
-      }
-    },
-    {
-      "alarms": [
-        "unit-health",
-        "queue-age",
-        "queue-depth",
-        "queue-dlq"
-      ],
-      "credentials": [
-        "aws-access-key-id",
-        "aws-secret-access-key"
-      ],
-      "enable_variable": "email_worker_enabled",
-      "entrypoint": "cmd/email-worker",
-      "iam_principal": "email_worker",
-      "lifecycle": "continuous",
-      "name": "email-worker",
-      "queues": [
-        {
-          "access": "consume",
-          "queue": "notification_jobs"
-        }
-      ],
-      "rollback": {
-        "epoch": 1,
-        "floor": 0
-      },
-      "single_instance": false,
-      "stall_after_seconds": 90,
-      "timeout_stop_seconds": 45,
-      "unit_health": "kubernetes",
-      "work": "SQS email jobs \u2192 SES (SES consumer 1)",
-      "workload": {
-        "command": [
-          "/usr/local/bin/email-worker"
-        ],
-        "healthcheck": [
-          "/usr/local/bin/email-worker",
-          "healthcheck"
-        ],
-        "image": "go-workers",
-        "kind": "Deployment",
-        "strategy": "RollingUpdate",
-        "termination_grace_seconds": 60
-      }
-    },
-    {
-      "alarms": [
-        "unit-health",
-        "queue-age",
-        "queue-depth",
-        "queue-dlq"
-      ],
-      "credentials": [
-        "aws-access-key-id",
-        "aws-secret-access-key"
-      ],
-      "enable_variable": "ses_feedback_worker_enabled",
-      "entrypoint": "cmd/ses-feedback-worker",
-      "iam_principal": "ses_feedback_worker",
-      "lifecycle": "continuous",
-      "name": "ses-feedback-worker",
-      "queues": [
-        {
-          "access": "consume",
-          "queue": "ses_events"
-        }
-      ],
-      "rollback": {
-        "epoch": 1,
-        "floor": 0
-      },
-      "single_instance": true,
-      "stall_after_seconds": 90,
-      "timeout_stop_seconds": 45,
-      "unit_health": "kubernetes",
-      "work": "SQS SES events \u2192 delivery state (SES consumer 2)",
-      "workload": {
-        "command": [
-          "/usr/local/bin/ses-feedback-worker"
-        ],
-        "healthcheck": [
-          "/usr/local/bin/ses-feedback-worker",
-          "healthcheck"
-        ],
-        "image": "go-workers",
-        "kind": "Deployment",
-        "strategy": "Recreate",
-        "termination_grace_seconds": 60
-      }
-    },
-    {
-      "alarms": [
-        "unit-health",
-        "queue-age",
-        "queue-depth",
-        "queue-dlq"
-      ],
-      "credentials": [
-        "aws-access-key-id",
-        "aws-secret-access-key",
-        "redis-password"
-      ],
-      "enable_variable": "telegram_worker_enabled",
-      "entrypoint": "cmd/telegram-worker",
-      "iam_principal": "telegram_worker",
-      "lifecycle": "continuous",
-      "name": "telegram-worker",
-      "queues": [
-        {
-          "access": "consume",
-          "queue": "telegram_notification_jobs"
-        }
-      ],
-      "rollback": {
-        "epoch": 1,
-        "floor": 0
-      },
-      "single_instance": false,
-      "stall_after_seconds": 90,
-      "timeout_stop_seconds": 45,
-      "unit_health": "kubernetes",
-      "work": "SQS Telegram jobs \u2192 Bot API",
-      "workload": {
-        "command": [
-          "/usr/local/bin/telegram-worker"
-        ],
-        "healthcheck": [
-          "/usr/local/bin/telegram-worker",
-          "healthcheck"
-        ],
-        "image": "go-workers",
-        "kind": "Deployment",
-        "strategy": "RollingUpdate",
-        "termination_grace_seconds": 60
       }
     },
     {
@@ -350,11 +206,6 @@
   ],
   "schema_version": 1,
   "standalone_alarms": [
-    {
-      "gate_variable": "email_delivery",
-      "name": "ses-events-routing-dlq",
-      "queue": "ses_events_routing_dlq"
-    },
     {
       "gate_variable": "telemetry_ingress",
       "name": "iot-rule-errors",

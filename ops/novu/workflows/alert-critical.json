@@ -1,0 +1,108 @@
+{
+  "workflowId": "alert-critical",
+  "name": "Alertas críticos",
+  "description": "Abertura e recuperação de incidentes.",
+  "active": true,
+  "validatePayload": true,
+  "severity": "high",
+  "tags": [
+    "alerts"
+  ],
+  "payloadSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "kind",
+      "eventId",
+      "ruleName",
+      "assetId",
+      "metricLabel",
+      "condition",
+      "windowStart",
+      "windowEnd",
+      "url"
+    ],
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "opening",
+          "recovery"
+        ]
+      },
+      "eventId": {
+        "type": "string"
+      },
+      "ruleName": {
+        "type": "string"
+      },
+      "assetId": {
+        "type": "string"
+      },
+      "metricLabel": {
+        "type": "string"
+      },
+      "condition": {
+        "type": "string"
+      },
+      "windowStart": {
+        "type": "string"
+      },
+      "windowEnd": {
+        "type": "string"
+      },
+      "url": {
+        "type": "string"
+      },
+      "componentId": {
+        "type": "string"
+      },
+      "observedValue": {
+        "type": "string"
+      }
+    }
+  },
+  "preferences": {
+    "workflow": {
+      "all": {
+        "enabled": true,
+        "readOnly": false
+      },
+      "channels": {}
+    },
+    "user": null
+  },
+  "steps": [
+    {
+      "name": "Inbox",
+      "type": "in_app",
+      "controlValues": {
+        "subject": "{% if payload.kind == 'recovery' %}Alerta recuperado{% else %}Alerta crítico{% endif %}: {{payload.ruleName}}",
+        "body": "{{payload.metricLabel}} {{payload.condition}}{% if payload.observedValue %}. Valor: {{payload.observedValue}}{% endif %}",
+        "redirect": {
+          "url": "{{payload.url}}",
+          "target": "_self"
+        },
+        "disableOutputSanitization": true
+      }
+    },
+    {
+      "name": "Email",
+      "type": "email",
+      "controlValues": {
+        "editorType": "html",
+        "subject": "[Crítico] {% if payload.kind == 'recovery' %}Alerta recuperado{% else %}Alerta crítico{% endif %}: {{payload.ruleName}}",
+        "body": "<h1>{% if payload.kind == 'recovery' %}Alerta recuperado{% else %}Alerta crítico{% endif %}</h1><table><tr><td><strong>Regra</strong></td><td>{{payload.ruleName | escape}}</td></tr><tr><td><strong>Viveiro</strong></td><td>{{payload.assetId | escape}}</td></tr><tr><td><strong>Escopo</strong></td><td>{% if payload.componentId %}Componente {{payload.componentId | escape}}{% else %}Viveiro inteiro{% endif %}</td></tr><tr><td><strong>Métrica</strong></td><td>{{payload.metricLabel | escape}}</td></tr><tr><td><strong>Condição</strong></td><td>{{payload.condition | escape}}</td></tr><tr><td><strong>Valor observado</strong></td><td>{% if payload.observedValue %}{{payload.observedValue | escape}}{% else %}indisponível{% endif %}</td></tr><tr><td><strong>Janela (UTC)</strong></td><td>{{payload.windowStart}} a {{payload.windowEnd}}</td></tr><tr><td><strong>Evento</strong></td><td>{{payload.eventId | escape}}</td></tr></table><p><a href=\"{{payload.url}}\">Abrir no LimnoPulse</a></p>",
+        "layoutId": null
+      }
+    },
+    {
+      "name": "Telegram",
+      "type": "chat",
+      "controlValues": {
+        "body": "{% if payload.kind == 'recovery' %}Alerta recuperado{% else %}Alerta crítico{% endif %}: {{payload.ruleName}}\n{{payload.metricLabel}} {{payload.condition}}{% if payload.observedValue %}. Valor: {{payload.observedValue}}{% endif %}\n{{payload.url}}",
+        "editorType": "text"
+      }
+    }
+  ]
+}

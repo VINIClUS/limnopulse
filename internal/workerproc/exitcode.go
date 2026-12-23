@@ -1,6 +1,5 @@
 // Package workerproc is the process contract every worker role shares: exit codes,
-// configuration errors, loop progress stall detection with its liveness stamp, and secrets
-// mounted in CREDENTIALS_DIRECTORY.
+// configuration errors, flag parsing, and secrets mounted in CREDENTIALS_DIRECTORY.
 package workerproc
 
 import "errors"

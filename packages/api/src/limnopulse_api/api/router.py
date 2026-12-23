@@ -1,6 +1,5 @@
 from fastapi import APIRouter
 
-from limnopulse_api.api import telegram_webhook
 from limnopulse_api.api.v1.routers import (
     alert_events,
     alert_rules,
@@ -8,22 +7,16 @@ from limnopulse_api.api.v1.routers import (
     health,
     leads,
     me,
-    notification_preferences,
     ponds,
-    telegram_bindings,
     tenants,
 )
 from limnopulse_api.api.v2.router import V2_PREFIX, build_v2_router
 
 
-def build_api_router(*, telegram_webhook_enabled: bool = True) -> APIRouter:
+def build_api_router() -> APIRouter:
     api_router = APIRouter()
-    if telegram_webhook_enabled:
-        api_router.include_router(telegram_webhook.router)
     api_router.include_router(health.router)
     api_router.include_router(me.router, prefix="/v1")
-    api_router.include_router(notification_preferences.router, prefix="/v1")
-    api_router.include_router(telegram_bindings.router, prefix="/v1")
     api_router.include_router(tenants.router, prefix="/v1")
     api_router.include_router(ponds.router, prefix="/v1")
     api_router.include_router(devices.router, prefix="/v1")

@@ -49,9 +49,10 @@ func newRecorder(reader sdkmetric.Reader) (*Recorder, error) {
 		"notification_relay_deadline_reached_total", "notification_relay_cap_reached_total",
 		"notification_relay_intents_processed_total", "notification_relay_dependencies_processed_total",
 		"notification_relay_deliveries_created_total", "notification_relay_deliveries_cancelled_total",
-		"notification_relay_recipients_filtered_total", "notification_relay_recipient_filtered_by_severity_total",
-		"notification_relay_jobs_published_total", "notification_relay_sqs_errors_total",
-		"notification_relay_work_errors_total",
+		"notification_relay_recipients_filtered_total", "notification_relay_deliveries_accepted_total",
+		"notification_relay_deliveries_confirmed_total", "notification_relay_deliveries_failed_total",
+		"notification_relay_deliveries_unknown_total", "notification_relay_channel_failures_total",
+		"notification_relay_attempts_total", "notification_relay_work_errors_total",
 	} {
 		counter, err := meter.Int64Counter(name)
 		if err != nil {
@@ -95,17 +96,20 @@ func (recorder *Recorder) Record(ctx context.Context, summary relay.RunSummary) 
 		capReached = 1
 	}
 	values := map[string]int64{
-		"notification_relay_deadline_reached_total":               deadline,
-		"notification_relay_cap_reached_total":                    capReached,
-		"notification_relay_intents_processed_total":              int64(summary.IntentsProcessed),
-		"notification_relay_dependencies_processed_total":         int64(summary.DependenciesProcessed),
-		"notification_relay_deliveries_created_total":             int64(summary.DeliveriesCreated),
-		"notification_relay_deliveries_cancelled_total":           int64(summary.DeliveriesCancelled),
-		"notification_relay_recipients_filtered_total":            int64(summary.RecipientsFiltered),
-		"notification_relay_recipient_filtered_by_severity_total": int64(summary.RecipientFilteredBySeverity),
-		"notification_relay_jobs_published_total":                 int64(summary.PublishedJobs),
-		"notification_relay_sqs_errors_total":                     int64(summary.SQSErrors),
-		"notification_relay_work_errors_total":                    int64(summary.WorkErrors),
+		"notification_relay_deadline_reached_total":       deadline,
+		"notification_relay_cap_reached_total":            capReached,
+		"notification_relay_intents_processed_total":      int64(summary.IntentsProcessed),
+		"notification_relay_dependencies_processed_total": int64(summary.DependenciesProcessed),
+		"notification_relay_deliveries_created_total":     int64(summary.DeliveriesCreated),
+		"notification_relay_deliveries_cancelled_total":   int64(summary.DeliveriesCancelled),
+		"notification_relay_recipients_filtered_total":    int64(summary.RecipientsFiltered),
+		"notification_relay_deliveries_accepted_total":    int64(summary.Accepted),
+		"notification_relay_deliveries_confirmed_total":   int64(summary.Confirmed),
+		"notification_relay_deliveries_failed_total":      int64(summary.Failed),
+		"notification_relay_deliveries_unknown_total":     int64(summary.Unknown),
+		"notification_relay_channel_failures_total":       int64(summary.ChannelFailures),
+		"notification_relay_attempts_total":               int64(summary.Attempts),
+		"notification_relay_work_errors_total":            int64(summary.WorkErrors),
 	}
 	for name, value := range values {
 		recorder.counters[name].Add(ctx, value, options)

@@ -1,13 +1,10 @@
 from asyncio import to_thread
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel, ConfigDict
 
-from limnopulse_api.domain.notification_preferences import IdentitySource
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import (
     AuthError,
@@ -18,35 +15,21 @@ from limnopulse_core.core.errors import (
 COGNITO_GET_USER_SCOPE = "aws.cognito.signin.user.admin"
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC).replace(microsecond=0)
-
-
 class CognitoGetUserClient(Protocol):
     def get_user(self, *, AccessToken: str) -> Mapping[str, Any]:
         raise NotImplementedError
 
 
-class VerifiedEmailIdentity(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    address: str
-    verified: bool
-    checked_at: datetime
-    identity_source: IdentitySource
+class VerifiedEmailReader(Protocol):
+    async def verify(self, principal: Principal) -> str:
+        raise NotImplementedError
 
 
 class CognitoIdentityVerifier:
-    def __init__(
-        self,
-        client: CognitoGetUserClient,
-        *,
-        clock: Callable[[], datetime] = utc_now,
-    ) -> None:
+    def __init__(self, client: CognitoGetUserClient) -> None:
         self.client = client
-        self.clock = clock
 
-    async def verify(self, principal: Principal) -> VerifiedEmailIdentity:
+    async def verify(self, principal: Principal) -> str:
         token = principal.access_token
         if token is None or COGNITO_GET_USER_SCOPE not in principal.scopes:
             raise AuthError("access token cannot authorize Cognito GetUser")
@@ -75,12 +58,7 @@ class CognitoIdentityVerifier:
         if result.smtputf8 or result.ascii_email is None:
             raise IdentityEmailError("an ASCII-compatible email address is required")
 
-        return VerifiedEmailIdentity(
-            address=result.ascii_email,
-            verified=True,
-            checked_at=self.clock(),
-            identity_source="cognito_get_user",
-        )
+        return result.ascii_email
 
     def _attributes(self, response: Mapping[str, Any]) -> dict[str, str]:
         parsed: dict[str, str] = {}
@@ -102,10 +80,7 @@ class DevIdentityVerifier:
     applies the same email syntax and ASCII boundary as the production verifier.
     """
 
-    def __init__(self, *, clock: Callable[[], datetime] = utc_now) -> None:
-        self.clock = clock
-
-    async def verify(self, principal: Principal) -> VerifiedEmailIdentity:
+    async def verify(self, principal: Principal) -> str:
         email = principal.email
         if email is None:
             raise IdentityEmailError("a verified email address is required")
@@ -115,9 +90,4 @@ class DevIdentityVerifier:
             raise IdentityEmailError("a valid email address is required") from exc
         if result.smtputf8 or result.ascii_email is None:
             raise IdentityEmailError("an ASCII-compatible email address is required")
-        return VerifiedEmailIdentity(
-            address=result.ascii_email,
-            verified=True,
-            checked_at=self.clock(),
-            identity_source="development_header",
-        )
+        return result.ascii_email

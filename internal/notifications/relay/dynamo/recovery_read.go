@@ -13,51 +13,48 @@ import (
 )
 
 type openingDelivery struct {
-	PK              string `dynamodbav:"PK"`
-	SK              string `dynamodbav:"SK"`
-	EntityType      string `dynamodbav:"entity_type"`
-	TenantID        string `dynamodbav:"tenant_id"`
-	OutboxID        string `dynamodbav:"outbox_id"`
-	DeliveryID      string `dynamodbav:"delivery_id"`
-	EventID         string `dynamodbav:"event_id"`
-	RuleID          string `dynamodbav:"rule_id"`
-	Kind            string `dynamodbav:"kind"`
-	Channel         string `dynamodbav:"channel"`
-	RecipientID     string `dynamodbav:"recipient_id"`
-	NormalizedEmail string `dynamodbav:"normalized_email"`
-	DestinationID   string `dynamodbav:"destination_id"`
-	TelegramChatID  int64  `dynamodbav:"telegram_chat_id"`
-	State           string `dynamodbav:"state"`
-	Revision        int64  `dynamodbav:"delivery_revision"`
-	AvailableAt     string `dynamodbav:"available_at"`
-	Membership      struct {
-		Role    string `dynamodbav:"role"`
-		Status  string `dynamodbav:"status"`
-		Version int64  `dynamodbav:"version"`
-	} `dynamodbav:"membership_snapshot"`
-	Content struct {
-		Locale notifications.Locale `dynamodbav:"locale"`
-	} `dynamodbav:"content"`
+	PK          string `dynamodbav:"PK"`
+	SK          string `dynamodbav:"SK"`
+	EntityType  string `dynamodbav:"entity_type"`
+	TenantID    string `dynamodbav:"tenant_id"`
+	OutboxID    string `dynamodbav:"outbox_id"`
+	DeliveryID  string `dynamodbav:"delivery_id"`
+	EventID     string `dynamodbav:"event_id"`
+	RuleID      string `dynamodbav:"rule_id"`
+	Kind        string `dynamodbav:"kind"`
+	RecipientID string `dynamodbav:"recipient_id"`
+	State       string `dynamodbav:"state"`
+	Revision    int64  `dynamodbav:"delivery_revision"`
+}
+
+func (delivery openingDelivery) validate(work relay.Work, outboxID string) error {
+	if delivery.EntityType != "notification_delivery" || delivery.TenantID != work.TenantID ||
+		delivery.OutboxID != outboxID || delivery.EventID != work.EventID ||
+		delivery.RuleID != work.RuleID || delivery.Kind != string(notifications.NotificationKindOpening) ||
+		delivery.PK != "NOTIFICATION_OUTBOX#"+outboxID || delivery.SK != "DELIVERY#"+delivery.DeliveryID ||
+		delivery.RecipientID == "" || notifications.DeliveryState(delivery.State).Validate() != nil ||
+		delivery.Revision < 1 {
+		return fmt.Errorf("opening delivery is malformed")
+	}
+	return nil
 }
 
 type openingDeliveryPage struct {
 	Deliveries []openingDelivery
+	Malformed  int
 	NextCursor string
 }
 
-func (store Store) requireExpandedOpening(
+func (store Store) findExpandedOpening(
 	ctx context.Context,
 	work relay.Work,
 	relayTime time.Time,
-) error {
+) (bool, error) {
 	item, err := store.getConsistent(
 		ctx, "TENANT#"+work.TenantID, "NOTIFICATION_OUTBOX#"+work.DependsOnOutboxID,
 	)
-	if err != nil {
-		return err
-	}
-	if len(item) == 0 {
-		return fmt.Errorf("opening notification outbox is missing")
+	if err != nil || len(item) == 0 {
+		return false, err
 	}
 	var opening struct {
 		PK              string `dynamodbav:"PK"`
@@ -67,33 +64,31 @@ func (store Store) requireExpandedOpening(
 		OutboxID        string `dynamodbav:"outbox_id"`
 		EventID         string `dynamodbav:"event_id"`
 		Kind            string `dynamodbav:"kind"`
-		Channel         string `dynamodbav:"channel"`
 		ExpansionStatus string `dynamodbav:"expansion_status"`
 		AvailableAt     string `dynamodbav:"available_at"`
 	}
 	if err := attributevalue.UnmarshalMap(item, &opening); err != nil {
-		return fmt.Errorf("decode opening notification outbox: %w", err)
+		return false, fmt.Errorf("decode opening notification outbox: %w", err)
 	}
 	if opening.EntityType != "notification_outbox" || opening.TenantID != work.TenantID ||
 		opening.OutboxID != work.DependsOnOutboxID || opening.EventID != work.EventID ||
-		opening.Kind != "opening" ||
-		(opening.Channel != "" && opening.Channel != string(work.Channel)) {
-		return fmt.Errorf("opening notification outbox identity is invalid")
+		opening.Kind != string(notifications.NotificationKindOpening) {
+		return false, fmt.Errorf("opening notification outbox identity is invalid")
 	}
 	if opening.ExpansionStatus == "expanded" {
-		return nil
+		return true, nil
 	}
 	next := relayTime.Add(time.Minute)
 	if opening.AvailableAt != "" {
 		availableAt, parseErr := time.Parse(fixedUTCLayout, opening.AvailableAt)
 		if parseErr != nil {
-			return fmt.Errorf("opening notification availability is invalid")
+			return false, fmt.Errorf("opening notification availability is invalid")
 		}
 		if availableAt.After(relayTime) {
 			next = availableAt
 		}
 	}
-	return &relay.RetryAtError{At: next}
+	return false, &relay.RetryAtError{At: next}
 }
 
 func (store Store) queryOpeningDeliveries(
@@ -101,12 +96,6 @@ func (store Store) queryOpeningDeliveries(
 	work relay.Work,
 	pageSize int,
 ) (openingDeliveryPage, error) {
-	// An unknown opening consumes both a recovery Delivery mutation and an
-	// opening-revision fence in the same TransactWriteItems. Capping dependency
-	// pages at 49 leaves room for every fence and the outbox checkpoint.
-	if pageSize > 49 {
-		pageSize = 49
-	}
 	values, err := attributevalue.MarshalMap(map[string]string{
 		":pk": "NOTIFICATION_OUTBOX#" + work.DependsOnOutboxID, ":delivery_prefix": "DELIVERY#",
 	})
@@ -133,22 +122,10 @@ func (store Store) queryOpeningDeliveries(
 	page := openingDeliveryPage{Deliveries: make([]openingDelivery, 0, len(output.Items))}
 	for _, item := range output.Items {
 		var delivery openingDelivery
-		if err := attributevalue.UnmarshalMap(item, &delivery); err != nil {
-			return openingDeliveryPage{}, fmt.Errorf("decode opening delivery: %w", err)
-		}
-		state := notifications.DeliveryState(delivery.State)
-		if delivery.EntityType != "notification_delivery" || delivery.TenantID != work.TenantID ||
-			delivery.OutboxID != work.DependsOnOutboxID || delivery.EventID != work.EventID ||
-			delivery.RuleID != work.RuleID || delivery.Kind != "opening" || delivery.Channel != string(work.Channel) ||
-			delivery.PK != "NOTIFICATION_OUTBOX#"+work.DependsOnOutboxID ||
-			delivery.SK != "DELIVERY#"+delivery.DeliveryID || delivery.RecipientID == "" ||
-			state.Validate() != nil || delivery.Revision < 1 {
-			return openingDeliveryPage{}, fmt.Errorf("opening delivery is malformed")
-		}
-		if (work.Channel == notifications.ChannelEmail && delivery.NormalizedEmail == "") ||
-			(work.Channel == notifications.ChannelTelegram &&
-				(delivery.DestinationID == "" || delivery.TelegramChatID <= 0)) {
-			return openingDeliveryPage{}, fmt.Errorf("opening delivery destination is malformed")
+		if attributevalue.UnmarshalMap(item, &delivery) != nil ||
+			delivery.validate(work, work.DependsOnOutboxID) != nil {
+			page.Malformed++
+			continue
 		}
 		page.Deliveries = append(page.Deliveries, delivery)
 	}
@@ -159,24 +136,4 @@ func (store Store) queryOpeningDeliveries(
 		}
 	}
 	return page, nil
-}
-
-func (store Store) currentMembershipActive(
-	ctx context.Context,
-	tenantID string,
-	recipientID string,
-) (bool, error) {
-	item, err := store.getConsistent(ctx, "TENANT#"+tenantID, "MEMBER#"+recipientID)
-	if err != nil || len(item) == 0 {
-		return false, err
-	}
-	var member memberSnapshot
-	if err := attributevalue.UnmarshalMap(item, &member); err != nil {
-		return false, fmt.Errorf("decode current membership: %w", err)
-	}
-	if member.EntityType != "tenant_member" || member.TenantID != tenantID ||
-		member.RecipientID != recipientID || member.Role == "" || member.Version < 1 {
-		return false, fmt.Errorf("current membership is malformed")
-	}
-	return member.Status == "active", nil
 }

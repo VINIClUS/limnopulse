@@ -69,10 +69,7 @@ func deployment(desired, available int) WorkloadState {
 
 func runMonitor(t *testing.T, states map[string]WorkloadState) (*fakeWorkloads, *fakeCloudWatch, Summary, error) {
 	t.Helper()
-	table, err := EmbeddedTable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	table := tableWithDeployment(t)
 	workloads := &fakeWorkloads{states: states}
 	publisher := &fakeCloudWatch{}
 	summary, err := Monitor{Workloads: workloads, Publisher: publisher, Now: func() time.Time { return testNow }}.Run(context.Background(), table)
@@ -89,12 +86,11 @@ func TestMonitorPublishesHealthForEnabledRolesOnly(t *testing.T) {
 		{"nothing installed", nil, map[string]float64{}},
 		{"everything suspended or scaled to zero", map[string]WorkloadState{
 			"alert-evaluator": cronJob(true, ago(10)), "notification-relay": cronJob(true, ago(10)),
-			"worker-monitor": cronJob(true, ago(10)), "email-worker": deployment(0, 0),
-			"ses-feedback-worker": deployment(0, 0), "telegram-worker": deployment(0, 0),
+			"worker-monitor": cronJob(true, ago(10)), "sample-consumer": deployment(0, 0),
 		}, map[string]float64{}},
 		{"fresh cronjob and available deployment", map[string]WorkloadState{
-			"alert-evaluator": cronJob(false, ago(61)), "email-worker": deployment(1, 1),
-		}, map[string]float64{"alert-evaluator": 1, "email-worker": 1}},
+			"alert-evaluator": cronJob(false, ago(61)), "sample-consumer": deployment(1, 1),
+		}, map[string]float64{"alert-evaluator": 1, "sample-consumer": 1}},
 		{"stale cronjob", map[string]WorkloadState{
 			"alert-evaluator": cronJob(false, ago(181)),
 		}, map[string]float64{"alert-evaluator": 0}},
@@ -117,8 +113,8 @@ func TestMonitorPublishesHealthForEnabledRolesOnly(t *testing.T) {
 			"alert-evaluator": withRun(cronJob(false, ago(61)), RunSucceeded),
 		}, map[string]float64{"alert-evaluator": 1}},
 		{"deployment with no available replica", map[string]WorkloadState{
-			"telegram-worker": deployment(1, 0),
-		}, map[string]float64{"telegram-worker": 0}},
+			"sample-consumer": deployment(1, 0),
+		}, map[string]float64{"sample-consumer": 0}},
 		{"the monitor reports itself healthy without a success", map[string]WorkloadState{
 			"worker-monitor": cronJob(false, time.Time{}),
 		}, map[string]float64{"worker-monitor": 1}},
@@ -148,8 +144,8 @@ func TestMonitorQueriesOnlyRolesWithWorkloadHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"CronJob/alert-evaluator", "CronJob/notification-relay", "Deployment/email-worker",
-		"Deployment/ses-feedback-worker", "Deployment/telegram-worker", "CronJob/worker-monitor",
+		"CronJob/alert-evaluator", "CronJob/notification-relay", "CronJob/worker-monitor",
+		"Deployment/sample-consumer",
 	}
 	if len(workloads.queried) != len(want) {
 		t.Fatalf("queried %v, want %v", workloads.queried, want)
@@ -162,7 +158,7 @@ func TestMonitorQueriesOnlyRolesWithWorkloadHealth(t *testing.T) {
 }
 
 func TestMonitorPublishesUnderTheTableNames(t *testing.T) {
-	_, publisher, _, err := runMonitor(t, map[string]WorkloadState{"email-worker": deployment(1, 1)})
+	_, publisher, _, err := runMonitor(t, map[string]WorkloadState{"sample-consumer": deployment(1, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,9 +183,9 @@ func TestMonitorPublishesNothingWhenAQueryFails(t *testing.T) {
 }
 
 func TestMonitorReportsAFailedPublishAsARuntimeFailure(t *testing.T) {
-	table, _ := EmbeddedTable()
+	table := tableWithDeployment(t)
 	publisher := &fakeCloudWatch{err: errors.New("throttled")}
-	workloads := &fakeWorkloads{states: map[string]WorkloadState{"email-worker": deployment(1, 1)}}
+	workloads := &fakeWorkloads{states: map[string]WorkloadState{"sample-consumer": deployment(1, 1)}}
 	summary, err := Monitor{Workloads: workloads, Publisher: publisher, Now: time.Now}.Run(context.Background(), table)
 	if err == nil || summary.Published != 0 {
 		t.Fatalf("err %v published %d", err, summary.Published)

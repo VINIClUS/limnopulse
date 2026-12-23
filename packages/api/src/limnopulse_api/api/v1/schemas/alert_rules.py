@@ -1,11 +1,10 @@
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from limnopulse_api.api.v1.schemas.common import VersionedResponse
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
-    AlertChannel,
     AlertDuration,
     AlertMetricKey,
     AlertOperator,
@@ -29,19 +28,8 @@ class AlertRuleDefinition(BaseModel):
     window: AlertDuration
     duration: AlertDuration
     severity: AlertSeverity
-    channels: tuple[AlertChannel, ...] = Field(min_length=1)
     cooldown_seconds: int = Field(ge=60, le=86_400)
     enabled: bool
-
-    @field_validator("channels")
-    @classmethod
-    def channels_must_be_unique(
-        cls,
-        value: tuple[AlertChannel, ...],
-    ) -> tuple[AlertChannel, ...]:
-        if len(set(value)) != len(value):
-            raise ValueError("channels must be unique")
-        return value
 
     @model_validator(mode="after")
     def device_metrics_require_component(self) -> Self:
@@ -64,19 +52,8 @@ class AlertRuleUpdate(BaseModel):
     window: AlertDuration | None = None
     duration: AlertDuration | None = None
     severity: AlertSeverity | None = None
-    channels: tuple[AlertChannel, ...] | None = Field(default=None, min_length=1)
     cooldown_seconds: int | None = Field(default=None, ge=60, le=86_400)
     enabled: bool | None = None
-
-    @field_validator("channels")
-    @classmethod
-    def channels_must_be_unique(
-        cls,
-        value: tuple[AlertChannel, ...] | None,
-    ) -> tuple[AlertChannel, ...] | None:
-        if value is not None and len(set(value)) != len(value):
-            raise ValueError("channels must be unique")
-        return value
 
     @model_validator(mode="after")
     def require_non_null_change(self) -> Self:
@@ -112,7 +89,6 @@ class AlertRuleResponse(VersionedResponse):
     window: str
     duration: str
     severity: AlertSeverity
-    channels: tuple[AlertChannel, ...]
     cooldown_seconds: int
     enabled: bool
     replaces_rule_id: str | None = None

@@ -20,6 +20,14 @@ class MembershipService:
         self.cache = cache
         self.membership_ttl_seconds = membership_ttl_seconds
 
+    async def read_active_membership(self, cognito_sub: str, tenant_id: str) -> Membership | None:
+        membership = await self.domain_repository.get_membership(
+            cognito_sub, tenant_id, consistent=True
+        )
+        if membership is None or membership.status != "active":
+            return None
+        return membership
+
     async def get_active_membership(self, cognito_sub: str, tenant_id: str) -> Membership | None:
         cache_key = self._cache_key(cognito_sub)
         if self.cache is not None:
@@ -44,9 +52,6 @@ class MembershipService:
                     self.membership_ttl_seconds,
                 )
         return membership
-
-    async def is_active(self, recipient_id: str, tenant_id: str) -> bool:
-        return await self.get_active_membership(recipient_id, tenant_id) is not None
 
     def _membership_from_cached(
         self,

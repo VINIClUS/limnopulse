@@ -1,6 +1,6 @@
 # ADR-013 — `/v1` remains compatible; generalized device domain is `/v2`.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) removed the `/v1` notification preference and Telegram binding routes and the `channels` field of `/v1` alert rules.
 
 **Superseded in part by P5 (#18).** `/v2` is always mounted and has no flag rollback. P5 removed the `/v1` readings and metrics routes; `/v1` Pond responses carry `asset_id`, Device responses carry `default_component_id`, and `/v1` alert rules and events use `asset_id`, `component_id` and `metric_key`.
 

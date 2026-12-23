@@ -88,7 +88,7 @@ func goEncodeBaseState(t *testing.T, vectors valueVectors) alertevaluator.State 
 	if err := json.Unmarshal(vectors.GoEncodeBaseState, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.ActiveEventID == "" || len(state.OpeningOutboxes) == 0 || state.CooldownUntil.IsZero() {
+	if state.ActiveEventID == "" || state.CooldownUntil.IsZero() {
 		t.Fatalf("go_encode_base_state is incomplete: %#v", state)
 	}
 	return state
@@ -186,7 +186,7 @@ type mainBranchState struct {
 	ActiveEventID            string
 	ActiveStatus             alertevaluator.EventStatus
 	ActiveOpenedAt           time.Time
-	OpeningOutboxes          map[alertevaluator.Channel]string
+	OpeningOutboxes          map[string]string
 	CooldownUntil            time.Time
 	LastNotifiedEventID      string
 	SuppressionSourceEventID string
@@ -212,7 +212,7 @@ func TestOldEvaluatorRewriteOfVersionTwoStateFallsBackToLegacyDecode(t *testing.
 		}
 		assertMeasurement(t, vector.Name+" after old rewrite", state.LastValue, *vector.ExpectedAfterOldGoRewrite)
 		if state.Mode != old.Mode || state.ActiveEventID != old.ActiveEventID || state.LastQuality != old.LastQuality ||
-			!state.CooldownUntil.Equal(old.CooldownUntil) || state.OpeningOutboxes[alertevaluator.ChannelEmail] != old.OpeningOutboxes[alertevaluator.ChannelEmail] {
+			!state.CooldownUntil.Equal(old.CooldownUntil) {
 			t.Fatalf("%s: old rewrite lost lifecycle fields: %#v", vector.Name, state)
 		}
 		checked++
@@ -399,9 +399,6 @@ func recoveryCommit(t *testing.T, value alertevaluator.Measurement) []types.Tran
 	slot := time.Date(2026, 7, 15, 12, 5, 45, 0, time.UTC)
 	current := alertevaluator.State{
 		Mode: alertevaluator.ModeActive, ActiveEventID: "alert_existing", ActiveStatus: alertevaluator.StatusOpen,
-		OpeningOutboxes: map[alertevaluator.Channel]string{
-			alertevaluator.ChannelEmail: "outbox_open_email", alertevaluator.ChannelTelegram: "outbox_open_telegram",
-		},
 	}
 	clean := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Value: value}
 	decision := alertevaluator.Decide(work.Rule.Rule, current, clean, time.Minute)
@@ -415,7 +412,7 @@ func recoveryCommit(t *testing.T, value alertevaluator.Measurement) []types.Tran
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 6 || items[2].Update == nil {
+	if len(items) != 5 || items[2].Update == nil {
 		t.Fatalf("recovery transaction shape = %#v", items)
 	}
 	return items
@@ -438,8 +435,8 @@ func TestDynamoDBValueVectorsForEveryValueAttribute(t *testing.T) {
 				t.Fatalf("%s: present vector needs one N attribute: %#v", vector.Name, vector.Attribute)
 			}
 			_, items := openingCommit(t, vector.Value.measurement())
-			if len(items) != 6 {
-				t.Fatalf("%s: opening transaction has %d items, want rule + state + event + transition + 2 outboxes", vector.Name, len(items))
+			if len(items) != 5 {
+				t.Fatalf("%s: opening transaction has %d items, want rule + state + event + transition + outbox", vector.Name, len(items))
 			}
 			numberAttribute(t, vector.Name+" rule :value", items[0].Update.ExpressionAttributeValues[":value"], want)
 			numberAttribute(t, vector.Name+" event last_evaluation_value", items[2].Put.Item["last_evaluation_value"], want)
@@ -509,7 +506,6 @@ func TestCommitRefusesToOpenOrResolveWithoutADeterminateValue(t *testing.T) {
 	slot := time.Date(2026, 7, 15, 12, 5, 45, 0, time.UTC)
 	current := alertevaluator.State{
 		Mode: alertevaluator.ModeActive, ActiveEventID: "alert_existing", ActiveStatus: alertevaluator.StatusOpen,
-		OpeningOutboxes: map[alertevaluator.Channel]string{alertevaluator.ChannelEmail: "outbox_open_email"},
 	}
 	clean := alertevaluator.Evaluation{Slot: slot, Quality: alertevaluator.QualitySufficient, Value: alertevaluator.Measured(8.1)}
 	decision := alertevaluator.Decide(work.Rule.Rule, current, clean, time.Minute)
@@ -606,7 +602,7 @@ func TestCommitRecordsSufficientWithoutValueAsInsufficient(t *testing.T) {
 func TestCommitIdentityDoesNotDependOnTheValue(t *testing.T) {
 	type identity struct {
 		token, eventID string
-		outboxes       []string
+		outbox         string
 	}
 	identities := map[string]identity{}
 	for _, value := range []float64{0, 4.2, -3.5} {
@@ -616,9 +612,7 @@ func TestCommitIdentityDoesNotDependOnTheValue(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := identity{token: *client.transactInput.ClientRequestToken, eventID: request.Decision.EventID}
-		for _, outbox := range request.Decision.Outboxes {
-			got.outboxes = append(got.outboxes, outbox.OutboxID)
-		}
+		got.outbox = request.Decision.Outbox.OutboxID
 		identities[fmt.Sprint(value)] = got
 	}
 	if !reflect.DeepEqual(identities["0"], identities["4.2"]) || !reflect.DeepEqual(identities["0"], identities["-3.5"]) {

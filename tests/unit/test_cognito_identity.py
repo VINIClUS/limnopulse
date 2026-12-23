@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+import tomllib
+from pathlib import Path
 from threading import get_ident
 from typing import Any
 
@@ -8,6 +9,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from limnopulse_api.services.cognito_identity import (
     COGNITO_GET_USER_SCOPE,
     CognitoIdentityVerifier,
+    DevIdentityVerifier,
 )
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.core.errors import (
@@ -16,7 +18,6 @@ from limnopulse_core.core.errors import (
     IdentityServiceUnavailableError,
 )
 
-NOW = datetime(2026, 7, 16, 12, 0, tzinfo=UTC)
 TOKEN = "same-validated-access-token"
 
 
@@ -66,14 +67,11 @@ async def test_get_user_uses_same_token_and_returns_normalized_ascii_identity() 
     client = FakeCognitoClient(attributes())
     event_loop_thread = get_ident()
 
-    identity = await CognitoIdentityVerifier(client, clock=lambda: NOW).verify(principal())
+    address = await CognitoIdentityVerifier(client).verify(principal())
 
     assert client.calls == [{"AccessToken": TOKEN}]
     assert client.thread_ids[0] != event_loop_thread
-    assert identity.address == "User@xn--bcher-kva.example"
-    assert identity.verified is True
-    assert identity.checked_at == NOW
-    assert identity.identity_source == "cognito_get_user"
+    assert address == "User@xn--bcher-kva.example"
 
 
 @pytest.mark.asyncio
@@ -141,3 +139,28 @@ async def test_get_user_maps_service_and_transport_failures_to_unavailable(
 ) -> None:
     with pytest.raises(IdentityServiceUnavailableError):
         await CognitoIdentityVerifier(FakeCognitoClient(error=error)).verify(principal())
+
+
+@pytest.mark.asyncio
+async def test_development_verifier_returns_the_supplied_ascii_address() -> None:
+    identity = Principal(cognito_sub="sub_1", email="dev@b\u00fccher.example")
+
+    assert await DevIdentityVerifier().verify(identity) == "dev@xn--bcher-kva.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "email",
+    [None, "not-an-email", "\u03b4\u03bf\u03ba\u03b9\u03bc\u03ae@example.com"],
+    ids=["absent", "invalid", "smtputf8"],
+)
+async def test_development_verifier_rejects_unusable_email(email: str | None) -> None:
+    with pytest.raises(IdentityEmailError):
+        await DevIdentityVerifier().verify(Principal(cognito_sub="sub_1", email=email))
+
+
+def test_api_package_declares_email_validator_dependency() -> None:
+    api_manifest = Path(__file__).resolve().parents[2] / "packages/api/pyproject.toml"
+    project = tomllib.loads(api_manifest.read_text())["project"]
+
+    assert any(dependency.startswith("email-validator>=") for dependency in project["dependencies"])

@@ -48,16 +48,13 @@ services:
     ports:
       - "8086:8086"
 
-  # The Telegram Bot API fake for the local Telegram worker and the notification
-  # integration test. ADR-020: the Go workers themselves run as executables, not in
-  # Compose (scripts/dev/run_worker.sh).
-  telegram-bot-api-fake:
+  novu-fake:
     profiles: ["notifications"]
     image: wiremock/wiremock:3.13.1-alpine
     ports:
       - "127.0.0.1:8089:8080"
     volumes:
-      - ./compose/wiremock/telegram:/home/wiremock/mappings:ro
+      - ./compose/wiremock/novu:/home/wiremock/mappings:ro
 
   kinesis-mock:
     profiles: ["ingestion"]

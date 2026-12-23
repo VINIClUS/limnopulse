@@ -19,7 +19,6 @@ ROOT = Path(__file__).resolve().parents[2]
 ENVIRONMENT = (
     "APP_ENV",
     "AUTH_MODE",
-    "TELEGRAM_WEBHOOK_ENABLED",
     "KINESIS_ENDPOINT_URL",
     "S3_ENDPOINT_URL",
     "TELEMETRY_ARCHIVE_BUCKET",

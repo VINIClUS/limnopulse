@@ -355,4 +355,6 @@ Recorded on dynamodb-local, all three exiting `0`:
 
 - A `/v1` POST with a `NaN` body returns `500`. This predates M1 and is tracked for P5.
 - AWS IoT, Stripe, canonical telemetry v2 writes, advanced health, Push/SMS, notification
-  policy and commands are not part of M1.
+  policy and commands are not part of M1. Notifications are delivered by Novu Cloud
+  ([ADR-024](adr/ADR-024-novu-cloud-delivers-notifications.md)); the route counts above are those of
+  M1 and predate it.

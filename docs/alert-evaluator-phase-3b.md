@@ -124,9 +124,10 @@ Metrics cover evaluated, delayed, fired, recovered, skipped and errored rules,
 plus run duration. Labels are intentionally low-cardinality.
 
 Alert Events, transitions, cooldown state and notification outboxes live in
-DynamoDB. Redis is optional and never authoritative. Phase 3B does not publish
-SQS messages and does not call SES or Telegram; outbox publication and delivery
-start at the Phase 3C boundary.
+DynamoDB. Redis is optional and never authoritative. Each opening or recovery
+creates one outbox intent, without a channel. The evaluator never calls a
+notification provider: the `notification-relay` hands the intent to Novu Cloud
+([ADR-024](adr/ADR-024-novu-cloud-delivers-notifications.md)).
 
 Recovery currently occurs on the first complete, sufficiently covered, fresh
 and valid clean window. `recovery_duration` and

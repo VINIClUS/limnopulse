@@ -102,6 +102,14 @@ def test_the_queue_vector_is_gone_and_the_stream_vector_replaces_it() -> None:
     assert set(_vector("streams.json")) == {"telemetry"}
 
 
+def test_the_relay_principal_contract_has_metrics_and_no_queue() -> None:
+    relay = _vector("iam_required.json")["go_roles"]["notification-relay"]
+
+    assert "cloudwatch:PutMetricData" in relay["operations"]
+    assert not [action for action in relay["operations"] if action.startswith("sqs:")]
+    assert not (COMMITTED / "ses_feedback_templates.json").exists()
+
+
 def test_the_telemetry_stream_vector_reads_the_code_constants() -> None:
     telemetry = _vector("streams.json")["telemetry"]
 

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Any, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from limnopulse_core.domain.entities import VersionedEntity
 from limnopulse_core.domain.metric_catalog import metric_definition
@@ -28,11 +28,6 @@ class AlertAggregation(StrEnum):
 class AlertSeverity(StrEnum):
     WARNING = "warning"
     CRITICAL = "critical"
-
-
-class AlertChannel(StrEnum):
-    EMAIL = "email"
-    TELEGRAM = "telegram"
 
 
 _DURATION_PATTERN = re.compile(r"^(?P<amount>[1-9][0-9]*)(?P<unit>[smh])$")
@@ -96,22 +91,11 @@ class AlertRule(VersionedEntity):
     window: AlertDuration
     duration: AlertDuration
     severity: AlertSeverity
-    channels: tuple[AlertChannel, ...] = Field(min_length=1)
     cooldown_seconds: int = Field(ge=60, le=86_400)
     enabled: bool
     replaces_rule_id: str | None = None
     replaced_by_rule_id: str | None = None
     evaluation_revision: int = Field(default=1, ge=1)
-
-    @field_validator("channels")
-    @classmethod
-    def channels_must_be_unique(
-        cls,
-        value: tuple[AlertChannel, ...],
-    ) -> tuple[AlertChannel, ...]:
-        if len(set(value)) != len(value):
-            raise ValueError("channels must be unique")
-        return value
 
     @model_validator(mode="after")
     def device_metrics_require_component(self) -> Self:

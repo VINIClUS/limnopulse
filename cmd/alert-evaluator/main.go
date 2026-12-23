@@ -92,7 +92,6 @@ func newRunner(config alertevaluator.RunConfig, dynamoClient *dynamodb.Client, q
 	return alertevaluator.Runner{
 		Store: dynamoadapter.Store{
 			Table: config.DynamoDBTable, Client: dynamoClient,
-			TelegramDeliveryEnabled: config.TelegramDeliveryEnabled,
 		},
 		Windows: influxadapter.WindowReader{Bucket: config.InfluxDBBucket, Querier: influxadapter.ClientQuerier{API: queryAPI}},
 	}

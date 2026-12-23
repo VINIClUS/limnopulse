@@ -13,20 +13,12 @@ ROOT = Path(__file__).resolve().parents[2]
 S1_ROLES = (
     "alert-evaluator",
     "notification-relay",
-    "email-worker",
-    "ses-feedback-worker",
-    "telegram-worker",
     "limnopulse-admin",
 )
 ONESHOT_ROLES = ("alert-evaluator", "notification-relay")
-CONTINUOUS_ROLES = ("email-worker", "ses-feedback-worker", "telegram-worker")
-WORKER_PACKAGE = MODULE + "internal/notifications/worker"
 WORKERPROC = MODULE + "internal/workerproc"
-FEEDBACK_PACKAGE = MODULE + "internal/notifications/feedback"
-# Any SES SDK package (sesv2, sesv2/types, ...) or the email sender.
-SES_PACKAGE = re.compile(
-    r"^github\.com/aws/aws-sdk-go-v2/service/ses(?:v2)?(?:/|$)"
-    rf"|^{re.escape(MODULE)}internal/notifications/worker/ses(?:/|$)"
+RETIRED_SDK_PACKAGE = re.compile(
+    r"^github\.com/aws/aws-sdk-go-v2/service/(?:ses(?:v2)?|sqs|secretsmanager)(?:/|$)"
 )
 # Bare names, so a function value (`nap := time.Sleep`) counts as much as a call.
 TIMER_NAMES = r"(?:Sleep|Tick|NewTicker|NewTimer|After|AfterFunc|Ticker|Timer)\b"
@@ -38,38 +30,18 @@ MAIN_ENV_READS = r"(?:Getenv|Environ|ExpandEnv)\b"
 # a credential, and nowhere else.
 SECRET_KEYS = {
     "INFLUXDB_TOKEN": {"internal/alertevaluator/config.go", "cmd/alert-evaluator/main.go"},
-    "REDIS_PASSWORD": {
-        "internal/notifications/telegramworker/config/config.go",
-        "cmd/telegram-worker/main.go",
+    "NOVU_SECRET_KEY": {
+        "internal/notifications/relay/config/config.go",
+        "cmd/notification-relay/main.go",
     },
 }
+REQUIRED_LABEL = re.compile(r'\{name: "[A-Z_]+", value:')
 
 
-# Each continuous role's loader and the package whose shutdown constants it uses.
-# The feedback worker reuses the email worker's drain constant.
-STOP_CONSTANTS = {
-    "email-worker": (
-        "internal/notifications/worker/config/config.go",
-        "internal/notifications/worker/config/config.go",
-    ),
-    "ses-feedback-worker": (
-        "internal/notifications/feedback/config/config.go",
-        "internal/notifications/worker/config/config.go",
-    ),
-    "telegram-worker": (
-        "internal/notifications/telegramworker/config/config.go",
-        "internal/notifications/telegramworker/config/config.go",
-    ),
-}
 # Every configuration error names its setting, so a 78 exit's failure line can (ADR-020).
 SETTING_LOADERS = (
     "internal/alertevaluator/config.go",
     "internal/notifications/relay/config/config.go",
-    "internal/notifications/worker/config/config.go",
-    "internal/notifications/feedback/config/config.go",
-    "internal/notifications/telegramworker/config/config.go",
-    "cmd/email-worker/main.go",
-    "cmd/telegram-worker/main.go",
     "cmd/limnopulse-admin/main.go",
 )
 ERROR_CALL = re.compile(r'(?:fmt\.Errorf|errors\.New)\(\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*([\w.]+))?')
@@ -82,7 +54,6 @@ NAMED_SETTING = re.compile(
 NAME_ARGUMENT = re.compile(r"(?:^|\.)(?:key|name|flag|flagName)$")
 # Argument-shape errors name no setting; they are argv mistakes.
 ARGV_ERRORS = re.compile(r"positional arguments|^expected a command: ")
-STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`')
 
 
 def _production_files(directory: Path) -> list[Path]:
@@ -94,16 +65,6 @@ def _production_files(directory: Path) -> list[Path]:
 def _production_source(directory: Path) -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in _production_files(directory))
 
-
-def _ses_links(entrypoint: str) -> list[str]:
-    return sorted(package for package in closure(entrypoint) if SES_PACKAGE.search(package))
-
-
-def _seconds(path: str, name: str) -> int:
-    source = (ROOT / path).read_text(encoding="utf-8")
-    match = re.search(rf"^\s*{name}\s*=\s*(\d+) \* time\.Second$", source, re.MULTILINE)
-    assert match, (path, name)
-    return int(match.group(1))
 
 def _role(name: str) -> dict:
     return roles_by_name(load_roles())[name]
@@ -122,28 +83,11 @@ def test_each_role_has_its_own_executable(name: str) -> None:
     assert "func main() {" in main
 
 
-@pytest.mark.parametrize("name", S1_ROLES)
-def test_no_role_links_code_that_uses_the_multi_consumer_supervisor(name: str) -> None:
-    # The supervision moved to Kubernetes: no role multiplexes consumers in one process.
-    files = closure_files(f"cmd/{name}")
-    assert files
-    # ADR-020 S3 deleted the Supervisor with cmd/notifications; no file may bring it back.
-    assert not (ROOT / "internal/notifications/worker/supervisor.go").exists()
-    for file in files:
-        if file.package == WORKER_PACKAGE:
-            assert not re.search(r"\bSupervisor\b", file.code), file.relative
-        else:
-            assert not file.uses(WORKER_PACKAGE, r"Supervisor\b"), file.relative
-
-
 @pytest.mark.parametrize("name", ONESHOT_ROLES)
 def test_oneshot_closures_never_sleep_poll_or_supervise(name: str) -> None:
     for file in closure_files(f"cmd/{name}"):
-        assert not file.uses(WORKERPROC, r"Continuous\b"), file.relative
         assert "ReceiveMessage" not in file.code, file.relative
-        # workerproc's ticker and stall grace serve continuous roles only.
-        if file.package != WORKERPROC:
-            assert not file.uses("time", TIMER_NAMES), file.relative
+        assert not file.uses("time", TIMER_NAMES), file.relative
 
 
 @pytest.mark.parametrize("name", S1_ROLES)
@@ -160,7 +104,7 @@ def test_roles_read_settings_only_through_their_lookup(name: str) -> None:
             assert not file.uses("syscall", ENV_NAMES), file.relative
         for key, allowed in SECRET_KEYS.items():
             # A second literal in an allowed file is a second read, e.g. deps.LookupEnv(key).
-            count = file.code.count(f'"{key}"')
+            count = REQUIRED_LABEL.sub("{value:", file.code).count(f'"{key}"')
             assert count == (1 if file.relative in allowed else 0), (key, file.relative, count)
     # Exactly one os.LookupEnv in the whole main package: the injected lookup itself.
     assert len(lookups) == 1, [(file.relative, found) for file, found in lookups]
@@ -169,30 +113,11 @@ def test_roles_read_settings_only_through_their_lookup(name: str) -> None:
     assert re.search(rf"(?<![\w.])LookupEnv:\s*{re.escape(found)}\b", file.code), file.relative
 
 
-@pytest.mark.parametrize("name", CONTINUOUS_ROLES)
-def test_continuous_roles_run_under_workerproc_continuous_with_their_stall_limit(
-    name: str,
-) -> None:
-    role = _role(name)
-    assert role["lifecycle"] == "continuous"
-    main = _main(name)
-    assert f"stallAfter = {role['stall_after_seconds']} * time.Second" in main
-    assert f'roleName   = "{name}"' in main
-    assert "workerproc.Continuous{StallAfter: stallAfter, " in main
-    assert "LivenessFile: workerproc.LivenessPath(roleName)}" in main
-    assert "consumer.Role[" in main
-    # Continuous owns SIGTERM/SIGINT; a second handler would race its stop.
-    assert "signal.Notify" not in main
-    consumer = _production_source(ROOT / "internal/notifications/worker/consumer")
-    assert "supervisor.Run(ctx" in consumer
-    assert "workercmd.AWSLoaderFromEnv(lookup)" in consumer
-
-
 @pytest.mark.parametrize("name", ONESHOT_ROLES)
 def test_oneshot_roles_have_no_loop_sleep_or_supervisor(name: str) -> None:
     assert _role(name)["lifecycle"] == "oneshot"
     main = _production_source(ROOT / "cmd" / name)
-    for forbidden in ("for {", "time.Sleep", "workerproc.Continuous", "ReceiveMessage"):
+    for forbidden in ("for {", "time.Sleep", "ReceiveMessage"):
         assert forbidden not in main
     assert "signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)" in main
     assert "workercmd.AWSLoaderFromEnv(deps.LookupEnv)" in main
@@ -205,8 +130,6 @@ def test_alert_evaluator_is_run_only_and_the_backfills_moved_to_the_admin() -> N
     for command in (
         "backfill-schedule",
         "backfill-active-alert-index",
-        "backfill-relay",
-        "backfill-telegram",
     ):
         assert f'"{command}"' not in evaluator
         assert f'case "{command}":' in admin
@@ -216,24 +139,23 @@ def test_alert_evaluator_is_run_only_and_the_backfills_moved_to_the_admin() -> N
 
 def test_secrets_come_from_their_credentials_when_loaded() -> None:
     assert "influxdb-token" in _role("alert-evaluator")["credentials"]
-    assert "redis-password" in _role("telegram-worker")["credentials"]
+    assert "novu-secret-key" in _role("notification-relay")["credentials"]
     evaluator = _main("alert-evaluator")
-    telegram = _main("telegram-worker")
+    relay = _main("notification-relay")
     assert (
         "workercmd.SecretLookup(deps.LookupEnv, creds, workerproc.CredentialInfluxDBToken, "
         '"INFLUXDB_TOKEN")' in evaluator
     )
     assert "alertevaluator.LoadRunConfig(args[1:], lookup)" in evaluator
-    assert (
-        "Secret: &consumer.Secret{Credential: workerproc.CredentialRedisPassword, "
-        'Key: "REDIS_PASSWORD"}' in telegram
+    assert re.search(
+        r"workercmd\.SecretLookup\(\s*deps\.LookupEnv, creds, "
+        r'workerproc\.CredentialNovuSecretKey, "NOVU_SECRET_KEY",\s*\)',
+        relay,
     )
+    assert "relayconfig.Load(args, lookup)" in relay
     # AWS clients load only through workercmd, which applies the LoadCredential= keys.
     for directory in [ROOT / "cmd" / name for name in S1_ROLES] + [
-        ROOT / "internal/notifications/worker/compose",
-        ROOT / "internal/notifications/feedback/compose",
         ROOT / "internal/notifications/relay/compose",
-        ROOT / "internal/notifications/telegramworker/compose",
     ]:
         assert "LoadDefaultConfig" not in _production_source(directory), directory
     assert "creds.AWSLoadOptions()" in _production_source(ROOT / "internal/workercmd")
@@ -244,9 +166,6 @@ def test_secrets_come_from_their_credentials_when_loaded() -> None:
     (
         "internal/alertevaluator/config.go",
         "internal/notifications/relay/config/config.go",
-        "internal/notifications/worker/config/config.go",
-        "internal/notifications/feedback/config/config.go",
-        "internal/notifications/telegramworker/config/config.go",
         "cmd/limnopulse-admin/main.go",
     ),
 )
@@ -263,56 +182,23 @@ def test_flag_errors_are_configuration_errors_and_help_is_not(loader: str) -> No
 
 
 def test_admin_commands_parse_through_the_shared_helper() -> None:
-    for name in ("notifications.go", "alerts.go"):
+    for name in ("alerts.go",):
         source = (ROOT / "cmd/limnopulse-admin" / name).read_text(encoding="utf-8")
         assert "if err := parse(fs, args); err != nil {" in source
         assert "ParseFlags" not in source
         assert "fs.Parse(" not in source
 
 
-def test_email_and_ses_feedback_are_separate_processes_with_separate_loaders() -> None:
-    email = _main("email-worker")
-    feedback = _main("ses-feedback-worker")
-    assert "workerconfig.LoadEmail(args, lookup)" in email
-    assert "Run: workercompose.Run" in email
-    assert "feedbackconfig.Load(args, lookup)" in feedback
-    assert "Run: feedbackcompose.Run" in feedback
-
-    email_load = (ROOT / "internal/notifications/worker/config/config.go").read_text(
-        encoding="utf-8"
-    )
-    # Only the email loader is left; the combined jobs-and-feedback Load went with
-    # cmd/notifications.
-    assert "func LoadEmail(args []string, lookup LookupEnv) (RunConfig, error) {" in email_load
-    assert "func Load(" not in email_load
-    assert "SQS_SES_EVENTS_URL" not in email_load
-
-    email_links = closure("cmd/email-worker")
-    feedback_links = closure("cmd/ses-feedback-worker")
-    assert not any(package.startswith(FEEDBACK_PACKAGE) for package in email_links)
-    assert MODULE + "internal/notifications/feedback/compose" in feedback_links
-    assert MODULE + "internal/notifications/worker/compose" not in feedback_links
-
-
-@pytest.mark.parametrize("name", ("ses-feedback-worker", "telegram-worker"))
-def test_only_the_email_worker_links_ses(name: str) -> None:
-    assert _ses_links(f"cmd/{name}") == []
-    assert _ses_links("cmd/email-worker")
-
-
-@pytest.mark.parametrize("name", CONTINUOUS_ROLES)
-def test_a_stop_drains_and_flushes_within_the_stop_timeout(name: str) -> None:
-    # On SIGTERM a role drains in-flight work, then flushes telemetry; Kubernetes kills it after
-    # the grace period, which would cut a send or a delivery-state write short.
-    loader, constants = STOP_CONSTANTS[name]
-    source = (ROOT / loader).read_text(encoding="utf-8")
-    # The drain budget is a constant, not a setting an env file or flag could raise.
-    code = strip_comments(source)
-    assert re.search(r"DrainTimeout:\s+(?:workerconfig\.)?DrainTimeout,", code)
-    assert not [text for text in STRING_LITERAL.findall(code) if "drain" in text.lower()]
-    assert not re.search(r"&config\.DrainTimeout\b|config\.DrainTimeout\s*=[^=]", code)
-    budget = _seconds(constants, "DrainTimeout") + _seconds(constants, "OTLPFlushTimeout")
-    assert budget < _role(name)["timeout_stop_seconds"], (name, budget)
+@pytest.mark.parametrize("name", S1_ROLES)
+def test_no_role_links_a_retired_delivery_sdk_or_a_provider_sdk(name: str) -> None:
+    linked = closure(f"cmd/{name}")
+    assert linked
+    assert not [package for package in linked if RETIRED_SDK_PACKAGE.search(package)]
+    assert not [
+        package
+        for package in linked
+        if "novu" in package.lower() and not package.startswith(MODULE)
+    ]
 
 
 def test_the_legacy_duplication_exclusion_lives_only_as_long_as_cmd_notifications() -> None:

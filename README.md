@@ -61,7 +61,6 @@ Example creation body:
   "window": "5m",
   "duration": "3m",
   "severity": "critical",
-  "channels": ["email", "telegram"],
   "cooldown_seconds": 1800,
   "enabled": true
 }
@@ -70,9 +69,8 @@ Example creation body:
 PATCH accepts `expected_version` plus at least one mutable field. Tenant, asset, optional component, and metric key form the semantic identity and cannot be patched. To change identity, call `/replace` with a complete replacement body, `expected_version`, and an `Idempotency-Key` header between 8 and 128 characters. The same key and payload replays the result for 24 hours; reusing the key with another payload returns `409`.
 
 Phase 3B evaluates rules and transactionally stores opening and recovery
-outboxes. Phase 3C-A relays eligible email outboxes to SQS and delivers them
-through SES. Phase 3C-B adds verified Telegram binding and a separate Telegram
-queue/worker without changing the email delivery contract.
+outboxes. Phase 3C hands each outbox to Novu Cloud, which delivers it to the
+panel Inbox, email and Telegram (ADR-024).
 
 ## Alert Events and Evaluation
 
@@ -98,7 +96,7 @@ scripts/dev/run_worker.sh alert-evaluator run
 with the local settings in `scripts/dev/workers/<role>.env`, which point at the
 emulators' host ports; a variable already set in your shell wins. Compose runs no Go
 worker (ADR-020): production runs the same executables from the `go-workers` image as
-Kubernetes CronJobs and Deployments (epic #180).
+Kubernetes CronJobs (epic #180).
 
 The process exits after the owned work is complete. In production a CronJob
 starts it every 60 seconds.
@@ -107,63 +105,23 @@ sharding, schedule backfill, scheduler examples, exit codes and metrics.
 Before switching consumers to the active-alert index, follow the tenant-by-tenant
 rollout in [active-alert index operations](docs/alert-active-index-rollout.md).
 
-## Email Notifications
+## Notifications
 
-Phase 3C-A adds a one-shot notification relay plus the continuous email worker and
-SES feedback worker, each its own process (ADR-020). For a deterministic local run,
-initialize DynamoDB, start the fake email worker and the feedback worker (each in its
-own terminal), and invoke the relay:
+LimnoPulse decides who is notified and when; Novu Cloud renders and delivers
+([ADR-024](docs/adr/ADR-024-novu-cloud-delivers-notifications.md)). The one-shot
+`notification-relay` makes one Novu trigger per active member. It has no loop; in
+production a CronJob starts it every 60 seconds. DynamoDB holds the authoritative
+outbox and handoff state.
 
-```bash
-docker compose up -d dynamodb-local elasticmq
-python scripts/dev/init_dynamodb.py
-scripts/dev/run_worker.sh email-worker
-scripts/dev/run_worker.sh ses-feedback-worker
-scripts/dev/run_worker.sh notification-relay
-```
-
-The local email worker uses a fake successful sender; it never contacts SES. The
-relay has no loop; in production a CronJob starts it every 60 seconds. DynamoDB holds
-the authoritative delivery and attempt state, while SQS remains an at-least-once
-transport. Phase 3C-A adds no public Delivery or Attempt API.
-
-See [Phase 3C-A notification operations](docs/notifications-phase-3c-a.md) for
-cloud rollout order, relay backfill, SES prerequisites, replay, metrics, DLQ
-recovery, rollback and PII limits.
-
-## Telegram Notifications
-
-Phase 3C-B keeps Telegram enrollment in FastAPI and delivery in its own Go
-worker. The public `POST /webhooks/telegram` route authenticates Telegram with
-`X-Telegram-Bot-Api-Secret-Token`; it does not use Cognito and does not enable a
-preference. `/start <token>` only verifies the separate binding. Issuing the
-one-time token and changing `telegram_enabled` remain tenant-scoped,
-Cognito-authenticated operations with active membership checks.
-Hosted FastAPI requires an environment-specific `TELEGRAM_BOT_USERNAME`; the
-`limnopulse_local_bot` default is accepted only in local and test environments.
+The panel opens the Inbox, where a member sets preferences and connects Telegram,
+with a session for an active membership:
 
 ```text
-GET    /v1/tenants/{tenant_id}/me/telegram-binding
-POST   /v1/tenants/{tenant_id}/me/telegram-binding-token
-DELETE /v1/tenants/{tenant_id}/me/telegram-binding
-POST   /webhooks/telegram
+POST /v2/tenants/{tenant_id}/me/notification-session
 ```
 
-For local delivery, start the WireMock Bot API and the emulators, then the dedicated
-queue consumer (in its own terminal) and the relay:
-
-```bash
-docker compose --profile notifications up -d \
-  redis dynamodb-local elasticmq telegram-bot-api-fake
-scripts/dev/run_worker.sh telegram-worker
-scripts/dev/run_worker.sh notification-relay
-```
-
-DynamoDB owns binding, destination, preferences, deliveries, attempts and
-idempotency. Redis is only a fail-closed Telegram rate limiter. Telegram jobs
-contain no chat ID or rendered message, and Telegram jobs never enter the email
-queue. See [Phase 3C-B Telegram operations](docs/notifications-phase-3c-b.md)
-for secrets, backfill, rollout, rollback, retry semantics and DLQ handling.
+See the [notifications runbook](docs/runbooks/notifications-novu.md) for workflows,
+provider setup, diagnosis, key rotation, the kill switch and rollback.
 
 ## M1 v2 Domain API
 

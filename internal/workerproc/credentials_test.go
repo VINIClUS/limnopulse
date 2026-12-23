@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+func env(values map[string]string) LookupEnv {
+	return func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	}
+}
+
 func credentialDir(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -59,6 +66,7 @@ func TestCredentialsReadMountedFiles(t *testing.T) {
 		CredentialAWSAccessKeyID:     "AKIAEXAMPLE\n",
 		CredentialAWSSecretAccessKey: "secret-example\n",
 		CredentialInfluxDBToken:      "token-example",
+		CredentialNovuSecretKey:      "novu-example\n",
 	})
 	creds, err := CredentialsFromEnv(env(map[string]string{"CREDENTIALS_DIRECTORY": dir}))
 	if err != nil {
@@ -67,6 +75,10 @@ func TestCredentialsReadMountedFiles(t *testing.T) {
 	token, ok, err := creds.Lookup(CredentialInfluxDBToken)
 	if token != "token-example" || !ok || err != nil {
 		t.Fatalf("got %q, %v, %v", token, ok, err)
+	}
+	novu, ok, err := creds.Lookup("novu-secret-key")
+	if novu != "novu-example" || !ok || err != nil {
+		t.Fatalf("got %q, %v, %v", novu, ok, err)
 	}
 	provider, ok, err := creds.AWSProvider()
 	if !ok || err != nil {

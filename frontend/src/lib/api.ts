@@ -7,6 +7,8 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export const isAccessDenied = (error: unknown) =>
+  error instanceof ApiError && [401, 403].includes(error.status);
 async function request<T>(
   url: string,
   options: RequestInit,
@@ -72,6 +74,19 @@ export const api = <T>(
 ) => request<T>(`/v1${path}`, options, isPublic);
 export const v2 = <T>(path: string, options: RequestInit = {}) =>
   request<T>(`/v2${path}`, options, false);
+export type NotificationSession = {
+  application_identifier: string;
+  token: string;
+  expires_at: string;
+};
+export const createNotificationSession = (
+  tenantId: string,
+  signal?: AbortSignal,
+) =>
+  v2<NotificationSession>(`/tenants/${tenantId}/me/notification-session`, {
+    method: "POST",
+    signal,
+  });
 export type Tenant = {
   tenant_id: string;
   name: string;

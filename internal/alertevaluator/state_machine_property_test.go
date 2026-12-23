@@ -2,8 +2,6 @@ package alertevaluator
 
 import (
 	"math"
-	"reflect"
-	"sort"
 	"testing"
 	"time"
 
@@ -16,13 +14,6 @@ var evaluationQualities = []Quality{QualitySufficient, QualitySufficient, Qualit
 
 func ruleGenerator() *rapid.Generator[Rule] {
 	return rapid.Custom(func(t *rapid.T) Rule {
-		channels := rapid.SampledFrom([][]Channel{
-			nil,
-			{ChannelEmail},
-			{ChannelTelegram},
-			{ChannelEmail, ChannelTelegram},
-			{ChannelTelegram, ChannelEmail},
-		}).Draw(t, "channels")
 		return Rule{
 			TenantID:           rapid.SampledFrom([]string{"tnt_a", "tnt_b"}).Draw(t, "tenant"),
 			RuleID:             rapid.SampledFrom([]string{"rule_a", "rule_b"}).Draw(t, "rule"),
@@ -30,7 +21,6 @@ func ruleGenerator() *rapid.Generator[Rule] {
 			EvaluationRevision: rapid.Int64Range(1, 3).Draw(t, "revision"),
 			Duration:           time.Duration(rapid.IntRange(0, 5).Draw(t, "duration_minutes")) * time.Minute,
 			Cooldown:           time.Duration(rapid.IntRange(0, 30).Draw(t, "cooldown_minutes")) * time.Minute,
-			Channels:           channels,
 		}
 	})
 }
@@ -49,17 +39,6 @@ func evaluationAt(t *rapid.T, slot time.Time, missed int) Evaluation {
 	}
 }
 
-func copyState(state State) State {
-	copied := state
-	if state.OpeningOutboxes != nil {
-		copied.OpeningOutboxes = make(map[Channel]string, len(state.OpeningOutboxes))
-		for channel, outboxID := range state.OpeningOutboxes {
-			copied.OpeningOutboxes[channel] = outboxID
-		}
-	}
-	return copied
-}
-
 func checkOpening(t *rapid.T, rule Rule, previous State, evaluation Evaluation, decision Decision) {
 	next := decision.Next
 	if previous.Mode == ModeActive || next.Mode != ModeActive || decision.EventID != EventID(rule, evaluation.Slot) ||
@@ -67,50 +46,41 @@ func checkOpening(t *rapid.T, rule Rule, previous State, evaluation Evaluation, 
 		t.Fatalf("bad opening from %+v: %+v", previous, decision)
 	}
 	if decision.Transition == TransitionSuppressed {
-		if !previous.CooldownUntil.After(evaluation.Slot) || next.ActiveStatus != StatusSuppressed || len(decision.Outboxes) != 0 {
+		if !previous.CooldownUntil.After(evaluation.Slot) || next.ActiveStatus != StatusSuppressed || decision.Outbox != nil {
 			t.Fatalf("bad suppression from %+v: %+v", previous, decision)
 		}
 		return
 	}
 	if previous.CooldownUntil.After(evaluation.Slot) || next.ActiveStatus != StatusOpen ||
-		!next.CooldownUntil.Equal(evaluation.Slot.Add(rule.Cooldown)) || len(decision.Outboxes) != len(rule.Channels) {
+		!next.CooldownUntil.Equal(evaluation.Slot.Add(rule.Cooldown)) {
 		t.Fatalf("bad open from %+v: %+v", previous, decision)
 	}
-	for index, outbox := range decision.Outboxes {
-		want := OutboxID(decision.EventID, rule.Channels[index], OutboxOpening)
-		if outbox.Channel != rule.Channels[index] || outbox.OutboxID != want || outbox.Kind != OutboxOpening ||
-			outbox.Status != OutboxReady || next.OpeningOutboxes[outbox.Channel] != want {
-			t.Fatalf("bad opening outbox %+v", outbox)
-		}
+	want := OutboxDecision{
+		OutboxID: OutboxID(decision.EventID, OutboxOpening), Kind: OutboxOpening, Status: OutboxReady,
+	}
+	if decision.Outbox == nil || *decision.Outbox != want {
+		t.Fatalf("bad opening outbox %+v", decision.Outbox)
 	}
 }
 
 func checkRecovery(t *rapid.T, previous State, decision Decision) {
 	next := decision.Next
 	if previous.Mode != ModeActive || next.Mode != ModeHealthy || next.ActiveEventID != "" ||
-		decision.ResolvedEventID != previous.ActiveEventID || next.OpeningOutboxes != nil {
+		decision.ResolvedEventID != previous.ActiveEventID {
 		t.Fatalf("bad recovery from %+v: %+v", previous, decision)
 	}
 	if previous.ActiveStatus == StatusSuppressed {
-		if len(decision.Outboxes) != 0 {
-			t.Fatalf("suppressed episode recovered with outboxes %+v", decision.Outboxes)
+		if decision.Outbox != nil {
+			t.Fatalf("suppressed episode recovered with outbox %+v", decision.Outbox)
 		}
 		return
 	}
-	if len(decision.Outboxes) != len(previous.OpeningOutboxes) {
-		t.Fatalf("recovery outboxes %+v for openings %+v", decision.Outboxes, previous.OpeningOutboxes)
+	want := OutboxDecision{
+		OutboxID: OutboxID(previous.ActiveEventID, OutboxRecovery), Kind: OutboxRecovery, Status: OutboxBlocked,
+		DependsOnOutboxID: OutboxID(previous.ActiveEventID, OutboxOpening),
 	}
-	channels := make([]string, 0, len(decision.Outboxes))
-	for _, outbox := range decision.Outboxes {
-		channels = append(channels, string(outbox.Channel))
-		if outbox.Kind != OutboxRecovery || outbox.Status != OutboxBlocked ||
-			outbox.DependsOnOutboxID != previous.OpeningOutboxes[outbox.Channel] ||
-			outbox.OutboxID != OutboxID(previous.ActiveEventID, outbox.Channel, OutboxRecovery) {
-			t.Fatalf("bad recovery outbox %+v", outbox)
-		}
-	}
-	if !sort.StringsAreSorted(channels) {
-		t.Fatalf("recovery outboxes out of channel order: %v", channels)
+	if decision.Outbox == nil || *decision.Outbox != want {
+		t.Fatalf("bad recovery outbox %+v", decision.Outbox)
 	}
 }
 
@@ -125,14 +95,11 @@ func TestDecideKeepsTheIncidentLifecycleConsistent(t *testing.T) {
 			missed := rapid.SampledFrom([]int{0, 0, 0, 0, 1, 3}).Draw(t, "missed")
 			slot = slot.Add(decideCadence * time.Duration(missed+1))
 			evaluation := evaluationAt(t, slot, missed)
-			previous := copyState(state)
+			previous := state
 
 			decision := Decide(rule, state, evaluation, decideCadence)
 			next := decision.Next
 
-			if !reflect.DeepEqual(state, previous) {
-				t.Fatalf("Decide mutated its input state")
-			}
 			if next.Mode != ModeHealthy && next.Mode != ModePending && next.Mode != ModeActive {
 				t.Fatalf("unknown mode %q", next.Mode)
 			}
@@ -151,7 +118,7 @@ func TestDecideKeepsTheIncidentLifecycleConsistent(t *testing.T) {
 				checkRecovery(t, previous, decision)
 				open--
 			case TransitionNone:
-				if next.ActiveEventID != previous.ActiveEventID || len(decision.Outboxes) != 0 {
+				if next.ActiveEventID != previous.ActiveEventID || decision.Outbox != nil {
 					t.Fatalf("no transition changed the incident: %+v -> %+v", previous, decision)
 				}
 			default:

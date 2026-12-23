@@ -39,8 +39,8 @@ EXPECTED_INVENTORY_METADATA = {
     ),
     "Alert evaluator and durable notifications": (
         "implemented",
-        "Preserve the evaluator and ledger; generalize metric, destination, policy, and provider "
-        "boundaries additively.",
+        "Preserve the evaluator and the durable outbox; hand content, channels, preferences and "
+        "delivery to Novu Cloud (ADR-024).",
         "Phases 6–7A",
     ),
     "OpenTofu cloud foundation": (
@@ -95,6 +95,7 @@ EXPECTED_ADR_FILES = (
     "ADR-021-delivery-is-gitops-on-k3s.md",
     "ADR-022-iot-core-is-the-only-device-ingress.md",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md",
+    "ADR-024-novu-cloud-delivers-notifications.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -174,6 +175,10 @@ EXPECTED_ADR_TITLES = {
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md": (
         "# ADR-023 — Telemetry streams through Kinesis to a self-hosted Flink job."
     ),
+    "ADR-024-novu-cloud-delivers-notifications.md": (
+        "# ADR-024 — Novu Cloud delivers notifications; LimnoPulse decides who is notified "
+        "and when."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -203,15 +208,24 @@ EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-021-delivery-is-gitops-on-k3s.md": "Delivery after the Compose production path",
     "ADR-022-iot-core-is-the-only-device-ingress.md": "After the Phase 5 AWS IoT cutover",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md": "After the ADR-022 cutover",
+    "ADR-024-novu-cloud-delivers-notifications.md": "Before notifications run in production",
 }
-ADR_STATUS_NOTES_ON_ADR_023 = frozenset(
-    {
-        "ADR-016-eventbridge-is-selective-sqs-is-durable.md",
-        "ADR-020-each-worker-role-is-a-supervised-process.md",
-        "ADR-021-delivery-is-gitops-on-k3s.md",
-        "ADR-022-iot-core-is-the-only-device-ingress.md",
-    }
-)
+ADR_STREAMING = "ADR-023-telemetry-streams-through-kinesis-and-flink.md"
+ADR_NOVU = "ADR-024-novu-cloud-delivers-notifications.md"
+ADR_STATUS_AMENDMENTS = {
+    "ADR-013-v1-remains-compatible-v2-is-generalized.md": (ADR_NOVU,),
+    "ADR-016-eventbridge-is-selective-sqs-is-durable.md": (ADR_STREAMING, ADR_NOVU),
+    "ADR-019-redis-valkey-is-optional-acceleration.md": (ADR_NOVU,),
+    "ADR-020-each-worker-role-is-a-supervised-process.md": (ADR_STREAMING, ADR_NOVU),
+    "ADR-021-delivery-is-gitops-on-k3s.md": (ADR_STREAMING,),
+    "ADR-022-iot-core-is-the-only-device-ingress.md": (ADR_STREAMING,),
+    "ADR-023-telemetry-streams-through-kinesis-and-flink.md": (ADR_NOVU,),
+}
+ADR_SUPERSEDED_BY = {
+    "ADR-011-limnopulse-owns-notification-semantics.md": ADR_NOVU,
+    "ADR-017-sns-is-provider-feedback-not-notification-service.md": ADR_NOVU,
+    "ADR-018-eum-push-and-sms-are-provider-adapters.md": ADR_NOVU,
+}
 EXPECTED_ADR_SECTION_HEADINGS = (
     "## Context",
     "## Decision",
@@ -2467,6 +2481,17 @@ def test_inventory_rejects_missing_evidence_path(tmp_path: Path) -> None:
         inventory_rows(inventory_path)
 
 
+def adr_status_is_expected(filename: str, status: str) -> bool:
+    successor = ADR_SUPERSEDED_BY.get(filename)
+    if successor is not None:
+        return status == f"Superseded by [{successor[:7]}]({successor})"
+    amendments = ADR_STATUS_AMENDMENTS.get(filename)
+    if amendments is None:
+        return status == "Accepted"
+    linked = tuple(re.findall(r"\]\((ADR-[^)]+\.md)\)", status))
+    return status.startswith("Accepted. ") and linked == amendments
+
+
 def assert_adr_inventory(adr_root: Path) -> None:
     index_path = adr_root / "README.md"
     assert index_path.is_file(), "missing docs/adr/README.md"
@@ -2508,15 +2533,9 @@ def assert_adr_inventory(adr_root: Path) -> None:
                 flags=re.MULTILINE,
             )
         )
-        if filename in ADR_STATUS_NOTES_ON_ADR_023:
-            assert len(status_lines) == 1 and re.fullmatch(
-                r"Accepted\. .*\]\(ADR-023-telemetry-streams-through-kinesis-and-flink\.md\).*",
-                status_lines[0],
-            ), f"dedicated ADR status must be Accepted with an ADR-023 note: {filename}"
-        else:
-            assert status_lines == ("Accepted",), (
-                f"dedicated ADR status must be exactly Accepted: {filename}"
-            )
+        assert len(status_lines) == 1 and adr_status_is_expected(filename, status_lines[0]), (
+            f"dedicated ADR status does not match the expected status: {filename}"
+        )
         decision = re.search(
             r"(?ms)^## Decision\n\n(.*?)(?=^## Consequences$)",
             record,
@@ -2653,7 +2672,7 @@ def assert_adr_inventory(adr_root: Path) -> None:
     )
 
 
-def test_adr_index_is_complete_and_every_record_is_accepted() -> None:
+def test_adr_index_is_complete_and_every_record_has_its_expected_status() -> None:
     assert_adr_inventory(ROOT / "docs/adr")
 
 
@@ -2718,6 +2737,29 @@ def test_adr_record_requires_dedicated_accepted_status(tmp_path: Path) -> None:
     )
     assert proposed_with_history != record
     adr_path.write_text(proposed_with_history, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="dedicated ADR status"):
+        assert_adr_inventory(adr_root)
+
+
+@pytest.mark.parametrize(
+    ("filename", "old", "new"),
+    (
+        (
+            "ADR-011-limnopulse-owns-notification-semantics.md",
+            f"Superseded by [ADR-024]({ADR_NOVU})",
+            "Accepted",
+        ),
+        ("ADR-016-eventbridge-is-selective-sqs-is-durable.md", f"[ADR-024]({ADR_NOVU})", "Novu"),
+        ("ADR-013-v1-remains-compatible-v2-is-generalized.md", "Accepted. ", "Proposed. "),
+        (ADR_NOVU, "**Status:** Accepted", f"**Status:** Superseded by [ADR-024]({ADR_NOVU})"),
+    ),
+)
+def test_adr_status_rejects_a_lost_supersession_or_amendment(
+    tmp_path: Path, filename: str, old: str, new: str
+) -> None:
+    adr_root = copy_adr_fixture(tmp_path)
+    mutate_adr_record(adr_root, filename, lambda record: record.replace(old, new, 1))
 
     with pytest.raises(AssertionError, match="dedicated ADR status"):
         assert_adr_inventory(adr_root)

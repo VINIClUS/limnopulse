@@ -11,14 +11,6 @@
         "title": "AlertAggregation",
         "type": "string"
       },
-      "AlertChannel": {
-        "enum": [
-          "email",
-          "telegram"
-        ],
-        "title": "AlertChannel",
-        "type": "string"
-      },
       "AlertEventListResponse": {
         "properties": {
           "has_more": {
@@ -292,14 +284,6 @@
             "title": "Asset Id",
             "type": "string"
           },
-          "channels": {
-            "items": {
-              "$ref": "#/components/schemas/AlertChannel"
-            },
-            "minItems": 1,
-            "title": "Channels",
-            "type": "array"
-          },
           "component_id": {
             "anyOf": [
               {
@@ -360,7 +344,6 @@
           "window",
           "duration",
           "severity",
-          "channels",
           "cooldown_seconds",
           "enabled"
         ],
@@ -392,14 +375,6 @@
           "asset_id": {
             "title": "Asset Id",
             "type": "string"
-          },
-          "channels": {
-            "items": {
-              "$ref": "#/components/schemas/AlertChannel"
-            },
-            "minItems": 1,
-            "title": "Channels",
-            "type": "array"
           },
           "component_id": {
             "anyOf": [
@@ -466,7 +441,6 @@
           "window",
           "duration",
           "severity",
-          "channels",
           "cooldown_seconds",
           "enabled",
           "expected_version"
@@ -498,13 +472,6 @@
           "asset_id": {
             "title": "Asset Id",
             "type": "string"
-          },
-          "channels": {
-            "items": {
-              "$ref": "#/components/schemas/AlertChannel"
-            },
-            "title": "Channels",
-            "type": "array"
           },
           "component_id": {
             "anyOf": [
@@ -614,7 +581,6 @@
           "window",
           "duration",
           "severity",
-          "channels",
           "cooldown_seconds",
           "enabled"
         ],
@@ -633,21 +599,6 @@
                 "type": "null"
               }
             ]
-          },
-          "channels": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/AlertChannel"
-                },
-                "minItems": 1,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Channels"
           },
           "cooldown_seconds": {
             "anyOf": [
@@ -923,66 +874,6 @@
         "title": "DeviceUpdate",
         "type": "object"
       },
-      "EmailDeliverability": {
-        "enum": [
-          "unknown",
-          "deliverable",
-          "suppressed"
-        ],
-        "title": "EmailDeliverability",
-        "type": "string"
-      },
-      "EmailNotificationPreferenceResponse": {
-        "properties": {
-          "address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Address"
-          },
-          "deliverability": {
-            "$ref": "#/components/schemas/EmailDeliverability"
-          },
-          "effective_enabled": {
-            "title": "Effective Enabled",
-            "type": "boolean"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "suppression_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Suppression Reason"
-          },
-          "verified": {
-            "title": "Verified",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "enabled",
-          "address",
-          "verified",
-          "deliverability",
-          "suppression_reason",
-          "effective_enabled"
-        ],
-        "title": "EmailNotificationPreferenceResponse",
-        "type": "object"
-      },
       "ErrorResponse": {
         "properties": {
           "detail": {
@@ -1118,85 +1009,6 @@
           "cognito_sub"
         ],
         "title": "MeResponse",
-        "type": "object"
-      },
-      "NotificationPreferenceResponse": {
-        "properties": {
-          "configured": {
-            "title": "Configured",
-            "type": "boolean"
-          },
-          "email": {
-            "$ref": "#/components/schemas/EmailNotificationPreferenceResponse"
-          },
-          "minimum_severity": {
-            "$ref": "#/components/schemas/AlertSeverity"
-          },
-          "telegram": {
-            "$ref": "#/components/schemas/TelegramNotificationPreferenceResponse"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "configured",
-          "version",
-          "email",
-          "telegram",
-          "minimum_severity"
-        ],
-        "title": "NotificationPreferenceResponse",
-        "type": "object"
-      },
-      "NotificationPreferenceUpdate": {
-        "additionalProperties": false,
-        "properties": {
-          "email_enabled": {
-            "title": "Email Enabled",
-            "type": "boolean"
-          },
-          "expected_version": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Version"
-          },
-          "minimum_severity": {
-            "$ref": "#/components/schemas/AlertSeverity",
-            "default": "critical"
-          },
-          "telegram_enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Telegram Enabled"
-          }
-        },
-        "required": [
-          "expected_version",
-          "email_enabled"
-        ],
-        "title": "NotificationPreferenceUpdate",
         "type": "object"
       },
       "PondCreate": {
@@ -1335,183 +1147,6 @@
           "expected_version"
         ],
         "title": "PondUpdate",
-        "type": "object"
-      },
-      "TelegramBindingResponse": {
-        "properties": {
-          "effective_enabled": {
-            "title": "Effective Enabled",
-            "type": "boolean"
-          },
-          "pending_expires_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Expires At"
-          },
-          "pending_request_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Request Id"
-          },
-          "status": {
-            "enum": [
-              "absent",
-              "pending",
-              "verified",
-              "suppressed",
-              "revoked"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "verified_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Verified At"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "status",
-          "version",
-          "verified_at",
-          "pending_request_id",
-          "pending_expires_at",
-          "effective_enabled"
-        ],
-        "title": "TelegramBindingResponse",
-        "type": "object"
-      },
-      "TelegramBindingTokenResponse": {
-        "properties": {
-          "deep_link": {
-            "title": "Deep Link",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "request_id": {
-            "title": "Request Id",
-            "type": "string"
-          },
-          "token": {
-            "title": "Token",
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "token",
-          "deep_link",
-          "expires_at"
-        ],
-        "title": "TelegramBindingTokenResponse",
-        "type": "object"
-      },
-      "TelegramNotificationPreferenceResponse": {
-        "properties": {
-          "effective_enabled": {
-            "title": "Effective Enabled",
-            "type": "boolean"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "pending_expires_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Expires At"
-          },
-          "pending_request_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Request Id"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "verified_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Verified At"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "enabled",
-          "status",
-          "version",
-          "verified_at",
-          "pending_request_id",
-          "pending_expires_at",
-          "effective_enabled"
-        ],
-        "title": "TelegramNotificationPreferenceResponse",
         "type": "object"
       },
       "TenantCreate": {
@@ -3001,285 +2636,6 @@
         "summary": "Update Device",
         "tags": [
           "devices"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/me/notification-preferences": {
-      "get": {
-        "operationId": "get_notification_preferences_v1_tenants__tenant_id__me_notification_preferences_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationPreferenceResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Get Notification Preferences",
-        "tags": [
-          "notification-preferences"
-        ]
-      },
-      "put": {
-        "operationId": "put_notification_preferences_v1_tenants__tenant_id__me_notification_preferences_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NotificationPreferenceUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationPreferenceResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Put Notification Preferences",
-        "tags": [
-          "notification-preferences"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/me/telegram-binding": {
-      "delete": {
-        "operationId": "delete_telegram_binding_v1_tenants__tenant_id__me_telegram_binding_delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Delete Telegram Binding",
-        "tags": [
-          "telegram-bindings"
-        ]
-      },
-      "get": {
-        "operationId": "get_telegram_binding_v1_tenants__tenant_id__me_telegram_binding_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelegramBindingResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Telegram Binding",
-        "tags": [
-          "telegram-bindings"
-        ]
-      }
-    },
-    "/v1/tenants/{tenant_id}/me/telegram-binding-token": {
-      "post": {
-        "operationId": "create_telegram_binding_token_v1_tenants__tenant_id__me_telegram_binding_token_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tenant_id",
-            "required": true,
-            "schema": {
-              "title": "Tenant Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelegramBindingTokenResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Create Telegram Binding Token",
-        "tags": [
-          "telegram-bindings"
         ]
       }
     },

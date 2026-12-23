@@ -1,6 +1,6 @@
 # ADR-020 — Each independently operated worker role has its own supervised process; Go workers run as native systemd units.
 
-**Status:** Accepted. [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) replaced the `telemetry-ingest` role with the `telemetry-stream` job, a continuous Deployment with its own image that reads the telemetry Kinesis stream.
+**Status:** Accepted. [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) replaced the `telemetry-ingest` role with the `telemetry-stream` job, a continuous Deployment with its own image that reads the telemetry Kinesis stream. [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) removed the `email-worker`, `ses-feedback-worker` and `telegram-worker` roles; the `notification-relay` calls Novu instead of publishing to SQS.
 
 **Superseded by [ADR-021](ADR-021-delivery-is-gitops-on-k3s.md) and epic [#180](https://github.com/VINIClUS/limnopulse/issues/180).** The systemd units, the workers bundle, the activation helper and the Compose production deployment are gone. Every worker role now runs on Kubernetes from the `go-workers` and `python-workers` images, declared by the `workload` blocks of `ops/workers/roles.yaml` and delivered through Argo CD. The rest of this record is historical.
 

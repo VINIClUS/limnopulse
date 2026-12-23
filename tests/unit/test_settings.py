@@ -37,59 +37,8 @@ def test_default_influxdb_settings_use_local_limnopulse_values() -> None:
     assert settings.telemetry_max_limit == 1000
 
 
-def test_local_telegram_webhook_accepts_direct_dummy_secret() -> None:
-    settings = Settings(
-        app_env="test",
-        auth_mode="dev",
-        telegram_webhook_secret="test-secret",
-    )
-
-    assert settings.telegram_bot_username == "limnopulse_local_bot"
-    assert settings.telegram_webhook_secret == "test-secret"
-
-
 @pytest.mark.parametrize("app_env", ["staging", "prod"])
-def test_hosted_telegram_webhook_requires_secret_arn_and_rejects_direct_secret(
-    app_env: str,
-) -> None:
-    with pytest.raises(ValidationError):
-        Settings(
-            app_env=app_env,
-            auth_mode="cognito",
-            environment_name="cloud",
-            provisioning_commands_queue_url=PROVISIONING_QUEUE,
-        )
-    with pytest.raises(ValidationError):
-        Settings(
-            app_env=app_env,
-            auth_mode="cognito",
-            environment_name="cloud",
-            provisioning_commands_queue_url=PROVISIONING_QUEUE,
-            telegram_webhook_secret="must-not-be-direct",
-            telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
-        )
-    with pytest.raises(ValidationError):
-        Settings(
-            app_env=app_env,
-            auth_mode="cognito",
-            environment_name="cloud",
-            provisioning_commands_queue_url=PROVISIONING_QUEUE,
-            telegram_webhook_secret_arn=("arn:aws:secretsmanager:region:account:secret:webhook"),
-        )
-
-    settings = Settings(
-        app_env=app_env,
-        auth_mode="cognito",
-        environment_name="cloud",
-        provisioning_commands_queue_url=PROVISIONING_QUEUE,
-        telegram_webhook_secret_arn="arn:aws:secretsmanager:region:account:secret:webhook",
-        telegram_bot_username="limnopulse_staging_bot",
-    )
-    assert settings.telegram_webhook_secret is None
-
-
-@pytest.mark.parametrize("app_env", ["staging", "prod"])
-def test_disabled_telegram_webhook_skips_secret_and_username_requirements(
+def test_hosted_cognito_settings_need_no_notification_provider_configuration(
     app_env: str,
 ) -> None:
     settings = Settings(
@@ -97,8 +46,36 @@ def test_disabled_telegram_webhook_skips_secret_and_username_requirements(
         auth_mode="cognito",
         environment_name="cloud",
         provisioning_commands_queue_url=PROVISIONING_QUEUE,
-        telegram_webhook_enabled=False,
     )
 
-    assert settings.telegram_webhook_secret_arn is None
-    assert settings.telegram_bot_username == "limnopulse_local_bot"
+    assert settings.app_env == app_env
+
+
+@pytest.mark.parametrize("value", ["", "   ", None])
+def test_blank_notification_settings_mean_not_configured(
+    value: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("NOVU_SECRET_KEY", "NOVU_APPLICATION_IDENTIFIER"):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+
+    settings = Settings(_env_file=None, app_env="test", auth_mode="dev")
+
+    assert settings.novu_secret_key is None
+    assert settings.novu_application_identifier is None
+
+
+def test_notification_settings_are_read_stripped_and_keep_the_key_out_of_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NOVU_SECRET_KEY", "  sk_very_secret \n")
+    monkeypatch.setenv("NOVU_APPLICATION_IDENTIFIER", " app_123 ")
+
+    settings = Settings(_env_file=None, app_env="test", auth_mode="dev")
+
+    assert settings.novu_secret_key is not None
+    assert settings.novu_secret_key.get_secret_value() == "sk_very_secret"
+    assert settings.novu_application_identifier == "app_123"
+    assert "sk_very_secret" not in repr(settings)
+    assert "sk_very_secret" not in str(settings.model_dump())

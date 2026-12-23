@@ -82,10 +82,15 @@ the practices, and each runs as a blocking job in `verify.yml`.
   not part of `make verify`.
 - **Contract tests.** Go and Python assert the same vectors in `testdata/`.
   `scripts/dev/export_metric_catalog.py`,
-  `scripts/dev/export_telemetry_v2_vectors.py` and
+  `scripts/dev/export_telemetry_v2_vectors.py`,
+  `scripts/dev/export_notification_handoff_vectors.py` and
   `scripts/dev/export_v1_openapi.py` regenerate them; with `--check` they fail
   on drift. The v1 HTTP contract is the golden
   `tests/contracts/openapi/v1.json`.
+  `tests/unit/test_notification_handoff_contract.py` checks every Novu trigger in the
+  vectors against the payload schema of its workflow in `ops/novu/workflows/`. No gate
+  calls Novu; `scripts/dev/novu_workflows.py check` compares a real environment and
+  needs its key ([notifications runbook](runbooks/notifications-novu.md)).
 - **Property-based tests.** They run inside the existing gates:
   - Python uses hypothesis 6.170.36 in `tests/unit/test_*_properties.py`. The
     profiles live in `tests/conftest.py`: `ci` (derandomized, 200 examples, no
