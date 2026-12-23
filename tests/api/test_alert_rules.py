@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from limnopulse_api.core.config import Settings
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
-    AlertChannel,
     AlertOperator,
     AlertRule,
     AlertRuleReplacement,
@@ -212,7 +211,6 @@ def make_rule() -> AlertRule:
         window="5m",
         duration="3m",
         severity=AlertSeverity.CRITICAL,
-        channels=(AlertChannel.EMAIL, AlertChannel.TELEGRAM),
         cooldown_seconds=1_800,
         enabled=True,
         created_at=NOW,
@@ -233,7 +231,6 @@ def create_payload(**updates: Any) -> dict[str, Any]:
         "window": "5m",
         "duration": "3m",
         "severity": "critical",
-        "channels": ["email", "telegram"],
         "cooldown_seconds": 1_800,
         "enabled": True,
     }
@@ -272,6 +269,7 @@ def test_all_tenant_roles_can_list_alert_rules(role: TenantRole) -> None:
 
     assert response.status_code == 200
     assert response.json()["items"][0]["rule_id"] == "rule_1"
+    assert "channels" not in response.json()["items"][0]
 
 
 @pytest.mark.parametrize("role", [TenantRole.MEMBER, TenantRole.VIEWER])
@@ -314,7 +312,7 @@ def test_write_roles_can_create_alert_rule_with_server_id(role: TenantRole) -> N
     assert body["rule_id"].startswith("rule_")
     assert body["version"] == 1
     assert body["status"] == "active"
-    assert body["channels"] == ["email", "telegram"]
+    assert "channels" not in body
     assert body["rule_id"] in repository.rules
     assert body["asset_id"] == WEST_ASSET
     assert body["component_id"] == WEST_PROBE
@@ -363,8 +361,7 @@ def test_create_device_metric_rule_on_a_component_deployed_on_the_asset() -> Non
         ({"window": "59s"}, 422),
         ({"duration": "25h"}, 422),
         ({"cooldown_seconds": 59}, 422),
-        ({"channels": []}, 422),
-        ({"channels": ["email", "email"]}, 422),
+        ({"channels": ["email"]}, 422),
         ({"metric_key": "unknown"}, 422),
         ({"metric_key": "do_mg_l"}, 422),
         ({"metric_key": "device.rssi", "component_id": None}, 422),
@@ -427,6 +424,7 @@ def test_patch_updates_mutable_fields_and_increments_version() -> None:
     assert response.json()["threshold"] == 4.5
     assert response.json()["enabled"] is False
     assert response.json()["version"] == 2
+    assert "channels" not in response.json()
 
 
 @pytest.mark.parametrize(
@@ -437,6 +435,7 @@ def test_patch_updates_mutable_fields_and_increments_version() -> None:
         {"expected_version": 1, "asset_id": WEST_ASSET},
         {"expected_version": 1, "component_id": WEST_PROBE},
         {"expected_version": 1, "threshold": None},
+        {"expected_version": 1, "threshold": 4.5, "channels": ["email"]},
     ],
 )
 def test_patch_rejects_empty_immutable_or_null_changes(payload: dict[str, Any]) -> None:
@@ -503,6 +502,8 @@ def test_replace_returns_old_and_new_rule_and_replays() -> None:
     assert replay.json() == first.json()
     assert first.json()["replaced"]["status"] == "replaced"
     assert first.json()["replaced"]["enabled"] is False
+    assert "channels" not in first.json()["replaced"]
+    assert "channels" not in first.json()["replacement"]
     assert first.json()["replacement"]["metric_key"] == "water.ph"
     assert first.json()["replacement"]["replaces_rule_id"] == "rule_1"
     assert len(repository.idempotency) == 1

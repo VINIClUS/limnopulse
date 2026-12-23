@@ -11,7 +11,6 @@ from botocore.exceptions import ClientError
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.domain.alerts import (
     AlertAggregation,
-    AlertChannel,
     AlertOperator,
     AlertRule,
     AlertSeverity,
@@ -206,7 +205,6 @@ def make_rule(
         window="5m",
         duration="3m",
         severity=AlertSeverity.CRITICAL,
-        channels=(AlertChannel.EMAIL, AlertChannel.TELEGRAM),
         cooldown_seconds=1_800,
         enabled=enabled,
         replaces_rule_id=replaces_rule_id,
@@ -981,3 +979,80 @@ async def test_expired_idempotency_record_does_not_block_replacement() -> None:
     )
 
     assert result.replacement.rule_id == "rule_new"
+
+
+LEGACY_CHANNELS = ["email", "telegram"]
+
+
+def stored_idempotency_item(client: RecordingDynamoClient) -> dict[str, Any]:
+    return next(
+        item
+        for (_, _, sort_key), item in client.items.items()
+        if sort_key.startswith("IDEMPOTENCY#ALERT_RULE_REPLACE#")
+    )
+
+
+@pytest.mark.asyncio
+async def test_list_rules_reads_rules_stored_with_channels() -> None:
+    client = RecordingDynamoClient()
+    repository = make_repository(client)
+    legacy = repository._rule_to_item(make_rule())
+    legacy["channels"] = LEGACY_CHANNELS
+    client.seed("LimnopulseDomain", legacy)
+
+    rules = await repository.list_rules("tnt_1")
+
+    assert [rule.rule_id for rule in rules] == ["rule_1"]
+    assert "channels" not in rules[0].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_replacement_replay_reads_snapshots_stored_with_channels() -> None:
+    client = RecordingDynamoClient()
+    repository = make_repository(client)
+    client.seed("LimnopulseDomain", repository._rule_to_item(make_rule()))
+    arguments = (
+        "tnt_1",
+        "rule_1",
+        1,
+        make_rule(rule_id="rule_2", metric_key="water.ph"),
+        "replace-123",
+        "hash-1",
+        audit_context(),
+    )
+    result = await repository.replace_rule(*arguments)
+    stored = stored_idempotency_item(client)
+    stored["replaced"]["channels"] = LEGACY_CHANNELS
+    stored["replacement"]["channels"] = LEGACY_CHANNELS
+
+    replay = await repository.replace_rule(*arguments)
+
+    assert replay == result
+    assert len(client.transact_write_items_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_and_replace_do_not_write_channels() -> None:
+    client = RecordingDynamoClient()
+    repository = make_repository(client)
+
+    await repository.create_rule(make_rule(), audit_context())
+    key = ("LimnopulseDomain", "TENANT#tnt_1", "ALERT_RULE#rule_1")
+    assert "channels" not in client.items[key]
+    client.items[key]["channels"] = LEGACY_CHANNELS
+
+    await repository.replace_rule(
+        "tnt_1",
+        "rule_1",
+        1,
+        make_rule(rule_id="rule_2", metric_key="water.ph"),
+        "replace-123",
+        "hash-1",
+        audit_context(),
+    )
+
+    replacement = client.items[("LimnopulseDomain", "TENANT#tnt_1", "ALERT_RULE#rule_2")]
+    idempotency = stored_idempotency_item(client)
+    assert "channels" not in replacement
+    assert "channels" not in idempotency["replaced"]
+    assert "channels" not in idempotency["replacement"]
