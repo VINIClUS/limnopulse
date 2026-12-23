@@ -414,8 +414,7 @@ ARCHITECTURE_HEADINGS_BEFORE_P3_10 = (
     "## Authentication and tenant authorization",
     "## Phase 3A: Alert Rule configuration",
     "## Phase 3B: evaluation",
-    "## Phase 3C-A: email delivery",
-    "## Phase 3C-B: Telegram binding and delivery",
+    "## Phase 3C: notification handoff to Novu",
     "## Security boundaries",
 )
 

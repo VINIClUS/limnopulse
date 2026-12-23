@@ -39,8 +39,8 @@ EXPECTED_INVENTORY_METADATA = {
     ),
     "Alert evaluator and durable notifications": (
         "implemented",
-        "Preserve the evaluator and ledger; generalize metric, destination, policy, and provider "
-        "boundaries additively.",
+        "Preserve the evaluator and the durable outbox; hand content, channels, preferences and "
+        "delivery to Novu Cloud (ADR-024).",
         "Phases 6–7A",
     ),
     "OpenTofu cloud foundation": (
