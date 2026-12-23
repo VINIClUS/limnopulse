@@ -117,6 +117,7 @@ ignore_names = [
   "consumed_at",
   "cooldown_seconds",
   "date",
+  "do_GET",
   "do_POST",
   "integration_lifecycle_repository",
   "is_bot",
