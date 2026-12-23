@@ -1,6 +1,6 @@
 # ADR-018 — AWS End User Messaging Push and SMS are the initial MVP delivery providers, not notification-domain authority.
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-024](ADR-024-novu-cloud-delivers-notifications.md)
 
 ## Context
 

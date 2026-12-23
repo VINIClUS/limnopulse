@@ -1,6 +1,6 @@
 # ADR-023 — Telemetry streams through Kinesis to a self-hosted Flink job.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) later removed the SQS notification lanes, so SQS now serves only provisioning.
 
 ## Context
 

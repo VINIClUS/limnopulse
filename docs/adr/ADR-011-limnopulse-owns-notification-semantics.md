@@ -1,6 +1,6 @@
 # ADR-011 — LimnoPulse owns notification semantics, destinations and durable delivery state; providers are replaceable.
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-024](ADR-024-novu-cloud-delivers-notifications.md)
 
 ## Context
 

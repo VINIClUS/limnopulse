@@ -1,6 +1,6 @@
 # ADR-016 — EventBridge is selective integration routing/scheduling; SQS remains the durable work boundary.
 
-**Status:** Accepted. For device telemetry, [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) moved the durable boundary from the SQS queue to a Kinesis stream with an S3 archive; SQS remains the durable work boundary for provisioning and notifications.
+**Status:** Accepted. For device telemetry, [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) moved the durable boundary from the SQS queue to a Kinesis stream with an S3 archive; SQS remains the durable work boundary for provisioning. For notifications, [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) made the leased DynamoDB outbox the durable boundary and removed the SES feedback path through EventBridge, so the gate text about current SES feedback is historical.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-019 — Redis/Valkey is optional acceleration; DynamoDB/SQS and bounded workers preserve correctness.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) removed the Telegram worker and its Redis rate limiter, so Redis is no longer part of notification delivery; the Phase 7A provisions about destinations, attempts and notification workers no longer apply.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # LimnoPulse Architecture Decision Records
 
-These accepted records map the V4 architecture to explicit implementation gates. Launch configuration values remain configuration or release records unless a listed ADR explicitly says otherwise.
+These records map the V4 architecture to explicit implementation gates. The Status line of each record says whether it is accepted or superseded; ADR-024 supersedes ADR-011, ADR-017 and ADR-018. Launch configuration values remain configuration or release records unless a listed ADR explicitly says otherwise.
 
 | Record | Entry phase |
 |---|---|
@@ -27,3 +27,4 @@ These accepted records map the V4 architecture to explicit implementation gates.
 | [ADR-021](ADR-021-delivery-is-gitops-on-k3s.md) | Delivery after the Compose production path |
 | [ADR-022](ADR-022-iot-core-is-the-only-device-ingress.md) | After the Phase 5 AWS IoT cutover |
 | [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) | After the ADR-022 cutover |
+| [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) | Before notifications run in production |
