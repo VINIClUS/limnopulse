@@ -85,6 +85,7 @@ def test_runbook_moves_both_users_of_the_key_before_deleting_the_old_one() -> No
 def test_runbook_records_the_safety_boundaries() -> None:
     assert "Suspend the `notification-relay` CronJob" in _section("Kill switch")
     assert "Do not deactivate a workflow" in _section("Kill switch")
+    assert "Nothing discards old alerts" in _section("Kill switch")
     assert "Security HMAC encryption" in _section("Inbox")
     assert "`us-east-2`" in _section("Email through SES")
     assert "A trigger answer of `processed` proves nothing" in _section(

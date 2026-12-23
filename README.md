@@ -96,7 +96,7 @@ scripts/dev/run_worker.sh alert-evaluator run
 with the local settings in `scripts/dev/workers/<role>.env`, which point at the
 emulators' host ports; a variable already set in your shell wins. Compose runs no Go
 worker (ADR-020): production runs the same executables from the `go-workers` image as
-Kubernetes CronJobs and Deployments (epic #180).
+Kubernetes CronJobs (epic #180).
 
 The process exits after the owned work is complete. In production a CronJob
 starts it every 60 seconds.

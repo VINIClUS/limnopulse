@@ -288,9 +288,9 @@ calls Novu with the delivery ID as `transactionId`. Before each call it takes a
 lease, checks the membership and the alert event again and records the start of
 the attempt. After an ambiguous result it looks the run up before it sends again.
 
-A Delivery moves `pending → accepted → confirmed | failed`, or
+A Delivery moves `pending → accepted → confirmed | failed | unknown`, or
 `pending → cancelled | failed | unknown`. Novu accepts a trigger even when every
-step fails later, so the relay reads the run minutes after acceptance and only
+step fails later, so the relay reads the run after acceptance and only
 then records `confirmed`. A recovery is sent only when its opening was accepted
 or confirmed. `failed` and `unknown` raise a metric and an alarm; there is no
 notification queue and no DLQ.

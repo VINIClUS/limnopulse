@@ -51,7 +51,8 @@ step 4.
 
 `check` has limits:
 
-- It does not compare the default preferences.
+- It does not compare the default preferences. For the same reason, `apply` answers `unchanged` when
+  only the preferences changed.
 - It does not report a missing integration.
 - It does not report a workflow that exists only in Novu.
 
@@ -76,7 +77,8 @@ never opened it has only the Inbox.
 ## Telegram
 
 1. Create the bot with @BotFather, one per environment, and treat the token as a secret.
-2. In the Novu integrations page, add Telegram under Chat and paste the token there.
+2. In the Novu integrations page, add Telegram under Chat and paste the token there. Set the
+   integration identifier to `telegram`: the panel connects chats through that name.
 3. Each member connects a chat from the panel, once per tenant.
 
 Do not register another webhook or poller for the same bot: a Telegram bot has only one webhook.
@@ -87,24 +89,29 @@ Enable **Security HMAC encryption** in the Novu In-App integration of every envi
 anyone who knows a subscriber ID can read that Inbox, because the application identifier is public.
 To verify it, open an Inbox session with a wrong hash: Novu must reject it.
 
+The API also needs the application identifier of the same Novu environment as its key. It is public,
+but an identifier from another environment breaks the session.
+
 ## Diagnosis by transactionId
 
 The delivery ID (`del_…`) is the Novu `transactionId`. Take it from the delivery row in DynamoDB and
-read the run. The filter keeps personal data out of the terminal:
+read the run. The filter keeps personal data out of the terminal, and drops the internal `trigger`
+job, which is not a channel:
 
 ```bash
 curl -sS -H @<(printf 'Authorization: ApiKey %s' "$NOVU_SECRET_KEY") \
   "https://api.novu.co/v1/notifications?transactionId=<delivery-id>" \
-  | jq '[.data[] | [.jobs[] | {type, status}]]'
+  | jq '[.data[] | [.jobs[] | select(.type != "trigger") | {type, status}]]'
 ```
 
 | Result | Meaning |
 |---|---|
 | `[]` | Novu has no run: the trigger did not arrive, was rejected, or is older than the history of the plan. |
-| A step is `completed` | That channel was handed to its provider. The delivery is `confirmed`, even when another step failed. |
+| A step has any status other than `completed`, `skipped`, `canceled` or `failed` | The run is still in progress. Read it again before you conclude anything. |
+| The run ended and a step is `completed` | That channel was handed to its provider. The delivery becomes `confirmed`, even when another step failed. |
 | A step is `canceled` | The member has no destination for that channel. |
 | The first step is `skipped` | The member muted the workflow. |
-| Every step is `failed` or `canceled` | Nothing reached the member. The delivery is `failed`. |
+| Every step is `failed` or `canceled` | Nothing reached the member. The delivery becomes `failed`. |
 | More than one run | The delivery was triggered twice in parallel. Treat it as a bug in the relay lease. |
 
 A trigger answer of `processed` proves nothing about delivery. For the reason of a failed step, open
@@ -119,15 +126,19 @@ There is no DLQ. Both states raise the relay metric and its alarm.
 
 | Cause | Action |
 |---|---|
-| 401 | The key is wrong or was rotated. See the next section. |
 | 422 `workflow_not_found` | The workflow was not published to this environment. Publish it. |
 | 400 | The payload does not match the schema. Run `check`, then compare the release of the relay. |
 | Inactive workflow, or one without steps | Run `check` and apply the definition again. |
-| Attempts exhausted | Novu was unavailable or limited the rate for longer than the horizon of six hours. |
+| Attempts exhausted | Novu answered every attempt with a 401, 402, 403 or 429. Eight attempts take about two hours. Check the key, the plan and the rate limit. |
 | The run ended without a completed step | An integration is broken. Read the step in the activity feed. |
 
-**`unknown`** means the relay could not establish whether Novu accepted the trigger. Look the run up as
-above. If a run exists, the member was probably notified. If there is none, the member was not.
+**`unknown`** is final too. The relay could not establish whether Novu accepted the trigger, or an
+accepted run had no final outcome within six hours. Timeouts, 5xx answers and failed lookups lead
+here. So does a wrong key, because it also breaks the lookup. Look the run up as above and read its
+steps. If there is no run, the member was not notified.
+
+While a 401 repeats, the delivery is still `pending`: fix the key before the attempts end, and the
+relay delivers it.
 
 Do not edit a delivery row to force another send, and do not trigger by hand with the same
 `transactionId` while the relay is active: parallel calls with one ID produce duplicates. The alert
@@ -149,8 +160,8 @@ If the Inbox rejects hashes signed with the new key before step 5, delete the ol
 Novu accepts hashes from both keys during the overlap was not tested; rehearse it in Development.
 
 After a leak, choose **Regenerate all keys** instead. Every old key stops working, within about one
-minute, so suspend the relay first and resume it after step 3. A 401 is a definite rejection, and the
-relay would record those deliveries as `failed`.
+minute, so suspend the relay first and resume it after step 3. The relay retries a 401, but each one uses up
+an attempt.
 
 The SES access key and the Telegram token rotate inside their Novu integrations.
 
@@ -166,9 +177,11 @@ Do not deactivate a workflow to stop notifications: the relay records every trig
 workflow as `failed`, and those notifications are lost. A run that Novu already accepted continues
 after the relay stops.
 
-The outbox keeps the pending work while the relay is suspended. Do not expect all of it to be
-delivered on return: the six-hour horizon also protects members from old alerts. Before you resume
-after a long stop, review what is pending.
+The outbox keeps the pending work while the relay is suspended. **Nothing discards old alerts.** The
+six-hour horizon starts at the first attempt, so a delivery that was never tried is sent when the relay
+resumes, however old it is. A delivery that was already tried can end as `failed` or `unknown`
+instead. Before you resume after a long stop, review what is pending and warn the tenants that old
+alerts may arrive.
 
 ## Offboarding a member
 

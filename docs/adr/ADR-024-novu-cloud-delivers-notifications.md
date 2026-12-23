@@ -43,8 +43,8 @@ LimnoPulse decides who is notified and when. Novu Cloud owns content, channels a
 2. It calls `POST /v1/events/trigger` with the delivery ID as `transactionId`.
 3. Only a 2xx answer with the status `processed` counts as accepted. An inactive workflow, or one without steps, is a failure.
 4. After a timeout or a crash, it looks the run up by `transactionId` before it sends again.
-5. Attempts are bounded, with backoff, within a horizon of six hours. A 429 respects `Retry-After`. A permanent 4xx ends the delivery as `failed`.
-6. Minutes after acceptance, the relay reads the run and records its outcome.
+5. At most eight attempts are made, with exponential backoff of up to one hour, within a horizon of six hours from the first attempt. A 429 respects `Retry-After`. A 401, 402 or 403 is retried as well, because an operator can fix the key or the plan. Any other definite 4xx ends the delivery as `failed`.
+6. From one minute after acceptance, the relay reads the run and records its outcome. It stops after six hours without a final one.
 7. A recovery is sent only when its opening is `accepted` or `confirmed`.
 
 | State | Meaning |
@@ -54,9 +54,9 @@ LimnoPulse decides who is notified and when. Novu Cloud owns content, channels a
 | `confirmed` | The run ended and at least one step completed, or the member had muted the workflow. |
 | `failed` | Novu rejected the trigger, the attempts ran out, or the run ended without reaching the member. |
 | `cancelled` | The notification must not be sent, for example because the member is no longer active. |
-| `unknown` | The relay could not establish whether Novu accepted the trigger. |
+| `unknown` | The relay could not establish whether Novu accepted the trigger, or the accepted run had no final outcome within six hours. |
 
-The transitions are `pending → accepted → confirmed | failed` and `pending → cancelled | failed | unknown`. `testdata/notification_handoff_vectors.json` fixes the identities, the trigger body and the mapping from job statuses to an outcome. A run with one failed channel and one completed step is `confirmed`, with the failed steps counted. A job status that the relay does not recognize keeps the run in processing; it is never read as success.
+The transitions are `pending → accepted → confirmed | failed | unknown` and `pending → cancelled | failed | unknown`. `testdata/notification_handoff_vectors.json` fixes the identities, the trigger body and the mapping from job statuses to an outcome. A run with one failed channel and one completed step is `confirmed`, with the failed steps counted. A job status that the relay does not recognize keeps the run in processing; it is never read as success.
 
 **Identity and session.** A Novu subscriber is one member in one tenant. Its ID is `sub_` plus a SHA-256 digest of the tenant and user IDs, so the Inbox and the preferences of one tenant are never visible in another. `POST /v2/tenants/{tenant_id}/me/notification-session` requires an active membership, reads the verified email address from Cognito, updates the subscriber, and returns the application identifier, the subscriber ID and its HMAC hash. HMAC is mandatory in the Inbox integration, because the application identifier is public.
 
@@ -74,12 +74,12 @@ The transitions are `pending → accepted → confirmed | failed` and `pending �
 - **`confirmed` is not receipt.** It does not prove that an email reached a mailbox, that a person read the alert, or that every channel worked. It never acknowledges an incident.
 - **Inbox first.** The email address reaches Novu when a member opens a session in the panel. A member who never opened the panel has only the Inbox, and sees the alert at the first visit.
 - **Data leaves for a processor in the United States.** Novu Cloud receives the opaque subscriber ID, the email address, the Telegram chat, and a payload with the severity, rule name, asset and component IDs, metric, value, limit, window and a link. The link contains the tenant and event IDs in clear, and the rule name is free text written by the tenant. Location and phone numbers are not sent. Retention and offboarding stay open in [the PII backlog](../backlog/notification-pii-retention.md).
-- **New dependency.** When Novu is unavailable, notifications wait in the outbox. An outage longer than the six-hour horizon loses them, and the failure metric and alarm report it. The alert event itself is never lost.
+- **New dependency.** When Novu is unavailable, notifications wait in the outbox. A delivery that was already tried ends as `failed` or `unknown` when its attempts or its horizon run out, which can take about two hours, and the metric and alarm report it. A delivery that was never tried has no age limit. The alert event itself is never lost.
 - **Offboarding has an order.** The membership must be deactivated before the subscriber is deleted, because a trigger can create the subscriber again.
 - **One secret, two uses.** The Novu secret key authorizes the API calls and signs the HMAC hash. The relay and the API both hold it.
 - **Alarms replace the DLQs.** There is no notification queue to redrive. `failed` and `unknown` raise a metric and an alarm.
 - **Less to operate.** The email, Telegram and SES feedback workers, their queues, the Go templates, the Telegram webhook and the preference routes are removed. Redis is no longer part of notification delivery.
-- **Rollback.** Suspend the relay and the evaluator in `limnopulse-gitops`. The outbox keeps the pending work, subject to the horizon. To stop one channel, disable its integration in Novu. The old workers are not a rollback target: they never ran in production and their code is removed.
+- **Rollback.** Suspend the relay and the evaluator in `limnopulse-gitops`. The outbox keeps the pending work, and the relay sends deliveries that were never tried when it resumes, however old they are. To stop one channel, disable its integration in Novu. The old workers are not a rollback target: they never ran in production and their code is removed.
 
 ## V4 traceability
 
