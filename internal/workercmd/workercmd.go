@@ -141,7 +141,7 @@ var (
 )
 
 // Settings returns the setting names in err's text, in order and without repeats: env keys
-// (SES_FROM_EMAIL), flags (--send-concurrency, or "<flag> must ..." as in "global-deadline
+// (NOVU_SECRET_KEY), flags (--query-parallelism, or "<flag> must ..." as in "global-deadline
 // must be positive") and credentials (influxdb-token). Quoted text is removed first,
 // so an offending value never comes back.
 func Settings(err error) []string {
