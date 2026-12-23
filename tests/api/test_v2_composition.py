@@ -59,7 +59,7 @@ M1_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/deployments", "post"),
     ("/v2/tenants/{tenant_id}/deployments/{deployment_id}/end", "post"),
 }
-V1_TENANT_ROUTE_COUNT = 24
+V1_TENANT_ROUTE_COUNT = 19
 TELEMETRY_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),
@@ -88,11 +88,15 @@ DEVICE_CREDENTIAL_OPERATIONS = {
     ),
     ("/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events", "get"),
 }
+NOTIFICATION_SESSION_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/me/notification-session", "post"),
+}
 V2_OPERATIONS = (
     M1_V2_OPERATIONS
     | TELEMETRY_OPERATIONS
     | CONTROL_PLANE_OPERATIONS
     | DEVICE_CREDENTIAL_OPERATIONS
+    | NOTIFICATION_SESSION_OPERATIONS
 )
 TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(V2_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (
@@ -133,9 +137,8 @@ def _mounted_routes(router) -> list[tuple[str, list[str]]]:
     return [(route.path_format, sorted(route.methods)) for route in iter_effective_api_routes(app)]
 
 
-@pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
-def test_router_factory_mounts_v2_with_telemetry(telegram_webhook_enabled: bool) -> None:
-    routes = _mounted_routes(build_api_router(telegram_webhook_enabled=telegram_webhook_enabled))
+def test_router_factory_mounts_v2_with_telemetry() -> None:
+    routes = _mounted_routes(build_api_router())
 
     v2_operations = {
         (path, method.lower())
@@ -144,7 +147,6 @@ def test_router_factory_mounts_v2_with_telemetry(telegram_webhook_enabled: bool)
         if path.startswith("/v2/")
     }
     assert v2_operations == V2_OPERATIONS
-    assert ("/webhooks/telegram" in {path for path, _ in routes}) is telegram_webhook_enabled
 
 
 def test_openapi_generation_does_not_enter_lifespan(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,7 +308,7 @@ def test_the_default_app_mounts_the_m1_and_telemetry_v2_routes() -> None:
 
 def test_the_router_factories_take_no_v2_or_telemetry_switch() -> None:
     assert list(inspect.signature(build_v2_router).parameters) == []
-    assert list(inspect.signature(build_api_router).parameters) == ["telegram_webhook_enabled"]
+    assert list(inspect.signature(build_api_router).parameters) == []
 
 
 class _ProjectionTable:

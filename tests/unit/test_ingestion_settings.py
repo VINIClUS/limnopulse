@@ -11,7 +11,6 @@ PROD = {
     "environment_name": "cloud",
     "cognito_user_pool_id": "pool_1",
     "cognito_client_id": "client_1",
-    "telegram_webhook_enabled": False,
 }
 REMOVED_INGRESS_FIELDS = frozenset(
     {

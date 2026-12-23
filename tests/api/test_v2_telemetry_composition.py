@@ -74,7 +74,8 @@ CONTROL_PLANE_V2_PATHS = {
     "/provisioning-commands/{command_id}",
     "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events",
 }
-TENANT_ROUTE_COUNT = 60
+NOTIFICATION_SESSION_PATHS = {"/v2/tenants/{tenant_id}/me/notification-session"}
+TENANT_ROUTE_COUNT = 56
 INGRESS_ENVIRONMENT = {
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
     "SQS_ENDPOINT_URL": "http://localhost:9324",
@@ -135,7 +136,7 @@ def test_the_default_app_mounts_the_m1_paths_and_the_telemetry_operations() -> N
     assert TELEMETRY_OPERATIONS <= operations
     assert {
         path for path, _ in operations - TELEMETRY_OPERATIONS
-    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
     assert TELEMETRY_SCHEMAS <= set(app.openapi()["components"]["schemas"])
 
 
@@ -179,21 +180,17 @@ def test_the_v2_router_builder_always_includes_the_telemetry_routes() -> None:
     assert telemetry <= operations
     assert {
         f"/v2{path}" for path, _ in operations - telemetry
-    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
 
 
-@pytest.mark.parametrize("telegram_webhook_enabled", [True, False])
-def test_the_api_router_builder_always_mounts_v2_with_telemetry(
-    telegram_webhook_enabled: bool,
-) -> None:
-    operations = _router_operations(
-        build_api_router(telegram_webhook_enabled=telegram_webhook_enabled)
-    )
+def test_the_api_router_builder_always_mounts_v2_with_telemetry() -> None:
+    operations = _router_operations(build_api_router())
     v2 = {operation for operation in operations if operation[0].startswith("/v2/")}
 
     assert TELEMETRY_OPERATIONS <= v2
-    assert {path for path, _ in v2 - TELEMETRY_OPERATIONS} == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS
-    assert ("/webhooks/telegram" in {path for path, _ in operations}) is telegram_webhook_enabled
+    assert {
+        path for path, _ in v2 - TELEMETRY_OPERATIONS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
 
 
 def test_openapi_generation_does_not_enter_lifespan(

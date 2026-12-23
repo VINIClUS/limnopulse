@@ -120,10 +120,6 @@ AUDIT_PUT_SITES = {
         "DynamoAlertRuleRepository._conditioned_put",
     ),
     (
-        "packages/api/src/limnopulse_api/adapters/notification_preferences.py",
-        "DynamoNotificationPreferenceRepository.save",
-    ),
-    (
         "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_integration_account",
     ),

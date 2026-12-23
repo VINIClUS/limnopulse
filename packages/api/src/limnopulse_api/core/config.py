@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
@@ -36,33 +36,20 @@ class Settings(BaseSettings):
     telemetry_max_limit: int = Field(default=1_000, ge=1, le=10_000)
     jwks_cache_ttl_seconds: int = Field(default=43_200, ge=21_600, le=86_400)
     membership_cache_ttl_seconds: int = Field(default=120, ge=60, le=300)
-    telegram_webhook_enabled: bool = True
-    telegram_bot_username: str = Field(
-        default="limnopulse_local_bot",
-        pattern=r"^[A-Za-z0-9_]{5,32}$",
-    )
-    telegram_webhook_secret: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=256,
-        pattern=r"^[A-Za-z0-9_-]+$",
-    )
-    telegram_webhook_secret_arn: str | None = None
-    telegram_webhook_secret_cache_ttl_seconds: int = Field(default=60, ge=5, le=300)
+    novu_secret_key: SecretStr | None = None
+    novu_application_identifier: str | None = None
+
+    @field_validator("novu_secret_key", "novu_application_identifier", mode="before")
+    @classmethod
+    def strip_blank_notification_settings(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     @model_validator(mode="after")
     def validate_auth_mode_for_environment(self) -> "Settings":
         if self.auth_mode == "dev" and self.app_env not in {"local", "test"}:
             raise ValueError("AUTH_MODE=dev is only allowed when APP_ENV is local or test")
-        if self.app_env in {"staging", "prod"} and self.telegram_webhook_enabled:
-            if self.telegram_webhook_secret is not None:
-                raise ValueError(
-                    "TELEGRAM_WEBHOOK_SECRET is only allowed when APP_ENV is local or test"
-                )
-            if not self.telegram_webhook_secret_arn:
-                raise ValueError("TELEGRAM_WEBHOOK_SECRET_ARN is required")
-            if self.telegram_bot_username == "limnopulse_local_bot":
-                raise ValueError("TELEGRAM_BOT_USERNAME must be configured")
         return self
 
     @model_validator(mode="after")

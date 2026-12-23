@@ -26,6 +26,10 @@ class IdentityServiceUnavailableError(LimnopulseError):
     """Cognito could not verify the current identity."""
 
 
+class NotificationInboxUnavailableError(LimnopulseError):
+    pass
+
+
 class TelemetryWriteError(LimnopulseError):
     """Telemetry was not durably written; the caller must not acknowledge the input."""
 

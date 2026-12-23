@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from limnopulse_api.services.cognito_identity import VerifiedEmailReader
+from limnopulse_api.services.memberships import MembershipService
+from limnopulse_core.auth.models import Principal
+from limnopulse_core.core.errors import (
+    AuthError,
+    IdentityEmailError,
+    IdentityServiceUnavailableError,
+    NotificationInboxUnavailableError,
+)
+from limnopulse_core.domain.notification_handoff import notification_subscriber_id
+
+
+@dataclass(frozen=True)
+class NotificationInboxSession:
+    application_identifier: str
+    subscriber_id: str
+    subscriber_hash: str = field(repr=False)
+
+
+class SubscriberDirectory(Protocol):
+    async def open_session(self, subscriber_id: str, email: str | None) -> NotificationInboxSession:
+        raise NotImplementedError
+
+
+class NotificationInboxService:
+    def __init__(
+        self,
+        memberships: MembershipService,
+        emails: VerifiedEmailReader,
+        directory: SubscriberDirectory,
+    ) -> None:
+        self.memberships = memberships
+        self.emails = emails
+        self.directory = directory
+
+    async def open(self, tenant_id: str, principal: Principal) -> NotificationInboxSession | None:
+        membership = await self.memberships.read_active_membership(principal.cognito_sub, tenant_id)
+        if membership is None:
+            return None
+        email: str | None
+        try:
+            email = await self.emails.verify(principal)
+        except IdentityEmailError:
+            email = None
+        except (AuthError, IdentityServiceUnavailableError):
+            raise NotificationInboxUnavailableError("notification inbox unavailable") from None
+        return await self.directory.open_session(
+            notification_subscriber_id(tenant_id, principal.cognito_sub), email
+        )
