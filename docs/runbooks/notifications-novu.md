@@ -177,11 +177,18 @@ Do not deactivate a workflow to stop notifications: the relay records every trig
 workflow as `failed`, and those notifications are lost. A run that Novu already accepted continues
 after the relay stops.
 
-The outbox keeps the pending work while the relay is suspended. **Nothing discards old alerts.** The
-six-hour horizon starts at the first attempt, so a delivery that was never tried is sent when the relay
-resumes, however old it is. A delivery that was already tried can end as `failed` or `unknown`
-instead. Before you resume after a long stop, review what is pending and warn the tenants that old
-alerts may arrive.
+The outbox keeps the pending work while the relay is suspended. When the relay resumes, an opening
+that was never tried follows this rule:
+
+| Incident | Age of the outbox intent | Result |
+|---|---|---|
+| Open or acknowledged | Any | The member is notified, however old the intent is. |
+| Resolved | One hour or less | The member is notified as usual. |
+| Resolved | More than one hour | The delivery ends as `cancelled`, with the reason `incident_resolved`. Its recovery is not sent. |
+
+A delivery that was already tried does not follow this rule: its six-hour horizon starts at the first
+attempt, and it can end as `failed` or `unknown`. Before you resume after a long stop, review the
+incidents that are still open: their members are notified at once.
 
 ## Offboarding a member
 
