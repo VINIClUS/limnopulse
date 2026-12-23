@@ -65,7 +65,7 @@ func (config RunConfig) Hosted() bool {
 func Load(args []string, lookup LookupEnv) (RunConfig, error) {
 	config := RunConfig{
 		ShardCount:           1,
-		QueryParallelism:     4,
+		QueryParallelism:     9,
 		WorkParallelism:      8,
 		MaxWork:              250,
 		FanoutPageSize:       20,

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -252,6 +253,7 @@ func (runner Runner) discover(
 	}
 	deadlineReached := false
 	minuteSlot := relayTime.Unix() / 60
+	bucketsPerRound := max(1, config.QueryParallelism/len(lanes))
 	for round := int64(0); discoveryHasActiveLane(lanes, config.MaxWork); round++ {
 		if discoveryStopped(ctx, discoveryCutoff, clock) {
 			deadlineReached = true
@@ -262,6 +264,7 @@ func (runner Runner) discover(
 			notifications.WorkKindIntent,
 			notifications.WorkKindDependency,
 		}, minuteSlot+round)
+		baseKinds = slices.Repeat(baseKinds, bucketsPerRound)
 		for offset := 0; offset < len(baseKinds); offset += config.QueryParallelism {
 			if discoveryStopped(ctx, discoveryCutoff, clock) {
 				deadlineReached = true
@@ -282,7 +285,7 @@ func (runner Runner) discover(
 		if deadlineReached {
 			break
 		}
-		remainingDeliveryWeight := 3
+		remainingDeliveryWeight := 3 * bucketsPerRound
 		for remainingDeliveryWeight > 0 && lanes[notifications.WorkKindDelivery].active(config.MaxWork) {
 			if discoveryStopped(ctx, discoveryCutoff, clock) {
 				deadlineReached = true
