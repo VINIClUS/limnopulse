@@ -31,6 +31,7 @@ import {
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Brand, Button, ErrorNotice, Empty } from "../components/ui";
+import { NotificationCenter } from "../components/NotificationCenter";
 import {
   WaterChart,
   dashboardMetrics,
@@ -142,6 +143,13 @@ export function Dashboard({ onContact }: { onContact: () => void }) {
               {!tenant && <option value="">Sua propriedade</option>}
             </select>
           </label>
+          {tenant && (
+            <NotificationCenter
+              key={`${user!.id}:${tenant.tenant_id}`}
+              userId={user!.id}
+              tenantId={tenant.tenant_id}
+            />
+          )}
           <div className="user-menu">
             <span className="avatar">
               {user!.email.slice(0, 2).toUpperCase()}

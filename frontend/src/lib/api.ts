@@ -72,6 +72,11 @@ export const api = <T>(
 ) => request<T>(`/v1${path}`, options, isPublic);
 export const v2 = <T>(path: string, options: RequestInit = {}) =>
   request<T>(`/v2${path}`, options, false);
+export type NotificationSession = {
+  application_identifier: string;
+  subscriber_id: string;
+  subscriber_hash: string;
+};
 export type Tenant = {
   tenant_id: string;
   name: string;

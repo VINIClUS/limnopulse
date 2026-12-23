@@ -7,9 +7,17 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
+import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 const { api, v2 } = vi.hoisted(() => ({ api: vi.fn(), v2: vi.fn() }));
 vi.mock("../lib/api", () => ({ api, v2 }));
+vi.mock("@novu/react", () => ({
+  NovuProvider: ({ children }: { children: ReactNode }) => children,
+  Inbox: ({ subscriberId }: { subscriberId: string }) => (
+    <button>Notificações de {subscriberId}</button>
+  ),
+  TelegramConnectButton: () => null,
+}));
 vi.mock("../lib/session", () => ({
   useSession: () => ({
     user: { id: "user-1", email: "owner@example.com" },
@@ -23,6 +31,13 @@ const latestPath = (assetId: string) =>
   `/tenants/tnt_1/observations/latest?asset_id=${assetId}&${metricKeys}`;
 const summaryPath = (assetId: string, period: string) =>
   `/tenants/tnt_1/observations/summary?asset_id=${assetId}&${metricKeys}&period=${period}`;
+const sessionPath = (tenantId: string) =>
+  `/tenants/${tenantId}/me/notification-session`;
+const sessionPosts = (tenantId: string) =>
+  v2.mock.calls.filter(
+    ([path, options]) =>
+      path === sessionPath(tenantId) && options.method === "POST",
+  ).length;
 const minutesAgo = (minutes: number) =>
   new Date(Date.now() - minutes * 60000).toISOString();
 const observation = (
@@ -54,8 +69,21 @@ beforeEach(() => {
             version: 1,
             status: "active",
           },
+          {
+            tenant_id: "tnt_2",
+            name: "Operação 2",
+            city: null,
+            version: 1,
+            status: "active",
+          },
         ],
       });
+    if (
+      path === "/tenants/tnt_2/ponds" ||
+      path === "/tenants/tnt_2/devices" ||
+      path === "/tenants/tnt_2/alert-events/active?limit=100"
+    )
+      return Promise.resolve({ items: [], has_more: false });
     if (path === "/tenants/tnt_1/ponds")
       return Promise.resolve({
         items: [
@@ -102,6 +130,13 @@ beforeEach(() => {
     throw new Error(`unexpected v1 path: ${path}`);
   });
   v2.mockImplementation((path: string) => {
+    for (const tenantId of ["tnt_1", "tnt_2"])
+      if (path === sessionPath(tenantId))
+        return Promise.resolve({
+          application_identifier: "app_1",
+          subscriber_id: `sub_${tenantId}`,
+          subscriber_hash: "hash",
+        });
     if (path === latestPath("ast_1"))
       return Promise.resolve({
         items: [
@@ -241,6 +276,13 @@ it("shows the summary statistics of the selected metric and asset", async () => 
 it("judges the freshness of the selected metric by its own reading", async () => {
   const fallback = v2.getMockImplementation()!;
   v2.mockImplementation((path: string) => {
+    for (const tenantId of ["tnt_1", "tnt_2"])
+      if (path === sessionPath(tenantId))
+        return Promise.resolve({
+          application_identifier: "app_1",
+          subscriber_id: `sub_${tenantId}`,
+          subscriber_hash: "hash",
+        });
     if (path === latestPath("ast_1"))
       return Promise.resolve({
         items: [
@@ -310,4 +352,35 @@ it("uses period-specific summary refresh intervals", async () => {
     const options = query?.options as { refetchInterval?: number } | undefined;
     expect(options?.refetchInterval).toBe(interval);
   }
+});
+it("creates a new notification session on every tenant switch", async () => {
+  localStorage.clear();
+  renderDashboard();
+  const open = (tenantId: string) =>
+    screen.findByRole("button", { name: `Notificações de sub_${tenantId}` });
+  await open("tnt_1");
+  expect(sessionPosts("tnt_1")).toBe(1);
+  const select = screen.getByRole("combobox", { name: "Propriedade" });
+  fireEvent.change(select, { target: { value: "tnt_2" } });
+  await open("tnt_2");
+  expect(sessionPosts("tnt_2")).toBe(1);
+  fireEvent.change(select, { target: { value: "tnt_1" } });
+  await open("tnt_1");
+  expect(sessionPosts("tnt_1")).toBe(2);
+  localStorage.clear();
+});
+it("keeps the dashboard working when the notification session fails", async () => {
+  const fallback = v2.getMockImplementation()!;
+  v2.mockImplementation((path: string) =>
+    path === sessionPath("tnt_1")
+      ? Promise.reject(new Error("unavailable"))
+      : fallback(path),
+  );
+  renderDashboard();
+  expect(
+    await screen.findByText("Viveiro 1 · pH · Em aberto"),
+  ).toBeInTheDocument();
+  await waitFor(() => expect(sessionPosts("tnt_1")).toBe(1));
+  expect(screen.queryByRole("button", { name: /Notificações/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Sair" })).toBeInTheDocument();
 });
