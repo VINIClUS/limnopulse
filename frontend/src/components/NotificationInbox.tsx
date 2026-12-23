@@ -5,7 +5,12 @@ import {
   type InboxLocalization,
 } from "@novu/react";
 import { Bell } from "lucide-react";
-import type { NotificationSession } from "../lib/api";
+import { useCallback } from "react";
+import {
+  ApiError,
+  createNotificationSession,
+  type NotificationSession,
+} from "../lib/api";
 const appearance = { variables: { colorPrimary: "#078552" } };
 const inboxAppearance = {
   ...appearance,
@@ -108,20 +113,29 @@ function renderBell({ total }: { total: number }) {
   );
 }
 export default function NotificationInbox({
+  tenantId,
   session,
 }: {
+  tenantId: string;
   session: NotificationSession;
 }) {
-  const identity = {
-    applicationIdentifier: session.application_identifier,
-    subscriberId: session.subscriber_id,
-    subscriberHash: session.subscriber_hash,
-  };
+  const getToken = useCallback(async () => {
+    try {
+      return (await createNotificationSession(tenantId)).token;
+    } catch (error) {
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        return null;
+      throw error;
+    }
+  }, [tenantId]);
   return (
-    <NovuProvider {...identity}>
+    <NovuProvider
+      applicationIdentifier={session.application_identifier}
+      initialToken={session.token}
+      getToken={getToken}
+    >
       <div className="notification-center">
         <Inbox
-          {...identity}
           appearance={inboxAppearance}
           localization={localization}
           renderBell={renderBell}

@@ -9,15 +9,36 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-const { api, v2 } = vi.hoisted(() => ({ api: vi.fn(), v2: vi.fn() }));
-vi.mock("../lib/api", () => ({ api, v2 }));
-vi.mock("@novu/react", () => ({
-  NovuProvider: ({ children }: { children: ReactNode }) => children,
-  Inbox: ({ subscriberId }: { subscriberId: string }) => (
-    <button>Notificações de {subscriberId}</button>
-  ),
-  TelegramConnectButton: () => null,
+const { api, v2, createNotificationSession, providers } = vi.hoisted(() => ({
+  api: vi.fn(),
+  v2: vi.fn(),
+  createNotificationSession: vi.fn(),
+  providers: [] as { initialToken: string; getToken: () => Promise<string> }[],
 }));
+vi.mock("../lib/api", () => ({ api, v2, createNotificationSession }));
+vi.mock("@novu/react", async () => {
+  const { useState } = await import("react");
+  return {
+    NovuProvider: (props: {
+      initialToken: string;
+      getToken: () => Promise<string>;
+      children: ReactNode;
+    }) => {
+      const [mounted] = useState(() => {
+        providers.push(props);
+        return props.initialToken;
+      });
+      return (
+        <>
+          <button>Notificações de {mounted}</button>
+          {props.children}
+        </>
+      );
+    },
+    Inbox: () => null,
+    TelegramConnectButton: () => null,
+  };
+});
 vi.mock("../lib/session", () => ({
   useSession: () => ({
     user: { id: "user-1", email: "owner@example.com" },
@@ -31,13 +52,8 @@ const latestPath = (assetId: string) =>
   `/tenants/tnt_1/observations/latest?asset_id=${assetId}&${metricKeys}`;
 const summaryPath = (assetId: string, period: string) =>
   `/tenants/tnt_1/observations/summary?asset_id=${assetId}&${metricKeys}&period=${period}`;
-const sessionPath = (tenantId: string) =>
-  `/tenants/${tenantId}/me/notification-session`;
 const sessionPosts = (tenantId: string) =>
-  v2.mock.calls.filter(
-    ([path, options]) =>
-      path === sessionPath(tenantId) && options.method === "POST",
-  ).length;
+  createNotificationSession.mock.calls.filter(([id]) => id === tenantId).length;
 const minutesAgo = (minutes: number) =>
   new Date(Date.now() - minutes * 60000).toISOString();
 const observation = (
@@ -58,6 +74,14 @@ const observation = (
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  providers.length = 0;
+  createNotificationSession.mockImplementation((tenantId: string) =>
+    Promise.resolve({
+      application_identifier: "app_1",
+      token: `token_${tenantId}`,
+      expires_at: "2026-12-23T12:15:00Z",
+    }),
+  );
   api.mockImplementation((path: string) => {
     if (path === "/tenants")
       return Promise.resolve({
@@ -130,13 +154,6 @@ beforeEach(() => {
     throw new Error(`unexpected v1 path: ${path}`);
   });
   v2.mockImplementation((path: string) => {
-    for (const tenantId of ["tnt_1", "tnt_2"])
-      if (path === sessionPath(tenantId))
-        return Promise.resolve({
-          application_identifier: "app_1",
-          subscriber_id: `sub_${tenantId}`,
-          subscriber_hash: "hash",
-        });
     if (path === latestPath("ast_1"))
       return Promise.resolve({
         items: [
@@ -276,13 +293,6 @@ it("shows the summary statistics of the selected metric and asset", async () => 
 it("judges the freshness of the selected metric by its own reading", async () => {
   const fallback = v2.getMockImplementation()!;
   v2.mockImplementation((path: string) => {
-    for (const tenantId of ["tnt_1", "tnt_2"])
-      if (path === sessionPath(tenantId))
-        return Promise.resolve({
-          application_identifier: "app_1",
-          subscriber_id: `sub_${tenantId}`,
-          subscriber_hash: "hash",
-        });
     if (path === latestPath("ast_1"))
       return Promise.resolve({
         items: [
@@ -357,7 +367,7 @@ it("creates a new notification session on every tenant switch", async () => {
   localStorage.clear();
   renderDashboard();
   const open = (tenantId: string) =>
-    screen.findByRole("button", { name: `Notificações de sub_${tenantId}` });
+    screen.findByRole("button", { name: `Notificações de token_${tenantId}` });
   await open("tnt_1");
   expect(sessionPosts("tnt_1")).toBe(1);
   const select = screen.getByRole("combobox", { name: "Propriedade" });
@@ -367,15 +377,18 @@ it("creates a new notification session on every tenant switch", async () => {
   fireEvent.change(select, { target: { value: "tnt_1" } });
   await open("tnt_1");
   expect(sessionPosts("tnt_1")).toBe(2);
+  expect(providers.map((provider) => provider.initialToken)).toEqual([
+    "token_tnt_1",
+    "token_tnt_2",
+    "token_tnt_1",
+  ]);
+  createNotificationSession.mockClear();
+  await providers[1].getToken();
+  expect(createNotificationSession.mock.calls).toEqual([["tnt_2"]]);
   localStorage.clear();
 });
 it("keeps the dashboard working when the notification session fails", async () => {
-  const fallback = v2.getMockImplementation()!;
-  v2.mockImplementation((path: string) =>
-    path === sessionPath("tnt_1")
-      ? Promise.reject(new Error("unavailable"))
-      : fallback(path),
-  );
+  createNotificationSession.mockRejectedValue(new Error("unavailable"));
   renderDashboard();
   expect(
     await screen.findByText("Viveiro 1 · pH · Em aberto"),

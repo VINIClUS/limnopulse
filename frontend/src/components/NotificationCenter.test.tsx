@@ -3,14 +3,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import fc from "fast-check";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const { v2, provider, inbox, telegram, unread } = vi.hoisted(() => ({
+const { fetchMock, provider, inbox, telegram, unread } = vi.hoisted(() => ({
   unread: { total: 0 },
-  v2: vi.fn(),
+  fetchMock: vi.fn(),
   provider: vi.fn(),
   inbox: vi.fn(),
   telegram: vi.fn(),
 }));
-vi.mock("../lib/api", () => ({ v2 }));
+vi.mock("../lib/auth", () => ({
+  devAuthEnabled: () => false,
+  currentUser: vi.fn(),
+  accessToken: () => Promise.resolve("cognito-token"),
+}));
 vi.mock("@novu/react", () => ({
   NovuProvider: (props: { children: ReactNode }) => {
     provider(props);
@@ -28,23 +32,42 @@ vi.mock("@novu/react", () => ({
   },
 }));
 import { NotificationCenter } from "./NotificationCenter";
-const identity = {
-  applicationIdentifier: "app_1",
-  subscriberId: "sub_1",
-  subscriberHash: "hash_1",
-};
-const session = {
-  application_identifier: "app_1",
-  subscriber_id: "sub_1",
-  subscriber_hash: "hash_1",
-};
+const reply = (status: number, token = "token_1") =>
+  Promise.resolve(
+    new Response(
+      JSON.stringify({
+        application_identifier: "app_1",
+        token,
+        expires_at: "2026-12-23T12:15:00Z",
+      }),
+      { status },
+    ),
+  );
+const identityProps = [
+  "applicationIdentifier",
+  "subscriber",
+  "subscriberId",
+  "subscriberHash",
+  "getToken",
+  "initialToken",
+];
+async function mountedGetToken() {
+  renderCenter();
+  await waitFor(() => expect(provider).toHaveBeenCalled());
+  fetchMock.mockClear();
+  return provider.mock.lastCall![0].getToken as () => Promise<string | null>;
+}
 beforeEach(() => {
   vi.clearAllMocks();
   inbox.mockReset();
   unread.total = 0;
-  v2.mockResolvedValue(session);
+  fetchMock.mockImplementation(() => reply(200));
+  vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 function renderCenter() {
   const client = new QueryClient();
   const view = render(
@@ -55,22 +78,60 @@ function renderCenter() {
   );
   return { client, ...view };
 }
-it("passes the session identity to the provider, inbox and Telegram button", async () => {
+it("signs the SDK in with the session token and no subscriber identity", async () => {
   renderCenter();
   expect(
     await screen.findByRole("button", { name: "Conectar Telegram" }),
   ).toBeInTheDocument();
-  expect(v2).toHaveBeenCalledWith(
-    "/tenants/tnt_1/me/notification-session",
-    expect.objectContaining({ method: "POST" }),
-  );
-  expect(provider.mock.lastCall![0]).toMatchObject(identity);
-  expect(inbox.mock.lastCall![0]).toMatchObject(identity);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, options] = fetchMock.mock.lastCall!;
+  expect(url).toBe("/v2/tenants/tnt_1/me/notification-session");
+  expect(options.method).toBe("POST");
+  expect(options.body).toBeUndefined();
+  expect(options.headers.get("Authorization")).toBe("Bearer cognito-token");
+  const props = provider.mock.lastCall![0];
+  expect(props).toMatchObject({
+    applicationIdentifier: "app_1",
+    initialToken: "token_1",
+    getToken: expect.any(Function),
+  });
+  for (const name of ["subscriber", "subscriberId", "subscriberHash"])
+    expect(props).not.toHaveProperty(name);
+  for (const name of identityProps) {
+    expect(inbox.mock.lastCall![0]).not.toHaveProperty(name);
+    expect(telegram.mock.lastCall![0]).not.toHaveProperty(name);
+  }
   expect(telegram.mock.lastCall![0]).toMatchObject({
     integrationIdentifier: "telegram",
     connectLabel: "Conectar Telegram",
     connectedLabel: "Telegram conectado",
   });
+});
+it("mints a fresh token for the tenant on every getToken call", async () => {
+  const getToken = await mountedGetToken();
+  fetchMock.mockImplementationOnce(() => reply(200, "token_2"));
+  await expect(getToken()).resolves.toBe("token_2");
+  fetchMock.mockImplementationOnce(() => reply(200, "token_3"));
+  await expect(getToken()).resolves.toBe("token_3");
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/v2/tenants/tnt_1/me/notification-session",
+    "/v2/tenants/tnt_1/me/notification-session",
+  ]);
+  expect(provider.mock.lastCall![0].getToken).toBe(getToken);
+});
+it.each([401, 403])("signs the SDK out on %i", async (status) => {
+  const getToken = await mountedGetToken();
+  fetchMock.mockImplementation(() => reply(status));
+  await expect(getToken()).resolves.toBeNull();
+});
+it("reports an outage to the SDK on 503 and on network errors", async () => {
+  const getToken = await mountedGetToken();
+  fetchMock.mockImplementationOnce(() => reply(503));
+  await expect(getToken()).rejects.toMatchObject({ status: 503 });
+  fetchMock.mockImplementationOnce(() =>
+    Promise.reject(new TypeError("network")),
+  );
+  await expect(getToken()).rejects.toThrow("network");
 });
 it.each([
   [0, "Notificações", null],
@@ -86,13 +147,13 @@ it.each([
   );
 });
 it("renders nothing when the session is unavailable", async () => {
-  v2.mockRejectedValue(Object.assign(new Error("off"), { status: 503 }));
+  fetchMock.mockImplementation(() => reply(503));
   const { client, container } = renderCenter();
   await waitFor(() =>
     expect(client.getQueryCache().getAll()[0].state.status).toBe("error"),
   );
   expect(container.innerHTML).toBe("<p>painel</p>");
-  expect(v2).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 it("keeps siblings rendered when the SDK throws", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});

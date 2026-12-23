@@ -74,9 +74,17 @@ export const v2 = <T>(path: string, options: RequestInit = {}) =>
   request<T>(`/v2${path}`, options, false);
 export type NotificationSession = {
   application_identifier: string;
-  subscriber_id: string;
-  subscriber_hash: string;
+  token: string;
+  expires_at: string;
 };
+export const createNotificationSession = (
+  tenantId: string,
+  signal?: AbortSignal,
+) =>
+  v2<NotificationSession>(`/tenants/${tenantId}/me/notification-session`, {
+    method: "POST",
+    signal,
+  });
 export type Tenant = {
   tenant_id: string;
   name: string;
