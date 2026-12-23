@@ -155,7 +155,7 @@ func (run *deliveryRun) settleRejected(
 	if !run.settle(runCtx, notifications.DeliveryStateFailed, reason, 0) {
 		run.save(runCtx, DeliveryUpdate{
 			State: notifications.DeliveryStatePending, At: now,
-			NextAt: run.work.Delivery.ResendAt(), Rejected: true,
+			NextAt: now.Add(notifications.AttemptSpacing), Rejected: true,
 		})
 	}
 }

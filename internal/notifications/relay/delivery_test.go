@@ -590,6 +590,11 @@ func TestARejectionKeepsItsCauseWhileTheLossCannotBeReported(t *testing.T) {
 	harness.losses.err = errors.New("cloudwatch is down")
 	harness.relay()
 	harness.check(t, notifications.DeliveryStatePending, 1)
+	progress := harness.store.work.Delivery
+	if progress.LastAttemptOutcome != notifications.AttemptOutcomeRejected ||
+		!harness.store.nextAt.Equal(harness.clock.Now().Add(notifications.AttemptSpacing)) {
+		t.Fatalf("available at %s, progress = %+v", harness.store.nextAt, progress)
+	}
 	harness.losses.err = nil
 	harness.relayUntilSettled(t)
 	if harness.losses.total != (Loss{Failed: 1}) || harness.store.settlement.Reason != notifications.ReasonRejected {
