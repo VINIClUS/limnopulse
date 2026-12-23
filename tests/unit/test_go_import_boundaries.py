@@ -9,14 +9,23 @@ from tests.support.go_sources import MODULE, ROOT, parse_go_file
 EVALUATOR = "internal/alertevaluator"
 NOTIFICATIONS = "internal/notifications"
 METRIC_CATALOG = "internal/metriccatalog"
+PROVIDER_CLIENT = "internal/notifications/novu"
+COMPOSITION_ROOT = "internal/notifications/relay/compose"
+PROVIDER_WORD = "novu"
+PROVIDER_WORD_FILES = frozenset(
+    {
+        "internal/notifications/relay/compose/compose.go",
+        "internal/notifications/relay/config/config.go",
+        "internal/workerproc/credentials.go",
+        "cmd/notification-relay/main.go",
+    }
+)
 DOMAIN_PACKAGES = frozenset({EVALUATOR, NOTIFICATIONS, METRIC_CATALOG})
 WORKER_PLUMBING = frozenset({"internal/workerproc", "internal/workerflag", "internal/workercmd"})
 ALLOWED_LAYERS: Mapping[str, frozenset[str]] = {
     EVALUATOR: frozenset({METRIC_CATALOG, NOTIFICATIONS, "internal/workerflag"}),
     METRIC_CATALOG: frozenset(),
-    NOTIFICATIONS: frozenset(
-        {METRIC_CATALOG, "internal/workercmd", "internal/workerflag", "internal/workerproc"}
-    ),
+    NOTIFICATIONS: frozenset({METRIC_CATALOG, "internal/workercmd", "internal/workerflag"}),
     "internal/workercmd": frozenset({"internal/workerflag", "internal/workerproc"}),
     "internal/workerflag": frozenset({"internal/workerproc"}),
     "internal/workermonitor": frozenset({"internal/workerproc"}),
@@ -79,12 +88,19 @@ def plumbing_reaches_the_domain(importer: str, target: str) -> bool:
     return top_level(importer) in WORKER_PLUMBING and top_level(target) in DOMAIN_PACKAGES
 
 
+def provider_client_escapes_the_composition_root(importer: str, target: str) -> bool:
+    if within(importer, PROVIDER_CLIENT):
+        return not within(target, PROVIDER_CLIENT) and target != NOTIFICATIONS
+    return within(target, PROVIDER_CLIENT) and not within(importer, COMPOSITION_ROOT)
+
+
 RULES: Mapping[str, Callable[[str, str], bool]] = {
     "no-cmd-import": imports_a_cmd_entrypoint,
     "allowed-layers": leaves_its_allowed_layers,
     "metriccatalog-leaf": metric_catalog_is_not_a_leaf,
     "evaluator-notifications-apart": evaluator_and_notification_runtime_meet,
     "plumbing-without-domain": plumbing_reaches_the_domain,
+    "provider-client-behind-the-composition-root": provider_client_escapes_the_composition_root,
 }
 
 
@@ -96,6 +112,20 @@ def violations(edges: Edges, rule: str | None = None) -> list[str]:
         for name, forbids in RULES.items()
         if (rule is None or name == rule) and forbids(importer, target)
     ]
+
+
+def provider_word_leaks(root: Path) -> list[str]:
+    leaks: list[str] = []
+    for directory in ("cmd", "internal"):
+        for path in sorted((root / directory).rglob("*.go")):
+            relative = path.relative_to(root).as_posix()
+            if path.name.endswith("_test.go") or relative in PROVIDER_WORD_FILES:
+                continue
+            if within(relative, PROVIDER_CLIENT):
+                continue
+            if PROVIDER_WORD in path.read_text(encoding="utf-8").lower():
+                leaks.append(relative)
+    return leaks
 
 
 EDGES = module_imports(ROOT)
@@ -145,7 +175,7 @@ def test_evaluator_links_only_the_notification_domain_model() -> None:
 
 PLANTED = [
     ("internal/workerproc", "cmd/alert-evaluator", ["no-cmd-import"]),
-    ("internal/notifications/worker/sqs", "cmd/email-worker", ["no-cmd-import"]),
+    ("internal/notifications/relay/dynamo", "cmd/notification-relay", ["no-cmd-import"]),
     ("internal/metriccatalog", "internal/workerproc", ["allowed-layers", "metriccatalog-leaf"]),
     (
         "internal/notifications/relay",
@@ -159,7 +189,7 @@ PLANTED = [
     ),
     (
         "internal/alertevaluator/dynamo",
-        "internal/notifications/worker",
+        "internal/notifications/relay",
         ["evaluator-notifications-apart"],
     ),
     (
@@ -178,6 +208,16 @@ PLANTED = [
         ["allowed-layers", "plumbing-without-domain"],
     ),
     ("internal/workermonitor", "internal/workercmd", ["allowed-layers"]),
+    (
+        "internal/notifications/relay",
+        "internal/notifications/novu",
+        ["provider-client-behind-the-composition-root"],
+    ),
+    (
+        "internal/notifications/novu",
+        "internal/notifications/relay",
+        ["provider-client-behind-the-composition-root"],
+    ),
 ]
 
 
@@ -203,3 +243,23 @@ def test_a_planted_forbidden_import_fails_the_checker(
 
     assert violations(EDGES) == []
     assert violations(planted) == [f"{importer} -> {target}: {rule}" for rule in rules]
+
+
+def test_the_provider_name_stays_in_its_client_and_composition() -> None:
+    assert provider_word_leaks(ROOT) == []
+
+
+@pytest.mark.parametrize(
+    "planted",
+    (
+        "internal/notifications/relay/planted.go",
+        "internal/notifications/planted.go",
+        "cmd/alert-evaluator/planted.go",
+    ),
+)
+def test_a_planted_provider_name_fails_the_checker(tmp_path: Path, planted: str) -> None:
+    for directory in ("cmd", "internal"):
+        shutil.copytree(ROOT / directory, tmp_path / directory)
+    (tmp_path / planted).write_text('package planted\n\nconst name = "NoVu"\n', encoding="utf-8")
+
+    assert provider_word_leaks(tmp_path) == [planted]

@@ -38,21 +38,3 @@ def test_relay_identity_vectors_are_language_neutral() -> None:
         assert bucket == vector["bucket"]
         assert f"NOTIFICATION_RELAY#V1#BUCKET#{bucket:02d}" == vector["gsi_pk"]
         assert sort_key == vector["gsi_sk"]
-
-
-def test_delivery_identity_vectors_are_language_neutral() -> None:
-    fixture = _fixture()
-
-    for vector in fixture["delivery_vectors"]:
-        canonical = "\0".join(
-            (
-                "limnopulse:delivery:v1",
-                vector["event_id"],
-                vector["kind"],
-                vector["channel"],
-                vector["recipient_id"],
-            )
-        ).encode()
-        delivery_id = f"del_{hashlib.sha256(canonical).hexdigest()}"
-
-        assert delivery_id == vector["delivery_id"]

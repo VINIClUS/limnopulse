@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,27 +16,56 @@ def test_notification_relay_is_query_only_bounded_and_one_shot() -> None:
     relay_sources = _production_go_sources(ROOT / "internal" / "notifications" / "relay")
     # ADR-020: the notification-relay executable and its composition stay one-shot too.
     entrypoint_source = _production_go_sources(ROOT / "cmd" / "notification-relay")
-    sources = relay_sources + "\n" + entrypoint_source
+    client_sources = _production_go_sources(ROOT / "internal" / "notifications" / "novu")
+    sources = "\n".join((relay_sources, client_sources, entrypoint_source))
 
     assert ".Scan(" not in sources
     assert "ScanInput" not in sources
     assert "time.Sleep" not in sources
     assert "for {" not in sources
     assert "ReceiveMessage" not in sources
-    assert "service/ses" not in sources
+    for retired in ("service/ses", "service/sqs", "service/secretsmanager"):
+        assert retired not in sources
     assert "attribute_not_exists(#relay_work_kind)" in sources
     assert "TransactItems" in sources
-    assert "SendMessage" in sources
+    assert "Courier.Trigger(" in sources
+    assert "Courier.LookupRun(" in sources
     assert "relaycompose.Run" in entrypoint_source
-    assert "workerproc.Continuous" not in entrypoint_source
 
 
-def test_notification_job_and_run_summary_fields_are_no_pii() -> None:
-    job_source = (ROOT / "internal" / "notifications" / "job.go").read_text(
+def _json_tags(source: str, struct: str) -> set[str]:
+    body = source.split(f"type {struct} struct", 1)[1].split("\n}\n", 1)[0]
+    return set(re.findall(r'json:"([^",]+)', body))
+
+
+def test_provider_request_carries_only_the_pseudonymous_recipient_and_alert_facts() -> None:
+    client_source = (ROOT / "internal" / "notifications" / "novu" / "client.go").read_text(
         encoding="utf-8"
     )
-    envelope = job_source.split("type JobEnvelope struct", 1)[1].split("}\n", 1)[0]
 
+    assert _json_tags(client_source, "triggerRequest") == {
+        "name",
+        "to",
+        "payload",
+        "transactionId",
+    }
+    assert _json_tags(client_source, "triggerRecipient") == {"subscriberId"}
+    assert _json_tags(client_source, "triggerPayload") == {
+        "kind",
+        "eventId",
+        "ruleName",
+        "assetId",
+        "metricLabel",
+        "condition",
+        "windowStart",
+        "windowEnd",
+        "url",
+        "componentId",
+        "observedValue",
+    }
+
+
+def test_run_summary_fields_are_no_pii() -> None:
     runner_source = (
         ROOT / "internal" / "notifications" / "relay" / "runner.go"
     ).read_text(encoding="utf-8")
@@ -52,5 +82,4 @@ def test_notification_job_and_run_summary_fields_are_no_pii() -> None:
         "message_body",
         "content_hash",
     ):
-        assert forbidden not in envelope.lower()
         assert forbidden not in summary.lower()
