@@ -41,9 +41,9 @@ class Settings(BaseSettings):
 
     @field_validator("novu_secret_key", "novu_application_identifier", mode="before")
     @classmethod
-    def strip_blank_notification_settings(cls, value: object) -> object:
+    def drop_unusable_notification_settings(cls, value: object) -> object:
         if isinstance(value, str):
-            return value.strip() or None
+            return value.strip() if value.strip() and value.isascii() else None
         return value
 
     @model_validator(mode="after")
