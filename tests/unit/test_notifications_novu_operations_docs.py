@@ -68,7 +68,7 @@ def test_runbook_deactivates_the_membership_before_deleting_the_subscriber() -> 
         _section("Offboarding a member"),
         (
             "Deactivate the membership",
-            "Wait for the relay run in progress to end",
+            "Wait 15 minutes",
             "Delete the subscriber",
             "Read it back",
         ),
@@ -86,7 +86,7 @@ def test_runbook_records_the_safety_boundaries() -> None:
     assert "Suspend the `notification-relay` CronJob" in _section("Kill switch")
     assert "Do not deactivate a workflow" in _section("Kill switch")
     assert "`incident_resolved`" in _section("Kill switch")
-    assert "Security HMAC encryption" in _section("Inbox")
+    assert "Require signed subscriber tokens" in _section("Inbox")
     assert "`us-east-2`" in _section("Email through SES")
     assert "A trigger answer of `processed` proves nothing" in _section(
         "Diagnosis by transactionId"

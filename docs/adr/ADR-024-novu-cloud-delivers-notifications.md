@@ -19,6 +19,8 @@ These facts were measured against the Novu Development environment on 2026-12-23
 | `GET /v1/notifications?transactionId=` finds the run in about 0.3 s and returns `data=[]` when there is none. Each item lists `jobs[].type` and `jobs[].status`. A run ends in about 3 s. | The relay can look a delivery up by its own ID, without a webhook. |
 | A payload outside the schema returns 400, an unknown workflow 422 `workflow_not_found`, an invalid key 401. | These are definite rejections: no run was created. |
 | A trigger for a subscriber that does not exist is accepted and can create that subscriber again. | Membership must be checked immediately before the trigger. |
+| The Production environment requires signed subscriber tokens and answers 403 even to a correct HMAC hash. | The Inbox session uses a signed token. HMAC is not part of the design. |
+| Minting a token does not create or update the subscriber. Novu applies the profile inside the token when the browser opens the Inbox session. `/v1/inbox/session` answers 201 to a valid token and 401 to a tampered one. | The email address reaches Novu when the panel opens the Inbox, not when the API route answers. |
 | For a subscriber without an email address or a Telegram chat, that step ends `canceled` and the Inbox step continues. | A missing destination is not a failure. |
 
 ## Decision
@@ -58,7 +60,7 @@ LimnoPulse decides who is notified and when. Novu Cloud owns content, channels a
 
 The transitions are `pending → accepted → confirmed | failed | unknown` and `pending → cancelled | failed | unknown`. `testdata/notification_handoff_vectors.json` fixes the identities, the trigger body and the mapping from job statuses to an outcome. A run with one failed channel and one completed step is `confirmed`, with the failed steps counted. A job status that the relay does not recognize keeps the run in processing; it is never read as success.
 
-**Identity and session.** A Novu subscriber is one member in one tenant. Its ID is `sub_` plus a SHA-256 digest of the tenant and user IDs, so the Inbox and the preferences of one tenant are never visible in another. `POST /v2/tenants/{tenant_id}/me/notification-session` requires an active membership, reads the verified email address from Cognito, updates the subscriber, and returns the application identifier, the subscriber ID and its HMAC hash. HMAC is mandatory in the Inbox integration, because the application identifier is public.
+**Identity and session.** A Novu subscriber is one member in one tenant. Its ID is `sub_` plus a SHA-256 digest of the tenant and user IDs, so the Inbox and the preferences of one tenant are never visible in another. `POST /v2/tenants/{tenant_id}/me/notification-session` requires an active membership, reads the verified email address from Cognito, and mints a signed token with `POST /v2/subscribers/{subscriberId}/tokens` and `expiresIn` of 900 seconds. It returns the application identifier, the token and its expiry. The [signed token](https://docs.novu.co/platform/sdks/authenticate-subscribers) carries the email address, and Novu creates or updates the subscriber when the browser opens the Inbox session with it, so no separate update call is needed. A call to the route alone registers nothing. Production always requires a token, and this cannot be turned off. Development accepts sessions without one unless the requirement is enabled there.
 
 **Providers.** Email goes through Amazon SES in `us-east-2`, configured as an integration inside Novu with an IAM user that can only send. The SES account suppression list handles bounces and complaints. Telegram is a chat integration, and a member connects a chat from the panel. Push and SMS become Novu integrations too, and both stay deferred.
 
@@ -72,11 +74,12 @@ The transitions are `pending → accepted → confirmed | failed | unknown` and 
 
 - **No delivery record per channel.** LimnoPulse no longer records delivery, bounce or complaint per channel. It knows whether Novu accepted the handoff and whether the run reached the member through at least one step. The detail per channel exists only in Novu, for as long as the plan keeps it.
 - **`confirmed` is not receipt.** It does not prove that an email reached a mailbox, that a person read the alert, or that every channel worked. It never acknowledges an incident.
-- **Inbox first.** The email address reaches Novu when a member opens a session in the panel. A member who never opened the panel has only the Inbox, and sees the alert at the first visit.
+- **Inbox first.** The email address reaches Novu when the panel of a member opens the Inbox session. A member who never opened the panel has only the Inbox, and sees the alert at the first visit.
 - **Data leaves for a processor in the United States.** Novu Cloud receives the opaque subscriber ID, the email address, the Telegram chat, and a payload with the severity, rule name, asset and component IDs, metric, value, limit, window and a link. The link contains the tenant and event IDs in clear, and the rule name is free text written by the tenant. Location and phone numbers are not sent. Retention and offboarding stay open in [the PII backlog](../backlog/notification-pii-retention.md).
 - **New dependency.** When Novu is unavailable, notifications wait in the outbox. A delivery that was already tried ends as `failed` or `unknown` when its attempts or its horizon run out, which can take about two hours, and the metric and alarm report it. A delivery that was never tried has no age limit while its incident is open or acknowledged; an opening more than one hour old is cancelled if its incident is already resolved. The alert event itself is never lost.
-- **Offboarding has an order.** The membership must be deactivated before the subscriber is deleted, because a trigger can create the subscriber again.
-- **One secret, two uses.** The Novu secret key authorizes the API calls and signs the HMAC hash. The relay and the API both hold it.
+- **Offboarding has an order.** The membership must be deactivated before the subscriber is deleted, because a trigger, or a sign-in with a token that is still valid, can create the subscriber again.
+- **Inbox access ends with the token.** The session route checks the active membership before it mints each token, so a removed member loses the Inbox within 15 minutes. An HMAC hash never expired.
+- **One secret, one use per service.** The API uses the Novu secret key to mint tokens, and the relay uses it to trigger and to read runs. Rotating the key does not invalidate tokens already issued; those of the session route expire within 15 minutes.
 - **Alarms replace the DLQs.** There is no notification queue to redrive. `failed` and `unknown` raise a metric and an alarm.
 - **Less to operate.** The email, Telegram and SES feedback workers, their queues, the Go templates, the Telegram webhook and the preference routes are removed. Redis is no longer part of notification delivery.
 - **Rollback.** Suspend the relay and the evaluator in `limnopulse-gitops`. The outbox keeps the pending work, and when the relay resumes it still notifies every incident that is open or acknowledged, however old. It cancels the openings, more than one hour old and never tried, of incidents that were resolved meanwhile, and their recoveries are not sent either. To stop one channel, disable its integration in Novu. The old workers are not a rollback target: they never ran in production and their code is removed.
@@ -96,8 +99,9 @@ V4 §§17, 24 Phases 7A–7C, 27 and 31 place policy, destinations, templates an
 - Attempts must be bounded, and every `failed` or `unknown` delivery must be counted in a metric with an alarm.
 - `formal/tla/NotificationHandoff.tla` must model the protocol, including a crash between the acceptance by Novu and its record. Its expect-fail mutants must fail, and a conformance test must tie it to the relay.
 - Go and Python must assert `testdata/notification_handoff_vectors.json`, and `tests/unit/test_notification_handoff_contract.py` must keep every trigger inside the payload schema of its workflow.
-- Email addresses, Telegram chats, the Novu key and the HMAC hash must stay out of delivery rows, logs and metrics.
-- The notification session must require an active membership, and the Inbox must reject a session without a valid HMAC hash.
+- Email addresses, Telegram chats, the Novu key and subscriber tokens must stay out of delivery rows, logs and metrics.
+- The session route must check the active membership before it mints each token, and a token must not live longer than 900 seconds.
+- The Inbox must reject a session without a valid signed token.
 - Novu names must stay out of the alert domain (ADR-001).
 - SMS must stay disabled until the budget and country checks run before the trigger.
 

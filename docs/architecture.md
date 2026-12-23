@@ -49,7 +49,7 @@ flowchart LR
     Dynamo --> Relay[One-shot Notification Relay]
     Relay -->|trigger and run lookup| Novu[Novu Cloud]
     Relay -->|handoff state| Dynamo
-    API -->|subscriber and HMAC session| Novu
+    API -->|signed subscriber token| Novu
     Novu --> Inbox[Panel Inbox] --> User
     Novu --> SES[Amazon SES]
     Novu --> Telegram[Telegram Bot API]
@@ -300,9 +300,10 @@ definitions are versioned in `ops/novu/workflows/` and applied with
 `scripts/dev/novu_workflows.py`. Each workflow has Inbox, email (SES) and
 Telegram steps. LimnoPulse keeps no delivery or bounce record per channel.
 
-`POST /v2/tenants/{tenant_id}/me/notification-session` gives an active member the
-identifiers and the HMAC hash of the panel Inbox, and updates the subscriber with
-the verified Cognito email. Push and SMS are deferred, and SMS stays blocked until
+`POST /v2/tenants/{tenant_id}/me/notification-session` gives an active member a
+signed subscriber token for the panel Inbox, valid for 15 minutes. The token
+carries the verified Cognito email, which Novu saves when the panel signs in.
+Push and SMS are deferred, and SMS stays blocked until
 budget and country checks run before the trigger. Procedures are in the
 [notifications runbook](runbooks/notifications-novu.md).
 
@@ -314,8 +315,8 @@ budget and country checks run before the trigger. Procedures are in the
 - Conditional writes and expected versions prevent silent lost updates.
 - The outbox lease and fencing allow at most one Novu call in flight per delivery;
   concurrent calls with one `transactionId` would duplicate the notification.
-- The Inbox session needs an HMAC hash computed by the API for an active member;
-  the subscriber ID is opaque and different in each tenant.
+- The Inbox session needs a signed token of 15 minutes, minted by the API for an
+  active member; the subscriber ID is opaque and different in each tenant.
 - Secrets, raw tokens, and idempotency keys are excluded from domain/audit records.
 - Email addresses, Telegram chats and rendered content are held by Novu and never
   enter delivery rows, logs or metrics. The Novu secret key stays in the relay and

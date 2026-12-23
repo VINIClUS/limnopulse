@@ -8,8 +8,9 @@ read `limnopulse-gitops` for the workloads and the Novu dashboard for the integr
 
 ## Secrets and access
 
-The Novu secret key belongs to one Novu environment. It has two uses: it authorizes API calls, and it
-signs the HMAC hash of the Inbox session. The relay and the API both need it. It lives in AWS SSM
+The Novu secret key belongs to one Novu environment. Two services hold it, each for one use:
+the API mints the signed tokens of the Inbox, and the relay triggers notifications and reads their runs.
+It lives in AWS SSM
 Parameter Store under `/limnopulse/cloud/` and reaches the workloads through External Secrets.
 
 Never put the key in a command argument, a ticket, a chat or a log. For a manual procedure, read it
@@ -71,8 +72,8 @@ relay that sends it afterwards. To remove a field, do the opposite.
 4. Check that the account suppression list covers bounces and complaints. LimnoPulse does not record
    them.
 
-The email address of a member reaches Novu when the member opens a session in the panel. A member who
-never opened it has only the Inbox.
+The email address of a member reaches Novu when the panel opens the Inbox session, not when the API
+mints the token. A member who never opened the panel has only the Inbox.
 
 ## Telegram
 
@@ -85,9 +86,17 @@ Do not register another webhook or poller for the same bot: a Telegram bot has o
 
 ## Inbox
 
-Enable **Security HMAC encryption** in the Novu In-App integration of every environment. Without it,
-anyone who knows a subscriber ID can read that Inbox, because the application identifier is public.
-To verify it, open an Inbox session with a wrong hash: Novu must reject it.
+The panel opens the Inbox with a [signed subscriber token](https://docs.novu.co/platform/sdks/authenticate-subscribers).
+The API mints it for an active member, and it expires after 15 minutes. HMAC hashes are not used:
+Production answers 403 even to a correct one.
+
+- **Production** always requires a token. This cannot be turned off.
+- **Development** accepts sessions without a token by default. To test the same behavior as
+  Production, open **API Keys**, choose the environment and enable **Require signed subscriber tokens**.
+
+To verify it, open an Inbox session without a token and one with an invalid token: Novu must reject
+both. `/v1/inbox/session` answers 401 to a tampered token and 201 to a valid one. If the panel Inbox does not open, check in this order: the membership is active, the API holds the
+key of the right environment, and the application identifier belongs to the same environment.
 
 The API also needs the application identifier of the same Novu environment as its key. It is public,
 but an identifier from another environment breaks the session.
@@ -152,16 +161,17 @@ Novu can hold two keys during a rotation. The old one stays valid until you dele
 1. In the Novu dashboard, open the API keys of the environment and choose **Generate new key**.
 2. Write the new key to its SSM parameter and wait for External Secrets to update the cluster.
 3. Restart the API, and wait for the next run of the relay.
-4. Verify both uses of the key: open the panel Inbox, and confirm that a new delivery reaches
+4. Verify both uses of the key: open the panel Inbox in a new session, and confirm that a new delivery reaches
    `confirmed`.
 5. Delete the old key.
 
-If the Inbox rejects hashes signed with the new key before step 5, delete the old key at once. Whether
-Novu accepts hashes from both keys during the overlap was not tested; rehearse it in Development.
+Rotation does not invalidate the subscriber tokens already issued. Open Inbox sessions continue, and
+their tokens expire within 15 minutes.
 
 After a leak, choose **Regenerate all keys** instead. Every old key stops working, within about one
 minute, so suspend the relay first and resume it after step 3. The relay retries a 401, but each one uses up
-an attempt.
+an attempt. Whoever had the leaked key could mint tokens of up to one hour, the maximum that Novu allows,
+so treat the Inbox as exposed for one hour after the regeneration.
 
 The SES access key and the Telegram token rotate inside their Novu integrations.
 
@@ -192,10 +202,13 @@ incidents that are still open: their members are notified at once.
 
 ## Offboarding a member
 
-The order matters. A trigger for a subscriber that does not exist can create it again.
+The order matters. A trigger, or a sign-in with a token that is still valid, can create a deleted
+subscriber again.
 
-1. Deactivate the membership in LimnoPulse. The relay checks it immediately before each trigger.
-2. Wait for the relay run in progress to end. A run lasts less than one minute.
+1. Deactivate the membership in LimnoPulse. The relay checks it immediately before each trigger, and the
+   API before it mints each token.
+2. Wait 15 minutes. The relay run in progress ends within one minute, and the last token of the member
+   expires within 15. The member loses the Inbox at that point.
 3. Compute the subscriber ID. Use the user ID of the membership row, and repeat for each tenant:
 
    ```bash
