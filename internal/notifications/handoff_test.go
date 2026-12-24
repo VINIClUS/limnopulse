@@ -185,6 +185,7 @@ func TestObservedValuesAreShortUnlessThatContradictsTheThreshold(t *testing.T) {
 		{5.926666666666667, 6, "5,93 °C"},
 		{27.001, 27, "27,001 °C"},
 		{26.9996, 27, "26,9996 °C"},
+		{27.000012345, 27, "27,00001 °C"},
 		{27, 27, "27 °C"},
 	} {
 		source := handoffVectors(t)[0].source()
