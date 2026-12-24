@@ -52,8 +52,6 @@ step 4.
 
 `check` has limits:
 
-- It does not compare the default preferences. For the same reason, `apply` answers `unchanged` when
-  only the preferences changed.
 - It does not report a missing integration.
 - It does not report a workflow that exists only in Novu.
 

@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,6 +172,35 @@ func TestQuantitiesKeepEveryDigitInBrazilianNotation(t *testing.T) {
 		var back float64
 		if _, err := fmt.Sscan(plain, &back); err != nil || back != value {
 			t.Fatalf("%q reads back as %v, want %v (%v)", got, back, value, err)
+		}
+	})
+}
+
+func TestObservedValuesAreShortUnlessThatContradictsTheThreshold(t *testing.T) {
+	for _, example := range []struct {
+		value, threshold float64
+		want             string
+	}{
+		{27.900000000000002, 27, "27,9 °C"},
+		{5.926666666666667, 6, "5,93 °C"},
+		{27.001, 27, "27,001 °C"},
+		{26.9996, 27, "26,9996 °C"},
+		{27.000012345, 27, "27,00001 °C"},
+		{27, 27, "27 °C"},
+	} {
+		source := handoffVectors(t)[0].source()
+		source.MetricKey, source.Threshold, source.ObservedValue = "water.temperature", example.threshold, &example.value
+		handoff, err := NewHandoff(source, WebLinks{BaseURL: "https://limnopulse.com"})
+		if err != nil || handoff.ObservedValue != example.want {
+			t.Errorf("observed %v against %v = %q, %v", example.value, example.threshold, handoff.ObservedValue, err)
+		}
+	}
+	rapid.Check(t, func(t *rapid.T) {
+		threshold := rapid.Float64Range(-1e6, 1e6).Draw(t, "threshold")
+		value := threshold + rapid.Float64Range(-2, 2).Draw(t, "distance")
+		rounded := roundObservedValue(value, threshold)
+		if cmp.Compare(rounded, threshold) != cmp.Compare(value, threshold) || math.Abs(rounded-value) > 0.0051 {
+			t.Fatalf("observed %v against %v rounds to %v", value, threshold, rounded)
 		}
 	})
 }

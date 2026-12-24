@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -83,7 +84,7 @@ func NewHandoff(source AlertSource, links WebLinks) (Handoff, error) {
 	}
 	observed := ""
 	if source.ObservedValue != nil {
-		if observed, err = formatQuantityPTBR(*source.ObservedValue, metric.DisplayUnit); err != nil {
+		if observed, err = formatQuantityPTBR(roundObservedValue(*source.ObservedValue, source.Threshold), metric.DisplayUnit); err != nil {
 			return Handoff{}, err
 		}
 	}
@@ -99,6 +100,11 @@ func NewHandoff(source AlertSource, links WebLinks) (Handoff, error) {
 		WindowStart: source.WindowStart.UTC(), WindowEnd: source.WindowEnd.UTC(), URL: link,
 	}, nil
 }
+
+const (
+	observedValuePlaces        = 2
+	maximumObservedValuePlaces = 17
+)
 
 func BuildAlertEventURL(links WebLinks, tenantID, eventID string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(links.BaseURL))
@@ -116,6 +122,16 @@ func BuildAlertEventURL(links WebLinks, tenantID, eventID string) (string, error
 	}
 	return parsed.Scheme + "://" + parsed.Host + strings.TrimSuffix(parsed.EscapedPath(), "/") +
 		"/tenants/" + url.PathEscape(tenantID) + "/alert-events/" + url.PathEscape(eventID), nil
+}
+
+func roundObservedValue(value, threshold float64) float64 {
+	for places := observedValuePlaces; places <= maximumObservedValuePlaces; places++ {
+		rounded, err := strconv.ParseFloat(strconv.FormatFloat(value, 'f', places, 64), 64)
+		if err == nil && cmp.Compare(rounded, threshold) == cmp.Compare(value, threshold) {
+			return rounded
+		}
+	}
+	return value
 }
 
 func formatQuantityPTBR(value float64, unit string) (string, error) {
