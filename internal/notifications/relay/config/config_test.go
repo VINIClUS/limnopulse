@@ -115,7 +115,7 @@ func TestLoadDefaultsOneShotLimitsAndAllowsClockCapturedRelayTime(t *testing.T) 
 		t.Fatal(err)
 	}
 	if loaded.RelayTime != nil || loaded.Shard != 0 || loaded.ShardCount != 1 ||
-		loaded.QueryParallelism != 4 || loaded.WorkParallelism != 8 ||
+		loaded.QueryParallelism != 9 || loaded.WorkParallelism != 8 ||
 		loaded.MaxWork != 250 || loaded.FanoutPageSize != 20 {
 		t.Fatalf("defaults = %#v", loaded)
 	}
