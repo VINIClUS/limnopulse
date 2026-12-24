@@ -21,7 +21,13 @@ from limnopulse_api.domain.alert_scheduling import (
     EVALUATION_SEMANTIC_FIELDS,
     alert_evaluation_schedule,
 )
-from limnopulse_api.domain.alerts import AlertRule, AlertRuleReplacement, AlertRuleUpdates
+from limnopulse_api.domain.alerts import (
+    WINDOW_TOO_SHORT_MESSAGE,
+    AlertRule,
+    AlertRuleReplacement,
+    AlertRuleUpdates,
+    window_is_long_enough,
+)
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
 
@@ -103,6 +109,9 @@ class DynamoAlertRuleRepository:
         existing = self._get_rule(tenant_id, rule_id)
         if existing is None:
             raise NotFoundError(f"Alert rule {rule_id} not found")
+        window = updates.get("window", existing.window)
+        if updates.get("enabled") is True and not window_is_long_enough(window):
+            raise ConflictError(f"{WINDOW_TOO_SHORT_MESSAGE} to enable the rule")
 
         now = self.clock()
         semantic_change = any(

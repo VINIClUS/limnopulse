@@ -208,7 +208,7 @@ def make_rule() -> AlertRule:
         operator=AlertOperator.LESS_THAN,
         threshold=5.0,
         aggregation=AlertAggregation.MIN,
-        window="5m",
+        window="15m",
         duration="3m",
         severity=AlertSeverity.CRITICAL,
         cooldown_seconds=1_800,
@@ -228,7 +228,7 @@ def create_payload(**updates: Any) -> dict[str, Any]:
         "operator": "<",
         "threshold": 5.0,
         "aggregation": "min",
-        "window": "5m",
+        "window": "15m",
         "duration": "3m",
         "severity": "critical",
         "cooldown_seconds": 1_800,
@@ -359,6 +359,8 @@ def test_create_device_metric_rule_on_a_component_deployed_on_the_asset() -> Non
     [
         ({"unexpected": "value"}, 422),
         ({"window": "59s"}, 422),
+        ({"window": "5m"}, 422),
+        ({"window": "899s"}, 422),
         ({"duration": "25h"}, 422),
         ({"cooldown_seconds": 59}, 422),
         ({"channels": ["email"]}, 422),
@@ -409,6 +411,43 @@ def test_create_hides_missing_or_mismatched_targets(updates: dict[str, Any]) -> 
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("window", ["15m", "900s", "1h", "24h"])
+def test_create_accepts_windows_that_hold_enough_readings(window: str) -> None:
+    app, _, _ = app_for_role(TenantRole.ADMIN)
+
+    response = TestClient(app).post(
+        "/v1/tenants/tnt_1/alert-rules",
+        json=create_payload(window=window),
+        headers=dev_headers(),
+    )
+
+    assert response.status_code == 201
+
+
+def test_short_window_is_rejected_by_every_write_with_a_clear_message() -> None:
+    app, repository, _ = app_for_role(TenantRole.ADMIN)
+    client = TestClient(app)
+    path = "/v1/tenants/tnt_1/alert-rules"
+
+    responses = [
+        client.post(path, json=create_payload(window="14m"), headers=dev_headers()),
+        client.patch(
+            f"{path}/rule_1",
+            json={"expected_version": 1, "window": "14m"},
+            headers=dev_headers(),
+        ),
+        client.post(
+            f"{path}/rule_1/replace",
+            json={"expected_version": 1, **create_payload(window="14m")},
+            headers=dev_headers(**{"Idempotency-Key": "replace-123"}),
+        ),
+    ]
+
+    assert [response.status_code for response in responses] == [422, 422, 422]
+    assert all("window must be at least 15 minutes" in response.text for response in responses)
+    assert repository.rules["rule_1"].version == 1
 
 
 def test_patch_updates_mutable_fields_and_increments_version() -> None:

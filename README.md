@@ -45,7 +45,7 @@ PATCH /v1/tenants/{tenant_id}/alert-rules/{rule_id}
 POST  /v1/tenants/{tenant_id}/alert-rules/{rule_id}/replace
 ```
 
-All active tenant roles may list rules. Only owner and admin roles may create, patch, or replace them. Creation validates that the asset exists and that an optional component is currently deployed on that asset. `metric_key` must be in the metric catalog, and a `device.*` metric key requires a `component_id`.
+All active tenant roles may list rules. Only owner and admin roles may create, patch, or replace them. Creation validates that the asset exists and that an optional component is currently deployed on that asset. `metric_key` must be in the metric catalog, and a `device.*` metric key requires a `component_id`. `window` must be at least `15m`: sensors report every 5 minutes, and a shorter window does not hold enough readings to evaluate reliably.
 
 Example creation body:
 
@@ -58,7 +58,7 @@ Example creation body:
   "operator": "<",
   "threshold": 5.0,
   "aggregation": "min",
-  "window": "5m",
+  "window": "15m",
   "duration": "3m",
   "severity": "critical",
   "cooldown_seconds": 1800,
