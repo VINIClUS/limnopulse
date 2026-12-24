@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -26,12 +27,35 @@ from tests.support.novu_fake import NovuFake, running_novu_fake
 
 METRIC = "water.dissolved_oxygen"
 PHASE_STEPS = 10
-PHASE = INTERVAL * PHASE_STEPS
 RULE = "rule_low_oxygen"
 MEMBERS = ("user_owner", "user_operator")
 
 
-def seed_rule(table: Any, asset_id: str, due: datetime) -> None:
+@dataclass(frozen=True)
+class SensorCadence:
+    interval: timedelta
+    aggregation: str
+    window: str
+    quality: tuple[str, ...]
+
+
+HALF_MINUTE = SensorCadence(
+    INTERVAL, "mean", "5m", ("--expected-sample-interval=30s", "--max-sample-age=2m")
+)
+FIVE_MINUTES = SensorCadence(
+    timedelta(minutes=5),
+    "last",
+    "15m",
+    (
+        "--expected-sample-interval=5m",
+        "--min-coverage-ratio=0.6",
+        "--min-points=2",
+        "--max-sample-age=11m",
+    ),
+)
+
+
+def seed_rule(table: Any, asset_id: str, due: datetime, cadence: SensorCadence) -> None:
     digest = hashlib.sha256(f"{TENANT}\0{RULE}".encode()).digest()
     bucket = int.from_bytes(digest[:8], "big") % 64
     table.put_item(
@@ -47,8 +71,8 @@ def seed_rule(table: Any, asset_id: str, due: datetime) -> None:
             "metric_key": METRIC,
             "operator": "<",
             "threshold": Decimal(4),
-            "aggregation": "mean",
-            "window": "5m",
+            "aggregation": cadence.aggregation,
+            "window": cadence.window,
             "duration": "0s",
             "severity": "critical",
             "cooldown_seconds": 0,
@@ -64,15 +88,16 @@ def seed_rule(table: Any, asset_id: str, due: datetime) -> None:
     )
 
 
-def evaluate(world: RelayWorld, bucket: str, at: datetime) -> dict[str, Any]:
+def evaluate(
+    world: RelayWorld, bucket: str, at: datetime, cadence: SensorCadence
+) -> dict[str, Any]:
     influx = influx_settings()
     return world.run(
         "alert-evaluator",
         "run",
         f"--evaluation-time={at.isoformat()}",
-        "--expected-sample-interval=30s",
         "--allowed-lateness=0s",
-        "--max-sample-age=2m",
+        *cadence.quality,
         INFLUXDB_URL=influx.url,
         INFLUXDB_TOKEN=influx.token,
         INFLUXDB_ORG=influx.org,
@@ -91,15 +116,18 @@ def relay_until_drained(world: RelayWorld, novu: NovuFake) -> dict[str, int]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cadence", [HALF_MINUTE, FIVE_MINUTES], ids=["30s", "5m"])
 async def test_an_oxygen_drop_notifies_every_member_of_the_opening_and_the_recovery(
     device_world: ProviderLocal,  # noqa: F811
     tmp_path: Path,
+    cadence: SensorCadence,
 ) -> None:
-    start = recent() - 3 * PHASE
+    phase = cadence.interval * PHASE_STEPS
+    start = recent() - 3 * phase
     config = SimulationConfig(
         seed=SEED,
         steps=3 * PHASE_STEPS,
-        interval=INTERVAL,
+        interval=cadence.interval,
         start=start,
         faults=(Fault(FaultKind.DUPLICATE, 0.3, 1.0),),
         excursion=Excursion(METRIC, 1.5, PHASE_STEPS, PHASE_STEPS),
@@ -120,21 +148,21 @@ async def test_an_oxygen_drop_notifies_every_member_of_the_opening_and_the_recov
         aws_access_key_id="local",
         aws_secret_access_key="local",
     ).Table(device_world.tables.domain)
-    seed_rule(table, asset_id, start)
+    seed_rule(table, asset_id, start, cadence)
 
     with running_novu_fake() as novu:
         world = RelayWorld(build_roles(tmp_path), table, client.meta.endpoint_url, novu.url)
         for member in MEMBERS:
             world.add_member(TENANT, member)
 
-        evaluate(world, device_world.bucket, start + PHASE)
+        evaluate(world, device_world.bucket, start + phase, cadence)
         assert world.items("notification_outbox") == []
 
-        evaluate(world, device_world.bucket, start + 2 * PHASE)
+        evaluate(world, device_world.bucket, start + 2 * phase, cadence)
         assert relay_until_drained(world, novu) == {"accepted": 2, "confirmed": 2}
         assert {kind for kind, _ in novu.sent()} == {"opening"}
 
-        evaluate(world, device_world.bucket, start + 3 * PHASE)
+        evaluate(world, device_world.bucket, start + 3 * phase, cadence)
         assert relay_until_drained(world, novu) == {"accepted": 2, "confirmed": 2}
 
         assert sorted(novu.sent()) == sorted(
