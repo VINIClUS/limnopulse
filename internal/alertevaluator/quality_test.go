@@ -488,3 +488,20 @@ func TestSilentSensorsStopBeingMeasurable(t *testing.T) {
 		}
 	}
 }
+
+func TestLastIgnoresAComponentPastTheMaximumAge(t *testing.T) {
+	end := time.Date(2026, 12, 24, 15, 0, 45, 0, time.UTC)
+	spec := WindowSpec{
+		Start: end.Add(-15 * time.Minute), End: end, ExpectedSampleInterval: 5 * time.Minute,
+		EvaluationCadence: EvaluationCadence, MinimumCoverageRatio: 0.6, MinimumPoints: 2,
+		MaximumSampleAge: 11 * time.Minute, Aggregation: AggregationLast,
+	}
+	samples := []Sample{
+		{Time: end.Add(-12 * time.Minute), ComponentID: "cmp-silent", Value: 100},
+		{Time: end.Add(-7 * time.Minute), ComponentID: "cmp-live", Value: 27},
+		{Time: end.Add(-2 * time.Minute), ComponentID: "cmp-live", Value: 28},
+	}
+	if result := EvaluateSamples(spec, samples); result.Quality != QualitySufficient || result.Value != 28 {
+		t.Fatalf("result = %+v", result)
+	}
+}
