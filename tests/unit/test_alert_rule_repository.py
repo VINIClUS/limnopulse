@@ -202,7 +202,7 @@ def make_rule(
         operator=AlertOperator.LESS_THAN,
         threshold=threshold,
         aggregation=AlertAggregation.MIN,
-        window="5m",
+        window="15m",
         duration="3m",
         severity=AlertSeverity.CRITICAL,
         cooldown_seconds=1_800,
@@ -385,6 +385,42 @@ async def test_update_rule_conditions_on_version_and_writes_audit() -> None:
     assert "GSI1SK" not in stored
     assert "next_evaluation_at" not in stored
     assert decode_put(client, transaction[2])["action"] == "alert_rule.updated"
+
+
+def seed_disabled_rule_with_short_window(client: RecordingDynamoClient) -> None:
+    item = make_repository(client)._rule_to_item(make_rule(enabled=False))
+    client.seed("LimnopulseDomain", {**item, "window": "5m"})
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_stored_rule_with_a_short_window_is_a_conflict() -> None:
+    client = RecordingDynamoClient()
+    seed_disabled_rule_with_short_window(client)
+
+    with pytest.raises(ConflictError, match="at least 15 minutes to enable the rule"):
+        await make_repository(client).update_rule(
+            "tnt_1", "rule_1", 1, {"enabled": True}, audit_context()
+        )
+
+    assert client.transact_write_items_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "updates",
+    [{"enabled": True, "window": "15m"}, {"enabled": False}, {"name": "Renamed"}],
+)
+async def test_a_stored_rule_with_a_short_window_can_be_fixed_or_left_disabled(
+    updates: dict[str, Any],
+) -> None:
+    client = RecordingDynamoClient()
+    seed_disabled_rule_with_short_window(client)
+
+    updated = await make_repository(client).update_rule(
+        "tnt_1", "rule_1", 1, updates, audit_context()
+    )
+
+    assert updated.version == 2
 
 
 @pytest.mark.asyncio

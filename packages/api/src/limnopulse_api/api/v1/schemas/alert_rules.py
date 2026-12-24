@@ -10,6 +10,7 @@ from limnopulse_api.domain.alerts import (
     AlertOperator,
     AlertRuleName,
     AlertSeverity,
+    AlertWindow,
     require_component_for_device_metric,
 )
 from limnopulse_core.domain.v2_common import SafeId
@@ -25,7 +26,7 @@ class AlertRuleDefinition(BaseModel):
     operator: AlertOperator
     threshold: float = Field(allow_inf_nan=False)
     aggregation: AlertAggregation
-    window: AlertDuration
+    window: AlertWindow
     duration: AlertDuration
     severity: AlertSeverity
     cooldown_seconds: int = Field(ge=60, le=86_400)
@@ -49,7 +50,7 @@ class AlertRuleUpdate(BaseModel):
     operator: AlertOperator | None = None
     threshold: float | None = Field(default=None, allow_inf_nan=False)
     aggregation: AlertAggregation | None = None
-    window: AlertDuration | None = None
+    window: AlertWindow | None = None
     duration: AlertDuration | None = None
     severity: AlertSeverity | None = None
     cooldown_seconds: int | None = Field(default=None, ge=60, le=86_400)

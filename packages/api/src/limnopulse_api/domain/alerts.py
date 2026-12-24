@@ -34,19 +34,41 @@ _DURATION_PATTERN = re.compile(r"^(?P<amount>[1-9][0-9]*)(?P<unit>[smh])$")
 _DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3_600}
 _MIN_DURATION_SECONDS = 60
 _MAX_DURATION_SECONDS = 24 * 60 * 60
+_SENSOR_READING_INTERVAL_SECONDS = 5 * 60
+_MIN_WINDOW_READINGS = 3
+MIN_WINDOW_SECONDS = _MIN_WINDOW_READINGS * _SENSOR_READING_INTERVAL_SECONDS
+WINDOW_TOO_SHORT_MESSAGE = f"window must be at least {MIN_WINDOW_SECONDS // 60} minutes"
+
+
+def _duration_seconds(match: re.Match[str]) -> int:
+    return int(match.group("amount")) * _DURATION_UNIT_SECONDS[match.group("unit")]
 
 
 def _validate_alert_duration(value: str) -> str:
     match = _DURATION_PATTERN.fullmatch(value)
     if match is None:
         raise ValueError("duration must use a positive integer followed by s, m, or h")
-    seconds = int(match.group("amount")) * _DURATION_UNIT_SECONDS[match.group("unit")]
+    seconds = _duration_seconds(match)
     if not _MIN_DURATION_SECONDS <= seconds <= _MAX_DURATION_SECONDS:
         raise ValueError("duration must be between 60 seconds and 24 hours")
     return value
 
 
 AlertDuration = Annotated[str, AfterValidator(_validate_alert_duration)]
+
+
+def window_is_long_enough(window: str) -> bool:
+    match = _DURATION_PATTERN.fullmatch(window)
+    return match is not None and _duration_seconds(match) >= MIN_WINDOW_SECONDS
+
+
+def _validate_alert_window(value: str) -> str:
+    if not window_is_long_enough(value):
+        raise ValueError(WINDOW_TOO_SHORT_MESSAGE)
+    return value
+
+
+AlertWindow = Annotated[AlertDuration, AfterValidator(_validate_alert_window)]
 
 DEVICE_METRIC_KEY_PREFIX = "device."
 

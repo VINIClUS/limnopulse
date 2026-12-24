@@ -2,6 +2,8 @@ import re
 from datetime import UTC, datetime
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from limnopulse_api.domain import alert_events as alert_events_module
@@ -12,6 +14,7 @@ from limnopulse_api.domain.alerts import (
     AlertOperator,
     AlertRule,
     AlertSeverity,
+    window_is_long_enough,
 )
 from limnopulse_core.domain.ids import new_alert_rule_id
 from limnopulse_core.domain.metric_catalog import metric_catalog
@@ -82,6 +85,27 @@ def test_alert_rule_rejects_duration_outside_bounds_or_format(duration: str) -> 
 @pytest.mark.parametrize("duration", ["60s", "1m", "5m", "1h", "24h"])
 def test_alert_rule_accepts_canonical_duration_within_bounds(duration: str) -> None:
     assert make_rule(duration=duration).duration == duration
+
+
+@given(
+    amount=st.integers(min_value=1, max_value=100_000),
+    unit=st.sampled_from([("s", 1), ("m", 60), ("h", 3_600)]),
+)
+def test_window_is_long_enough_from_fifteen_minutes_in_any_unit(
+    amount: int, unit: tuple[str, int]
+) -> None:
+    suffix, seconds = unit
+
+    assert window_is_long_enough(f"{amount}{suffix}") is (amount * seconds >= 900)
+
+
+@given(st.text())
+def test_window_is_long_enough_never_raises(value: str) -> None:
+    assert window_is_long_enough(value) in {True, False}
+
+
+def test_stored_rule_with_a_short_window_stays_readable() -> None:
+    assert make_rule(window="5m").window == "5m"
 
 
 def test_alert_rule_rejects_non_finite_threshold_and_invalid_cooldown() -> None:
