@@ -167,7 +167,7 @@ func aggregateSamples(spec WindowSpec, canonical map[sampleKey]Sample, values []
 		}
 		return temporalSum / float64(buckets), true
 	case AggregationLast:
-		latestSlotStart := spec.End.Add(-spec.EvaluationCadence)
+		latestSlotStart := spec.End.Add(-max(spec.EvaluationCadence, spec.MaximumSampleAge))
 		latestByComponent := make(map[string]Sample)
 		for _, sample := range values {
 			if sample.Time.Before(latestSlotStart) {

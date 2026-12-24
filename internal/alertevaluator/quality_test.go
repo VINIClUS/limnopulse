@@ -444,3 +444,64 @@ func TestStaleWindowKeepsItsRawAggregateButNoMeasurement(t *testing.T) {
 		t.Fatalf("stale result = %#v, measurement = %v", result, result.Measurement())
 	}
 }
+
+func TestFiveMinuteSensorsStayMeasurableAcrossOneLostReading(t *testing.T) {
+	for _, aggregation := range []Aggregation{AggregationMin, AggregationMax, AggregationMean, AggregationLast} {
+		for lost := -1; lost < 6; lost++ {
+			for minute := range 30 {
+				end := time.Date(2026, 12, 24, 15, minute, 45, 0, time.UTC)
+				spec := WindowSpec{
+					Start: end.Add(-15 * time.Minute), End: end, ExpectedSampleInterval: 5 * time.Minute,
+					EvaluationCadence: EvaluationCadence, MinimumCoverageRatio: 0.6, MinimumPoints: 2,
+					MaximumSampleAge: 11 * time.Minute, Aggregation: aggregation,
+				}
+				samples := make([]Sample, 0, 10)
+				for index := range 10 {
+					if index != lost+2 || lost < 0 {
+						at := time.Date(2026, 12, 24, 14, 40, 41, 0, time.UTC).Add(time.Duration(index) * 300070 * time.Millisecond)
+						samples = append(samples, Sample{Time: at, ComponentID: "cmp-a", Value: 28})
+					}
+				}
+				result := EvaluateSamples(spec, samples)
+				if result.Quality != QualitySufficient || result.Value != 28 {
+					t.Fatalf("%s at minute %d with reading %d lost = %+v", aggregation, minute, lost, result)
+				}
+			}
+		}
+	}
+}
+
+func TestSilentSensorsStopBeingMeasurable(t *testing.T) {
+	end := time.Date(2026, 12, 24, 15, 0, 45, 0, time.UTC)
+	for _, aggregation := range []Aggregation{AggregationMean, AggregationLast} {
+		spec := WindowSpec{
+			Start: end.Add(-30 * time.Minute), End: end, ExpectedSampleInterval: 5 * time.Minute,
+			EvaluationCadence: EvaluationCadence, MinimumCoverageRatio: 0.6, MinimumPoints: 2,
+			MaximumSampleAge: 11 * time.Minute, Aggregation: aggregation,
+		}
+		samples := make([]Sample, 0, 4)
+		for index := range 4 {
+			samples = append(samples, Sample{Time: end.Add(-time.Duration(12+5*index) * time.Minute), ComponentID: "cmp-a", Value: 28})
+		}
+		if result := EvaluateSamples(spec, samples); result.Quality == QualitySufficient {
+			t.Fatalf("%s = %+v", aggregation, result)
+		}
+	}
+}
+
+func TestLastIgnoresAComponentPastTheMaximumAge(t *testing.T) {
+	end := time.Date(2026, 12, 24, 15, 0, 45, 0, time.UTC)
+	spec := WindowSpec{
+		Start: end.Add(-15 * time.Minute), End: end, ExpectedSampleInterval: 5 * time.Minute,
+		EvaluationCadence: EvaluationCadence, MinimumCoverageRatio: 0.6, MinimumPoints: 2,
+		MaximumSampleAge: 11 * time.Minute, Aggregation: AggregationLast,
+	}
+	samples := []Sample{
+		{Time: end.Add(-12 * time.Minute), ComponentID: "cmp-silent", Value: 100},
+		{Time: end.Add(-7 * time.Minute), ComponentID: "cmp-live", Value: 27},
+		{Time: end.Add(-2 * time.Minute), ComponentID: "cmp-live", Value: 28},
+	}
+	if result := EvaluateSamples(spec, samples); result.Quality != QualitySufficient || result.Value != 28 {
+		t.Fatalf("result = %+v", result)
+	}
+}
