@@ -217,7 +217,10 @@ EXPECTED_ADR_ENTRY_PHASES = {
 }
 ADR_STREAMING = "ADR-023-telemetry-streams-through-kinesis-and-flink.md"
 ADR_NOVU = "ADR-024-novu-cloud-delivers-notifications.md"
+ADR_HEALTH = "ADR-026-health-is-derived-from-received-evidence.md"
 ADR_STATUS_AMENDMENTS = {
+    "ADR-004-effective-capability-is-derived.md": (ADR_HEALTH,),
+    "ADR-006-telemetry-has-three-timestamps.md": (ADR_HEALTH,),
     "ADR-013-v1-remains-compatible-v2-is-generalized.md": (ADR_NOVU,),
     "ADR-016-eventbridge-is-selective-sqs-is-durable.md": (ADR_STREAMING, ADR_NOVU),
     "ADR-019-redis-valkey-is-optional-acceleration.md": (ADR_NOVU,),
