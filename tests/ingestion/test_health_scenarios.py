@@ -23,6 +23,8 @@ from scripts.dev.sensor_sim import (
     Silence,
     SimulationConfig,
     deliveries,
+    iot_delivery,
+    simulate,
 )
 from tests.ingestion.test_p3_acceptance_ingestion import remove_deployments, stream_settings
 from tests.ingestion.test_provider_ingress_local import ProviderLocal, WaitHandled
@@ -288,6 +290,41 @@ async def test_a_quarantine_replay_never_makes_a_silent_component_look_alive(
         }
     )
     assert verdict(assess_component(unflagged, evaluated_at=at)) == HEALTHY
+
+
+@pytest.mark.parametrize("same_message", [True, False], ids=["same-message", "same-readings"])
+async def test_a_duplicate_delivery_keeps_one_copy_and_the_verdict_of_a_single_one(
+    device_world: ProviderLocal,  # noqa: F811
+    same_message: bool,
+) -> None:
+    config = simulation(6)
+    lag = timedelta(seconds=4)
+    copier = IDENTITY if same_message else replace(IDENTITY, with_sequence=False)
+    at = config.start + CADENCE * 5 + 2 * lag
+    async with station(device_world) as probe:
+        await probe.receive(config)
+        once = await probe.health(at)
+        for frame in simulate(config):
+            copy = iot_delivery(replace(frame, received_at=frame.received_at + lag), copier)
+            device_world.send(json.dumps(copy["message"]))
+        await probe.wait_handled(12)
+        twice = await probe.health(at)
+
+    moved = timedelta(0) if same_message else lag
+    category = "duplicate" if same_message else "processed"
+    receipts = [
+        {item.event_id: item.received_at for item in found.evidence.observations}
+        for found in (once, twice)
+    ]
+    marks = [found.evidence.last_received_at for found in (once, twice)]
+    assert device_world.handled(category=category) == (6 if same_message else 12)
+    assert len(twice.evidence.observations) == len(receipts[1]) == 6 * len(DEFAULT_METRICS)
+    assert receipts[1] == {event: received + moved for event, received in receipts[0].items()}
+    assert marks[0] is not None and marks[1] == marks[0] + moved
+    assert marks[1] == max(receipts[1].values())
+    assert verdict(once.component) == verdict(twice.component) == HEALTHY
+    assert verdict(once.device) == verdict(twice.device) == HEALTHY_LINK
+    assert verdict(once.connector) == verdict(twice.connector) == HEALTHY_LINK
 
 
 async def test_out_of_order_delivery_gives_the_verdict_of_the_ordered_one(
