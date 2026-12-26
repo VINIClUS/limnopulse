@@ -31,7 +31,6 @@ function DeviceRows({
         ),
       staleTime: REFRESH_INTERVAL,
       refetchInterval: REFRESH_INTERVAL,
-      refetchOnWindowFocus: false,
       retry: false,
     })),
   });

@@ -1,11 +1,16 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -560,4 +565,28 @@ it("stops asking when the device section closes", async () => {
   );
   expect(getDeviceHealth).toHaveBeenCalledTimes(4);
   expect(screen.queryByText("Sensor 1")).toBeNull();
+});
+it("asks again on return to the page only when the answer is old", async () => {
+  listDevices(1);
+  getDeviceHealth.mockResolvedValue(healthOf("healthy", "ok"));
+  const queryClient = renderDashboard();
+  fireEvent.click(await deviceSummary(1));
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent("Online"),
+  );
+  const leaveAndReturn = () =>
+    act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+  await leaveAndReturn();
+  expect(getDeviceHealth).toHaveBeenCalledTimes(1);
+  queryClient.setQueryData(
+    ["device-health", "tnt_1", "dev_1"],
+    healthOf("healthy", "ok"),
+    { updatedAt: Date.now() - 6 * 60000 },
+  );
+  await leaveAndReturn();
+  expect(getDeviceHealth).toHaveBeenCalledTimes(2);
+  focusManager.setFocused(undefined);
 });

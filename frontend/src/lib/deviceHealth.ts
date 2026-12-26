@@ -3,7 +3,7 @@ import type { DeviceHealth } from "./api";
 const NOT_ENOUGH = "Sem informações suficientes para avaliar";
 const RECEIVING_NOT_ENOUGH =
   "Dados recebidos, mas ainda sem informações suficientes para avaliar";
-const PROBLEM = "Com problema nas leituras";
+const PROBLEM = "Com problema";
 const FINDING_STATES = new Map([
   ["warning", "Requer atenção"],
   ["degraded", PROBLEM],

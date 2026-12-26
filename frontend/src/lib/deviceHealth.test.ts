@@ -162,7 +162,7 @@ describe("describeDeviceHealth", () => {
           { reasons: [reason("telemetry_stale")] },
         ],
       }),
-      "Online · Com problema nas leituras: leituras atrasadas",
+      "Online · Com problema: leituras atrasadas",
     ],
     [
       assessment({
