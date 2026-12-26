@@ -1,7 +1,8 @@
 # Agent guide
 
-Rules for every coding agent and contributor working in this repository. Claude Code
-loads this file through `CLAUDE.md`; Codex and other agents read it directly.
+Rules for every coding agent and contributor working in this repository. Codex, Claude
+Code (v2.1.277 or later) and other agents read this file directly. Do not add a
+`CLAUDE.md` or `CLAUDE.local.md`: Claude Code would then stop reading this file.
 [docs/verification.md](docs/verification.md) is the detailed reference for each gate.
 
 ## Repository map
