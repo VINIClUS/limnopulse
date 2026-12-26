@@ -353,7 +353,7 @@ def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_inge
     api = _operations(_api_app())
     tenant_operations = [op for op in api if "{tenant_id}" in op[0]]
 
-    assert len(tenant_operations) == 19 + 37
+    assert len(tenant_operations) == 19 + 39
     assert len([op for op in tenant_operations if op[0].startswith("/v1/")]) == 19
     assert len([op for op in tenant_operations if op[0].startswith("/v2/")]) == 37
     assert CONTROL_PLANE_OPERATIONS <= api
