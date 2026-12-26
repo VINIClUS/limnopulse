@@ -91,3 +91,27 @@ class ObservationReader(Protocol):
         period: SummaryPeriod,
         now: datetime,
     ) -> ObservationSummary: ...
+
+
+@runtime_checkable
+class LiveObservationReader(Protocol):
+    async def query_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        metric_keys: frozenset[str] | None,
+        quality_states: frozenset[QualityState] | None,
+        start: datetime,
+        stop: datetime,
+        limit: int,
+    ) -> list[StoredObservation]: ...
+
+    async def query_latest_live_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+    ) -> list[StoredObservation]: ...

@@ -17,6 +17,7 @@ from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import build_v2_router
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
+from limnopulse_core.adapters.dynamodb_health_evidence import DynamoHealthEvidenceReader
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.domain.entities import Membership
 from limnopulse_core.domain.metric_catalog import metric_catalog
@@ -75,7 +76,12 @@ CONTROL_PLANE_V2_PATHS = {
     "/v2/tenants/{tenant_id}/device-integrations/{device_integration_id}/audit-events",
 }
 NOTIFICATION_SESSION_PATHS = {"/v2/tenants/{tenant_id}/me/notification-session"}
-TENANT_ROUTE_COUNT = 56
+HEALTH_PATHS = {
+    "/v2/tenants/{tenant_id}/components/{component_id}/health",
+    "/v2/tenants/{tenant_id}/devices/{device_id}/health",
+    "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health",
+}
+TENANT_ROUTE_COUNT = 59
 INGRESS_ENVIRONMENT = {
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
     "SQS_ENDPOINT_URL": "http://localhost:9324",
@@ -136,7 +142,7 @@ def test_the_default_app_mounts_the_m1_paths_and_the_telemetry_operations() -> N
     assert TELEMETRY_OPERATIONS <= operations
     assert {
         path for path, _ in operations - TELEMETRY_OPERATIONS
-    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS | HEALTH_PATHS
     assert TELEMETRY_SCHEMAS <= set(app.openapi()["components"]["schemas"])
 
 
@@ -180,7 +186,7 @@ def test_the_v2_router_builder_always_includes_the_telemetry_routes() -> None:
     assert telemetry <= operations
     assert {
         f"/v2{path}" for path, _ in operations - telemetry
-    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS | HEALTH_PATHS
 
 
 def test_the_api_router_builder_always_mounts_v2_with_telemetry() -> None:
@@ -190,7 +196,7 @@ def test_the_api_router_builder_always_mounts_v2_with_telemetry() -> None:
     assert TELEMETRY_OPERATIONS <= v2
     assert {
         path for path, _ in v2 - TELEMETRY_OPERATIONS
-    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS
+    } == M1_V2_PATHS | CONTROL_PLANE_V2_PATHS | NOTIFICATION_SESSION_PATHS | HEALTH_PATHS
 
 
 def test_openapi_generation_does_not_enter_lifespan(
@@ -287,6 +293,16 @@ def test_lifespan_creates_the_observation_reader_from_the_shared_client(runtime)
         assert app.state.influxdb_client is client
 
     assert client.close_calls == 1
+
+
+def test_lifespan_creates_the_health_evidence_reader(runtime) -> None:
+    app = create_app(_settings())
+
+    with TestClient(app):
+        reader = app.state.health_evidence_reader
+        assert isinstance(reader, DynamoHealthEvidenceReader)
+        assert reader.client is runtime.dynamo
+        assert reader.table_name == app.state.settings.dynamodb_domain_table
 
 
 def test_lifespan_creates_one_synchronous_writer_behind_the_write_service(runtime) -> None:

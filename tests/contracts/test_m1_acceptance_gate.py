@@ -165,6 +165,11 @@ DEVICE_CREDENTIAL_V2_OPERATIONS = {
 NOTIFICATION_SESSION_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/me/notification-session", "post"),
 }
+HEALTH_V2_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/components/{component_id}/health", "get"),
+    ("/v2/tenants/{tenant_id}/devices/{device_id}/health", "get"),
+    ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health", "get"),
+}
 V1_TENANT_ROUTE_COUNT = 19
 TELEMETRY_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
@@ -1887,14 +1892,15 @@ def test_v2_mounts_exactly_the_m1_telemetry_and_integration_control_plane_groups
     v2_paths = {path: methods for path, methods in paths.items() if path.startswith("/v2/")}
     operations = {(path, method) for path, methods in v2_paths.items() for method in methods}
 
-    assert len(v2_paths) == 24
-    assert len(operations) == 37
+    assert len(v2_paths) == 27
+    assert len(operations) == 40
     assert operations == (
         M1_V2_OPERATIONS
         | TELEMETRY_V2_OPERATIONS
         | INTEGRATION_LIFECYCLE_V2_OPERATIONS
         | DEVICE_CREDENTIAL_V2_OPERATIONS
         | NOTIFICATION_SESSION_V2_OPERATIONS
+        | HEALTH_V2_OPERATIONS
     )
 
 
@@ -1912,6 +1918,7 @@ def test_every_tenant_route_requires_membership() -> None:
         + len(INTEGRATION_LIFECYCLE_V2_OPERATIONS)
         + len(DEVICE_CREDENTIAL_V2_OPERATIONS)
         + len(NOTIFICATION_SESSION_V2_OPERATIONS)
+        + len(HEALTH_V2_OPERATIONS)
     )
     for route in routes:
         assert require_tenant_access in set(dependency_calls(route.dependant))

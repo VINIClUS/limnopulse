@@ -1,0 +1,443 @@
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from botocore.exceptions import ClientError
+
+from limnopulse_api.services.health import DEVICE_CLOCK_MARGIN, window_row_limit
+from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.domain.devices_v2 import (
+    CapabilityOperation,
+    ComponentStatus,
+    DeviceStatus,
+)
+from limnopulse_core.domain.health import CURRENT_HEALTH_POLICY
+from limnopulse_core.domain.ingestion import IngressFenceReason
+from limnopulse_core.domain.integrations import IntegrationAccountStatus
+from limnopulse_core.domain.roles import TenantRole
+from limnopulse_core.domain.telemetry_v2 import QuarantineReason, StoredObservation
+from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
+from tests.support.health_evidence import (
+    ACCOUNT,
+    CADENCE,
+    COMPONENT,
+    DEVICE,
+    NOW,
+    OXYGEN,
+    SALINITY,
+    calibration,
+    capability,
+    reading,
+    series,
+    with_observed_at,
+)
+from tests.support.health_evidence_kits import OTHER_COMPONENT, OTHER_TENANT
+from tests.support.health_world import HealthWorld
+
+COMPONENT_HEALTH = f"/components/{COMPONENT}/health"
+DEVICE_HEALTH = f"/devices/{DEVICE}/health"
+ACCOUNT_HEALTH = f"/integration-accounts/{ACCOUNT}/health"
+HEALTH_PATHS = (COMPONENT_HEALTH, DEVICE_HEALTH, ACCOUNT_HEALTH)
+READINGS = 24
+
+
+@pytest.fixture
+def world() -> HealthWorld:
+    world = HealthWorld()
+    world.add_device()
+    world.mark_device()
+    world.add_component(expected=(OXYGEN,))
+    world.add_account()
+    world.observe(series([6.0] * READINGS))
+    world.calibrations.records.append(calibration())
+    return world
+
+
+def ok(world: HealthWorld, path: str) -> dict[str, Any]:
+    response = world.get(path)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def codes(body: dict[str, Any]) -> set[str]:
+    return {reason["code"] for reason in body["reasons"]}
+
+
+def test_a_component_with_good_evidence_is_healthy(world: HealthWorld) -> None:
+    world.add_capability(capability())
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["degradation_score"], body["reasons"]) == ("healthy", 0, [])
+    assert (body["component_id"], body["device_id"]) == (COMPONENT, DEVICE)
+    assert body["policy_version"] == CURRENT_HEALTH_POLICY.version
+    assert body["evaluated_at"] == "2026-12-26T12:00:00.000000Z"
+    assert body["completeness"] == "complete"
+    assert {"dimension": "telemetry_freshness", "status": "ok"} in body["dimensions"]
+    assert [(item["metric_key"], item["status"]) for item in body["calibrations"]] == [
+        (OXYGEN, "current")
+    ]
+    assert body["capabilities"] == [
+        {
+            "capability_id": "cap_" + "9" * 32,
+            "capability_key": "measurement.oxygen",
+            "operation": "read",
+            "availability": "available",
+        }
+    ]
+
+
+def test_a_device_reports_one_summary_per_component(world: HealthWorld) -> None:
+    world.add_component(OTHER_COMPONENT, marked_at=None)
+
+    body = ok(world, DEVICE_HEALTH)
+
+    assert body["device_id"] == DEVICE
+    assert body["policy_version"] == CURRENT_HEALTH_POLICY.version
+    states = {item["component_id"]: item["state"] for item in body["components"]}
+    assert states == {COMPONENT: "healthy", OTHER_COMPONENT: "unknown"}
+    assert body["state"] == "unknown"
+    assert [(item["code"], item["component_id"]) for item in body["reasons"]] == [
+        ("component_unknown", OTHER_COMPONENT)
+    ]
+
+
+def test_an_account_reports_its_connector_health(world: HealthWorld) -> None:
+    body = ok(world, ACCOUNT_HEALTH)
+
+    assert body["integration_account_id"] == ACCOUNT
+    assert (body["state"], body["reasons"]) == ("healthy", [])
+    assert body["policy_version"] == CURRENT_HEALTH_POLICY.version
+
+
+@pytest.mark.parametrize("path", HEALTH_PATHS)
+def test_one_request_reads_the_clock_once(world: HealthWorld, path: str) -> None:
+    ok(world, path)
+
+    assert world.clock_reads == 1
+
+
+@pytest.mark.parametrize("role", list(TenantRole))
+@pytest.mark.parametrize("path", HEALTH_PATHS)
+def test_every_member_role_reads_health(world: HealthWorld, path: str, role: TenantRole) -> None:
+    world.memberships.role = role
+
+    ok(world, path)
+
+
+@pytest.mark.parametrize("path", HEALTH_PATHS)
+def test_a_non_member_is_denied_before_any_dependency(world: HealthWorld, path: str) -> None:
+    del world.app.state.health_evidence_reader
+
+    assert world.get(path, tenant_id=OTHER_TENANT).status_code == 403
+    assert world.dynamo.reads == []
+
+
+@pytest.mark.parametrize("path", HEALTH_PATHS)
+def test_an_entity_of_another_tenant_is_not_found(path: str) -> None:
+    world = HealthWorld()
+    world.add_device(tenant_id=OTHER_TENANT)
+    world.add_component(tenant_id=OTHER_TENANT)
+    world.add_account(tenant_id=OTHER_TENANT)
+
+    response = world.get(path)
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not found"})
+    assert world.observations.calls == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/components/cmp_bad/health", "/devices/bad%20id/health", "/integration-accounts/x/health"],
+)
+def test_a_malformed_id_is_rejected_without_an_echo(world: HealthWorld, path: str) -> None:
+    response = world.get(path)
+
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])
+
+
+@pytest.mark.parametrize("components", [1, 3, 12])
+def test_a_device_request_makes_a_bounded_number_of_calls(components: int) -> None:
+    world = HealthWorld()
+    world.add_device()
+    ids = [f"cmp_{index:032x}" for index in range(components)]
+    for component_id in ids:
+        world.add_component(component_id)
+
+    ok(world, DEVICE_HEALTH)
+
+    selector = ObservationSelector("device", DEVICE)
+    limit = window_row_limit(components)
+    assert sorted(world.observations.calls, key=lambda call: call[0]) == [
+        ("latest", selector, None),
+        ("window", selector, limit),
+    ]
+    assert [name for name, _, _ in world.dynamo.reads] == [
+        "get_item",
+        "query",
+        "transact_get_items",
+    ]
+    assert sorted(world.calibrations.latest_calls) == ids
+
+
+def test_a_component_request_reads_only_its_own_observations(world: HealthWorld) -> None:
+    ok(world, COMPONENT_HEALTH)
+
+    selector = ObservationSelector("component", COMPONENT)
+    assert {(name, chosen) for name, chosen, _ in world.observations.calls} == {
+        ("window", selector),
+        ("latest", selector),
+    }
+
+
+def test_the_durable_rows_are_read_before_the_observations(world: HealthWorld) -> None:
+    original = world.observations._record
+    durable: list[bool] = []
+
+    def record(*args: Any) -> None:
+        durable.append("transact_get_items" in {name for name, _, _ in world.dynamo.reads})
+        original(*args)
+
+    world.observations._record = record  # type: ignore[method-assign]
+
+    ok(world, DEVICE_HEALTH)
+
+    assert durable == [True, True]
+
+
+@pytest.mark.parametrize("failing", [None, "window", "latest"])
+@pytest.mark.parametrize("path", [COMPONENT_HEALTH, DEVICE_HEALTH])
+def test_a_failed_observation_store_leaves_the_durable_answer(
+    world: HealthWorld, path: str, failing: str | None
+) -> None:
+    world.observations.error = TelemetryQueryError("observation query failed")
+    world.observations.failing = failing
+
+    body = ok(world, path)
+
+    assert (body["state"], body["completeness"]) == ("unknown", "unavailable")
+    component = body["components"][0] if "components" in body else body
+    assert "evidence_unavailable" in codes(component)
+    assert {"dimension": "telemetry_freshness", "status": "inconclusive"} in component["dimensions"]
+
+
+def test_an_unconfigured_observation_store_leaves_the_durable_answer(world: HealthWorld) -> None:
+    world.app.state.observation_reader = None
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == ("unknown", "unavailable")
+
+
+def test_an_offline_device_is_seen_without_the_observation_store() -> None:
+    world = HealthWorld()
+    world.add_device()
+    world.mark_device(NOW - timedelta(hours=3))
+    world.add_component(marked_at=NOW - timedelta(hours=3))
+    world.observations.error = TelemetryQueryError("observation query failed")
+
+    body = ok(world, DEVICE_HEALTH)
+
+    assert body["state"] == "failed"
+    assert "device_offline" in codes(body)
+
+
+@pytest.mark.parametrize(
+    ("path", "operation"),
+    [
+        (COMPONENT_HEALTH, "transact_get_items"),
+        (DEVICE_HEALTH, "transact_get_items"),
+        (DEVICE_HEALTH, "query"),
+        (ACCOUNT_HEALTH, "get_item"),
+    ],
+)
+def test_a_failed_durable_store_is_unavailable(
+    world: HealthWorld, path: str, operation: str
+) -> None:
+    error = ClientError({"Error": {"Code": "InternalServerError"}}, operation)
+    world.dynamo.fail_next(operation, error)
+
+    response = world.get(path)
+
+    assert (response.status_code, response.json()) == (503, {"detail": "service unavailable"})
+
+
+@pytest.mark.parametrize(("missing_rows", "state"), [(0, "unknown"), (1, "healthy")])
+def test_a_page_as_long_as_the_limit_is_truncated(
+    world: HealthWorld, monkeypatch: pytest.MonkeyPatch, missing_rows: int, state: str
+) -> None:
+    limit = READINGS + missing_rows
+    monkeypatch.setattr("limnopulse_api.services.health.window_row_limit", lambda *_: limit)
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert body["state"] == state
+    assert body["completeness"] == ("complete" if missing_rows else "truncated")
+    assert ("evidence_truncated" in codes(body)) is (missing_rows == 0)
+
+
+def test_a_device_clock_ahead_is_still_complete_evidence() -> None:
+    world = HealthWorld()
+    world.add_component()
+    ahead = DEVICE_CLOCK_MARGIN - timedelta(minutes=1)
+    world.observe(
+        with_observed_at(item, item.observed_at + ahead) for item in series([6.0] * READINGS)
+    )
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == ("healthy", "complete")
+
+
+def test_a_reset_device_clock_is_truncated_evidence(world: HealthWorld) -> None:
+    world.observations.rows.clear()
+    old = NOW - timedelta(days=400)
+    world.observe(with_observed_at(item, old) for item in [reading(timedelta(0))])
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == ("unknown", "truncated")
+    assert "evidence_truncated" in codes(body)
+
+
+def test_a_replay_does_not_hide_a_metric_that_stopped(world: HealthWorld) -> None:
+    stopped = reading(timedelta(hours=30), metric_key=SALINITY)
+    replay = reading(timedelta(hours=3), metric_key=SALINITY, replay=True)
+    world.observe([stopped, replay])
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    stale = [item for item in body["reasons"] if item["code"] == "telemetry_stale"]
+    assert [(item["metric_key"], item["last_at"]) for item in stale] == [
+        (SALINITY, "2026-12-25T06:00:00.000000Z")
+    ]
+    assert body["state"] == "degraded"
+
+
+def test_the_metrics_come_from_the_probe_profile(world: HealthWorld) -> None:
+    world.add_component(expected=(OXYGEN, "farm.custom_metric"))
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    missing = [item for item in body["reasons"] if item["code"] == "metric_not_reported"]
+    assert [item["metric_key"] for item in missing] == ["farm.custom_metric"]
+
+
+def test_marks_planted_by_another_tenant_are_not_evidence() -> None:
+    world = HealthWorld()
+    world.add_device()
+    world.add_component(marked_at=None, deployed=False)
+    own = dict(world.dynamo.items)
+    world.add_component(tenant_id=OTHER_TENANT)
+    world.dynamo.items |= own
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert codes(body) == {"component_not_deployed"}
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (ComponentStatus.REPLACED, "component_replaced"),
+        (ComponentStatus.DECOMMISSIONED, "component_decommissioned"),
+    ],
+)
+def test_a_component_out_of_service_has_no_available_capability(
+    world: HealthWorld, status: ComponentStatus, code: str
+) -> None:
+    world.add_component(status=status)
+    world.add_capability(capability())
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["evaluated"], codes(body)) == ("unknown", False, {code})
+    assert [item["availability"] for item in body["capabilities"]] == ["unavailable"]
+
+
+def test_a_command_capability_is_never_assumed_available(world: HealthWorld) -> None:
+    world.add_capability(capability(CapabilityOperation.COMMAND))
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert [item["availability"] for item in body["capabilities"]] == ["unknown"]
+
+
+def test_a_device_without_components_makes_no_observation_query() -> None:
+    world = HealthWorld()
+    world.add_device(status=DeviceStatus.ACTIVE)
+    world.mark_device()
+
+    body = ok(world, DEVICE_HEALTH)
+
+    assert (body["state"], codes(body)) == ("unknown", {"no_component_evidence"})
+    assert world.observations.calls == []
+
+
+@pytest.mark.parametrize("reason", [*QuarantineReason, *IngressFenceReason])
+def test_a_known_refusal_is_reported(world: HealthWorld, reason: str) -> None:
+    world.add_account(last_quarantined_at=NOW, last_quarantine_reason=str(reason))
+
+    body = ok(world, ACCOUNT_HEALTH)
+
+    assert [(item["code"], item["source_reason"]) for item in body["reasons"]] == [
+        ("readings_refused", str(reason))
+    ]
+
+
+def test_an_internal_refusal_text_stays_out_of_the_response(world: HealthWorld) -> None:
+    leaked = "arn:aws:iot:cert/abc aws_iot limnopulse-telemetry-ingress"
+    world.add_account(last_fenced_at=NOW, last_fence_reason=leaked)
+
+    response = world.get(ACCOUNT_HEALTH)
+
+    assert response.json()["reasons"][0]["source_reason"] is None
+    for text in ("arn:", "aws", "ingress", "mqtt", "secret-reference", "public-identifier"):
+        assert text not in response.text
+
+
+def test_the_provider_implementation_of_a_capability_stays_out(world: HealthWorld) -> None:
+    declared = capability().model_copy(update={"provider_implementation_key": "aws-iot-shadow"})
+    world.add_capability(declared)
+
+    assert "aws" not in world.get(COMPONENT_HEALTH).text
+
+
+def test_a_revoked_account_is_not_healthy(world: HealthWorld) -> None:
+    world.add_account(status=IntegrationAccountStatus.REVOKED)
+
+    body = ok(world, ACCOUNT_HEALTH)
+
+    assert (body["state"], codes(body)) == ("unknown", {"account_revoked"})
+
+
+def normal_rows(components: int) -> int:
+    metrics = 7
+    return components * metrics * (CURRENT_HEALTH_POLICY.evidence_window // CADENCE)
+
+
+@pytest.mark.parametrize(
+    ("components", "rows", "limit"),
+    [(1, 168, 2352), (4, 672, 9408), (12, 2016, 10_000), (30, 5040, 10_000)],
+)
+def test_a_normal_device_is_far_from_the_row_limit(components: int, rows: int, limit: int) -> None:
+    assert normal_rows(components) == rows
+    assert window_row_limit(components) == limit
+
+
+def test_the_health_schemas_never_name_an_unprefixed_component(world: HealthWorld) -> None:
+    schemas = world.app.openapi()["components"]["schemas"]
+
+    health = [name for name in schemas if "Health" in name]
+    assert health and all(name.startswith("V2") for name in health if name != "HealthResponse")
+
+
+def test_the_observed_rows_belong_to_the_tenant(world: HealthWorld) -> None:
+    foreign: list[StoredObservation] = [reading(timedelta(0), value=99.0, metric_key=SALINITY)]
+    world.observations.add(OTHER_TENANT, foreign)
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert SALINITY not in {item["metric_key"] for item in body["calibrations"]}

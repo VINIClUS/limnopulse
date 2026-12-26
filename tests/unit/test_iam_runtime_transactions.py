@@ -174,7 +174,8 @@ def test_every_transaction_module_and_package_yields_a_derived_item() -> None:
     for path in _api_modules():
         module = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
-        if "transact_write_items" in text or "TransactItems" in text:
+        reads_only = "transact_get_items" in text and "transact_write" not in text
+        if "transact_write_items" in text or ("TransactItems" in text and not reads_only):
             assert module in with_items | TRANSACTION_FORWARDERS, module
     assert TRANSACTION_FORWARDERS.isdisjoint(with_items)
     # A bare "Put"/"Update"/"Delete"/"ConditionCheck" literal outside an item key may build an
