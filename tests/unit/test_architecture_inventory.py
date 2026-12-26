@@ -96,6 +96,7 @@ EXPECTED_ADR_FILES = (
     "ADR-022-iot-core-is-the-only-device-ingress.md",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md",
     "ADR-024-novu-cloud-delivers-notifications.md",
+    "ADR-025-billing-status-is-derived-from-dated-facts.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -179,6 +180,9 @@ EXPECTED_ADR_TITLES = {
         "# ADR-024 — Novu Cloud delivers notifications; LimnoPulse decides who is notified "
         "and when."
     ),
+    "ADR-025-billing-status-is-derived-from-dated-facts.md": (
+        "# ADR-025 — Billing status is derived from dated facts; enforcement starts in audit mode."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -209,6 +213,7 @@ EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-022-iot-core-is-the-only-device-ingress.md": "After the Phase 5 AWS IoT cutover",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md": "After the ADR-022 cutover",
     "ADR-024-novu-cloud-delivers-notifications.md": "Before notifications run in production",
+    "ADR-025-billing-status-is-derived-from-dated-facts.md": "Phase 4",
 }
 ADR_STREAMING = "ADR-023-telemetry-streams-through-kinesis-and-flink.md"
 ADR_NOVU = "ADR-024-novu-cloud-delivers-notifications.md"

@@ -28,3 +28,4 @@ These records map the V4 architecture to explicit implementation gates. The Stat
 | [ADR-022](ADR-022-iot-core-is-the-only-device-ingress.md) | After the Phase 5 AWS IoT cutover |
 | [ADR-023](ADR-023-telemetry-streams-through-kinesis-and-flink.md) | After the ADR-022 cutover |
 | [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) | Before notifications run in production |
+| [ADR-025](ADR-025-billing-status-is-derived-from-dated-facts.md) | Phase 4 |
