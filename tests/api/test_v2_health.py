@@ -394,6 +394,15 @@ def test_a_corrected_clock_never_hides_the_bad_readings_before_it(
     assert (body["state"], body["completeness"]) == (state, completeness)
 
 
+def test_a_replay_far_ahead_is_not_evidence(world: HealthWorld) -> None:
+    replay = reading(timedelta(minutes=30), metric_key=SALINITY, replay=True)
+    world.observe([with_observed_at(replay, NOW + DEVICE_CLOCK_AHEAD + CADENCE)])
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == ("healthy", "complete")
+
+
 @pytest.mark.parametrize("bad", [1, 3, READINGS])
 def test_a_clock_further_ahead_than_the_query_is_truncated_evidence(bad: int) -> None:
     world = HealthWorld()

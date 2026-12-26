@@ -27,7 +27,7 @@ from limnopulse_core.domain.health import (
     derive_capability_availability,
 )
 from limnopulse_core.domain.metric_catalog import metric_catalog
-from limnopulse_core.domain.telemetry_v2 import MAX_TELEMETRY_TIME, StoredObservation
+from limnopulse_core.domain.telemetry_v2 import MAX_TELEMETRY_TIME, QualityFlag, StoredObservation
 from limnopulse_core.repositories.calibrations import CalibrationReader
 from limnopulse_core.repositories.health_evidence import (
     DeviceDurableEvidence,
@@ -315,6 +315,8 @@ class HealthService:
             ),
             by_component=split_observations(latest, window, component_ids),
             too_far_ahead=frozenset(
-                item.component_id for item in window if item.observed_at >= stop
+                item.component_id
+                for item in window
+                if item.observed_at >= stop and QualityFlag.REPLAY not in item.quality_flags
             ),
         )

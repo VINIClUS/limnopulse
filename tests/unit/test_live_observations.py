@@ -93,7 +93,7 @@ async def test_only_the_live_query_drops_replays() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_live_query_pivots_every_field_of_the_whole_range() -> None:
+async def test_each_live_query_reads_the_whole_range_once_and_by_named_fields() -> None:
     api = RecordingQueryApi()
     reader = InfluxObservationReader(query_api=api, org="org", bucket="raw")
     selector = ObservationSelector("device", "dev_" + "2" * 32)
