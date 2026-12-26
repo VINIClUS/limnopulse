@@ -28,6 +28,7 @@ from tests.support.calibration_kit import (
 from tests.support.health_evidence import COMPONENT, DEVICE, NOW, OXYGEN, PROBE, SALINITY, TENANT
 
 PATH = f"/v2/tenants/{TENANT}/components/{COMPONENT}/calibrations"
+USER_AGENT = "calibration-test"
 PERFORMED = NOW - timedelta(hours=1)
 BODY: dict[str, Any] = {
     "metric_key": OXYGEN,
@@ -78,7 +79,9 @@ class World:
         )
         self.app.dependency_overrides[get_clock] = lambda: self.clock
         self.http = TestClient(
-            self.app, headers={"X-Dev-User-Sub": ACTOR}, raise_server_exceptions=False
+            self.app,
+            headers={"X-Dev-User-Sub": ACTOR, "User-Agent": USER_AGENT},
+            raise_server_exceptions=False,
         )
 
     def clock(self) -> datetime:
@@ -129,6 +132,8 @@ def test_the_actor_is_in_the_audit_row_and_not_in_the_record(world: World) -> No
 
     (row,) = world.subject.audit_items()
     assert row["actor_id"] == ACTOR
+    assert row["ip"] == "testclient"
+    assert row["user_agent"] == USER_AGENT
     assert row["resource_id"] == response.json()["calibration_id"]
     assert ACTOR not in response.text
     ((_, sort_key),) = world.store.keys_with_sk_prefix("CALIBRATION#")
@@ -302,6 +307,15 @@ def test_a_key_reused_with_another_request_is_409(world: World) -> None:
     assert world.post(BODY).status_code == 201
     assert world.post({**BODY, "method": "one-point"}).status_code == 409
     assert world.rows() == 1
+
+
+def test_a_key_reused_on_another_component_is_409(world: World) -> None:
+    world.subject.seed_component(a_component(OTHER_COMPONENT))
+    assert world.post(BODY).status_code == 201
+
+    assert world.post(BODY, path=PATH.replace(COMPONENT, OTHER_COMPONENT)).status_code == 409
+    assert world.rows() == 1
+    assert len(world.subject.audit_items()) == 1
 
 
 def test_a_correction_is_a_new_record_listed_first(world: World) -> None:

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -89,6 +89,10 @@ def calibration_from_item(item: Mapping[str, Any]) -> CalibrationRecord:
     )
 
 
+def _owned_records(rows: Iterable[Mapping[str, Any]], tenant_id: str) -> list[CalibrationRecord]:
+    return [calibration_from_item(row) for row in rows if row["tenant_id"] == tenant_id]
+
+
 class DynamoCalibrationRepository(DynamoV2RepositoryBase):
     def __init__(
         self,
@@ -106,13 +110,16 @@ class DynamoCalibrationRepository(DynamoV2RepositoryBase):
     ) -> CalibrationHistory:
         if limit < 1:
             raise ValueError("limit must be at least 1")
-        records = await self._records(tenant_id, component_id, ascending=False, limit=limit + 1)
-        return CalibrationHistory(records=tuple(records[:limit]), truncated=len(records) > limit)
+        rows = await self._rows(component_id, ascending=False, limit=limit + 1)
+        return CalibrationHistory(
+            records=tuple(_owned_records(rows[:limit], tenant_id)), truncated=len(rows) > limit
+        )
 
     async def latest_calibrations(
         self, tenant_id: str, component_id: str
     ) -> tuple[CalibrationRecord, ...]:
-        records = await self._records(tenant_id, component_id, ascending=True, limit=None)
+        rows = await self._rows(component_id, ascending=True, limit=None)
+        records = _owned_records(rows, tenant_id)
         return tuple({record.metric_key: record for record in records}.values())
 
     async def create_calibration(
@@ -144,17 +151,16 @@ class DynamoCalibrationRepository(DynamoV2RepositoryBase):
         )
         return record
 
-    async def _records(
-        self, tenant_id: str, component_id: str, *, ascending: bool, limit: int | None
-    ) -> list[CalibrationRecord]:
-        items = await self.query_prefix(
+    async def _rows(
+        self, component_id: str, *, ascending: bool, limit: int | None
+    ) -> list[dict[str, Any]]:
+        return await self.query_prefix(
             self.keys.component(component_id)["PK"],
             DynamoV2KeyBuilder.CALIBRATION_PREFIX,
             ascending=ascending,
             limit=limit,
             consistent=True,
         )
-        return [calibration_from_item(item) for item in items if item["tenant_id"] == tenant_id]
 
     def _audit_put(self, item: Mapping[str, Any]) -> dict[str, Any]:
         return {

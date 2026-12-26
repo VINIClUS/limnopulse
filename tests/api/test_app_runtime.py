@@ -244,6 +244,24 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
     assert app.state.influxdb_client.closed is True
 
 
+def test_lifespan_wires_the_calibration_repository_to_the_configured_tables(monkeypatch) -> None:
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *args, **kwargs: object())
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        auth_mode="dev",
+        dynamodb_domain_table="DomainUnderTest",
+        dynamodb_audit_table="AuditUnderTest",
+    )
+    app = create_app(settings)
+
+    with TestClient(app):
+        repository = app.state.calibration_repository
+
+    assert repository.table_name == "DomainUnderTest"
+    assert repository.audit_table_name == "AuditUnderTest"
+
+
 def test_prod_boots_with_cognito_identity_verification(monkeypatch) -> None:
     fake_redis = FakeRedisClient()
 

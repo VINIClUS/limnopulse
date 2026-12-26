@@ -24,6 +24,7 @@ from tests.support.calibration_kit import (
     CALIBRATION_CONTRACT,
     DAY,
     DOMAIN_TABLE,
+    OTHER_TENANT,
     CalibrationSubject,
     DynamoCalibrationSubject,
     FakeCalibrationSubject,
@@ -156,6 +157,20 @@ async def test_a_malformed_row_is_raised_and_never_skipped() -> None:
 
     with pytest.raises(ValueError):
         await subject.repository.latest_calibrations(TENANT, COMPONENT)
+
+
+@pytest.mark.asyncio
+async def test_a_row_of_another_tenant_never_hides_that_older_records_exist() -> None:
+    foreign = calibration("a", performed_age=DAY).model_copy(update={"tenant_id": OTHER_TENANT})
+    newer = calibration("b", performed_age=DAY * 2)
+    older = calibration("c", performed_age=DAY * 3)
+    subject = _seeded([foreign, newer, older])
+
+    cut = await subject.repository.list_calibrations(TENANT, COMPONENT, limit=2)
+    whole = await subject.repository.list_calibrations(TENANT, COMPONENT, limit=3)
+
+    assert (cut.records, cut.truncated) == ((newer,), True)
+    assert (whole.records, whole.truncated) == ((newer, older), False)
 
 
 @pytest.mark.asyncio
