@@ -85,6 +85,17 @@ def test_the_latest_performed_record_governs() -> None:
     )
 
 
+@pytest.mark.parametrize(("first", "second"), [("a", "b"), ("b", "a")])
+def test_a_correction_recorded_later_wins_whatever_its_identifier(first: str, second: str) -> None:
+    original = calibration(first, valid_until=NOW + timedelta(days=9))
+    correction = calibration(second, valid_until=NOW, recorded_after=SECOND)
+
+    result = assess_calibration([correction, original], metric_key=OXYGEN, evaluated_at=NOW)
+
+    assert result.calibration_id == correction.calibration_id
+    assert result.status is CalibrationStatus.OVERDUE
+
+
 @given(records, st.randoms(use_true_random=False))
 def test_order_duplicates_other_metrics_and_future_records_change_nothing(
     found: list[CalibrationRecord], random: object
@@ -118,6 +129,7 @@ def test_an_overdue_record_never_becomes_current_again(found: list[CalibrationRe
         {"calibration_id": "cal_1"},
         {"valid_until": NOW - timedelta(days=1)},
         {"source": "vendor_cloud"},
+        {"recorded_at": NOW - timedelta(days=2)},
         {"method": "  "},
         {"reference_value": float("nan")},
         {"performed_at": NOW.replace(tzinfo=None)},

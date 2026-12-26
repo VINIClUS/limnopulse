@@ -9,6 +9,7 @@ CONSTANTS
     RegainReceipts,
     LagSlots,
     HysteresisGuard,
+    RegainGuard,
     ReplayGuard,
     MissingEvidenceGuard,
     ReceiptClockGuard
@@ -19,24 +20,39 @@ SlotKinds == {"none", "good", "bad", "replayed"}
 LiveKinds == {"good", "bad"}
 
 TransitionExamples ==
-    { <<<<"none", "none", "none", "good", "good", "good", "good">>, "healthy">>,
-      <<<<"none", "none", "none", "none", "good", "good", "good">>, "healthy">>,
-      <<<<"none", "none", "none", "none", "none", "good", "good">>, "unknown">>,
-      <<<<"none", "none", "none", "none", "none", "none", "good">>, "unknown">>,
-      <<<<"good", "good", "good", "good", "bad", "bad", "bad">>, "unreliable">>,
-      <<<<"good", "good", "good", "good", "good", "bad", "bad">>, "healthy">>,
-      <<<<"good", "good", "good", "bad", "good", "bad", "good">>, "healthy">>,
-      <<<<"bad", "bad", "bad", "good", "bad", "good", "good">>, "unreliable">>,
-      <<<<"bad", "bad", "bad", "good", "good", "good", "bad">>, "healthy">>,
-      <<<<"good", "bad", "good", "bad", "good", "bad", "good">>, "unknown">>,
-      <<<<"good", "good", "good", "none", "none", "none", "none">>, "degraded">>,
-      <<<<"good", "good", "good", "good", "none", "none", "none">>, "healthy">>,
-      <<<<"good", "none", "none", "none", "good", "good", "good">>, "healthy">>,
-      <<<<"good", "none", "none", "none", "none", "good", "good">>, "degraded">>,
-      <<<<"bad", "bad", "bad", "none", "none", "none", "none">>, "unreliable">>,
-      <<<<"good", "good", "replayed", "none", "none", "none", "none">>, "degraded">>,
-      <<<<"none", "none", "none", "none", "replayed", "replayed", "replayed">>, "failed">>,
-      <<<<"none", "none", "none", "none", "none", "none", "none">>, "failed">> }
+    { <<<<"none", "none", "none", "good", "good", "good", "good">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"none", "none", "none", "none", "good", "good", "good">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"none", "none", "none", "none", "none", "good", "good">>, TRUE, 0, TRUE, "unknown">>,
+      <<<<"none", "none", "none", "none", "none", "none", "good">>, TRUE, 0, TRUE, "unknown">>,
+      <<<<"good", "good", "good", "good", "bad", "bad", "bad">>, TRUE, 0, TRUE, "unreliable">>,
+      <<<<"good", "good", "good", "good", "good", "bad", "bad">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"good", "good", "good", "bad", "good", "bad", "good">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"bad", "bad", "bad", "good", "bad", "good", "good">>, TRUE, 0, TRUE, "unreliable">>,
+      <<<<"bad", "bad", "bad", "good", "good", "good", "bad">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"good", "bad", "good", "bad", "good", "bad", "good">>, TRUE, 0, TRUE, "unknown">>,
+      <<<<"good", "good", "good", "none", "none", "none", "none">>, TRUE, 0, TRUE, "degraded">>,
+      <<<<"good", "good", "good", "good", "none", "none", "none">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"good", "none", "none", "none", "good", "good", "good">>, TRUE, 0, TRUE, "healthy">>,
+      <<<<"good", "none", "none", "none", "none", "good", "good">>, TRUE, 0, TRUE, "degraded">>,
+      <<<<"bad", "bad", "bad", "none", "none", "none", "none">>, TRUE, 0, TRUE, "unreliable">>,
+      <<<<"good", "good", "replayed", "none", "none", "none", "none">>, TRUE, 0, TRUE, "degraded">>,
+      <<<<"none", "none", "none", "none", "replayed", "replayed", "replayed">>, TRUE, 0, TRUE, "failed">>,
+      <<<<"none", "none", "none", "none", "none", "none", "none">>, TRUE, 0, TRUE, "failed">>,
+      <<<<"good", "good", "good", "good", "good", "good", "good">>, FALSE, 0, TRUE, "unknown">>,
+      <<<<"bad", "bad", "bad", "bad", "bad", "bad", "bad">>, FALSE, 0, TRUE, "unknown">>,
+      <<<<"good", "good", "good", "good", "none", "none", "none">>, FALSE, 0, TRUE, "unknown">>,
+      <<<<"good", "good", "good", "none", "none", "none", "none">>, FALSE, 0, TRUE, "degraded">>,
+      <<<<"bad", "bad", "bad", "none", "none", "none", "none">>, FALSE, 0, TRUE, "degraded">>,
+      <<<<"none", "none", "none", "none", "none", "none", "none">>, FALSE, 0, TRUE, "failed">>,
+      <<<<"none", "none", "none", "none", "none", "none", "none">>, FALSE, 0, FALSE, "unknown">>,
+      <<<<"none", "none", "none", "none", "none", "none", "none">>, TRUE, 0, FALSE, "unknown">>,
+      <<<<"none", "none", "none", "none", "replayed", "replayed", "replayed">>, TRUE, 0, FALSE, "unknown">>,
+      <<<<"good", "good", "good", "good", "good", "good", "good">>, TRUE, 4, TRUE, "degraded">>,
+      <<<<"bad", "bad", "bad", "bad", "bad", "bad", "bad">>, TRUE, 4, TRUE, "unreliable">>,
+      <<<<"good", "good", "good", "good", "good", "good", "good">>, FALSE, 4, TRUE, "degraded">>,
+      <<<<"none", "none", "none", "good", "good", "good", "good">>, TRUE, 4, FALSE, "unknown">>,
+      <<<<"none", "none", "none", "good", "good", "good", "good">>, TRUE, 4, TRUE, "failed">>,
+      <<<<"none", "none", "none", "good", "good", "good", "good">>, FALSE, 4, FALSE, "unknown">> }
 
 VARIABLES
     slots,
@@ -85,7 +101,7 @@ Silent(w, delay) ==
     IN WindowSlots - Arrival(visible[Len(visible)], delay) > FreshSlots
 
 Freshness(w, delay) ==
-    IF Silent(w, delay) THEN "entered" ELSE Fold(Gaps(w, delay), 1, Run(RegainReceipts))
+    IF Silent(w, delay) THEN "entered" ELSE Fold(Gaps(w, delay), 1, IF RegainGuard THEN RegainReceipts ELSE 1)
 
 Missing == IF MissingEvidenceGuard THEN "unknown" ELSE "healthy"
 
@@ -101,11 +117,11 @@ Assess(w, stored, delay, reported) ==
 
 ASSUME
     /\ {WindowSlots, FreshSlots, EnterRun, ExitRun, RegainReceipts, LagSlots} \subseteq Nat \ {0}
-    /\ {HysteresisGuard, ReplayGuard, MissingEvidenceGuard, ReceiptClockGuard} \subseteq BOOLEAN
+    /\ {HysteresisGuard, RegainGuard, ReplayGuard, MissingEvidenceGuard, ReceiptClockGuard} \subseteq BOOLEAN
     /\ FreshSlots < LagSlots
     /\ LagSlots + ExitRun <= WindowSlots
-    /\ (HysteresisGuard /\ ReplayGuard /\ MissingEvidenceGuard /\ ReceiptClockGuard) =>
-        \A row \in TransitionExamples : Assess(row[1], TRUE, 0, TRUE) = row[2]
+    /\ (HysteresisGuard /\ RegainGuard /\ ReplayGuard /\ MissingEvidenceGuard /\ ReceiptClockGuard) =>
+        \A row \in TransitionExamples : Assess(row[1], row[2], row[3], row[4]) = row[5]
 
 Reported(w, delay) == \E i \in Slots : w[i] \in LiveKinds /\ i + delay <= WindowSlots
 
@@ -148,10 +164,18 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Tick)
 
 LiveSlots == {i \in Slots : slots[i] \in LiveKinds /\ i + lag <= WindowSlots}
 
-LiveValues(w) ==
+LivePositions(w) ==
     LET Live(i) == w[i] \in LiveKinds /\ i + lag <= WindowSlots
-        found == SelectSeq(Index, Live)
+    IN SelectSeq(Index, Live)
+
+LiveValues(w) ==
+    LET found == LivePositions(w)
     IN [k \in 1..Len(found) |-> w[found[k]]]
+
+EndsWithCloseReceipts(p, gaps) ==
+    /\ Len(p) > gaps
+    /\ WindowSlots - p[Len(p)] <= FreshSlots
+    /\ \A k \in (Len(p) - gaps + 1)..Len(p) : p[k] - p[k - 1] <= FreshSlots
 
 EndsWithRun(q, value, length) ==
     Len(q) >= length /\ \A k \in (Len(q) - length + 1)..Len(q) : q[k] = value
@@ -178,9 +202,7 @@ LeavingNeedsAGoodRun ==
 
 StaleNeedsReceiptsToRecover ==
     [][(state \in {"degraded", "failed"} /\ state' = "healthy") =>
-        \E i, j, k \in Slots :
-            /\ i < j /\ j < k
-            /\ {slots'[i], slots'[j], slots'[k]} \subseteq LiveKinds]_vars
+        EndsWithCloseReceipts(LivePositions(slots'), RegainReceipts)]_vars
 
 SteadyReadings(kind) == lag = 0 /\ <>[](slots[WindowSlots] = kind /\ available)
 

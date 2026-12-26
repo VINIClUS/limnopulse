@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from pydantic import ValidationError
 
+from limnopulse_api.services.components import METRIC_KEY_MAX_LENGTH
 from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
@@ -37,7 +38,7 @@ from limnopulse_core.domain.health import (
 from limnopulse_core.domain.ingestion import ConnectorHealth
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.metric_catalog import metric_definition
-from limnopulse_core.domain.telemetry_v2 import QualityState
+from limnopulse_core.domain.telemetry_v2 import QualityState, StoredObservation
 from tests.support.health_evidence import (
     ACCOUNT,
     CADENCE,
@@ -106,6 +107,7 @@ def test_the_frozen_policy_values() -> None:
     assert policy.freshness_limit == minutes(15)
     assert policy.offline_limit == minutes(20)
     assert policy.evidence_window == timedelta(hours=2)
+    assert policy.metric_memory == timedelta(days=7)
     assert (policy.enter_run, policy.exit_run, policy.regain_receipts) == (3, 3, 2)
     assert {limit.metric_key for limit in policy.change_limits} == {
         "water.temperature",
@@ -135,6 +137,7 @@ def test_steady_readings_with_a_current_calibration_are_healthy() -> None:
     assert (result.evaluated_at, result.evaluated) == (NOW, True)
     assert {item.dimension: item.status for item in result.dimensions} == {
         FRESHNESS: DimensionStatus.OK,
+        HealthDimension.METRIC_COVERAGE: DimensionStatus.NOT_EVALUATED,
         HealthDimension.VALUE_RANGE: DimensionStatus.OK,
         HealthDimension.RATE_OF_CHANGE: DimensionStatus.OK,
         HealthDimension.CALIBRATION: DimensionStatus.OK,
@@ -331,14 +334,193 @@ def test_a_late_copy_of_a_reading_does_not_refresh_it() -> None:
     assert assessed([original, copy]) == assessed([original])
 
 
-def test_a_silent_metric_nobody_expects_is_forgotten_after_the_window() -> None:
-    def with_silence(age: timedelta) -> ComponentHealthAssessment:
-        return assessed([*STEADY, *series([5.0] * 6, metric_key=SALINITY, latest=age)])
+@pytest.mark.parametrize(
+    ("age", "state"),
+    [
+        (timedelta(hours=1), HealthState.DEGRADED),
+        (timedelta(hours=2), HealthState.DEGRADED),
+        (timedelta(days=7) - SECOND, HealthState.DEGRADED),
+        (timedelta(days=7), HealthState.HEALTHY),
+    ],
+)
+def test_a_metric_that_stops_is_stale_for_seven_days(age: timedelta, state: HealthState) -> None:
+    result = assessed([*STEADY, reading(age, metric_key=SALINITY, state=QualityState.OUT_OF_RANGE)])
 
-    assert with_silence(timedelta(hours=1)).state is HealthState.DEGRADED
-    assert with_silence(timedelta(hours=2)).state is HealthState.HEALTHY
-    forgotten = [*STEADY, *series([5.0] * 6, metric_key=SALINITY, latest=timedelta(hours=2))]
-    assert assessed(forgotten, expected=(SALINITY,)).state is HealthState.UNKNOWN
+    stale = [item for item in result.reasons if item.code is HealthReasonCode.TELEMETRY_STALE]
+    assert result.state is state
+    assert [(item.metric_key, item.last_at) for item in stale] == (
+        [] if state is HealthState.HEALTHY else [(SALINITY, NOW - age)]
+    )
+
+
+def test_a_declared_metric_is_never_forgotten() -> None:
+    old = reading(timedelta(days=8), metric_key=SALINITY)
+
+    result = assessed([*STEADY, old], expected=(OXYGEN, SALINITY))
+
+    assert result.state is HealthState.UNKNOWN
+    assert HealthReasonCode.METRIC_NOT_REPORTED in codes(result)
+
+
+def test_a_metric_known_only_by_a_replay_counts_only_when_declared() -> None:
+    replayed = reading(minutes(5), metric_key=SALINITY, replay=True)
+
+    assert assessed([*STEADY, replayed]) == assessed(STEADY)
+    declared = assessed([*STEADY, replayed], expected=(SALINITY,))
+    assert declared.state is HealthState.UNKNOWN
+    assert HealthReasonCode.METRIC_NOT_REPORTED in codes(declared)
+
+
+def test_a_calibrated_metric_is_not_an_expected_one() -> None:
+    records = [calibration(), calibration("b", metric_key=SALINITY)]
+
+    assert assessed(STEADY, calibrations=records).state is HealthState.HEALTHY
+
+
+@pytest.mark.parametrize(
+    ("expected", "observations", "status"),
+    [
+        ((), STEADY, DimensionStatus.NOT_EVALUATED),
+        (("device.rssi",), STEADY, DimensionStatus.NOT_EVALUATED),
+        ((OXYGEN,), STEADY, DimensionStatus.OK),
+        ((OXYGEN, SALINITY), STEADY, DimensionStatus.INCONCLUSIVE),
+        ((OXYGEN,), (), DimensionStatus.INCONCLUSIVE),
+    ],
+)
+def test_the_metric_coverage(
+    expected: tuple[str, ...],
+    observations: tuple[StoredObservation, ...],
+    status: DimensionStatus,
+) -> None:
+    result = assessed(observations, expected=expected)
+
+    assert dimension(result, HealthDimension.METRIC_COVERAGE) == status
+
+
+def test_a_mark_newer_than_every_reading_means_missing_evidence() -> None:
+    readings = series([6.0] * 6, latest=minutes(5))
+    device_metric = reading(timedelta(0), metric_key="device.rssi")
+    replayed = reading(timedelta(0), replay=True)
+
+    explained = assessed([*readings, device_metric], last_received_at=NOW)
+    missing = assessed(readings, last_received_at=NOW)
+
+    assert explained.state is HealthState.HEALTHY
+    assert (missing.state, missing.degradation_score) == (HealthState.UNKNOWN, None)
+    assert HealthReasonCode.EVIDENCE_TRUNCATED in codes(missing)
+    assert assessed([*readings, replayed], last_received_at=NOW) == missing
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [timedelta(hours=1), minutes(-40), timedelta(days=-40)],
+    ids=["ahead", "behind", "reset"],
+)
+@pytest.mark.parametrize("metric_key", [OXYGEN, SALINITY])
+def test_a_corrected_device_clock_does_not_hide_a_bad_run(
+    offset: timedelta, metric_key: str
+) -> None:
+    good = [
+        reading(minutes(age) - offset, received_age=minutes(age), metric_key=metric_key)
+        for age in (30, 25, 20, 15)
+    ]
+    bad = [
+        reading(minutes(age), metric_key=metric_key, state=QualityState.OUT_OF_RANGE)
+        for age in (10, 5, 0)
+    ]
+
+    result = assessed([*good, *bad])
+
+    assert result.state is HealthState.UNRELIABLE
+    [found] = [item for item in result.reasons if item.code is HealthReasonCode.VALUES_OUT_OF_RANGE]
+    assert (found.first_at, found.last_at) == (NOW - minutes(10), NOW)
+
+
+def test_a_pair_whose_clock_does_not_advance_gives_no_change_verdict() -> None:
+    before = [reading(minutes(age - 60), received_age=minutes(age)) for age in (30, 25, 20)]
+    after = [reading(minutes(age), value=20.0) for age in (15, 10, 5, 0)]
+
+    result = assessed([*before, *after], calibrations=[calibration()])
+
+    assert (result.state, codes(result)) == (HealthState.HEALTHY, set())
+    assert HealthReasonCode.CHANGE_INCONCLUSIVE in codes(assessed([*before, *after[:3]]))
+
+
+@pytest.mark.parametrize(
+    ("metric_key", "first", "second"),
+    [(OXYGEN, 1.4, 4.4), ("water.temperature", 15.1, 18.1), ("water.ph", 7.05, 8.05)],
+)
+def test_the_exact_change_limit_is_not_a_jump(metric_key: str, first: float, second: float) -> None:
+    values = [first] * 3 + [second] * 3
+
+    exact = assessed(series(values, metric_key=metric_key))
+    above = assessed(series([first] * 3 + [second + 0.001] * 3, metric_key=metric_key))
+
+    assert HealthReasonCode.ISOLATED_JUMP not in codes(exact)
+    assert HealthReasonCode.ISOLATED_JUMP in codes(above)
+
+
+def test_repeated_jumps_leave_after_three_gradual_changes() -> None:
+    jumping = [6.0, 12.0, 6.0, 12.0]
+
+    assert assessed(series([*jumping, 12.0])).state is HealthState.WARNING
+    assert assessed(series([*jumping, 12.0, 12.0])).state is HealthState.WARNING
+    assert assessed(series([*jumping, 12.0, 12.0, 12.0])).state is HealthState.HEALTHY
+
+
+def test_too_few_changes_are_inconclusive() -> None:
+    result = assessed(series([6.0] * 3))
+
+    assert result.state is HealthState.UNKNOWN
+    assert codes(result) == {
+        HealthReasonCode.CHANGE_INCONCLUSIVE,
+        HealthReasonCode.CALIBRATION_UNKNOWN,
+    }
+    assert dimension(result, HealthDimension.RATE_OF_CHANGE) == DimensionStatus.INCONCLUSIVE
+
+
+def test_a_long_declared_metric_key_is_reported_and_not_refused() -> None:
+    longest = "water." + "x" * 122
+
+    result = assessed(STEADY, expected=(longest,))
+
+    assert len(longest) == METRIC_KEY_MAX_LENGTH
+    assert result.state is HealthState.UNKNOWN
+    assert longest in {item.metric_key for item in result.reasons}
+    assert longest in {item.metric_key for item in result.calibrations}
+
+
+def test_three_stale_metrics_score_no_more_than_a_silent_component() -> None:
+    def three(latest: timedelta) -> ComponentHealthAssessment:
+        ages = {OXYGEN: minutes(30), SALINITY: minutes(30), "water.ph": latest}
+        return assessed(
+            [
+                item
+                for key, age in ages.items()
+                for item in series([7.0] * 4, metric_key=key, latest=age)
+            ]
+        )
+
+    assert three(minutes(0)).degradation_score == three(minutes(30)).degradation_score == 40
+
+
+def test_a_calibration_reason_leaves_its_dates_to_the_calibration() -> None:
+    result = assessed(STEADY, calibrations=[calibration(performed_age=timedelta(days=91))])
+
+    [found] = result.reasons
+    assert (found.first_at, found.last_at) == (None, None)
+    assert result.calibrations[0].valid_until == NOW - timedelta(days=1)
+
+
+def test_a_device_refuses_assessments_of_another_evaluation() -> None:
+    evidence = component_evidence(STEADY)
+    later = assess_component(evidence, evaluated_at=NOW + SECOND)
+    other_policy = replace(CURRENT_HEALTH_POLICY, version="health-policy@test")
+    other = assess_component(evidence, evaluated_at=NOW, policy=other_policy)
+
+    for component in (later, other):
+        with pytest.raises(ValueError, match="another evaluation"):
+            device(component)
 
 
 def test_spikes_apart_from_each_other_stay_information() -> None:
@@ -422,6 +604,7 @@ def test_a_device_reports_what_it_does_not_evaluate() -> None:
         HealthDimension.FIRMWARE,
         HealthDimension.REBOOT,
         HealthDimension.COMMAND_REACHABILITY,
+        HealthDimension.MESSAGE_SEQUENCE,
     }
 
 

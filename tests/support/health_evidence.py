@@ -78,6 +78,11 @@ def reading(
     )
 
 
+def with_observed_at(item: StoredObservation, observed_at: datetime) -> StoredObservation:
+    event_id = observation_event_id(TENANT, item.component_id, item.metric_key, observed_at)
+    return item.model_copy(update={"observed_at": observed_at, "event_id": event_id})
+
+
 def simulated_readings(config: SimulationConfig) -> list[StoredObservation]:
     found: list[StoredObservation] = []
     for frame in simulate(config):
@@ -184,6 +189,7 @@ def calibration(
     digit: str = "a",
     *,
     performed_age: timedelta = timedelta(days=1),
+    recorded_after: timedelta = timedelta(0),
     valid_until: datetime | None = None,
     metric_key: str = OXYGEN,
     component_id: str = COMPONENT,
@@ -196,6 +202,7 @@ def calibration(
         probe_profile_id=PROBE,
         metric_key=metric_key,
         performed_at=NOW - performed_age,
+        recorded_at=NOW - performed_age + recorded_after,
         valid_until=valid_until,
         performed_by="operator",
         method="two-point",

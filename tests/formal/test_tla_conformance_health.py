@@ -27,33 +27,56 @@ ENTER = int(CONSTANTS["EnterRun"])
 EXIT = int(CONSTANTS["ExitRun"])
 REGAIN = int(CONSTANTS["RegainReceipts"])
 MODEL_POLICY = replace(CURRENT_HEALTH_POLICY, evidence_window=CADENCE * WINDOW)
-GUARDS = {"HysteresisGuard", "ReplayGuard", "MissingEvidenceGuard", "ReceiptClockGuard"}
-EXAMPLE = re.compile(r"<<\s*<<((?:\s*\"\w+\"\s*,?)+)>>\s*,\s*\"(\w+)\"\s*>>")
+GUARDS = {
+    "HysteresisGuard",
+    "RegainGuard",
+    "ReplayGuard",
+    "MissingEvidenceGuard",
+    "ReceiptClockGuard",
+}
+EXAMPLE = re.compile(
+    r"<<\s*<<((?:\s*\"\w+\"\s*,?)+)>>\s*,\s*(TRUE|FALSE)\s*,\s*(\d+)\s*,"
+    r"\s*(TRUE|FALSE)\s*,\s*\"(\w+)\"\s*>>"
+)
 
 
-def examples() -> list[tuple[tuple[str, ...], str]]:
+def examples() -> list[tuple[tuple[str, ...], bool, int, bool, str]]:
     block = spec_text(SPEC).split("TransitionExamples ==", 1)[1].split("}", 1)[0]
     rows = [
-        (tuple(re.findall(r'"(\w+)"', slots)), state) for slots, state in EXAMPLE.findall(block)
+        (
+            tuple(re.findall(r'"(\w+)"', slots)),
+            stored == "TRUE",
+            int(delay),
+            reported == "TRUE",
+            state,
+        )
+        for slots, stored, delay, reported, state in EXAMPLE.findall(block)
     ]
     assert len(rows) == block.count("<<<<")
     return rows
 
 
-def model_reading(kind: str, slot: int) -> StoredObservation:
+def model_reading(kind: str, slot: int, delay: int) -> StoredObservation:
     return reading(
         CADENCE * (WINDOW - 1 - slot),
         metric_key=SALINITY,
         state=QualityState.OUT_OF_RANGE if kind == "bad" else QualityState.VALID,
         replay=kind == "replayed",
+        ingested_at=NOW - CADENCE * (WINDOW - 1 - slot - delay),
     )
 
 
-def code_state(slots: tuple[str, ...], *, stored: bool, reported: bool) -> str:
-    live = [slot for slot, kind in enumerate(slots) if kind in {"good", "bad"}]
+def visible(slots: tuple[str, ...], delay: int) -> list[tuple[int, str]]:
+    return [
+        (slot, kind) for slot, kind in enumerate(slots) if kind != "none" and slot + delay < WINDOW
+    ]
+
+
+def code_state(slots: tuple[str, ...], *, stored: bool, reported: bool, delay: int = 0) -> str:
+    live = [slot for slot, kind in visible(slots, delay) if kind != "replayed"]
     age = WINDOW - 1 - live[-1] if live else WINDOW
     evidence = component_evidence(
-        [model_reading(kind, slot) for slot, kind in enumerate(slots) if kind != "none"],
+        [model_reading(kind, slot, delay) for slot, kind in visible(slots, delay)],
         last_received_at=NOW - CADENCE * age if live or reported else None,
         completeness=(
             EvidenceCompleteness.COMPLETE if stored else EvidenceCompleteness.UNAVAILABLE
@@ -72,8 +95,8 @@ def last_run(verdicts: list[bool], enter: int, leave: int) -> str:
     return result
 
 
-def spec_state(slots: tuple[str, ...], *, stored: bool, reported: bool) -> str:
-    live = [slot for slot, kind in enumerate(slots) if kind in {"good", "bad"}]
+def spec_state(slots: tuple[str, ...], *, stored: bool, reported: bool, delay: int = 0) -> str:
+    live = [slot for slot, kind in visible(slots, delay) if kind != "replayed"]
     if not live:
         return "failed" if reported else "unknown"
     silent = WINDOW - 1 - live[-1] > FRESH
@@ -107,22 +130,30 @@ def test_the_modelled_limits_are_the_policy_limits(path: Path) -> None:
     assert {constants[guard] for guard in GUARDS} == {"TRUE"}
 
 
-@pytest.mark.parametrize(("slots", "expected"), examples())
+@pytest.mark.parametrize(("slots", "stored", "delay", "reported", "expected"), examples())
 def test_the_code_reaches_the_state_of_every_spec_example(
-    slots: tuple[str, ...], expected: str
+    slots: tuple[str, ...], stored: bool, delay: int, reported: bool, expected: str
 ) -> None:
     assert len(slots) == WINDOW
-    assert code_state(slots, stored=True, reported=True) == expected
-    assert spec_state(slots, stored=True, reported=True) == expected
+    assert delay in {0, int(CONSTANTS["LagSlots"])}
+    assert code_state(slots, stored=stored, reported=reported, delay=delay) == expected
+    assert spec_state(slots, stored=stored, reported=reported, delay=delay) == expected
+
+
+def test_the_examples_cover_every_kind_of_evidence() -> None:
+    covered = {(stored, delay > 0, reported) for _, stored, delay, reported, _ in examples()}
+
+    assert covered == set(itertools.product((True, False), repeat=3))
 
 
 @pytest.mark.parametrize("stored", [True, False])
-def test_the_code_follows_the_spec_for_every_short_history(stored: bool) -> None:
+@pytest.mark.parametrize("delay", [0, int(CONSTANTS["LagSlots"])])
+def test_the_code_follows_the_spec_for_every_short_history(stored: bool, delay: int) -> None:
     different = [
         slots
         for slots in itertools.product(("none", "good", "bad"), repeat=WINDOW)
-        if code_state(slots, stored=stored, reported=True)
-        != spec_state(slots, stored=stored, reported=True)
+        if code_state(slots, stored=stored, reported=True, delay=delay)
+        != spec_state(slots, stored=stored, reported=True, delay=delay)
     ]
 
     assert different == []

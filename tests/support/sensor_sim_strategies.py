@@ -69,6 +69,7 @@ def health_windows(
     end: datetime,
     kinds: Sequence[FaultKind] = ALL_FAULT_KINDS,
     metrics: Sequence[str] = PROFILE_KEYS,
+    min_metrics: int = 1,
 ) -> st.SearchStrategy[SimulationConfig]:
     return st.builds(
         lambda seed, steps, minutes, chosen, found: SimulationConfig(
@@ -82,6 +83,6 @@ def health_windows(
         seed=st.integers(0, 2**32 - 1),
         steps=st.integers(4, 25),
         minutes=st.integers(1, 14),
-        chosen=st.lists(st.sampled_from(metrics), min_size=1, max_size=3, unique=True),
+        chosen=st.lists(st.sampled_from(metrics), min_size=min_metrics, max_size=3, unique=True),
         found=fault_sets(kinds) if kinds else st.just(()),
     )

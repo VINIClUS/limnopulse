@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise
+from math import isclose
 from types import MappingProxyType
 from typing import Annotated
 
@@ -13,6 +14,7 @@ from limnopulse_core.domain.calibrations import (
     CalibrationAssessment,
     CalibrationRecord,
     CalibrationStatus,
+    DeclaredMetricKey,
     assess_calibration,
 )
 from limnopulse_core.domain.devices_v2 import (
@@ -28,7 +30,6 @@ from limnopulse_core.domain.ingestion import HEALTH_METRIC_PREFIX, ConnectorHeal
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.telemetry_v2 import (
     ComponentId,
-    MetricKey,
     ObservationEventId,
     QualityFlag,
     QualityState,
@@ -40,6 +41,7 @@ from limnopulse_core.domain.v2_common import DeviceId, SafeId
 
 HEALTH_POLICY_VERSION = "health-policy@1"
 MAX_DEGRADATION_SCORE = 100
+_CHANGE_TOLERANCE = 1e-9
 
 
 class HealthState(StrEnum):
@@ -62,6 +64,7 @@ class HealthSeverity(StrEnum):
 
 class HealthDimension(StrEnum):
     TELEMETRY_FRESHNESS = "telemetry_freshness"
+    METRIC_COVERAGE = "metric_coverage"
     VALUE_RANGE = "value_range"
     RATE_OF_CHANGE = "rate_of_change"
     CALIBRATION = "calibration"
@@ -74,6 +77,7 @@ class HealthDimension(StrEnum):
     FIRMWARE = "firmware"
     REBOOT = "reboot"
     COMMAND_REACHABILITY = "command_reachability"
+    MESSAGE_SEQUENCE = "message_sequence"
     INTEGRATION_SYNC = "integration_sync"
 
 
@@ -154,6 +158,7 @@ class HealthPolicy:
     freshness_limit: timedelta
     offline_limit: timedelta
     evidence_window: timedelta
+    metric_memory: timedelta
     clock_tolerance: timedelta
     enter_run: int
     exit_run: int
@@ -195,6 +200,7 @@ _HEALTH_POLICY_1 = HealthPolicy(
     freshness_limit=timedelta(minutes=15),
     offline_limit=timedelta(minutes=20),
     evidence_window=timedelta(hours=2),
+    metric_memory=timedelta(days=7),
     clock_tolerance=timedelta(minutes=1),
     enter_run=3,
     exit_run=3,
@@ -215,9 +221,7 @@ _HEALTH_POLICY_1 = HealthPolicy(
             HealthReasonCode.EVIDENCE_TRUNCATED: _inconclusive(),
             HealthReasonCode.EVIDENCE_UNAVAILABLE: _inconclusive(),
             HealthReasonCode.NO_READINGS: _inconclusive(HealthDimension.TELEMETRY_FRESHNESS),
-            HealthReasonCode.METRIC_NOT_REPORTED: _inconclusive(
-                HealthDimension.TELEMETRY_FRESHNESS
-            ),
+            HealthReasonCode.METRIC_NOT_REPORTED: _inconclusive(HealthDimension.METRIC_COVERAGE),
             HealthReasonCode.FRESHNESS_INCONCLUSIVE: _inconclusive(
                 HealthDimension.TELEMETRY_FRESHNESS
             ),
@@ -298,6 +302,7 @@ _DIMENSION_RANK = {
 }
 _COMPONENT_DIMENSIONS = (
     HealthDimension.TELEMETRY_FRESHNESS,
+    HealthDimension.METRIC_COVERAGE,
     HealthDimension.VALUE_RANGE,
     HealthDimension.RATE_OF_CHANGE,
     HealthDimension.CALIBRATION,
@@ -312,6 +317,7 @@ _DEVICE_DIMENSIONS = (
     HealthDimension.FIRMWARE,
     HealthDimension.REBOOT,
     HealthDimension.COMMAND_REACHABILITY,
+    HealthDimension.MESSAGE_SEQUENCE,
 )
 _CONNECTOR_DIMENSIONS = (HealthDimension.CONNECTIVITY, HealthDimension.INTEGRATION_SYNC)
 _WINDOW_DIMENSIONS = (
@@ -356,7 +362,7 @@ class _Frozen(BaseModel):
 class HealthReason(_Frozen):
     code: HealthReasonCode
     severity: HealthSeverity
-    metric_key: MetricKey | None = None
+    metric_key: DeclaredMetricKey | None = None
     component_id: ComponentId | None = None
     occurrences: int = Field(default=0, ge=0)
     first_at: TelemetryDatetime | None = None
@@ -400,7 +406,7 @@ class ComponentHealthEvidence(_Frozen):
     kind: ComponentKind
     status: ComponentStatus
     has_current_deployment: StrictBool
-    expected_metric_keys: tuple[MetricKey, ...]
+    expected_metric_keys: tuple[DeclaredMetricKey, ...]
     last_received_at: TelemetryDatetime | None
     observations: tuple[StoredObservation, ...]
     completeness: EvidenceCompleteness
@@ -492,8 +498,8 @@ class _ReasonFactory:
             code,
             metric_key=metric_key,
             occurrences=len(readings),
-            first_at=readings[0].observed_at,
-            last_at=readings[-1].observed_at,
+            first_at=readings[0].received_at,
+            last_at=readings[-1].received_at,
             event_ids=tuple(item.event_id for item in readings[-self.policy.enter_run :]),
         )
 
@@ -524,7 +530,8 @@ def _reason_order(reason: HealthReason) -> tuple[int, str, str, str, str]:
 def degradation_score(
     reasons: Iterable[HealthReason], *, policy: HealthPolicy = CURRENT_HEALTH_POLICY
 ) -> int:
-    total = sum(policy.reason_rules[reason.code].degradation_weight for reason in set(reasons))
+    codes = {reason.code for reason in reasons}
+    total = sum(policy.reason_rules[code].degradation_weight for code in codes)
     return min(MAX_DEGRADATION_SCORE, total)
 
 
@@ -576,28 +583,58 @@ def _is_measured(metric_key: str) -> bool:
     return not metric_key.startswith(HEALTH_METRIC_PREFIX)
 
 
-def _observation_order(item: StoredObservation) -> tuple[datetime, datetime, str, float, str]:
+def _copy_order(item: StoredObservation) -> tuple[datetime, datetime, str, float, str]:
     return (item.received_at, item.observed_at, item.metric_key, item.value, item.quality_state)
 
 
-def _live_readings(
+def _receipt_order(item: StoredObservation) -> tuple[datetime, datetime, str]:
+    return (item.received_at, item.observed_at, item.event_id)
+
+
+@dataclass(frozen=True)
+class _Telemetry:
+    completeness: EvidenceCompleteness
+    last_received_at: datetime | None
+    window: Mapping[str, tuple[StoredObservation, ...]]
+    stopped: Mapping[str, datetime]
+
+
+def _read_telemetry(
     evidence: ComponentHealthEvidence, now: datetime, policy: HealthPolicy
-) -> dict[str, tuple[StoredObservation, ...]]:
-    if evidence.completeness is not EvidenceCompleteness.COMPLETE:
-        return {}
+) -> _Telemetry:
     unique: dict[str, StoredObservation] = {}
-    for item in sorted(evidence.observations, key=_observation_order):
-        if QualityFlag.REPLAY not in item.quality_flags and _is_measured(item.metric_key):
+    for item in sorted(evidence.observations, key=_copy_order):
+        if QualityFlag.REPLAY not in item.quality_flags:
             unique.setdefault(item.event_id, item)
+    known = sorted(
+        (item for item in unique.values() if item.received_at <= now + policy.clock_tolerance),
+        key=_receipt_order,
+    )
+    mark = _known_mark(evidence.last_received_at, now, policy)
+    completeness = evidence.completeness
+    if (
+        completeness is EvidenceCompleteness.COMPLETE
+        and mark is not None
+        and all(item.received_at < mark for item in known)
+    ):
+        completeness = EvidenceCompleteness.TRUNCATED
+    if completeness is not EvidenceCompleteness.COMPLETE:
+        return _Telemetry(completeness, mark, {}, {})
     metrics: dict[str, list[StoredObservation]] = {}
-    for item in unique.values():
-        if not now - policy.evidence_window < item.received_at <= now + policy.clock_tolerance:
-            continue
-        metrics.setdefault(item.metric_key, []).append(item)
-    return {
-        key: tuple(sorted(items, key=lambda item: (item.observed_at, item.event_id)))
-        for key, items in sorted(metrics.items())
-    }
+    for item in known:
+        if _is_measured(item.metric_key) and item.received_at > now - policy.metric_memory:
+            metrics.setdefault(item.metric_key, []).append(item)
+    window: dict[str, tuple[StoredObservation, ...]] = {}
+    stopped: dict[str, datetime] = {}
+    for key, items in sorted(metrics.items()):
+        recent = tuple(item for item in items if item.received_at > now - policy.evidence_window)
+        if recent:
+            window[key] = recent
+        else:
+            stopped[key] = items[-1].received_at
+    receipts = [items[-1].received_at for items in metrics.values()]
+    last_received_at = max((at for at in (mark, *receipts) if at is not None), default=None)
+    return _Telemetry(completeness, last_received_at, window, stopped)
 
 
 def _freshness_reasons(
@@ -652,11 +689,15 @@ def _range_reasons(
     return [reason.readings(HealthReasonCode.VALUES_OUT_OF_RANGE, metric_key, rejected)]
 
 
-def _is_gradual(
+def _change_verdict(
     earlier: StoredObservation, later: StoredObservation, limit: float, policy: HealthPolicy
-) -> bool:
+) -> bool | None:
+    if later.observed_at <= earlier.observed_at:
+        return None
     elapsed = max(later.observed_at - earlier.observed_at, policy.min_change_interval)
-    return abs(later.value - earlier.value) <= limit * (elapsed / timedelta(minutes=1))
+    allowed = limit * (elapsed / timedelta(minutes=1))
+    change = abs(later.value - earlier.value)
+    return change <= allowed or isclose(change, allowed, rel_tol=_CHANGE_TOLERANCE)
 
 
 def _change_reasons(
@@ -666,8 +707,10 @@ def _change_reasons(
     policy: HealthPolicy,
     reason: _ReasonFactory,
 ) -> list[HealthReason]:
-    verdicts = [_is_gradual(earlier, later, limit, policy) for earlier, later in pairwise(readings)]
-    jumps = [item for item, gradual in zip(readings[1:], verdicts, strict=True) if not gradual]
+    verdicts = [
+        _change_verdict(earlier, later, limit, policy) for earlier, later in pairwise(readings)
+    ]
+    jumps = [item for item, verdict in zip(readings[1:], verdicts, strict=True) if verdict is False]
     finding = _fold(verdicts, enter_run=policy.enter_run, exit_run=policy.exit_run)
     if finding is _Finding.ENTERED:
         return [reason.readings(HealthReasonCode.REPEATED_JUMPS, metric_key, jumps)]
@@ -680,37 +723,38 @@ def _change_reasons(
 
 
 def _window_reasons(
-    metrics: Mapping[str, tuple[StoredObservation, ...]],
+    telemetry: _Telemetry,
     silent: bool,
     now: datetime,
     policy: HealthPolicy,
     reason: _ReasonFactory,
 ) -> list[HealthReason]:
     reasons: list[HealthReason] = []
-    for metric_key, readings in metrics.items():
+    for metric_key, readings in telemetry.window.items():
         if not silent:
             reasons += _freshness_reasons(metric_key, readings, now, policy, reason)
         reasons += _range_reasons(metric_key, readings, policy, reason)
         limit = policy.max_change_per_minute(metric_key)
         if limit is not None:
             reasons += _change_reasons(metric_key, readings, limit, policy, reason)
+    reasons += [
+        reason(HealthReasonCode.TELEMETRY_STALE, metric_key=key, last_at=last_received_at)
+        for key, last_received_at in telemetry.stopped.items()
+    ]
     return reasons
 
 
 def _absence_reasons(
-    evidence: ComponentHealthEvidence,
-    metrics: Mapping[str, tuple[StoredObservation, ...]],
-    silent: bool,
-    reason: _ReasonFactory,
+    expected: frozenset[str], telemetry: _Telemetry, silent: bool, reason: _ReasonFactory
 ) -> list[HealthReason]:
-    incomplete = _INCOMPLETE_REASONS.get(evidence.completeness)
+    incomplete = _INCOMPLETE_REASONS.get(telemetry.completeness)
     if incomplete is not None:
         return [reason(incomplete)]
-    if silent:
-        return []
-    missing = {key for key in evidence.expected_metric_keys if _is_measured(key)} - set(metrics)
-    reasons = [reason(HealthReasonCode.METRIC_NOT_REPORTED, metric_key=key) for key in missing]
-    if not metrics:
+    reported = {*telemetry.window, *telemetry.stopped}
+    reasons = [
+        reason(HealthReasonCode.METRIC_NOT_REPORTED, metric_key=key) for key in expected - reported
+    ]
+    if not reported and not silent:
         reasons.append(reason(HealthReasonCode.NO_READINGS))
     return reasons
 
@@ -737,12 +781,7 @@ def _calibration_reasons(
         CalibrationStatus.OVERDUE: HealthReasonCode.CALIBRATION_OVERDUE,
     }
     return [
-        reason(
-            codes[item.status],
-            metric_key=item.metric_key,
-            first_at=item.performed_at,
-            last_at=item.valid_until,
-        )
+        reason(codes[item.status], metric_key=item.metric_key)
         for item in calibrations
         if item.status in codes
     ]
@@ -760,17 +799,24 @@ def _component_lifecycle_reason(evidence: ComponentHealthEvidence) -> HealthReas
     return None
 
 
-def _window_dimensions(
-    metrics: Iterable[str], policy: HealthPolicy
+def _component_dimensions(
+    telemetry: _Telemetry, expected: frozenset[str], calibrated: bool, policy: HealthPolicy
 ) -> dict[HealthDimension, DimensionStatus]:
-    present = tuple(metrics)
-    if not present:
-        return dict.fromkeys(_WINDOW_DIMENSIONS, DimensionStatus.INCONCLUSIVE)
     dimensions = {
-        HealthDimension.TELEMETRY_FRESHNESS: DimensionStatus.OK,
-        HealthDimension.VALUE_RANGE: DimensionStatus.OK,
+        HealthDimension.CALIBRATION: (
+            DimensionStatus.OK if calibrated else DimensionStatus.INCONCLUSIVE
+        )
     }
-    if any(policy.max_change_per_minute(key) is not None for key in present):
+    complete = telemetry.completeness is EvidenceCompleteness.COMPLETE
+    if expected:
+        dimensions[HealthDimension.METRIC_COVERAGE] = (
+            DimensionStatus.OK if complete else DimensionStatus.INCONCLUSIVE
+        )
+    if not telemetry.window:
+        return dimensions | dict.fromkeys(_WINDOW_DIMENSIONS, DimensionStatus.INCONCLUSIVE)
+    dimensions[HealthDimension.TELEMETRY_FRESHNESS] = DimensionStatus.OK
+    dimensions[HealthDimension.VALUE_RANGE] = DimensionStatus.OK
+    if any(policy.max_change_per_minute(key) is not None for key in telemetry.window):
         dimensions[HealthDimension.RATE_OF_CHANGE] = DimensionStatus.OK
     return dimensions
 
@@ -783,7 +829,8 @@ def assess_component(
 ) -> ComponentHealthAssessment:
     now = require_telemetry_time(evaluated_at)
     reason = _ReasonFactory(policy)
-    metrics = _live_readings(evidence, now, policy)
+    telemetry = _read_telemetry(evidence, now, policy)
+    expected = frozenset(key for key in evidence.expected_metric_keys if _is_measured(key))
     calibrated = {item.metric_key for item in evidence.calibrations}
     calibrations = tuple(
         assess_calibration(
@@ -792,29 +839,22 @@ def assess_component(
             evaluated_at=now,
             default_validity=policy.calibration_validity,
         )
-        for key in sorted({*metrics, *evidence.expected_metric_keys, *calibrated})
+        for key in sorted({*telemetry.window, *telemetry.stopped, *expected, *calibrated})
         if _is_measured(key)
     )
     lifecycle = _component_lifecycle_reason(evidence)
     if lifecycle is not None:
         conclusion = _conclude({}, _COMPONENT_DIMENSIONS, [reason(lifecycle)], policy)
     else:
-        marks = [_known_mark(evidence.last_received_at, now, policy)]
-        marks += [item.received_at for readings in metrics.values() for item in readings]
-        last_received_at = max((mark for mark in marks if mark is not None), default=None)
-        silence = _silence_reasons(last_received_at, now, policy, reason)
+        silence = _silence_reasons(telemetry.last_received_at, now, policy, reason)
         silent = bool(silence)
-        dimensions = _window_dimensions(metrics, policy)
-        dimensions[HealthDimension.CALIBRATION] = (
-            DimensionStatus.OK if calibrations else DimensionStatus.INCONCLUSIVE
-        )
         conclusion = _conclude(
-            dimensions,
+            _component_dimensions(telemetry, expected, bool(calibrations), policy),
             _COMPONENT_DIMENSIONS,
             [
                 *silence,
-                *_absence_reasons(evidence, metrics, silent, reason),
-                *_window_reasons(metrics, silent, now, policy, reason),
+                *_absence_reasons(expected, telemetry, silent, reason),
+                *_window_reasons(telemetry, silent, now, policy, reason),
                 *_calibration_reasons(calibrations, reason),
             ],
             policy,
@@ -840,6 +880,11 @@ def assess_device(
     policy: HealthPolicy = CURRENT_HEALTH_POLICY,
 ) -> DeviceHealthAssessment:
     now = require_telemetry_time(evaluated_at)
+    if any(
+        (item.policy_version, item.evaluated_at) != (policy.version, now)
+        for item in evidence.components
+    ):
+        raise ValueError("the component assessments belong to another evaluation")
     reason = _ReasonFactory(policy)
     lifecycle = _DEVICE_LIFECYCLE_REASONS.get(evidence.status)
     if lifecycle is not None:

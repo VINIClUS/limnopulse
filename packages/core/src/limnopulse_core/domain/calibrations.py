@@ -17,6 +17,7 @@ from limnopulse_core.domain.telemetry_v2 import (
 from limnopulse_core.domain.v2_common import DeviceId, SafeId
 
 DEFAULT_CALIBRATION_VALIDITY = timedelta(days=90)
+MAX_DECLARED_METRIC_KEY_LENGTH = 128
 
 
 def _require_visible_text(value: str) -> str:
@@ -25,6 +26,7 @@ def _require_visible_text(value: str) -> str:
     return value
 
 
+DeclaredMetricKey = Annotated[str, Field(min_length=1, max_length=MAX_DECLARED_METRIC_KEY_LENGTH)]
 CalibrationId = Annotated[str, canonical_id_validator("cal")]
 CalibrationText = Annotated[
     str, Field(min_length=1, max_length=256), AfterValidator(_require_visible_text)
@@ -66,6 +68,7 @@ class CalibrationRecord(_Frozen):
     probe_profile_id: ProbeId
     metric_key: MetricKey
     performed_at: TelemetryDatetime
+    recorded_at: TelemetryDatetime
     valid_until: TelemetryDatetime | None = None
     performed_by: CalibrationText
     method: CalibrationText
@@ -79,14 +82,16 @@ class CalibrationRecord(_Frozen):
     firmware_version: str | None = None
 
     @model_validator(mode="after")
-    def validate_validity(self) -> "CalibrationRecord":
+    def validate_instants(self) -> "CalibrationRecord":
+        if self.recorded_at < self.performed_at:
+            raise ValueError("recorded_at must not be before performed_at")
         if self.valid_until is not None and self.valid_until <= self.performed_at:
             raise ValueError("valid_until must be after performed_at")
         return self
 
 
 class CalibrationAssessment(_Frozen):
-    metric_key: MetricKey
+    metric_key: DeclaredMetricKey
     status: CalibrationStatus
     evidence: CalibrationEvidenceLabel
     calibration_id: CalibrationId | None = None
@@ -114,7 +119,10 @@ def assess_calibration(
             status=CalibrationStatus.UNKNOWN,
             evidence=CalibrationEvidenceLabel.NO_CURRENT_EVIDENCE,
         )
-    latest = max(performed, key=lambda record: (record.performed_at, record.calibration_id))
+    latest = max(
+        performed,
+        key=lambda record: (record.performed_at, record.recorded_at, record.calibration_id),
+    )
     declared = latest.valid_until is not None
     valid_until = latest.valid_until or latest.performed_at + default_validity
     current = now < valid_until

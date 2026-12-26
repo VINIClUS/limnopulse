@@ -47,8 +47,10 @@ from tests.support.health_evidence import (
     codes,
     component_evidence,
     reading,
+    series,
     simulated_readings,
     verdict_series,
+    with_observed_at,
 )
 from tests.support.sensor_sim_strategies import health_windows
 
@@ -261,6 +263,92 @@ def test_silence_never_heals_a_component(
     later = assess_component(evidence, evaluated_at=NOW + timedelta(minutes=16) + wait)
 
     assert later.state is not HealthState.HEALTHY
+
+
+@given(
+    health_windows(NOW, metrics=(SALINITY, "water.turbidity")),
+    st.integers(0, 25),
+    st.integers(-3 * 86_400, 3 * 86_400),
+)
+def test_a_clock_correction_inside_the_window_never_changes_the_verdict(
+    config: SimulationConfig, cut: int, seconds: int
+) -> None:
+    found = simulated_readings(config)
+    corrected_from = config.start + config.interval * cut
+    offset = timedelta(seconds=seconds, microseconds=1)
+    unique = {item.event_id: item for item in reversed(found)}.values()
+    shifted = [
+        with_observed_at(item, item.observed_at + offset)
+        if item.received_at < corrected_from
+        else item
+        for item in unique
+    ]
+
+    before, after = assessed(list(unique)), assessed(shifted)
+
+    assert (after.state, after.dimensions) == (before.state, before.dimensions)
+    assert [
+        (item.code, item.metric_key, item.first_at, item.last_at) for item in after.reasons
+    ] == [(item.code, item.metric_key, item.first_at, item.last_at) for item in before.reasons]
+
+
+@given(windows, marks)
+def test_the_first_reading_of_a_reason_is_never_after_the_last(
+    found: list[StoredObservation], mark: datetime | None
+) -> None:
+    result = assessed(found, last_received_at=mark)
+
+    assert all(
+        item.first_at <= item.last_at for item in result.reasons if item.first_at is not None
+    )
+
+
+@given(st.text(alphabet="gj", min_size=1, max_size=22))
+def test_the_last_run_of_three_changes_decides_the_jumps(changes: str) -> None:
+    values = [6.0]
+    for change in changes:
+        values.append(values[-1] if change == "g" else 18.0 - values[-1])
+    result = assessed(series(values))
+    gradual, jumped = changes.rfind("ggg"), changes.rfind("jjj")
+
+    if len(changes) < 3 or gradual == jumped == -1:
+        assert result.state is HealthState.UNKNOWN
+        assert HealthReasonCode.CHANGE_INCONCLUSIVE in codes(result)
+    elif jumped > gradual:
+        assert result.state is HealthState.WARNING
+        assert HealthReasonCode.REPEATED_JUMPS in codes(result)
+    else:
+        assert result.state is HealthState.HEALTHY
+        assert (HealthReasonCode.ISOLATED_JUMP in codes(result)) == ("j" in changes)
+
+
+@given(
+    health_windows(NOW, metrics=WATER_METRICS, min_metrics=3).map(simulated_readings),
+    st.lists(st.sampled_from([0, 10, 20, 30]), min_size=3, max_size=3),
+    st.sampled_from([0, 5, 10, 20]),
+    st.sampled_from([0, 5, 10, 20, 40]),
+)
+def test_longer_silence_never_lowers_the_score_while_the_readings_stay(
+    found: list[StoredObservation], stops: list[int], first: int, second: int
+) -> None:
+    shorter, longer = (NOW + timedelta(minutes=wait) for wait in sorted((first, second)))
+    metric_keys = sorted({item.metric_key for item in found})
+    stopped = dict(zip(metric_keys, stops, strict=False))
+    evidence = component_evidence(
+        [
+            item
+            for item in found
+            if longer - timedelta(hours=2) < item.received_at
+            and item.received_at <= NOW - timedelta(minutes=stopped[item.metric_key])
+        ]
+    )
+
+    before = assess_component(evidence, evaluated_at=shorter)
+    after = assess_component(evidence, evaluated_at=longer)
+
+    if before.degradation_score is not None:
+        assert after.degradation_score is not None
+        assert after.degradation_score >= before.degradation_score
 
 
 @given(health_windows(NOW, kinds=(), metrics=WATER_METRICS))
