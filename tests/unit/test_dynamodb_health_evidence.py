@@ -21,16 +21,6 @@ class FakeSubject:
         self.client.seed(dict(item))
 
 
-def cancelled(*codes: str) -> ClientError:
-    return ClientError(
-        {
-            "Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
-            "CancellationReasons": [{"Code": code} for code in codes],
-        },
-        "TransactGetItems",
-    )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", HEALTH_EVIDENCE_CONTRACT, ids=lambda case: case.__name__)
 async def test_the_adapter_passes_the_health_evidence_contract(case: HealthEvidenceCase) -> None:
@@ -53,54 +43,22 @@ def test_the_port_only_reads() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("components", "calls"), [(0, 1), (1, 1), (49, 1), (50, 2), (99, 2)])
-async def test_the_number_of_calls_follows_the_transaction_size(
-    components: int, calls: int
-) -> None:
+@pytest.mark.parametrize("components", [0, 1, 12, 60])
+async def test_every_row_is_one_consistent_read(components: int) -> None:
     subject = FakeSubject()
     ids = [f"cmp_{index:032x}" for index in range(components)]
 
-    await subject.reader.read_device_evidence(TENANT, DEVICE, ids)
+    await subject.reader.read_device_evidence(TENANT, DEVICE, [*ids, *ids])
 
-    assert [name for name, _, _ in subject.client.reads] == ["transact_get_items"] * calls
-
-
-@pytest.mark.asyncio
-async def test_a_concurrent_mark_write_is_retried() -> None:
-    subject = FakeSubject()
-    for _ in range(3):
-        subject.client.fail_next("transact_get_items", cancelled("None", "TransactionConflict"))
-
-    found = await subject.reader.read_device_evidence(TENANT, DEVICE, [])
-
-    assert found.device is None
-    assert len(subject.client.reads) == 1
+    reads = [(name, consistent) for name, _, consistent in subject.client.reads]
+    assert reads == [("get_item", True)] * (1 + 2 * components)
 
 
 @pytest.mark.asyncio
-async def test_endless_contention_is_an_error() -> None:
+async def test_a_failed_read_is_an_error() -> None:
     subject = FakeSubject()
-    for _ in range(4):
-        subject.client.fail_next("transact_get_items", cancelled("TransactionConflict"))
+    error = ClientError({"Error": {"Code": "InternalServerError"}}, "GetItem")
+    subject.client.fail_next("get_item", error)
 
     with pytest.raises(ClientError):
-        await subject.reader.read_device_evidence(TENANT, DEVICE, [])
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error",
-    [
-        cancelled("ProvisionedThroughputExceeded"),
-        cancelled("TransactionConflict", "ValidationError"),
-        ClientError({"Error": {"Code": "AccessDeniedException"}}, "TransactGetItems"),
-    ],
-)
-async def test_other_failures_are_not_retried(error: ClientError) -> None:
-    subject = FakeSubject()
-    subject.client.fail_next("transact_get_items", error)
-
-    with pytest.raises(ClientError):
-        await subject.reader.read_device_evidence(TENANT, DEVICE, [])
-
-    assert subject.client.reads == []
+        await subject.reader.read_device_evidence(TENANT, DEVICE, ["cmp_" + "1" * 32])

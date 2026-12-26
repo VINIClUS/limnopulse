@@ -27,7 +27,7 @@ from limnopulse_core.domain.health import (
     derive_capability_availability,
 )
 from limnopulse_core.domain.metric_catalog import metric_catalog
-from limnopulse_core.domain.telemetry_v2 import StoredObservation
+from limnopulse_core.domain.telemetry_v2 import MAX_TELEMETRY_TIME, StoredObservation
 from limnopulse_core.repositories.calibrations import CalibrationReader
 from limnopulse_core.repositories.health_evidence import (
     DeviceDurableEvidence,
@@ -40,7 +40,6 @@ from limnopulse_core.repositories.v2_contracts import (
 )
 
 DEVICE_CLOCK_AHEAD = timedelta(days=2)
-DEVICE_CLOCK_BEHIND = timedelta(hours=12)
 DENSEST_CADENCE = timedelta(minutes=1)
 MAX_WINDOW_ROWS = 10_000
 MAX_CONCURRENT_CALIBRATION_READS = 8
@@ -59,11 +58,11 @@ _COMPLETENESS_ORDER = (
 class ObservationEvidence:
     completeness: EvidenceCompleteness
     by_component: Mapping[str, tuple[StoredObservation, ...]]
-    outside_query: frozenset[str] = frozenset()
+    too_far_ahead: frozenset[str] = frozenset()
 
     def completeness_of(self, component_id: str) -> EvidenceCompleteness:
         if self.completeness is EvidenceCompleteness.COMPLETE and (
-            component_id in self.outside_query
+            component_id in self.too_far_ahead
         ):
             return EvidenceCompleteness.TRUNCATED
         return self.completeness
@@ -288,21 +287,21 @@ class HealthService:
             return ObservationEvidence(EvidenceCompleteness.UNAVAILABLE, {})
         limit = window_row_limit(len(component_ids), self.policy)
         received_since = now - self.policy.evidence_window
-        start, stop = received_since - DEVICE_CLOCK_BEHIND, now + DEVICE_CLOCK_AHEAD
+        start, stop = now - self.policy.metric_memory, now + DEVICE_CLOCK_AHEAD
         try:
             window, latest = await asyncio.gather(
                 self.observations.query_received_observations(
                     tenant_id=tenant_id,
                     selector=selector,
                     start=start,
-                    stop=stop,
+                    stop=MAX_TELEMETRY_TIME,
                     received_since=received_since,
                     limit=limit,
                 ),
                 self.observations.query_latest_live_observations(
                     tenant_id=tenant_id,
                     selector=selector,
-                    start=now - self.policy.metric_memory,
+                    start=start,
                     stop=stop,
                 ),
             )
@@ -315,9 +314,7 @@ class HealthService:
                 else EvidenceCompleteness.COMPLETE
             ),
             by_component=split_observations(latest, window, component_ids),
-            outside_query=frozenset(
-                item.component_id
-                for item in latest
-                if item.received_at >= received_since and item.observed_at < start
+            too_far_ahead=frozenset(
+                item.component_id for item in window if item.observed_at >= stop
             ),
         )

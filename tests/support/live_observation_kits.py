@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from limnopulse_core.domain.telemetry_v2 import (
+    MAX_TELEMETRY_TIME,
     CanonicalObservation,
     QualityFlag,
     StoredObservation,
@@ -211,6 +212,59 @@ async def the_limit_counts_only_rows_received_in_the_window(
     assert page == [stored_for(late), stored_for(recent)]
 
 
+async def the_window_finds_a_receipt_of_any_age(subject: LiveObservationSubject) -> None:
+    received_since = NOW - timedelta(hours=2)
+    behind = _point(timedelta(days=6), received_age=timedelta(minutes=30))
+    far_ahead = _point(-timedelta(days=400), received_age=timedelta(minutes=20), probe=1)
+    current = _point(MINUTE)
+    unrelated = [_point(timedelta(days=age)) for age in (1, 3, 5)]
+    await subject.seed([behind, far_ahead, current, *unrelated])
+
+    page = await subject.window(
+        _device(), NOW - WEEK, MAX_TELEMETRY_TIME, 10, received_since=received_since
+    )
+
+    assert page == [stored_for(item) for item in (behind, current, far_ahead)]
+
+
+async def a_window_without_receipts_is_empty(subject: LiveObservationSubject) -> None:
+    await subject.seed([_point(timedelta(hours=3)), _point(timedelta(days=2))])
+
+    page = await subject.window(
+        _device(), NOW - WEEK, NOW + MARGIN, 10, received_since=NOW - timedelta(hours=2)
+    )
+
+    assert page == []
+
+
+async def the_latest_live_reading_may_sit_on_a_bound(subject: LiveObservationSubject) -> None:
+    first = _point(WEEK)
+    replay = _point(WEEK, metric_key="water.dissolved_oxygen", replay=True)
+    last = _point(-MARGIN + timedelta(microseconds=1), received_age=MINUTE, probe=1)
+    outside = [
+        _point(WEEK + timedelta(microseconds=1), received_age=MINUTE),
+        _point(-MARGIN, received_age=MINUTE),
+    ]
+    await subject.seed([first, replay, last, *outside])
+
+    assert await _latest(subject) == sorted(
+        [stored_for(first), stored_for(last)], key=lambda item: item.component_id
+    )
+
+
+async def a_shared_time_never_brings_back_an_older_reading(
+    subject: LiveObservationSubject,
+) -> None:
+    shared = _point(timedelta(hours=5))
+    newer = _point(timedelta(hours=1))
+    stopped = _point(timedelta(hours=5), probe=1)
+    await subject.seed([shared, newer, stopped])
+
+    assert await _latest(subject) == sorted(
+        [stored_for(newer), stored_for(stopped)], key=lambda item: item.component_id
+    )
+
+
 async def another_tenant_is_never_read(subject: LiveObservationSubject) -> None:
     await subject.seed([_point(MINUTE, tenant_id=OTHER_TENANT)])
 
@@ -230,5 +284,9 @@ LIVE_OBSERVATION_CONTRACT: tuple[LiveObservationCase, ...] = (
     a_full_page_loses_the_newest_points,
     the_window_is_half_open_and_reaches_past_now,
     the_limit_counts_only_rows_received_in_the_window,
+    the_window_finds_a_receipt_of_any_age,
+    a_window_without_receipts_is_empty,
+    the_latest_live_reading_may_sit_on_a_bound,
+    a_shared_time_never_brings_back_an_older_reading,
     another_tenant_is_never_read,
 )

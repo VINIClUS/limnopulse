@@ -6,7 +6,7 @@ from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 from limnopulse_api.api.v2.telemetry_dependencies import get_clock
-from limnopulse_api.services.health import DEVICE_CLOCK_AHEAD, DEVICE_CLOCK_BEHIND, window_row_limit
+from limnopulse_api.services.health import DEVICE_CLOCK_AHEAD, window_row_limit
 from limnopulse_core.core.errors import TelemetryQueryError
 from limnopulse_core.domain.devices_v2 import (
     CapabilityOperation,
@@ -223,7 +223,7 @@ def test_a_device_request_makes_a_bounded_number_of_calls(components: int) -> No
     assert [name for name, _, _ in world.dynamo.reads] == [
         "get_item",
         "query",
-        "transact_get_items",
+        *["get_item"] * (1 + 2 * components),
         *["query"] * components,
     ]
     assert sorted(world.calibration_queries) == ids
@@ -241,17 +241,17 @@ def test_a_component_request_reads_only_its_own_observations(world: HealthWorld)
 
 def test_the_durable_rows_are_read_before_the_observations(world: HealthWorld) -> None:
     original = world.observations._record
-    durable: list[bool] = []
+    durable: list[int] = []
 
     def record(*args: Any) -> None:
-        durable.append("transact_get_items" in {name for name, _, _ in world.dynamo.reads})
+        durable.append(len(world.dynamo.reads))
         original(*args)
 
     world.observations._record = record  # type: ignore[method-assign]
 
     ok(world, DEVICE_HEALTH)
 
-    assert durable == [True, True]
+    assert durable == [len(world.dynamo.reads)] * 2
 
 
 @pytest.mark.parametrize("failing", [None, "window", "latest"])
@@ -292,19 +292,19 @@ def test_an_offline_device_is_seen_without_the_observation_store() -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "operation"),
+    ("path", "operation", "partition"),
     [
-        (COMPONENT_HEALTH, "transact_get_items"),
-        (DEVICE_HEALTH, "transact_get_items"),
-        (DEVICE_HEALTH, "query"),
-        (ACCOUNT_HEALTH, "get_item"),
+        (COMPONENT_HEALTH, "get_item", "DEVICE#"),
+        (DEVICE_HEALTH, "get_item", "COMPONENT#"),
+        (DEVICE_HEALTH, "query", None),
+        (ACCOUNT_HEALTH, "get_item", None),
     ],
 )
 def test_a_failed_durable_store_is_unavailable(
-    world: HealthWorld, path: str, operation: str
+    world: HealthWorld, path: str, operation: str, partition: str | None
 ) -> None:
     error = ClientError({"Error": {"Code": "InternalServerError"}}, operation)
-    world.dynamo.fail_next(operation, error)
+    world.dynamo.fail_next(operation, error, pk_prefix=partition)
 
     response = world.get(path)
 
@@ -344,8 +344,9 @@ def test_a_device_clock_ahead_is_still_complete_evidence() -> None:
     [
         (timedelta(0), "unreliable", "complete"),
         (timedelta(hours=3), "unreliable", "complete"),
-        (DEVICE_CLOCK_BEHIND - CADENCE, "unreliable", "complete"),
-        (timedelta(hours=30), "unknown", "truncated"),
+        (timedelta(hours=30), "unreliable", "complete"),
+        (CURRENT_HEALTH_POLICY.metric_memory - CADENCE * READINGS, "unreliable", "complete"),
+        (CURRENT_HEALTH_POLICY.metric_memory + CADENCE, "unknown", "truncated"),
     ],
 )
 def test_a_clock_set_back_never_hides_bad_readings(
@@ -357,6 +358,36 @@ def test_a_clock_set_back_never_hides_bad_readings(
     split = READINGS - bad
     world.observe(readings[:split])
     world.observe(with_observed_at(item, item.observed_at - behind) for item in readings[split:])
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == (state, completeness)
+
+
+@pytest.mark.parametrize("good_after", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("shift", "state", "completeness"),
+    [
+        (timedelta(0), "unreliable", "complete"),
+        (-timedelta(hours=15), "unreliable", "complete"),
+        (-timedelta(hours=30), "unreliable", "complete"),
+        (-timedelta(days=6), "unreliable", "complete"),
+        (timedelta(days=1), "unreliable", "complete"),
+        (timedelta(days=3), "unknown", "truncated"),
+        (timedelta(days=400), "unknown", "truncated"),
+    ],
+)
+def test_a_corrected_clock_never_hides_the_bad_readings_before_it(
+    good_after: int, shift: timedelta, state: str, completeness: str
+) -> None:
+    world = HealthWorld()
+    world.add_component()
+    bad = 3
+    first_bad = READINGS - bad - good_after
+    readings = verdict_series("g" * first_bad + "b" * bad + "g" * good_after)
+    wrong = readings[first_bad : first_bad + bad]
+    world.observe([*readings[:first_bad], *readings[first_bad + bad :]])
+    world.observe(with_observed_at(item, item.observed_at + shift) for item in wrong)
 
     body = ok(world, COMPONENT_HEALTH)
 

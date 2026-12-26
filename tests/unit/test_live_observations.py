@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -90,3 +90,27 @@ async def test_only_the_live_query_drops_replays() -> None:
     assert "replay" not in existing and "received_at_ns" not in existing
     pivot, without_replay, last = (live.index(part) for part in ("pivot(", '/"replay"/', "last("))
     assert pivot < without_replay < last
+
+
+@pytest.mark.asyncio
+async def test_no_live_query_pivots_every_field_of_the_whole_range() -> None:
+    api = RecordingQueryApi()
+    reader = InfluxObservationReader(query_api=api, org="org", bucket="raw")
+    selector = ObservationSelector("device", "dev_" + "2" * 32)
+
+    await reader.query_received_observations(
+        tenant_id=TENANT,
+        selector=selector,
+        start=NOW - WEEK,
+        stop=NOW,
+        received_since=NOW - timedelta(hours=2),
+        limit=10,
+    )
+    await reader.query_latest_live_observations(
+        tenant_id=TENANT, selector=selector, start=NOW - WEEK, stop=NOW
+    )
+
+    for query in api.queries:
+        whole_range = f'points(start: time(v: "{(NOW - WEEK):%Y-%m-%dT%H:%M:%S}'
+        assert query.count(whole_range) == 1
+        assert '"_field"] ==' in query[query.index(whole_range) :].splitlines()[1]
