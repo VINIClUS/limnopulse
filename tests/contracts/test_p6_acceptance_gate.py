@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from tests.support.health_world import HEADERS, HealthWorld
 
 from limnopulse_api.api.openapi_contract import iter_effective_api_routes
+from limnopulse_api.api.v2.schemas import calibrations as calibration_schemas
 from limnopulse_api.api.v2.schemas import health as health_schemas
 from limnopulse_core.domain import calibrations, health, ingestion, telemetry_v2
 from limnopulse_core.domain.devices_v2 import CapabilityAvailability, CapabilityOperation
@@ -135,6 +136,7 @@ EVIDENCE: dict[str, tuple[Proof, ...]] = {
                 "test_only_the_classifier_builds_a_point_quality",
                 "test_no_writer_names_a_quality_state_outside_the_policy",
                 "test_the_writer_check_catches_a_planted_state",
+                "test_the_point_serializer_is_one_of_the_checked_writers",
             ),
         ),
     ),
@@ -241,6 +243,10 @@ EVIDENCE: dict[str, tuple[Proof, ...]] = {
                 "test_server_owned_fields_are_refused",
                 "test_a_correction_is_a_new_record_listed_first",
             ),
+        ),
+        Proof(
+            "tests/api/test_v2_health_calibration.py",
+            ("test_the_health_answer_says_where_each_validity_comes_from",),
         ),
         Proof(CALIBRATION_STORE, ("test_calibration_records_are_append_only",)),
         Proof(
@@ -395,6 +401,8 @@ def _python_problems(source: str, names: tuple[str, ...]) -> list[str]:
 
 def _go_problems(source: str, names: tuple[str, ...]) -> list[str]:
     code = strip_comments(source)
+    if re.search(r"^//\s*(?:go:build|\+build)\b", source, re.MULTILINE):
+        return ["the file has a build constraint"]
     problems = []
     for name in names:
         found = re.search(
@@ -408,8 +416,9 @@ def _go_problems(source: str, names: tuple[str, ...]) -> list[str]:
 
 
 def _frontend_problems(source: str, names: tuple[str, ...]) -> list[str]:
-    declared = set(re.findall(r'^\s*it\(\s*"([^"]+)"', source, re.MULTILINE))
-    skipped = re.search(r"\b(?:describe|it|test)\.(?:skip|only|todo)", source)
+    code = strip_comments(source)
+    declared = set(re.findall(r'^\s*it\(\s*"([^"]+)"', code, re.MULTILINE))
+    skipped = re.search(r"\.(?:skip|skipIf|runIf|only|todo|fails)\b|\bskip\(", code)
     return [
         *(["the module is skipped"] if skipped else []),
         *(f"{name} is missing" for name in names if name not in declared),
@@ -453,6 +462,12 @@ def test_every_named_test_exists_and_runs(proof: Proof) -> None:
         ("a_test.go", "// func TestNamed(t *testing.T) {\n// }\n", "named is missing"),
         ("a_test.go", "func TestNamed(t *testing.T) {\n\tt.Skip()\n}\n", "named is skipped"),
         ("a.test.ts", 'it("other", () => {});\n', "named is missing"),
+        ("a.test.ts", '/*\n  it("named", () => {});\n*/\n', "named is missing"),
+        (
+            "a_test.go",
+            "//go:build integration\n\nfunc TestNamed(t *testing.T) {\n}\n",
+            "the file has a build constraint",
+        ),
         ("a.test.ts", '// it("named", () => {});\n', "named is missing"),
     ],
 )
@@ -475,6 +490,9 @@ def test_a_missing_or_skipped_test_is_caught(
         ),
         ("test_a.py", "z3 = pytest.importorskip('z3')\ndef test_named() -> None: ...\n"),
         ("a.test.ts", 'describe.skip("all", () => {\n  it("test_named", () => {});\n});\n'),
+        ("a.test.ts", 'describe.runIf(ready)("all", () => {\n  it("test_named", () => {});\n});\n'),
+        ("a.test.ts", 'it("test_named", (context) => {\n  context.skip();\n});\n'),
+        ("a.test.ts", 'it("test_named", ({ skip }) => {\n  skip();\n});\n'),
         ("a.test.ts", 'it("test_named", () => {});\nit.only("other", () => {});\n'),
     ],
 )
@@ -514,27 +532,46 @@ WRITER_PACKAGES = (
     "packages/workers/src/limnopulse_workers",
     "packages/stream/src/limnopulse_stream",
 )
+POINT_SERIALIZER = "packages/core/src/limnopulse_core/domain/telemetry_v2_schema.py"
 FORBIDDEN_STATES = frozenset(QualityState) - P2_WRITTEN_QUALITY_STATES
 DELAYED_IS_ALSO_A_FLAG = {"delayed"}
 
 
+def _refers_to(node: ast.expr, name: str, aliases: set[str]) -> bool:
+    if isinstance(node, ast.Attribute):
+        return node.attr == name
+    return isinstance(node, ast.Name) and node.id in {name, *aliases}
+
+
+def _aliases(tree: ast.Module, name: str) -> set[str]:
+    return {
+        item.asname or item.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for item in node.names
+        if item.name == name
+    }
+
+
 def quality_offences(relative: str, source: str) -> set[str]:
+    tree = ast.parse(source)
+    states = _aliases(tree, "QualityState")
+    qualities = _aliases(tree, "ObservationQuality")
+    written = {state.name for state in P2_WRITTEN_QUALITY_STATES}
     offences = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            called = node.func.attr if isinstance(node.func, ast.Attribute) else None
-            called = node.func.id if isinstance(node.func, ast.Name) else called
-            if called == "ObservationQuality" and relative != CLASSIFIER:
+            if _refers_to(node.func, "ObservationQuality", qualities) and relative != CLASSIFIER:
                 offences.add("builds ObservationQuality")
-            if called == "QualityState":
+            if _refers_to(node.func, "QualityState", states):
                 offences.add("builds QualityState from a value")
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "QualityState"
-            and node.attr not in {state.name for state in P2_WRITTEN_QUALITY_STATES}
-        ):
-            offences.add(f"names {node.attr}")
+        if isinstance(node, ast.Attribute) and _refers_to(node.value, "QualityState", states):
+            if node.attr not in written:
+                offences.add(f"names {node.attr}")
+        if isinstance(node, ast.Subscript) and _refers_to(node.value, "QualityState", states):
+            key = node.slice.value if isinstance(node.slice, ast.Constant) else "a computed state"
+            if key not in written:
+                offences.add(f"names {key}")
         if (
             isinstance(node, ast.Constant)
             and node.value in FORBIDDEN_STATES
@@ -542,6 +579,20 @@ def quality_offences(relative: str, source: str) -> set[str]:
         ):
             offences.add(f"writes {node.value}")
     return offences
+
+
+def writer_offences(root: Path) -> dict[str, set[str]]:
+    paths = [
+        *(path for package in WRITER_PACKAGES for path in (root / package).rglob("*.py")),
+        root / POINT_SERIALIZER,
+    ]
+    found = {
+        path.relative_to(root).as_posix(): quality_offences(
+            path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")
+        )
+        for path in sorted(paths)
+    }
+    return {relative: offences for relative, offences in found.items() if offences}
 
 
 def test_only_the_classifier_builds_a_point_quality() -> None:
@@ -555,25 +606,26 @@ def test_only_the_classifier_builds_a_point_quality() -> None:
 
 
 def test_no_writer_names_a_quality_state_outside_the_policy() -> None:
-    offences = {
-        relative: found
-        for package in WRITER_PACKAGES
-        for path in sorted((ROOT / package).rglob("*.py"))
-        if (
-            found := quality_offences(
-                relative := path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8")
-            )
-        )
-    }
-
     assert (ROOT / CLASSIFIER).is_file()
-    assert offences == {}
+    assert writer_offences(ROOT) == {}
+
+
+def test_the_point_serializer_is_one_of_the_checked_writers(tmp_path: Path) -> None:
+    planted = tmp_path / POINT_SERIALIZER
+    planted.parent.mkdir(parents=True)
+    planted.write_text("state = QualityState.SUSPECT\n", encoding="utf-8")
+
+    assert writer_offences(tmp_path) == {POINT_SERIALIZER: {"names SUSPECT"}}
 
 
 @pytest.mark.parametrize(
     ("planted", "offence"),
     [
         ("state = QualityState.IMPOSSIBLE_JUMP", "names IMPOSSIBLE_JUMP"),
+        ("state = telemetry_v2.QualityState.SUSPECT", "names SUSPECT"),
+        ("from a import QualityState as State\nstate = State.UNCALIBRATED", "names UNCALIBRATED"),
+        ("state = QualityState['IMPOSSIBLE_JUMP']", "names IMPOSSIBLE_JUMP"),
+        ("state = QualityState[name]", "names a computed state"),
         ("state = QualityState('valid')", "builds QualityState from a value"),
         ("fields = {'quality_state': 'calibration_unknown'}", "writes calibration_unknown"),
         ("quality = telemetry_v2.ObservationQuality(state=state)", "builds ObservationQuality"),
@@ -607,7 +659,9 @@ def test_alternating_readings_do_not_toggle_the_capability(start: str, pattern: 
 
 
 CLAIM = re.compile(
-    r"certifi(?!cate)|accura|precis|exat|acur|garant|guarant|warrant|aferid|confi[aá]ve", re.I
+    r"certifi(?!cate)|accura|(?<!é )precis(?!a de\b)|é precis(?!o\b)"
+    r"|exat|acur|garant|guarant|warrant|aferid|confi[aá]ve",
+    re.I,
 )
 PANEL_SOURCES = (
     "frontend/src/lib/deviceHealth.ts",
@@ -622,10 +676,11 @@ def claims(texts: set[str]) -> set[str]:
 def _health_vocabulary() -> set[str]:
     models = {
         value
-        for value in vars(health_schemas).values()
+        for schemas in (health_schemas, calibration_schemas)
+        for value in vars(schemas).values()
         if isinstance(value, type)
         and issubclass(value, BaseModel)
-        and value.__module__ == health_schemas.__name__
+        and value.__module__ == schemas.__name__
     }
     states = {
         value
@@ -633,7 +688,10 @@ def _health_vocabulary() -> set[str]:
         for value in vars(module).values()
         if isinstance(value, type) and issubclass(value, StrEnum) and value is not StrEnum
     }
-    assert len(models) >= 7
+    assert {
+        health_schemas.V2DeviceHealthResponse,
+        calibration_schemas.V2CalibrationResponse,
+    } <= models
     assert {health.HealthReasonCode, calibrations.CalibrationEvidenceLabel} <= states
     return {
         *(name for model in models for name in model.model_fields),
@@ -650,10 +708,22 @@ def test_no_health_answer_claims_certified_accuracy() -> None:
 
 
 @pytest.mark.parametrize(
-    "planted", ["certified_accuracy", "accurate", "Leitura precisa", "Calibração certificada"]
+    "planted",
+    [
+        "certified_accuracy",
+        "accurate",
+        "Leitura precisa",
+        "A leitura é precisa",
+        "Alta precisão",
+        "Calibração certificada",
+    ],
 )
 def test_the_claim_check_catches_a_planted_claim(planted: str) -> None:
     assert claims({"healthy", planted}) == {planted}
+
+
+def test_a_need_is_not_a_claim() -> None:
+    assert claims({"O sensor precisa de calibração", "É preciso calibrar o sensor"}) == set()
 
 
 HEALTH_PATHS = {
@@ -663,7 +733,7 @@ HEALTH_PATHS = {
         f"/integration-accounts/{ACCOUNT}/health"
     ),
 }
-READ_OPERATIONS = {"get_item", "query", "transact_get_items"}
+READ_OPERATIONS = {"get_item", "query", "transact_get_items", "batch_get_item"}
 
 
 class RecordingClient:
@@ -713,7 +783,7 @@ def test_every_health_route_only_reads() -> None:
         assert (response.status_code, response.json()["state"]) == (200, "healthy")
 
     assert routes == {(path, "GET") for path in HEALTH_PATHS}
-    assert client.called == READ_OPERATIONS
+    assert {"get_item", "query"} <= client.called <= READ_OPERATIONS
     assert (world.dynamo.write_calls, world.dynamo.scan_calls) == (0, 0)
     assert world.dynamo.items == before
     assert {name for name, _, _ in world.observations.calls} == {"window", "latest"}
