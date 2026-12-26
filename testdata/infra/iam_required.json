@@ -472,6 +472,33 @@
         "standalone": false
       },
       {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py::DynamoCalibrationRepository.create_calibration",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py::DynamoCalibrationRepository.create_calibration",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py::DynamoCalibrationRepository.create_calibration",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_deployments.py::DynamoDeploymentRepository.end_deployment",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",

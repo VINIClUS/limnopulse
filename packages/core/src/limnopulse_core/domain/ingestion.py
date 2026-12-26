@@ -929,6 +929,7 @@ def provider_rejection_quarantine_entry(
 _AUDIT_RESOURCE_TYPES = {
     "integration_account.status_changed": "integration_account",
     "device_integration.status_changed": "device_integration",
+    "calibration.recorded": "calibration",
     ProviderAuditAction.CREDENTIAL_LINKED.value: "device_credential",
     ProviderAuditAction.CREDENTIAL_ACTIVATED.value: "device_credential",
     ProviderAuditAction.CREDENTIAL_ROTATED.value: "device_credential",

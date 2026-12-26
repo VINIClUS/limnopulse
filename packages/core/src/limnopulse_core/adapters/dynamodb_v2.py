@@ -81,6 +81,7 @@ class DynamoV2KeyBuilder:
     DEVICE_PREFIX = "DEVICE#"
     COMPONENT_PREFIX = "COMPONENT#"
     CAPABILITY_PREFIX = "CAPABILITY#"
+    CALIBRATION_PREFIX = "CALIBRATION#"
     INTEGRATION_ACCOUNT_PREFIX = "INTEGRATION_ACCOUNT#"
     DEVICE_INTEGRATION_PREFIX = "DEVICE_INTEGRATION#"
     DEPLOYMENT_PREFIX = "DEPLOYMENT#"
@@ -117,6 +118,20 @@ class DynamoV2KeyBuilder:
         return {
             "PK": f"COMPONENT#{_part(component_id)}",
             "SK": f"CAPABILITY#{_part(capability_id)}",
+        }
+
+    def calibration(
+        self,
+        component_id: str,
+        performed_at: datetime,
+        recorded_at: datetime,
+        calibration_id: str,
+    ) -> dict[str, str]:
+        performed = canonical_timestamp_key(performed_at)
+        recorded = canonical_timestamp_key(recorded_at)
+        return {
+            "PK": f"COMPONENT#{_part(component_id)}",
+            "SK": f"{self.CALIBRATION_PREFIX}{performed}#{recorded}#{_part(calibration_id)}",
         }
 
     def integration_account(self, tenant_id: str, integration_account_id: str) -> dict[str, str]:
@@ -636,12 +651,20 @@ class DynamoV2RepositoryBase:
         return self.deserialize_item(item)
 
     def query_prefix_sync(
-        self, pk: str, sk_prefix: str, *, consistent: bool = False
+        self,
+        pk: str,
+        sk_prefix: str,
+        *,
+        ascending: bool = True,
+        limit: int | None = None,
+        consistent: bool = False,
     ) -> list[dict[str, Any]]:
         return self._query(
             "PK = :pk AND begins_with(SK, :sk_prefix)",
             {":pk": pk, ":sk_prefix": sk_prefix},
             consistent=consistent,
+            ascending=ascending,
+            limit=limit,
         )
 
     def query_range_sync(
@@ -707,9 +730,22 @@ class DynamoV2RepositoryBase:
         return await to_thread(self.get_item_sync, key, consistent=consistent)
 
     async def query_prefix(
-        self, pk: str, sk_prefix: str, *, consistent: bool = False
+        self,
+        pk: str,
+        sk_prefix: str,
+        *,
+        ascending: bool = True,
+        limit: int | None = None,
+        consistent: bool = False,
     ) -> list[dict[str, Any]]:
-        return await to_thread(self.query_prefix_sync, pk, sk_prefix, consistent=consistent)
+        return await to_thread(
+            self.query_prefix_sync,
+            pk,
+            sk_prefix,
+            ascending=ascending,
+            limit=limit,
+            consistent=consistent,
+        )
 
     async def query_range(
         self,

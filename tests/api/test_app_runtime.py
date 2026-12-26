@@ -24,6 +24,7 @@ from limnopulse_api.core.config import Settings
 from limnopulse_api.main import _COGNITO_CONFIG, create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
+from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -35,6 +36,7 @@ TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/pool_1"
 M1_REPOSITORY_TYPES = {
     "site_asset_repository": DynamoSiteAssetRepository,
     "device_component_repository": DynamoDeviceComponentRepository,
+    "calibration_repository": DynamoCalibrationRepository,
     "integration_repository": DynamoIntegrationRepository,
     "deployment_repository": DynamoDeploymentRepository,
 }
@@ -240,6 +242,24 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
 
     assert fake_redis.closed is True
     assert app.state.influxdb_client.closed is True
+
+
+def test_lifespan_wires_the_calibration_repository_to_the_configured_tables(monkeypatch) -> None:
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *args, **kwargs: object())
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        auth_mode="dev",
+        dynamodb_domain_table="DomainUnderTest",
+        dynamodb_audit_table="AuditUnderTest",
+    )
+    app = create_app(settings)
+
+    with TestClient(app):
+        repository = app.state.calibration_repository
+
+    assert repository.table_name == "DomainUnderTest"
+    assert repository.audit_table_name == "AuditUnderTest"
 
 
 def test_prod_boots_with_cognito_identity_verification(monkeypatch) -> None:

@@ -954,6 +954,7 @@ def test_quarantine_entry_enforces_the_replayable_rule_and_bounds() -> None:
     [
         ("integration_account.status_changed", "integration_account", "pending", "active"),
         ("device_integration.status_changed", "device_integration", "active", "error"),
+        ("calibration.recorded", "calibration", None, "recorded"),
     ],
 )
 def test_ingest_audit_item_layout(

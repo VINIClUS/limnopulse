@@ -242,6 +242,7 @@ def test_the_audit_action_set_includes_every_provider_action() -> None:
     assert AUDIT_ACTIONS == provider | {
         "integration_account.status_changed",
         "device_integration.status_changed",
+        "calibration.recorded",
     }
 
 

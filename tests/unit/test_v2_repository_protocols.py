@@ -36,6 +36,8 @@ from limnopulse_core.domain.assets import (
     Site,
     SiteStatus,
 )
+from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.calibrations import CalibrationRecord
 from limnopulse_core.domain.deployments import Deployment
 from limnopulse_core.domain.devices_v2 import (
     CapabilityDeclaration,
@@ -47,6 +49,11 @@ from limnopulse_core.domain.devices_v2 import (
 from limnopulse_core.domain.integrations import DeviceIntegration, IntegrationAccount
 from limnopulse_core.domain.v2_common import IdempotencyReceipt
 from limnopulse_core.repositories import v2_contracts
+from limnopulse_core.repositories.calibrations import (
+    CalibrationHistory,
+    CalibrationReader,
+    CalibrationRepository,
+)
 from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
@@ -186,6 +193,26 @@ DEPLOYMENT_REPOSITORY = {
     ),
 }
 
+CALIBRATION_READER = {
+    "list_calibrations": (
+        [T, ("component_id", P, str), ("limit", K, int)],
+        CalibrationHistory,
+    ),
+    "latest_calibrations": ([T, ("component_id", P, str)], tuple[CalibrationRecord, ...]),
+}
+CALIBRATION_REPOSITORY = {
+    **REPLAY,
+    **CALIBRATION_READER,
+    "create_calibration": (
+        [
+            ("record", P, CalibrationRecord),
+            ("receipt", P, IdempotencyReceipt),
+            ("audit", P, AuditContext),
+        ],
+        CalibrationRecord,
+    ),
+}
+
 PROTOCOLS = [
     (SiteAssetReader, SITE_ASSET_READER),
     (SiteAssetRepository, SITE_ASSET_REPOSITORY),
@@ -194,6 +221,8 @@ PROTOCOLS = [
     (DeviceComponentRepository, DEVICE_COMPONENT_REPOSITORY),
     (IntegrationRepository, INTEGRATION_REPOSITORY),
     (DeploymentRepository, DEPLOYMENT_REPOSITORY),
+    (CalibrationReader, CALIBRATION_READER),
+    (CalibrationRepository, CALIBRATION_REPOSITORY),
 ]
 
 

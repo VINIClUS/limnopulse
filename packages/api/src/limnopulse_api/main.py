@@ -35,6 +35,7 @@ from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, De
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
+from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
     DynamoDeviceProvisioningRepository,
@@ -104,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "influxdb_client",
                 "site_asset_repository",
                 "device_component_repository",
+                "calibration_repository",
                 "integration_repository",
                 "deployment_repository",
                 "observation_reader",
@@ -148,6 +150,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.device_component_repository = DynamoDeviceComponentRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client
+        )
+        app.state.calibration_repository = DynamoCalibrationRepository(
+            resolved_settings.dynamodb_domain_table,
+            dynamodb_client,
+            audit_table_name=resolved_settings.dynamodb_audit_table,
         )
         app.state.integration_repository = DynamoIntegrationRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client

@@ -126,6 +126,10 @@ AUDIT_PUT_SITES = {
         "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py",
         "DynamoIntegrationRepository.transition_device_integration",
     ),
+    (
+        "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py",
+        "DynamoCalibrationRepository.create_calibration",
+    ),
 }
 STANDALONE_WRITE_SITES = {
     ("packages/api/src/limnopulse_api/adapters/dynamodb.py", "DynamoDomainRepository.create_pond"),
