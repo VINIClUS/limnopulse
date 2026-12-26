@@ -5,7 +5,7 @@ const auth = vi.hoisted(() => ({
   devAuthEnabled: () => false,
 }));
 vi.mock("./auth", () => auth);
-import { api, v2 } from "./api";
+import { api, getDeviceHealth, v2 } from "./api";
 beforeEach(() => vi.clearAllMocks());
 it("preserves the session when token refresh has a network failure", async () => {
   auth.accessToken.mockRejectedValue(
@@ -66,6 +66,28 @@ it("maps v2 errors like v1 errors", async () => {
     .mockResolvedValueOnce(new Response("{}", { status: 503 }));
   await expect(v2("/tenants/tnt_1/observations/summary")).rejects.toMatchObject(
     { status: 503 },
+  );
+  fetcher.mockRestore();
+});
+it("reads the health of one device from /v2 and passes the signal on", async () => {
+  auth.accessToken.mockResolvedValue("token");
+  const health = {
+    state: "healthy",
+    dimensions: [],
+    reasons: [],
+    components: [],
+  };
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(JSON.stringify(health)));
+  const { signal } = new AbortController();
+  await expect(getDeviceHealth("tnt_1", "dev_1", signal)).resolves.toEqual(
+    health,
+  );
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledWith(
+    "/v2/tenants/tnt_1/devices/dev_1/health",
+    expect.objectContaining({ signal }),
   );
   fetcher.mockRestore();
 });
