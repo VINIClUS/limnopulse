@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENTS = ROOT / "AGENTS.md"
@@ -79,6 +81,28 @@ def test_no_claude_md_replaces_the_agents_guide() -> None:
 def test_the_claude_md_check_catches_planted_files() -> None:
     planted = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "docs/claude.local.md"]
     assert _claude_files(planted) == [".claude/CLAUDE.md", "CLAUDE.md", "docs/claude.local.md"]
+
+
+PATH_NAMES = st.sampled_from(
+    ["AGENTS.md", "README.md", "CLAUDE.md", "claude.md", "Claude.Local.MD", "claude.md.bak"]
+)
+PATHS = st.builds(
+    lambda folders, name: "/".join([*folders, name]),
+    st.lists(st.sampled_from(["docs", ".claude", "claude.md"]), max_size=2),
+    PATH_NAMES,
+)
+
+
+@given(st.lists(PATHS, unique=True).flatmap(lambda p: st.tuples(st.just(p), st.permutations(p))))
+def test_the_claude_md_check_depends_only_on_the_file_name(
+    listings: tuple[list[str], list[str]],
+) -> None:
+    paths, shuffled = listings
+    found = _claude_files(paths)
+    assert found == _claude_files(shuffled) == _claude_files(found)
+    assert set(found) == {
+        path for path in paths if path.rsplit("/", 1)[-1].lower() in CLAUDE_FILE_NAMES
+    }
 
 
 @pytest.mark.parametrize("target", DOCUMENTED_TARGETS)
