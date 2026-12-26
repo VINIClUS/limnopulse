@@ -8,9 +8,7 @@ from limnopulse_core.domain.devices_v2 import (
     CapabilityAvailability,
     CapabilityDeclaration,
     CapabilityOperation,
-    CapabilityProvenance,
     CapabilitySupport,
-    CommandRiskClass,
     ComponentKind,
     ComponentStatus,
     DeviceStatus,
@@ -41,6 +39,7 @@ from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.metric_catalog import metric_definition
 from limnopulse_core.domain.telemetry_v2 import QualityState
 from tests.support.health_evidence import (
+    ACCOUNT,
     CADENCE,
     COMPONENT,
     DEVICE,
@@ -50,6 +49,7 @@ from tests.support.health_evidence import (
     TENANT,
     assessed,
     calibration,
+    capability,
     codes,
     component_evidence,
     dimension,
@@ -59,7 +59,6 @@ from tests.support.health_evidence import (
 )
 
 SECOND = timedelta(seconds=1)
-ACCOUNT = "ia_" + "8" * 32
 STEADY = series([6.0] * 6)
 FRESHNESS = HealthDimension.TELEMETRY_FRESHNESS
 
@@ -97,28 +96,6 @@ def connector(
         integration_account_id=ACCOUNT, account_status=status, marks=marks
     )
     return assess_connector(evidence, evaluated_at=NOW)
-
-
-def capability(
-    operation: CapabilityOperation = CapabilityOperation.READ,
-    support: CapabilitySupport = CapabilitySupport.SUPPORTED,
-    availability: CapabilityAvailability = CapabilityAvailability.AVAILABLE,
-    component_id: str = COMPONENT,
-) -> CapabilityDeclaration:
-    return CapabilityDeclaration(
-        tenant_id=TENANT,
-        component_id=component_id,
-        capability_id="cap_" + "9" * 32,
-        capability_key="measurement.oxygen",
-        operation=operation,
-        support=support,
-        availability=availability,
-        provenance=CapabilityProvenance.MODEL_PROFILE,
-        risk_class=CommandRiskClass.R1 if operation is CapabilityOperation.COMMAND else None,
-        created_at=NOW,
-        updated_at=NOW,
-        version=1,
-    )
 
 
 def test_the_frozen_policy_values() -> None:

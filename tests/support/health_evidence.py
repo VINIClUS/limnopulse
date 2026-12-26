@@ -2,7 +2,16 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from limnopulse_core.domain.calibrations import CalibrationRecord
-from limnopulse_core.domain.devices_v2 import ComponentKind, ComponentStatus
+from limnopulse_core.domain.devices_v2 import (
+    CapabilityAvailability,
+    CapabilityDeclaration,
+    CapabilityOperation,
+    CapabilityProvenance,
+    CapabilitySupport,
+    CommandRiskClass,
+    ComponentKind,
+    ComponentStatus,
+)
 from limnopulse_core.domain.health import (
     ComponentHealthAssessment,
     ComponentHealthEvidence,
@@ -12,6 +21,7 @@ from limnopulse_core.domain.health import (
     HealthReasonCode,
     assess_component,
 )
+from limnopulse_core.domain.metric_catalog import metric_definition
 from limnopulse_core.domain.telemetry_v2 import (
     QualityFlag,
     QualityProvenance,
@@ -20,12 +30,15 @@ from limnopulse_core.domain.telemetry_v2 import (
     StoredObservation,
     observation_event_id,
 )
+from limnopulse_workers.domain.telemetry_quality import classify_quality
+from scripts.dev.sensor_sim import SimulationConfig, simulate
 
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
 CADENCE = timedelta(minutes=5)
 TENANT = "tnt_" + "1" * 32
 DEVICE = "dev_" + "2" * 32
 COMPONENT = "cmp_" + "3" * 32
+ACCOUNT = "ia_" + "8" * 32
 PROBE = "prb_" + "4" * 32
 OXYGEN = "water.dissolved_oxygen"
 SALINITY = "water.salinity"
@@ -65,6 +78,30 @@ def reading(
     )
 
 
+def simulated_readings(config: SimulationConfig) -> list[StoredObservation]:
+    found: list[StoredObservation] = []
+    for frame in simulate(config):
+        for item in frame.readings:
+            metric = metric_definition(item.metric_key)
+            assert metric is not None
+            quality = classify_quality(
+                metric,
+                float(item.value),
+                observed_at=frame.observed_at,
+                received_at=frame.received_at,
+                replay=False,
+            )
+            stored = reading(
+                NOW - frame.observed_at,
+                value=float(item.value),
+                metric_key=item.metric_key,
+                state=quality.state,
+                received_age=NOW - frame.received_at,
+            )
+            found.append(stored.model_copy(update={"quality_flags": quality.flags}))
+    return found
+
+
 def series(
     values: Sequence[float], *, metric_key: str = OXYGEN, latest: timedelta = timedelta(0)
 ) -> tuple[StoredObservation, ...]:
@@ -79,6 +116,28 @@ def verdict_series(verdicts: str, *, metric_key: str = OXYGEN) -> tuple[StoredOb
     return tuple(
         reading(CADENCE * (len(verdicts) - 1 - index), metric_key=metric_key, state=states[verdict])
         for index, verdict in enumerate(verdicts)
+    )
+
+
+def capability(
+    operation: CapabilityOperation = CapabilityOperation.READ,
+    support: CapabilitySupport = CapabilitySupport.SUPPORTED,
+    availability: CapabilityAvailability = CapabilityAvailability.AVAILABLE,
+    component_id: str = COMPONENT,
+) -> CapabilityDeclaration:
+    return CapabilityDeclaration(
+        tenant_id=TENANT,
+        component_id=component_id,
+        capability_id="cap_" + "9" * 32,
+        capability_key="measurement.oxygen",
+        operation=operation,
+        support=support,
+        availability=availability,
+        provenance=CapabilityProvenance.MODEL_PROFILE,
+        risk_class=CommandRiskClass.R1 if operation is CapabilityOperation.COMMAND else None,
+        created_at=NOW,
+        updated_at=NOW,
+        version=1,
     )
 
 
