@@ -78,6 +78,28 @@ def test_reordered_and_duplicated_evidence_gives_the_same_result(
     assert first == second
 
 
+@given(
+    windows | steady_windows, marks, st.lists(ages, min_size=20, max_size=20), st.floats(-10, 30)
+)
+def test_a_later_copy_with_another_value_never_changes_the_result(
+    found: list[StoredObservation], mark: object, delays: list[timedelta], value: float
+) -> None:
+    unique = list({item.event_id: item for item in found}.values())
+    copies = [
+        item.model_copy(
+            update={
+                "received_at": item.received_at + delay + timedelta(seconds=1),
+                "value": value,
+            }
+        )
+        for item, delay in zip(unique, delays, strict=False)
+    ]
+
+    assert assessed([*copies, *unique], last_received_at=mark) == assessed(
+        unique, last_received_at=mark
+    )
+
+
 @given(windows | steady_windows, windows, marks)
 def test_replayed_evidence_never_changes_the_result(
     found: list[StoredObservation], others: list[StoredObservation], mark: object

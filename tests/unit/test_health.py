@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -343,6 +344,44 @@ def test_a_component_outside_the_evaluation_is_unknown(
     assert (result.state, result.evaluated) == (HealthState.UNKNOWN, False)
     assert codes(result) == {code}
     assert {item.status for item in result.dimensions} == {DimensionStatus.NOT_EVALUATED}
+
+
+def test_a_late_copy_of_a_reading_does_not_refresh_it() -> None:
+    age = timedelta(hours=2, minutes=5)
+    original = reading(age)
+    copy = reading(age, received_age=minutes(5), value=9.0)
+
+    assert assessed([original, copy]) == assessed([original])
+
+
+def test_a_silent_metric_nobody_expects_is_forgotten_after_the_window() -> None:
+    def with_silence(age: timedelta) -> ComponentHealthAssessment:
+        return assessed([*STEADY, *series([5.0] * 6, metric_key=SALINITY, latest=age)])
+
+    assert with_silence(timedelta(hours=1)).state is HealthState.DEGRADED
+    assert with_silence(timedelta(hours=2)).state is HealthState.HEALTHY
+    forgotten = [*STEADY, *series([5.0] * 6, metric_key=SALINITY, latest=timedelta(hours=2))]
+    assert assessed(forgotten, expected=(SALINITY,)).state is HealthState.UNKNOWN
+
+
+def test_spikes_apart_from_each_other_stay_information() -> None:
+    result = assessed(series([6.0, 12.0, 6.0, 6.0, 6.0] * 4), calibrations=[calibration()])
+
+    assert result.state is HealthState.HEALTHY
+    assert [(item.code, item.occurrences) for item in result.reasons] == [
+        (HealthReasonCode.ISOLATED_JUMP, 8)
+    ]
+
+
+def test_the_policy_decides_the_default_calibration_validity() -> None:
+    evidence = component_evidence(
+        STEADY, calibrations=[calibration(performed_age=timedelta(days=9))]
+    )
+    strict = replace(CURRENT_HEALTH_POLICY, calibration_validity=timedelta(days=8))
+
+    assert CURRENT_HEALTH_POLICY.calibration_validity == timedelta(days=90)
+    assert assess_component(evidence, evaluated_at=NOW).state is HealthState.HEALTHY
+    assert assess_component(evidence, evaluated_at=NOW, policy=strict).state is HealthState.WARNING
 
 
 def test_receipts_from_the_future_are_not_evidence() -> None:

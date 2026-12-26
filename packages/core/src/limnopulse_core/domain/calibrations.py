@@ -96,7 +96,11 @@ class CalibrationAssessment(_Frozen):
 
 
 def assess_calibration(
-    records: Iterable[CalibrationRecord], *, metric_key: str, evaluated_at: datetime
+    records: Iterable[CalibrationRecord],
+    *,
+    metric_key: str,
+    evaluated_at: datetime,
+    default_validity: timedelta = DEFAULT_CALIBRATION_VALIDITY,
 ) -> CalibrationAssessment:
     now = require_telemetry_time(evaluated_at)
     performed = [
@@ -112,7 +116,7 @@ def assess_calibration(
         )
     latest = max(performed, key=lambda record: (record.performed_at, record.calibration_id))
     declared = latest.valid_until is not None
-    valid_until = latest.valid_until or latest.performed_at + DEFAULT_CALIBRATION_VALIDITY
+    valid_until = latest.valid_until or latest.performed_at + default_validity
     current = now < valid_until
     return CalibrationAssessment(
         metric_key=metric_key,

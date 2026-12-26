@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from limnopulse_core.domain.calibrations import (
+    DEFAULT_CALIBRATION_VALIDITY,
     CalibrationAssessment,
     CalibrationRecord,
     CalibrationStatus,
@@ -158,6 +159,7 @@ class HealthPolicy:
     exit_run: int
     regain_receipts: int
     min_change_interval: timedelta
+    calibration_validity: timedelta
     change_limits: tuple[RateOfChangeLimit, ...]
     reason_rules: Mapping[HealthReasonCode, HealthReasonRule]
 
@@ -198,6 +200,7 @@ _HEALTH_POLICY_1 = HealthPolicy(
     exit_run=3,
     regain_receipts=2,
     min_change_interval=timedelta(minutes=5),
+    calibration_validity=DEFAULT_CALIBRATION_VALIDITY,
     change_limits=(
         RateOfChangeLimit("water.temperature", 0.6),
         RateOfChangeLimit("water.ph", 0.2),
@@ -584,14 +587,12 @@ def _live_readings(
         return {}
     unique: dict[str, StoredObservation] = {}
     for item in sorted(evidence.observations, key=_observation_order):
-        if (
-            QualityFlag.REPLAY not in item.quality_flags
-            and _is_measured(item.metric_key)
-            and now - policy.evidence_window < item.received_at <= now + policy.clock_tolerance
-        ):
+        if QualityFlag.REPLAY not in item.quality_flags and _is_measured(item.metric_key):
             unique.setdefault(item.event_id, item)
     metrics: dict[str, list[StoredObservation]] = {}
     for item in unique.values():
+        if not now - policy.evidence_window < item.received_at <= now + policy.clock_tolerance:
+            continue
         metrics.setdefault(item.metric_key, []).append(item)
     return {
         key: tuple(sorted(items, key=lambda item: (item.observed_at, item.event_id)))
@@ -785,7 +786,12 @@ def assess_component(
     metrics = _live_readings(evidence, now, policy)
     calibrated = {item.metric_key for item in evidence.calibrations}
     calibrations = tuple(
-        assess_calibration(evidence.calibrations, metric_key=key, evaluated_at=now)
+        assess_calibration(
+            evidence.calibrations,
+            metric_key=key,
+            evaluated_at=now,
+            default_validity=policy.calibration_validity,
+        )
         for key in sorted({*metrics, *evidence.expected_metric_keys, *calibrated})
         if _is_measured(key)
     )
