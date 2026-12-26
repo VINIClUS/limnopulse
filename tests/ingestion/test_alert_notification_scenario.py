@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import boto3
 import pytest
@@ -78,6 +79,7 @@ def seed_rule(table: Any, asset_id: str, due: datetime, cadence: SensorCadence) 
             "cooldown_seconds": 0,
             "version": 1,
             "evaluation_revision": 1,
+            "lease_epoch": uuid4().int % 2**40,
             "enabled": True,
             "status": "active",
             "channels": ["email", "telegram"],

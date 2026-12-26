@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,9 @@ from scripts.dev.sensor_sim import (
     Fault,
     FaultKind,
     Frame,
+    LevelShift,
+    Outage,
+    Silence,
     SimulationConfig,
     deliveries,
     iot_delivery,
@@ -56,7 +61,14 @@ from scripts.dev.sensor_sim import (
     send_deliveries,
     simulate,
 )
-from tests.support.sensor_sim_strategies import device_identities, simulation_configs
+from tests.support.sensor_sim_strategies import (
+    device_identities,
+    disturbed,
+    level_shifts,
+    outages,
+    silences,
+    simulation_configs,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "dev" / "sensor_sim.py"
@@ -64,6 +76,23 @@ PROFILES = load_profiles()
 COMPONENT = "cmp_" + "3" * 32
 STREAM_NAME = "lp-local-telemetry"
 EVERY_FAULT = [f"{kind.value}:0.3" for kind in FaultKind]
+
+
+PINNED_FAULTS = [
+    argument
+    for kind in (
+        "noise",
+        "drift",
+        "spike",
+        "stuck",
+        "gap",
+        "duplicate",
+        "out_of_order",
+        "clock_skew",
+        "out_of_range",
+    )
+    for argument in ("--fault", f"{kind}:0.3")
+]
 
 
 def run_script(*arguments: str, hash_seed: str) -> subprocess.CompletedProcess[bytes]:
@@ -643,3 +672,321 @@ def test_the_excursion_option_reaches_the_emitted_messages(
         if observation["metric_key"] == "water.ph"
     ]
     assert values[1] == 4.5 and values[0] > 6 and values[2] > 6
+
+
+@pytest.mark.parametrize(
+    ("arguments", "digest"),
+    [
+        (
+            ["--seed", "1", "--steps", "40"],
+            "58ec53796445fc56a62b013e244b05f647a1483662aa3107b96a76ac4ebd737f",
+        ),
+        (
+            ["--seed", "20261209", "--steps", "60", *PINNED_FAULTS],
+            "8517d38c1c6b25af0237a7ddbc5fc73e1a387022a019b819e967069295897147",
+        ),
+        (
+            ["--seed", "7", "--steps", "40", "--excursion", "water.ph:4.5:10:5"]
+            + ["--fault", "duplicate:0.3"],
+            "33d8f3729fb42c578f550b45170dc6ccdf38afa81c76fe2dd448ad3211c7973d",
+        ),
+        (
+            ["--seed", "3", "--steps", "30", "--interval-seconds", "300", "--no-sequence"]
+            + ["--metrics", "water.salinity,device.rssi", "--component-id", COMPONENT],
+            "4d3af03aa905633912c27effca550734c9a805cfd9d5155d073acc9b12d50e1d",
+        ),
+    ],
+    ids=["plain", "every-fault", "excursion", "identity"],
+)
+def test_a_run_without_the_health_faults_keeps_the_bytes_it_had_before_them(
+    arguments: list[str], digest: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--emit", "jsonl", *arguments]) == 0
+
+    assert hashlib.sha256(capsys.readouterr().out.encode()).hexdigest() == digest
+
+
+def delivered(frame: Frame) -> Frame:
+    return replace(frame, index=0, faults=frame.faults - {FaultKind.OUT_OF_ORDER})
+
+
+def composed(config: SimulationConfig, frame: Frame) -> dict[str, set[float | int]]:
+    found: dict[str, set[float | int]] = {}
+    for reading in frame.readings:
+        key = reading.metric_key
+        if any(silence.covers(frame.step, key) for silence in config.silences):
+            continue
+        shift, excursion = config.level_shift, config.excursion
+        found[key] = {reading.value}
+        if (
+            shift is not None
+            and shift.covers(frame.step, key)
+            and FaultKind.OUT_OF_RANGE not in reading.faults
+            and not (excursion is not None and excursion.covers(frame.step, key))
+        ):
+            profile = PROFILES[key]
+            moved = profile.emitted(profile.clamp(reading.value * (1.0 + shift.relative_change)))
+            found[key] = {moved, reading.value} if FaultKind.STUCK in reading.faults else {moved}
+    return found
+
+
+@settings(max_examples=200, deadline=None)
+@given(disturbed(simulation_configs()))
+def test_the_health_faults_compose_reading_by_reading(config: SimulationConfig) -> None:
+    outage = config.outage
+    undisturbed = replace(config, silences=(), outage=None, level_shift=None)
+    expected = [
+        (frame, readings)
+        for frame in simulate(undisturbed)
+        if (readings := composed(config, frame))
+    ]
+    if outage is not None:
+        held = [item for item in expected if outage.covers(item[0].step)]
+        live = [item for item in expected if not outage.covers(item[0].step)]
+        resumed = [item[0].step >= outage.reconnection_step for item in live]
+        flush = resumed.index(True) if True in resumed else len(live)
+        expected = [*live[:flush], *held, *live[flush:]]
+    frames = simulate(config)
+
+    assert len(frames) == len(expected)
+    newest = -1
+    for frame, (plain, readings) in zip(frames, expected, strict=True):
+        assert (frame.step, frame.sequence, frame.observed_at) == (
+            plain.step,
+            plain.sequence,
+            plain.observed_at,
+        )
+        assert delivered(frame).faults == delivered(plain).faults
+        assert (FaultKind.OUT_OF_ORDER in frame.faults) == (frame.step < newest)
+        assert [item.metric_key for item in frame.readings] == list(readings)
+        assert all(item.value in readings[item.metric_key] for item in frame.readings)
+        if outage is None or not outage.covers(frame.step):
+            assert frame.received_at == plain.received_at
+        else:
+            reconnection = config.start + config.interval * outage.reconnection_step
+            assert timedelta(0) < frame.received_at - reconnection <= timedelta(seconds=3)
+        newest = max(newest, frame.step)
+
+
+def test_a_frame_that_a_silence_puts_back_in_order_is_not_labelled_late() -> None:
+    config = SimulationConfig(
+        seed=7,
+        steps=10,
+        faults=(Fault(FaultKind.OUT_OF_ORDER, 0.4, 2.0),),
+        silences=(Silence(3, 4),),
+    )
+    labelled = tagged(simulate(replace(config, silences=())), FaultKind.OUT_OF_ORDER)
+    frames = simulate(config)
+    late = [
+        frame for frame in frames if any(item.step > frame.step for item in frames[: frame.index])
+    ]
+
+    assert tagged(frames, FaultKind.OUT_OF_ORDER) == late
+    assert {frame.step for frame in labelled} & {frame.step for frame in frames} > {
+        frame.step for frame in late
+    }
+
+
+@settings(deadline=None)
+@given(st.integers(0, 2**32 - 1), st.floats(0.0, 1.0), st.floats(-0.9, 2.0), st.integers(0, 24))
+def test_a_stuck_reading_repeats_the_previous_one_through_a_level_shift(
+    seed: int, rate: float, relative_change: float, first_step: int
+) -> None:
+    config = SimulationConfig(
+        seed=seed,
+        steps=25,
+        faults=(Fault(FaultKind.STUCK, rate, 3.0),),
+        level_shift=LevelShift("water.ph", relative_change, first_step),
+    )
+    frames = simulate(config)
+
+    for previous, frame in pairwise(frames):
+        for before, reading in zip(previous.readings, frame.readings, strict=True):
+            if FaultKind.STUCK in reading.faults:
+                assert reading.value == before.value
+
+
+@settings(max_examples=60)
+@given(disturbed(simulation_configs()), device_identities())
+def test_a_disturbed_run_is_deterministic_and_honours_the_ingress_contract(
+    config: SimulationConfig, identity: DeviceIdentity
+) -> None:
+    frames = simulate(config)
+
+    assert simulate(config) == frames
+    assert [frame.index for frame in frames] == list(range(len(frames)))
+    for frame in frames:
+        message = ProviderIngressMessage.model_validate(iot_delivery(frame, identity)["message"])
+        batch = ProviderObservationBatch.model_validate_json(message.payload())
+        assert len(batch.observations) == len(frame.readings) >= 1
+
+
+@settings(deadline=None)
+@given(simulation_configs(), st.data())
+def test_a_silence_only_removes_the_readings_it_covers(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    silence = data.draw(silences(config.metrics, config.steps - 1))
+    expected = [
+        (frame, kept)
+        for frame in simulate(config)
+        if (
+            kept := tuple(
+                item for item in frame.readings if not silence.covers(frame.step, item.metric_key)
+            )
+        )
+    ]
+    silenced = simulate(replace(config, silences=(silence,)))
+
+    assert [delivered(frame) for frame in silenced] == [
+        replace(delivered(frame), readings=kept) for frame, kept in expected
+    ]
+
+
+@settings(deadline=None)
+@given(simulation_configs().filter(lambda config: config.steps > 1), st.data())
+def test_an_outage_delays_the_buffered_readings_to_one_reconnection_receipt(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    outage = data.draw(outages(config.steps - 1))
+    plain = [delivered(frame) for frame in simulate(config)]
+    frames = [delivered(frame) for frame in simulate(replace(config, outage=outage))]
+    held = [frame for frame in frames if outage.covers(frame.step)]
+    reconnection = config.start + config.interval * outage.reconnection_step
+
+    assert [frame for frame in frames if not outage.covers(frame.step)] == [
+        frame for frame in plain if not outage.covers(frame.step)
+    ]
+    assert [(frame.step, frame.observed_at, frame.readings) for frame in held] == [
+        (frame.step, frame.observed_at, frame.readings)
+        for frame in plain
+        if outage.covers(frame.step)
+    ]
+    assert len({frame.received_at for frame in held}) <= 1
+    for frame in held:
+        delay = frame.received_at - reconnection
+        assert timedelta(milliseconds=200) <= delay <= timedelta(seconds=3)
+
+
+def test_an_outage_flushes_its_buffer_with_the_reconnection_message() -> None:
+    config = SimulationConfig(seed=7, steps=8, outage=Outage(2, 3))
+    frames = simulate(config)
+
+    assert [frame.step for frame in frames] == list(range(8))
+    assert len({frame.received_at for frame in frames[2:6]}) == 1
+    assert len({frame.received_at for frame in frames}) == 5
+
+
+@settings(deadline=None)
+@given(simulation_configs(), st.data())
+def test_a_level_shift_only_moves_its_metric_from_its_first_step(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    shift = data.draw(level_shifts(config.metrics, config.steps - 1))
+    profile = PROFILES[shift.metric_key]
+    plain = simulate(config)
+    shifted = simulate(replace(config, level_shift=shift))
+
+    assert len(plain) == len(shifted)
+    for before, after in zip(plain, shifted, strict=True):
+        assert replace(after, readings=before.readings) == before
+        for old, new in zip(before.readings, after.readings, strict=True):
+            moved = shift.covers(after.step, new.metric_key)
+            target = profile.clamp(old.value * (1.0 + shift.relative_change))
+            if moved and FaultKind.STUCK in old.faults:
+                assert replace(new, value=old.value) == old
+                assert new.value in {old.value, profile.emitted(target)}
+            elif moved and FaultKind.OUT_OF_RANGE not in old.faults:
+                assert new == replace(old, value=profile.emitted(target))
+            else:
+                assert new == old
+
+
+def test_a_live_run_sends_the_buffered_readings_at_the_reconnection() -> None:
+    stream = _Stream()
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    elapsed: list[float] = []
+
+    assert (
+        main(
+            ["--steps", "5", "--start", "2030-01-01T00:00:00Z", "--outage", "1:2"]
+            + ["--stream-name", STREAM_NAME],
+            client_factory=lambda: stream,
+            clock=lambda: start + timedelta(seconds=sum(elapsed)),
+            sleep=elapsed.append,
+        )
+        == 0
+    )
+    assert elapsed == [180.0, 60.0]
+    assert len(stream.puts) == 5
+
+
+@pytest.mark.parametrize(
+    ("arguments", "found"),
+    [
+        (["--silence", "2"], [(0, 3), (1, 3)]),
+        (["--silence", "2:1"], [(0, 3), (1, 3), (3, 3)]),
+        (["--silence", "2::water.ph"], [(0, 3), (1, 3), (2, 2), (3, 2)]),
+        (["--silence", "0:1", "--silence", "2:1:water.ph"], [(1, 3), (2, 2), (3, 3)]),
+    ],
+)
+def test_the_silence_option_reaches_the_emitted_messages(
+    arguments: list[str], found: list[tuple[int, int]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--emit", "jsonl", "--steps", "4", *arguments]) == 0
+
+    emitted = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [
+        (item["step"], len(item["device_payload"]["observations"])) for item in emitted
+    ] == found
+
+
+def test_the_level_shift_option_reaches_the_emitted_messages(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = ["--emit", "jsonl", "--steps", "4", "--metrics", "water.dissolved_oxygen"]
+    assert main([*arguments, "--level-shift", "water.dissolved_oxygen:0.7:2"]) == 0
+
+    values = [
+        json.loads(line)["device_payload"]["observations"][0]["value"]
+        for line in capsys.readouterr().out.splitlines()
+    ]
+    assert max(values[:2]) < 8 < min(values[2:])
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--silence", "-1"],
+        ["--silence", "1:0"],
+        ["--silence", "x"],
+        ["--silence", "1:2:water.turbidity"],
+        ["--silence", "1:2:water.ph:3"],
+        ["--outage", "1"],
+        ["--outage", "1:0"],
+        ["--outage", "-1:2"],
+        ["--outage", "1:9"],
+        ["--level-shift", "water.ph:0.5"],
+        ["--level-shift", "water.ph:nan:1"],
+        ["--level-shift", "water.ph:0.5:-1"],
+        ["--level-shift", "water.turbidity:0.5:1"],
+    ],
+)
+def test_an_unusable_health_fault_is_a_usage_error(arguments: list[str]) -> None:
+    option, value = arguments
+    with pytest.raises(SystemExit) as raised:
+        main(["--emit", "jsonl", "--steps", "10", f"{option}={value}"])
+
+    assert raised.value.code == 2
+
+
+def test_every_health_fault_changes_the_fingerprint() -> None:
+    config = SimulationConfig(seed=7)
+    changed = [
+        replace(config, silences=(Silence(2),)),
+        replace(config, silences=(Silence(2, 1),)),
+        replace(config, outage=Outage(1, 2)),
+        replace(config, level_shift=LevelShift("water.ph", 0.2, 3)),
+    ]
+
+    assert len({item.fingerprint() for item in [config, *changed]}) == len(changed) + 1
