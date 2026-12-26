@@ -355,7 +355,7 @@ def test_gate13_the_api_keeps_v1_and_the_control_plane_and_never_mounts_the_inge
 
     assert len(tenant_operations) == 19 + 39
     assert len([op for op in tenant_operations if op[0].startswith("/v1/")]) == 19
-    assert len([op for op in tenant_operations if op[0].startswith("/v2/")]) == 37
+    assert len([op for op in tenant_operations if op[0].startswith("/v2/")]) == 39
     assert CONTROL_PLANE_OPERATIONS <= api
     assert not any(path.startswith("/ingest") for path, _ in api)
     assert render_v1_openapi_contract(_api_app()) == golden
