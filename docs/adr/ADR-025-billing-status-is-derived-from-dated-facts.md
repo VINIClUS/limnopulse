@@ -25,24 +25,26 @@ These facts constrain the answer:
 | `grace` | the unpaid date | `restricted` after 7 days |
 | `restricted` | end of `grace`; end of `trial`; end of the last paid period, when the subscription ended for any other reason | the stop is due after 14 days |
 | `suspended` | the recorded stop | a confirmed payment |
-| `canceled` | the recorded stop, after a cancellation the customer asked for | a new subscription whose first invoice is paid |
+| `canceled` | the recorded stop, when it comes straight from a cancellation the customer asked for, with no debt | a new subscription whose first invoice is paid |
 
 **No passage of time stops a pond.** The service stops only when the worker records the stop instant, once, in a write that meets all of these conditions:
 
 1. The stop is due: 14 days of `restricted` have passed, or the paid period ended after a cancellation the customer asked for.
-2. For a tenant with a provider customer, the same pass retrieved the current objects from the provider, after the stop was due, and they still show that nothing was paid.
+2. For a tenant with a provider customer, the same pass retrieved the current objects from the provider, after the stop was due, and they still show that nothing was paid. A payment that the provider reports as in process postpones the stop, by at most seven days after it became due. An unpaid voucher, or a payment that waits for the customer, postpones nothing.
 3. The notice of the stop was issued at least three days earlier. This does not apply to a cancellation the customer asked for.
 
-A stopped worker can delay a stop. It can never cause one. A confirmed payment, or a plan assigned by an operator, clears the stop instant.
+A stopped worker can delay a stop. It can never cause one. The stop and its notice are cleared when a payment is confirmed and nothing on the current subscription is unpaid, when a new subscription has its first invoice paid, or when an operator assigns a plan. They are also cleared when the debt is voided on a subscription that is still live. A partial payment does not clear them, and neither does a void after the subscription ended. The provider and the table share no transaction: a payment confirmed between the retrieval and the write is repaired by the next pass.
 
 **Rules for subscriptions and debt.**
 
-- The current subscription is the oldest live one whose first invoice is paid. Until its first invoice is paid, a subscription changes no fact: a declined or pending first payment neither restores a suspended tenant nor shortens a trial.
+- The current subscription is the oldest live one whose first invoice is paid and that has nothing unpaid. If each of them has something unpaid, it is the oldest one. Until its first invoice is paid, a subscription changes no fact: a declined or pending first payment neither restores a suspended tenant nor shortens a trial.
 - When a new subscription has its first invoice paid, it replaces every dated fact of the earlier ones: unpaid date, cancellation, notice and stop.
-- The unpaid date is set at the first failed attempt to charge a finalized invoice of the current subscription, or when its due date passes, even if the provider will retry. An invoice that is still settling, with no failed attempt, is not unpaid.
+- The unpaid date is set at the first failed attempt to charge a finalized invoice of the current subscription, or when its due date passes, even if the provider will retry. An invoice that is still settling, with no failed attempt, is not unpaid, even after its due date. An invoice marked uncollectible is unpaid: only a payment or a void settles a debt.
 - The value of the unpaid date is the instant at which the worker recorded it. After an outage of the worker, the customer still gets the whole grace period. A later failure does not move the date.
-- While something is unpaid, the unpaid date alone decides the steps. A cancellation request or a plan change does not advance, rewind or reset them, and neither does the end of the subscription for non-payment.
-- If that debt is paid while the subscription is live, the tenant is `active` again. If it is paid or voided after the subscription ended, the tenant keeps the service until the end of the last paid period and then becomes `restricted`, starting no earlier than the instant at which the worker recorded it.
+- While something is unpaid, the unpaid date alone decides the steps. A cancellation request or a plan change does not advance, rewind or reset them, and neither does the end of the subscription, whoever ended it. A stop that follows `grace` or `restricted` is always `suspended`.
+- If that debt is paid or voided while the subscription is live, the tenant is `active` again. If it is paid or voided after the subscription ended, the tenant keeps the service until the end of the last paid period and then becomes `restricted`, starting no earlier than the instant at which the worker recorded it.
+- Debt that first appears after an ended subscription is already `restricted` sets no unpaid date.
+- A plan assigned by an operator holds against every subscription, live or ended, until one has its first invoice paid after the assignment. The account stores the instant of the assignment.
 
 | Action | `trial` | `active` | `grace` | `restricted` | `suspended`, `canceled` |
 |---|---|---|---|---|---|
@@ -88,7 +90,7 @@ History that is no longer readable is not deleted. A change that does not increa
 - Tenant creation writes every counter as zero and initialized, because a new tenant has no resources. For an older tenant, only recompute marks a counter as initialized. Until then the counter may hold any value, even a negative one, no write fails because of it, and no decision trusts it.
 - Push destinations are limited per user. Enforcement starts when that resource exists.
 
-**Audit mode denies nothing.** `BILLING_ENFORCEMENT` is `audit` by default. In audit mode, every decision that comes from the billing status or a quota is computed and logged, and never applied: creates, telemetry and history are all admitted. SMS and commands stay denied by plan, by budget and by an unavailable store in both modes, as ADR-010 requires.
+**Audit mode denies nothing.** `BILLING_ENFORCEMENT` is `audit` by default. In audit mode, every decision that comes from the billing status or a quota is computed and logged, and never applied: creates, telemetry and history are all admitted. SMS, commands and automatic policies are the exception: every denial of them is applied in both modes, by status, by plan, by budget or by an unavailable store, as ADR-010 requires.
 
 **Trials start with enforcement.** A tenant created in audit mode gets the grandfathered PlanVersion, like every tenant that existed before billing. A trial that started in audit mode would already be over on the day enforcement starts. The assignment is temporary: an operator decides, tenant by tenant, when to replace it. Before `enforce`, a preflight compares the billed tenants with an inventory taken outside the application, recounts every counter, and lists each grandfathered tenant and each tenant that would lose service. The operator must acknowledge that list.
 
@@ -96,7 +98,7 @@ History that is no longer readable is not deleted. A change that does not increa
 
 **Webhooks carry identifiers.** The webhook verifies the signature, checks the mode and the event type, and queues the event ID, the type, the object IDs, the mode and the timestamps. The worker reads the account version, retrieves the current objects from Stripe, and writes only if that version did not change. A periodic reconciliation takes the same path, so a lost event is repaired without a special case. Production accepts live keys only; sandbox runs use another environment and another table.
 
-**An unavailable store has two answers.** SMS and commands are denied. Telemetry waits and is retried: it is refused only after a successful read shows a recorded stop. A tenant without a snapshot keeps its ingestion and is reported by the preflight.
+**An unavailable store denies only what costs money or moves equipment.** SMS and commands are denied. Under enforcement, telemetry and a net increase wait and are retried; telemetry is refused only after a successful read shows a recorded stop. History is admitted and logged. In audit mode, nothing waits for a billing read except SMS and commands. A tenant without a snapshot keeps its ingestion and its history, gets no net increase under enforcement, no SMS and no command, and is reported by the preflight. Critical notifications are never denied for a billing reason.
 
 **Launch values.** Decided on 2026-12-26 under the owner's delegation for this phase:
 
@@ -126,7 +128,7 @@ V4 §18.10 suggests the statuses and their behavior and leaves the durations to 
 
 - The status function must be total and deterministic. For fixed facts it must never move to an earlier step as time passes, must never reach `suspended` or `canceled` without a recorded stop, and only a confirmed payment, a settled debt or a plan assigned by an operator may move a tenant to an earlier step. Property tests prove it.
 - Tests must cover a payment made while the worker is down, before and after a late notice; a renewal still settling; a declined and a pending first payment from `trial` and from `suspended`; a subscription ended for non-payment, by the customer and by the provider for another reason, each with its debt paid, voided and left open; and a new subscription paid while an old invoice is still open.
-- `formal/tla/QuotaCounter.tla` must show that no interleaving of increase, release, recompute and suspension exceeds a limit or loses a count. `formal/tla/BillingConvergence.tla` must show that duplicated, reordered and lost events converge to the provider state, and that no stop is recorded for a tenant whose payment the provider had already confirmed.
+- `formal/tla/QuotaCounter.tla` must show that no interleaving of increase, release, recompute and suspension exceeds a limit or loses a count. `formal/tla/BillingConvergence.tla` must show that duplicated, reordered and lost events converge to the provider state, and that no stop is recorded for a tenant whose payment the provider had already confirmed when that pass retrieved its objects.
 - A z3 proof must show that the decision table never allows SMS or a command in `suspended` or `canceled`, and never denies a change without a net increase.
 - Tests must prove that audit mode admits the telemetry, the history reads and the creates of a suspended tenant, and that returning from enforcement to audit deletes no record.
 - Tests must prove that a failed store read never drops telemetry, that a new trial tenant is held to its limits with no worker running, and that concurrent releases all succeed.
