@@ -528,6 +528,62 @@ def test_a_settling_retry_postpones_the_stop_for_debt_by_seven_days(
     assert (see(account, at, retry).facts.stopped_at is not None) is stopped
 
 
+OVERDUE = invoice(1, OPEN, period_end=60, due=31)
+IN_PROCESS = invoice(1, OPEN, settling=True, period_end=60, due=31)
+
+
+@pytest.mark.parametrize(
+    "end", [{}, {"ended": 34, "reason": SubscriptionEnd.CUSTOMER}], ids=["live", "ended"]
+)
+def test_a_payment_in_process_clears_neither_the_debt_nor_the_notice(
+    end: dict[str, object],
+) -> None:
+    account = see(subscribed(), 33, subscription(FIRST, OVERDUE))
+    account = notify(account, 51)
+
+    after = see(account, 52, subscription(FIRST, IN_PROCESS, **end))
+
+    assert after.facts.unpaid_at == day(33)
+    assert after.facts.notice_at == day(51)
+    assert see(after, 60, subscription(FIRST, IN_PROCESS, **end)).facts.stopped_at is None
+    late = see(after, 61, subscription(FIRST, IN_PROCESS, **end))
+    assert status(late, 61) is Status.SUSPENDED
+
+
+def test_a_payment_in_process_does_not_clear_a_recorded_stop() -> None:
+    account = notify(see(subscribed(), 33, subscription(FIRST, OVERDUE)), 51)
+    stopped = see(account, 54, subscription(FIRST, OVERDUE))
+
+    after = see(stopped, 55, subscription(FIRST, IN_PROCESS))
+
+    assert stopped.facts.stopped_at == day(54)
+    assert after.facts == stopped.facts
+
+
+def test_a_payment_in_process_on_another_subscription_does_not_clear_the_debt() -> None:
+    first = invoice(0, PAID, first=True, period_end=35, settled=5, subscription="sub_b")
+    overdue = invoice(1, OPEN, period_end=65, due=36, subscription="sub_b")
+    owing = subscription(FIRST, failed())
+    other = subscription(first, overdue, name="sub_b", created=5)
+    account = see(subscribed(), 37, owing, other)
+    assert account.facts.unpaid_at == day(37)
+
+    in_process = overdue.model_copy(update={"settling": True})
+    after = see(account, 38, owing, subscription(first, in_process, name="sub_b", created=5))
+
+    assert after.facts.unpaid_at == day(37)
+
+
+def test_a_change_of_the_account_moves_its_update_instant() -> None:
+    account = see(subscribed(), 30, subscription(FIRST, failed()))
+
+    assert account.updated_at == day(30)
+    assert notify(account, 48).updated_at == day(48)
+    assert assign_plan(account, "pro@1", day(50)).updated_at == day(50)
+    unlinked = notify(trial_account(customer=None), 25)
+    assert reconcile(unlinked, None, day(28)).updated_at == day(28)
+
+
 def test_an_unpaid_voucher_does_not_postpone_the_stop() -> None:
     voucher = subscription(invoice(0, OPEN, first=True, period_end=60, due=40), created=27)
 

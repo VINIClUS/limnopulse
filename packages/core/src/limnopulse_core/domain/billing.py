@@ -242,13 +242,13 @@ class InvoiceFacts(_ClosedRecord):
             raise ValueError("only an open invoice has a payment in process")
         return self
 
-    def unpaid(self, at: datetime) -> bool:
+    def unpaid(self, at: datetime, *, owing: bool) -> bool:
         if self.state is InvoiceState.UNCOLLECTIBLE:
             return True
         if self.state is not InvoiceState.OPEN:
             return False
         overdue = self.due_at is not None and self.due_at <= at
-        return self.attempt_failed or (overdue and not self.settling)
+        return self.attempt_failed or (overdue and (owing or not self.settling))
 
 
 class SubscriptionFacts(_ClosedRecord):
@@ -287,8 +287,8 @@ class SubscriptionFacts(_ClosedRecord):
             None,
         )
 
-    def unpaid(self, at: datetime) -> bool:
-        return any(invoice.unpaid(at) for invoice in self.invoices)
+    def unpaid(self, at: datetime, *, owing: bool = False) -> bool:
+        return any(invoice.unpaid(at, owing=owing) for invoice in self.invoices)
 
 
 class ProviderEvidence(_ClosedRecord):
@@ -431,7 +431,9 @@ def record_notice(
 ) -> BillingAccount:
     if not notice_is_due(account.facts, at, periods):
         raise ConflictError("no notice of a stop is due")
-    return _replace_account(account, facts=_replace_facts(account.facts, notice_at=at))
+    return _replace_account(
+        account, facts=_replace_facts(account.facts, notice_at=at), updated_at=at
+    )
 
 
 def open_account(tenant_id: str, mode: EnforcementMode, at: datetime) -> BillingAccount:
@@ -460,6 +462,7 @@ def assign_plan(account: BillingAccount, plan_version_id: str, at: datetime) -> 
         billing_interval=None,
         billing_currency=None,
         facts=BillingFacts(basis=BillingBasis.INTERNAL, plan_assigned_at=at),
+        updated_at=at,
     )
 
 
@@ -480,7 +483,7 @@ def reconcile(
     recorded_at = max(at, evidence.retrieved_at)
     folded = _fold(account, evidence, recorded_at, periods)
     return _record_stop(
-        _replace_account(folded, reconciled_at=evidence.retrieved_at),
+        _replace_account(folded, reconciled_at=evidence.retrieved_at, updated_at=recorded_at),
         evidence.retrieved_at,
         settling=evidence.settling,
         at=recorded_at,
@@ -575,13 +578,15 @@ def _paid_since_assignment(
     ]
 
 
-def _current(candidates: Sequence[_PaidSubscription], at: datetime) -> _PaidSubscription:
+def _current(
+    candidates: Sequence[_PaidSubscription], at: datetime, *, owing: bool
+) -> _PaidSubscription:
     live = [paid for paid in candidates if paid.subscription.live]
     if live:
         return min(
             live,
             key=lambda paid: (
-                paid.subscription.unpaid(at),
+                paid.subscription.unpaid(at, owing=owing),
                 paid.subscription.created_at,
                 paid.subscription.subscription_id,
             ),
@@ -596,11 +601,12 @@ def _fold(
     candidates = _paid_since_assignment(evidence, facts.plan_assigned_at)
     if not candidates:
         return account
-    current = _current(candidates, evidence.retrieved_at)
-    subscription = current.subscription
     subscribed_at = max(paid.first_paid_at for paid in candidates)
-    last_payment_at = max(paid.last_payment_at for paid in candidates)
     replaced = facts.subscribed_at is None or subscribed_at > facts.subscribed_at
+    owing = facts.unpaid_at is not None and not replaced
+    current = _current(candidates, evidence.retrieved_at, owing=owing)
+    subscription = current.subscription
+    last_payment_at = max(paid.last_payment_at for paid in candidates)
     observed = BillingFacts(
         basis=BillingBasis.SUBSCRIPTION,
         trial_started_at=facts.trial_started_at,
@@ -612,7 +618,7 @@ def _fold(
         end_reason=subscription.end_reason,
     )
     before = _replace_facts(observed, ended_at=None, end_reason=None) if replaced else facts
-    if subscription.unpaid(evidence.retrieved_at):
+    if subscription.unpaid(evidence.retrieved_at, owing=owing):
         folded = _fold_debt(before, observed, at, periods)
     elif subscription.live:
         folded = observed
@@ -698,5 +704,7 @@ def _record_stop(
     ):
         return account
     return _replace_account(
-        account, facts=_replace_facts(facts, stopped_at=at, stop_kind=schedule.kind)
+        account,
+        facts=_replace_facts(facts, stopped_at=at, stop_kind=schedule.kind),
+        updated_at=at,
     )
