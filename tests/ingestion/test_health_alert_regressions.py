@@ -96,7 +96,7 @@ class Disturbance:
 
 JUMP = {(Code.ISOLATED_JUMP, METRIC)}
 DELAYED = Disturbance(
-    simulation(11, outage=Outage(7, 3), level_shift=LevelShift(METRIC, -0.7, 7)),
+    simulation(11, outage=Outage(7, 3), level_shift=LevelShift(METRIC, -0.7, 8)),
     CADENCE * 10,
     (QualityFlag.DELAYED,),
     HealthState.DEGRADED,
