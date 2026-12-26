@@ -8,6 +8,7 @@ CONSTANTS
     Limits,
     MaxOperations,
     MaxSnapshots,
+    MaxRecounts,
     NewTenant,
     Enforced,
     PredicateGuard,
@@ -38,12 +39,13 @@ VARIABLES
     page,
     counted,
     readVersion,
+    recounts,
     operations
 
 counterVars == <<present, used, version, initialized>>
 snapshotVars == <<limit, open, snapshot>>
 writerVars == <<step, removed, added, readLimit, readOpen, readSnapshot>>
-recountVars == <<page, counted, readVersion>>
+recountVars == <<page, counted, readVersion, recounts>>
 vars == <<counterVars, snapshotVars, writerVars, recountVars, operations>>
 
 Net(w) == Cardinality(added[w]) - Cardinality(removed[w])
@@ -72,6 +74,7 @@ Init ==
     /\ page = 0
     /\ counted = 0
     /\ readVersion = 0
+    /\ recounts = 0
     /\ operations = 0
 
 Prepare(w, out, in) ==
@@ -127,22 +130,26 @@ ChangeSnapshot(newLimit, newOpen) ==
 
 StartRecount ==
     /\ page = 0
+    /\ recounts < MaxRecounts
     /\ page' = 1
     /\ counted' = 0
     /\ readVersion' = version
-    /\ UNCHANGED <<counterVars, snapshotVars, writerVars, operations>>
+    /\ UNCHANGED <<counterVars, snapshotVars, writerVars, recounts, operations>>
 
 CountPage ==
     /\ page \in 1..Len(Pages)
     /\ counted' = counted + Cardinality(present \cap Pages[page])
     /\ page' = page + 1
-    /\ UNCHANGED <<counterVars, snapshotVars, writerVars, readVersion, operations>>
+    /\ UNCHANGED <<counterVars, snapshotVars, writerVars, readVersion, recounts, operations>>
 
 EndRecount ==
     /\ page = Len(Pages) + 1
     /\ IF RecountGuard => version = readVersion
-       THEN used' = counted /\ initialized' = TRUE /\ version' = version
-       ELSE UNCHANGED <<used, initialized, version>>
+       THEN /\ used' = counted
+            /\ initialized' = TRUE
+            /\ version' = version + 1
+            /\ recounts' = recounts + 1
+       ELSE UNCHANGED <<used, initialized, version, recounts>>
     /\ page' = 0
     /\ counted' = 0
     /\ readVersion' = 0
@@ -167,7 +174,7 @@ WriterSymmetry == Permutations(Writers)
 TypeOK ==
     /\ present \subseteq Items
     /\ used \in Int
-    /\ version \in 0..MaxOperations
+    /\ version \in 0..(MaxOperations + MaxRecounts)
     /\ initialized \in BOOLEAN
     /\ limit \in Limits
     /\ step \in [Writers -> Steps]
