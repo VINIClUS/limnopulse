@@ -23,7 +23,6 @@ from tests.ingestion.test_alert_notification_scenario import (
 from tests.ingestion.test_health_scenarios import CADENCE, followed_by, simulation, station
 from tests.ingestion.test_provider_ingress_local import ProviderLocal
 from tests.ingestion.test_sensor_sim_scenarios import (
-    _hard_deadline,  # noqa: F401
     device_world,  # noqa: F401
     written,
 )

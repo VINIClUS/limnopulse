@@ -31,7 +31,6 @@ from tests.ingestion.test_sensor_sim_scenarios import (
 )
 from tests.ingestion.test_sensor_sim_scenarios import (
     SEED,
-    _hard_deadline,  # noqa: F401
     device_world,  # noqa: F401
 )
 from tests.support.health_stores import Finding, StoredHealth, stored_health, verdict
