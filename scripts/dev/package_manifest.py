@@ -156,6 +156,7 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.domain.telemetry_v2_schema": Package.CORE,
         "limnopulse_core.domain.v2_common": Package.CORE,
         "limnopulse_core.repositories": Package.CORE,
+        "limnopulse_core.repositories.calibrations": Package.CORE,
         "limnopulse_core.repositories.device_credentials": Package.CORE,
         "limnopulse_core.repositories.ingestion": Package.CORE,
         "limnopulse_core.repositories.provider_audit": Package.CORE,
