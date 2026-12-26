@@ -57,6 +57,7 @@ from tests.support.health_evidence import (
     reading,
     series,
     verdict_series,
+    with_observed_at,
 )
 
 SECOND = timedelta(seconds=1)
@@ -436,14 +437,81 @@ def test_a_corrected_device_clock_does_not_hide_a_bad_run(
     assert (found.first_at, found.last_at) == (NOW - minutes(10), NOW)
 
 
-def test_a_pair_whose_clock_does_not_advance_gives_no_change_verdict() -> None:
+def test_a_pair_whose_clock_does_not_advance_is_left_out_of_the_run() -> None:
     before = [reading(minutes(age - 60), received_age=minutes(age)) for age in (30, 25, 20)]
     after = [reading(minutes(age), value=20.0) for age in (15, 10, 5, 0)]
 
     result = assessed([*before, *after], calibrations=[calibration()])
 
     assert (result.state, codes(result)) == (HealthState.HEALTHY, set())
-    assert HealthReasonCode.CHANGE_INCONCLUSIVE in codes(assessed([*before, *after[:3]]))
+    assert HealthReasonCode.CHANGE_INCONCLUSIVE in codes(assessed([*before[:2], *after[:2]]))
+
+
+@pytest.mark.parametrize("offset", [-60, 60, 300, -300])
+def test_a_clock_correction_does_not_hide_repeated_jumps(offset: int) -> None:
+    readings = series([6.0, 6.0, 6.0, 6.0, 12.0, 6.0, 12.0, 6.0, 12.0])
+    corrected = [
+        with_observed_at(item, item.observed_at + minutes(offset)) if index < 6 else item
+        for index, item in enumerate(readings)
+    ]
+
+    assert assessed(corrected).state is HealthState.WARNING
+    assert HealthReasonCode.REPEATED_JUMPS in codes(assessed(corrected))
+
+
+@pytest.mark.parametrize("spacing", [timedelta(0), timedelta(seconds=2), timedelta(seconds=20)])
+@pytest.mark.parametrize(
+    ("values", "code"),
+    [([6.0] * 6, None), ([6.0, 12.0] * 3, HealthReasonCode.REPEATED_JUMPS)],
+    ids=["steady", "jumping"],
+)
+def test_a_buffered_flush_keeps_its_change_verdicts(
+    spacing: timedelta, values: list[float], code: HealthReasonCode | None
+) -> None:
+    flushed = [
+        item.model_copy(update={"received_at": NOW - spacing * (len(values) - 1 - index)})
+        for index, item in enumerate(series(values))
+    ]
+
+    found = codes(assessed(flushed))
+
+    assert HealthReasonCode.CHANGE_INCONCLUSIVE not in found
+    assert (HealthReasonCode.REPEATED_JUMPS in found) == (code is not None)
+
+
+def test_a_clock_corrected_during_a_flush_does_not_break_the_run() -> None:
+    readings = series([6.0, 12.0, 6.0, 12.0, 6.0])
+    flushed = [
+        with_observed_at(item, item.observed_at - minutes(60 if index < 3 else 0)).model_copy(
+            update={"received_at": NOW - SECOND * (4 - index)}
+        )
+        for index, item in enumerate(readings)
+    ]
+
+    assert HealthReasonCode.REPEATED_JUMPS in codes(assessed(flushed))
+
+
+def test_a_small_backward_correction_does_not_invent_a_jump() -> None:
+    values = [5.0, 5.0, 5.0, 5.0, 10.0]
+    readings = [
+        reading(minutes(14 * (4 - index) + (10 if index == 4 else 0)), value=value).model_copy(
+            update={"received_at": NOW - minutes(14 * (4 - index))}
+        )
+        for index, value in enumerate(values)
+    ]
+
+    assert HealthReasonCode.ISOLATED_JUMP not in codes(assessed(readings))
+
+
+def test_the_mark_of_a_later_copy_is_explained_by_that_copy() -> None:
+    earlier = reading(minutes(1))
+    later = earlier.model_copy(update={"received_at": earlier.received_at + timedelta(seconds=5)})
+    before = series([6.0] * 6, latest=minutes(6))
+
+    alone = assessed([*before, later], last_received_at=later.received_at)
+    both = assessed([*before, earlier, later], last_received_at=later.received_at)
+
+    assert (alone.state, both.state) == (HealthState.HEALTHY, HealthState.HEALTHY)
 
 
 @pytest.mark.parametrize(

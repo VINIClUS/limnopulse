@@ -77,6 +77,20 @@ assessments = st.builds(
 )
 
 
+def change_series(changes: str) -> tuple[StoredObservation, ...]:
+    values = [6.0]
+    for change in changes:
+        values.append(values[-1] if change == "g" else 18.0 - values[-1])
+    return series(values)
+
+
+def changes_state(changes: str) -> HealthState:
+    gradual, jumped = changes.rfind("ggg"), changes.rfind("jjj")
+    if gradual == jumped:
+        return HealthState.UNKNOWN
+    return HealthState.WARNING if jumped > gradual else HealthState.HEALTHY
+
+
 @given(windows, marks, st.randoms(use_true_random=False), st.data())
 def test_reordered_and_duplicated_evidence_gives_the_same_result(
     found: list[StoredObservation], mark: datetime | None, random: Random, data: st.DataObject
@@ -97,6 +111,8 @@ def test_a_later_copy_with_another_value_never_changes_the_result(
     found: list[StoredObservation], mark: datetime | None, delays: list[timedelta], value: float
 ) -> None:
     unique = list({item.event_id: item for item in found}.values())
+    receipts = [item.received_at for item in unique]
+    explained = mark if mark is None or not receipts else min(mark, max(receipts))
     copies = [
         item.model_copy(
             update={
@@ -107,9 +123,13 @@ def test_a_later_copy_with_another_value_never_changes_the_result(
         for item, delay in zip(unique, cycle(delays), strict=False)
     ]
 
-    assert assessed([*copies, *unique], last_received_at=mark) == assessed(
-        unique, last_received_at=mark
+    assert assessed([*copies, *unique], last_received_at=explained) == assessed(
+        unique, last_received_at=explained
     )
+    received = [item.received_at for item in copies if item.received_at <= NOW]
+    latest = max(received, default=None)
+    repeated = assessed([*copies, *unique], last_received_at=latest)
+    assert HealthReasonCode.EVIDENCE_TRUNCATED not in codes(repeated)
 
 
 @given(windows, windows, marks)
@@ -292,6 +312,50 @@ def test_a_clock_correction_inside_the_window_never_changes_the_verdict(
     ] == [(item.code, item.metric_key, item.first_at, item.last_at) for item in before.reasons]
 
 
+@given(
+    st.text(alphabet="gj", min_size=1, max_size=22),
+    st.integers(0, 22),
+    st.integers(-3 * 86_400, 3 * 86_400),
+)
+def test_a_clock_correction_only_removes_its_own_pair_from_the_changes(
+    changes: str, cut: int, seconds: int
+) -> None:
+    offset = timedelta(seconds=seconds, microseconds=1)
+    readings = change_series(changes)
+    corrected = [
+        item if index < cut else with_observed_at(item, item.observed_at + offset)
+        for index, item in enumerate(readings)
+    ]
+    detected = offset <= -CADENCE or offset > timedelta(minutes=1)
+    spanned = detected and 0 < cut <= len(changes)
+    remaining = changes[: cut - 1] + changes[cut:] if spanned else changes
+
+    assert assessed(corrected).state is changes_state(remaining)
+
+
+@given(
+    health_windows(NOW, kinds=(), metrics=WATER_METRICS),
+    st.integers(0, 25),
+    st.integers(-3 * 86_400, 3 * 86_400),
+)
+def test_a_clock_correction_never_makes_steady_readings_a_finding(
+    config: SimulationConfig, cut: int, seconds: int
+) -> None:
+    corrected_from = config.start + config.interval * cut
+    offset = timedelta(seconds=seconds, microseconds=1)
+    corrected = [
+        with_observed_at(item, item.observed_at + offset)
+        if item.received_at < corrected_from
+        else item
+        for item in simulated_readings(config)
+    ]
+    allowed = (
+        {HealthState.HEALTHY} if config.steps > 4 else {HealthState.HEALTHY, HealthState.UNKNOWN}
+    )
+
+    assert assessed(corrected).state in allowed
+
+
 @given(windows, marks)
 def test_the_first_reading_of_a_reason_is_never_after_the_last(
     found: list[StoredObservation], mark: datetime | None
@@ -305,21 +369,15 @@ def test_the_first_reading_of_a_reason_is_never_after_the_last(
 
 @given(st.text(alphabet="gj", min_size=1, max_size=22))
 def test_the_last_run_of_three_changes_decides_the_jumps(changes: str) -> None:
-    values = [6.0]
-    for change in changes:
-        values.append(values[-1] if change == "g" else 18.0 - values[-1])
-    result = assessed(series(values))
-    gradual, jumped = changes.rfind("ggg"), changes.rfind("jjj")
+    result = assessed(change_series(changes))
+    state = changes_state(changes)
 
-    if len(changes) < 3 or gradual == jumped == -1:
-        assert result.state is HealthState.UNKNOWN
-        assert HealthReasonCode.CHANGE_INCONCLUSIVE in codes(result)
-    elif jumped > gradual:
-        assert result.state is HealthState.WARNING
-        assert HealthReasonCode.REPEATED_JUMPS in codes(result)
-    else:
-        assert result.state is HealthState.HEALTHY
-        assert (HealthReasonCode.ISOLATED_JUMP in codes(result)) == ("j" in changes)
+    assert result.state is state
+    assert (HealthReasonCode.CHANGE_INCONCLUSIVE in codes(result)) == (state is HealthState.UNKNOWN)
+    assert (HealthReasonCode.REPEATED_JUMPS in codes(result)) == (state is HealthState.WARNING)
+    assert (HealthReasonCode.ISOLATED_JUMP in codes(result)) == (
+        state is not HealthState.WARNING and "j" in changes
+    )
 
 
 @given(

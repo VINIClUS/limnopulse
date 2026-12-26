@@ -164,6 +164,8 @@ class HealthPolicy:
     exit_run: int
     regain_receipts: int
     min_change_interval: timedelta
+    clock_step_limit: timedelta
+    flush_spacing: timedelta
     calibration_validity: timedelta
     change_limits: tuple[RateOfChangeLimit, ...]
     reason_rules: Mapping[HealthReasonCode, HealthReasonRule]
@@ -206,6 +208,8 @@ _HEALTH_POLICY_1 = HealthPolicy(
     exit_run=3,
     regain_receipts=2,
     min_change_interval=timedelta(minutes=5),
+    clock_step_limit=timedelta(minutes=1),
+    flush_spacing=timedelta(seconds=30),
     calibration_validity=DEFAULT_CALIBRATION_VALIDITY,
     change_limits=(
         RateOfChangeLimit("water.temperature", 0.6),
@@ -602,20 +606,25 @@ class _Telemetry:
 def _read_telemetry(
     evidence: ComponentHealthEvidence, now: datetime, policy: HealthPolicy
 ) -> _Telemetry:
-    unique: dict[str, StoredObservation] = {}
-    for item in sorted(evidence.observations, key=_copy_order):
-        if QualityFlag.REPLAY not in item.quality_flags:
-            unique.setdefault(item.event_id, item)
-    known = sorted(
-        (item for item in unique.values() if item.received_at <= now + policy.clock_tolerance),
-        key=_receipt_order,
+    supplied = sorted(
+        (
+            item
+            for item in evidence.observations
+            if QualityFlag.REPLAY not in item.quality_flags
+            and item.received_at <= now + policy.clock_tolerance
+        ),
+        key=_copy_order,
     )
+    unique: dict[str, StoredObservation] = {}
+    for item in supplied:
+        unique.setdefault(item.event_id, item)
+    known = sorted(unique.values(), key=_receipt_order)
     mark = _known_mark(evidence.last_received_at, now, policy)
     completeness = evidence.completeness
     if (
         completeness is EvidenceCompleteness.COMPLETE
         and mark is not None
-        and all(item.received_at < mark for item in known)
+        and all(item.received_at < mark for item in supplied)
     ):
         completeness = EvidenceCompleteness.TRUNCATED
     if completeness is not EvidenceCompleteness.COMPLETE:
@@ -689,15 +698,27 @@ def _range_reasons(
     return [reason.readings(HealthReasonCode.VALUES_OUT_OF_RANGE, metric_key, rejected)]
 
 
+def _is_gradual(change: float, elapsed: timedelta, limit: float, policy: HealthPolicy) -> bool:
+    allowed = limit * (max(elapsed, policy.min_change_interval) / timedelta(minutes=1))
+    return change <= allowed or isclose(change, allowed, rel_tol=_CHANGE_TOLERANCE)
+
+
 def _change_verdict(
     earlier: StoredObservation, later: StoredObservation, limit: float, policy: HealthPolicy
 ) -> bool | None:
-    if later.observed_at <= earlier.observed_at:
+    observed = later.observed_at - earlier.observed_at
+    received = later.received_at - earlier.received_at
+    flushed = received <= policy.flush_spacing
+    step_limit = policy.freshness_limit if flushed else policy.clock_step_limit
+    if observed <= timedelta(0) or observed - received > step_limit:
         return None
-    elapsed = max(later.observed_at - earlier.observed_at, policy.min_change_interval)
-    allowed = limit * (elapsed / timedelta(minutes=1))
     change = abs(later.value - earlier.value)
-    return change <= allowed or isclose(change, allowed, rel_tol=_CHANGE_TOLERANCE)
+    gradual = _is_gradual(change, observed, limit, policy)
+    if received - observed > policy.clock_step_limit and gradual != _is_gradual(
+        change, received, limit, policy
+    ):
+        return None
+    return gradual
 
 
 def _change_reasons(
@@ -711,7 +732,11 @@ def _change_reasons(
         _change_verdict(earlier, later, limit, policy) for earlier, later in pairwise(readings)
     ]
     jumps = [item for item, verdict in zip(readings[1:], verdicts, strict=True) if verdict is False]
-    finding = _fold(verdicts, enter_run=policy.enter_run, exit_run=policy.exit_run)
+    finding = _fold(
+        (verdict for verdict in verdicts if verdict is not None),
+        enter_run=policy.enter_run,
+        exit_run=policy.exit_run,
+    )
     if finding is _Finding.ENTERED:
         return [reason.readings(HealthReasonCode.REPEATED_JUMPS, metric_key, jumps)]
     reasons: list[HealthReason] = []
