@@ -24,6 +24,7 @@ from limnopulse_api.core.config import Settings
 from limnopulse_api.main import _COGNITO_CONFIG, create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
+from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
@@ -35,6 +36,7 @@ TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/pool_1"
 M1_REPOSITORY_TYPES = {
     "site_asset_repository": DynamoSiteAssetRepository,
     "device_component_repository": DynamoDeviceComponentRepository,
+    "calibration_repository": DynamoCalibrationRepository,
     "integration_repository": DynamoIntegrationRepository,
     "deployment_repository": DynamoDeploymentRepository,
 }

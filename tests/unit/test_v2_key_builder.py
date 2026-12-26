@@ -134,6 +134,10 @@ def test_every_frozen_key_shape() -> None:
         "PK": "COMPONENT#cmp_1",
         "SK": "CAPABILITY#cap_1",
     }
+    assert keys.calibration("cmp_1", started, started + timedelta(seconds=1), "cal_1") == {
+        "PK": "COMPONENT#cmp_1",
+        "SK": "CALIBRATION#2026-08-25T12:30:05.000042Z#2026-08-25T12:30:06.000042Z#cal_1",
+    }
     assert keys.integration_account("tnt_1", "ia_1") == {
         "PK": "TENANT#tnt_1",
         "SK": "INTEGRATION_ACCOUNT#ia_1",
@@ -216,6 +220,7 @@ def test_sort_key_prefixes_do_not_overlap() -> None:
         matching = [candidate for candidate in tenant_prefixes if sk.startswith(candidate)]
         assert matching == [prefix]
     assert keys.capability("c", "x")["SK"].startswith(keys.CAPABILITY_PREFIX)
+    assert keys.calibration("c", NOW, NOW, "x")["SK"].startswith(keys.CALIBRATION_PREFIX)
 
 
 def test_deployment_history_bounds_exclude_current_pointer() -> None:

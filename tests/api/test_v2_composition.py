@@ -91,12 +91,17 @@ DEVICE_CREDENTIAL_OPERATIONS = {
 NOTIFICATION_SESSION_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/me/notification-session", "post"),
 }
+CALIBRATION_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/components/{component_id}/calibrations", "get"),
+    ("/v2/tenants/{tenant_id}/components/{component_id}/calibrations", "post"),
+}
 V2_OPERATIONS = (
     M1_V2_OPERATIONS
     | TELEMETRY_OPERATIONS
     | CONTROL_PLANE_OPERATIONS
     | DEVICE_CREDENTIAL_OPERATIONS
     | NOTIFICATION_SESSION_OPERATIONS
+    | CALIBRATION_OPERATIONS
 )
 TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(V2_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (
@@ -205,6 +210,7 @@ def v2_client() -> TestClient:
     for name in (
         "site_asset_repository",
         "device_component_repository",
+        "calibration_repository",
         "integration_repository",
         "deployment_repository",
     ):
@@ -219,6 +225,7 @@ NAN_WRITE_ROUTES = {
     "devices": f"/v2/tenants/{TENANT}/devices",
     "components": f"/v2/tenants/{TENANT}/devices/{DEVICE_ID}/components",
     "capabilities": f"/v2/tenants/{TENANT}/components/{COMPONENT_ID}/capabilities",
+    "calibrations": f"/v2/tenants/{TENANT}/components/{COMPONENT_ID}/calibrations",
     "integration-accounts": f"/v2/tenants/{TENANT}/integration-accounts",
     "device-integrations": f"/v2/tenants/{TENANT}/devices/{DEVICE_ID}/integrations",
     "deployments": f"/v2/tenants/{TENANT}/deployments",
