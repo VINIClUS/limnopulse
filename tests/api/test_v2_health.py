@@ -17,7 +17,7 @@ from limnopulse_core.domain.health import CURRENT_HEALTH_POLICY
 from limnopulse_core.domain.ingestion import IngressFenceReason
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.roles import TenantRole
-from limnopulse_core.domain.telemetry_v2 import QuarantineReason, StoredObservation
+from limnopulse_core.domain.telemetry_v2 import QualityState, QuarantineReason, StoredObservation
 from limnopulse_core.repositories.telemetry_v2 import ObservationSelector
 from tests.support.health_evidence import (
     ACCOUNT,
@@ -392,6 +392,72 @@ def test_a_corrected_clock_never_hides_the_bad_readings_before_it(
     body = ok(world, COMPONENT_HEALTH)
 
     assert (body["state"], body["completeness"]) == (state, completeness)
+
+
+@pytest.mark.parametrize(
+    ("cadence", "state"), [(CADENCE, "degraded"), (timedelta(minutes=1), "healthy")]
+)
+def test_a_corrected_clock_older_than_the_metric_memory_is_not_detected(
+    cadence: timedelta, state: str
+) -> None:
+    world = HealthWorld()
+    world.add_component()
+    verdicts = [QualityState.VALID] * 20 + [QualityState.OUT_OF_RANGE] * 3 + [QualityState.VALID]
+    readings = [
+        reading(cadence * (len(verdicts) - 1 - index), state=verdict)
+        for index, verdict in enumerate(verdicts)
+    ]
+    world.observe([*readings[:20], readings[-1]])
+    world.observe(
+        with_observed_at(item, item.observed_at - timedelta(hours=200)) for item in readings[20:23]
+    )
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    assert (body["state"], body["completeness"]) == (state, "complete")
+    assert "values_out_of_range" not in codes(body)
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "code"),
+    [
+        (DeviceStatus.SUSPENDED, "unknown", "device_suspended"),
+        (DeviceStatus.DECOMMISSIONED, "unknown", "device_decommissioned"),
+    ],
+)
+def test_a_device_out_of_service_is_not_healthy_with_fresh_readings(
+    world: HealthWorld, status: DeviceStatus, state: str, code: str
+) -> None:
+    world.add_device(status=status)
+
+    body = ok(world, DEVICE_HEALTH)
+
+    assert (body["state"], codes(body)) == (state, {code})
+    assert [item["state"] for item in body["components"]] == ["healthy"]
+
+
+def test_only_the_truncated_component_is_truncated(world: HealthWorld) -> None:
+    world.add_component(OTHER_COMPONENT)
+    far_ahead = reading(timedelta(0), component_id=OTHER_COMPONENT)
+    world.observe([with_observed_at(far_ahead, NOW + DEVICE_CLOCK_AHEAD + CADENCE)])
+
+    body = ok(world, DEVICE_HEALTH)
+
+    assert body["completeness"] == "truncated"
+    assert {item["component_id"]: item["completeness"] for item in body["components"]} == {
+        COMPONENT: "complete",
+        OTHER_COMPONENT: "truncated",
+    }
+
+
+def test_a_stopped_metric_dated_ahead_is_stale(world: HealthWorld) -> None:
+    stopped = reading(timedelta(hours=3), metric_key=SALINITY)
+    world.observe([with_observed_at(stopped, NOW + timedelta(days=1))])
+
+    body = ok(world, COMPONENT_HEALTH)
+
+    stale = [item["metric_key"] for item in body["reasons"] if item["code"] == "telemetry_stale"]
+    assert (body["state"], stale) == ("degraded", [SALINITY])
 
 
 def test_a_replay_far_ahead_is_not_evidence(world: HealthWorld) -> None:
