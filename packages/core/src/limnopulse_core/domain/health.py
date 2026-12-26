@@ -615,7 +615,11 @@ def _read_telemetry(
     if (
         completeness is EvidenceCompleteness.COMPLETE
         and mark is not None
-        and all(item.received_at < mark for item in known)
+        and all(
+            item.received_at < mark or item.received_at > now + policy.clock_tolerance
+            for item in evidence.observations
+            if QualityFlag.REPLAY not in item.quality_flags
+        )
     ):
         completeness = EvidenceCompleteness.TRUNCATED
     if completeness is not EvidenceCompleteness.COMPLETE:

@@ -411,6 +411,17 @@ def test_a_mark_newer_than_every_reading_means_missing_evidence() -> None:
     assert assessed([*readings, replayed], last_received_at=NOW) == missing
 
 
+def test_the_mark_of_a_later_copy_is_explained_by_that_copy() -> None:
+    earlier = reading(minutes(1))
+    later = earlier.model_copy(update={"received_at": earlier.received_at + timedelta(seconds=5)})
+    before = series([6.0] * 6, latest=minutes(6))
+
+    alone = assessed([*before, later], last_received_at=later.received_at)
+    both = assessed([*before, earlier, later], last_received_at=later.received_at)
+
+    assert (alone.state, both.state) == (HealthState.HEALTHY, HealthState.HEALTHY)
+
+
 @pytest.mark.parametrize(
     "offset",
     [timedelta(hours=1), minutes(-40), timedelta(days=-40)],
