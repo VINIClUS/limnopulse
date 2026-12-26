@@ -56,7 +56,38 @@ def _steps(operations: list[str]) -> st.SearchStrategy[list[Step]]:
     )
 
 
-WORLDS = _steps([*PROVIDER_OPERATIONS, "assign", "reconcile", "reconcile", "notify", "notify"])
+PREFIXES: tuple[tuple[Step, ...], ...] = (
+    (),
+    (Step(0, "subscribe", 0), Step(0, "pay", 0), Step(0, "reconcile", 0)),
+    (
+        Step(0, "subscribe", 0),
+        Step(0, "pay", 0),
+        Step(30, "renew", 0),
+        Step(6, "reconcile", 0),
+    ),
+    (
+        Step(0, "subscribe", 0),
+        Step(0, "pay", 0),
+        Step(30, "renew", 0),
+        Step(6, "reconcile", 0),
+        Step(18, "notify", 0),
+        Step(3, "reconcile", 0),
+    ),
+)
+
+
+def _history(prefix: tuple[Step, ...], steps: list[Step], attentive: bool) -> list[Step]:
+    if not attentive:
+        return [*prefix, *steps]
+    return [*prefix, *(each for step in steps for each in (step, Step(0, "reconcile", 0)))]
+
+
+WORLDS = st.builds(
+    _history,
+    st.sampled_from(PREFIXES),
+    _steps([*PROVIDER_OPERATIONS, "assign", "reconcile", "reconcile", "notify", "notify"]),
+    st.booleans(),
+)
 
 
 def _step(account: BillingAccount, at: object) -> int:
@@ -227,7 +258,9 @@ def test_lost_passes_converge_to_the_provider_state(steps: list[Step]) -> None:
     if current is not None and current.live:
         for world in (attentive, absent):
             facts = world.account.facts
-            assert (facts.unpaid_at is not None) == current.unpaid(seen.retrieved_at)
+            owes = facts.unpaid_at is not None
+            assert owes or not current.unpaid(seen.retrieved_at)
+            assert not owes or current.unpaid(seen.retrieved_at, owing=True)
             assert facts.unpaid_at is not None or facts.stopped_at is None
 
 
