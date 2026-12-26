@@ -91,3 +91,26 @@ class ObservationReader(Protocol):
         period: SummaryPeriod,
         now: datetime,
     ) -> ObservationSummary: ...
+
+
+@runtime_checkable
+class LiveObservationReader(Protocol):
+    async def query_received_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+        received_since: datetime,
+        limit: int,
+    ) -> list[StoredObservation]: ...
+
+    async def query_latest_live_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+    ) -> list[StoredObservation]: ...

@@ -15,6 +15,7 @@ from limnopulse_api.api.v2.routers import (
     deployments,
     device_credentials,
     devices,
+    health,
     integration_lifecycle,
     integrations,
     metric_definitions,
@@ -40,6 +41,7 @@ def build_v2_router() -> APIRouter:
     v2_router.include_router(integration_lifecycle.router)
     v2_router.include_router(device_credentials.router)
     v2_router.include_router(notification_session.router)
+    v2_router.include_router(health.router)
     return v2_router
 
 

@@ -125,6 +125,21 @@ class IngestionDynamoClient(ConditionalDynamoClient):
             ]
         return response
 
+    def transact_get_items(self, **kwargs: Any) -> dict[str, Any]:
+        assert set(kwargs) == {"TransactItems"}, "unsupported TransactGetItems parameters"
+        gets = [entry["Get"] for entry in kwargs["TransactItems"]]
+        assert 1 <= len(gets) <= 100
+        assert all(set(get) == {"TableName", "Key"} for get in gets)
+        keys = [self._plain(get["Key"]) for get in gets]
+        assert len({(key["PK"], key["SK"]) for key in keys}) == len(keys)
+        self._check_fault("transact_get_items", *(key["PK"] for key in keys))
+        self.reads.append(("transact_get_items", None, True))
+        with self.lock:
+            items = [self.items.get((key["PK"], key["SK"])) for key in keys]
+        return {
+            "Responses": [{} if item is None else {"Item": self._encode(item)} for item in items]
+        }
+
     def put_item(self, **kwargs: Any) -> dict[str, Any]:
         _reject_reserved_words(kwargs, "PutItem")
         _assert_placeholders_used(kwargs)
