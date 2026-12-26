@@ -1,5 +1,3 @@
-from datetime import timedelta
-
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -8,26 +6,37 @@ from limnopulse_api.services.health import (
     split_observations,
     window_row_limit,
 )
-from limnopulse_core.domain.telemetry_v2 import StoredObservation
-from tests.support.health_evidence import COMPONENT, OXYGEN, SALINITY, reading
+from limnopulse_core.domain.telemetry_v2 import QualityFlag, StoredObservation
+from tests.support.health_evidence import COMPONENT, NOW, simulated_readings
 from tests.support.health_evidence_kits import OTHER_COMPONENT
+from tests.support.sensor_sim_strategies import health_windows
 
-READINGS = st.lists(
-    st.builds(
-        reading,
-        st.integers(0, 40).map(lambda minutes: timedelta(minutes=minutes)),
-        metric_key=st.sampled_from([OXYGEN, SALINITY]),
-        component_id=st.sampled_from([COMPONENT, OTHER_COMPONENT, "cmp_" + "e" * 32]),
-    ),
-    max_size=20,
-)
 KNOWN = (COMPONENT, OTHER_COMPONENT)
+OWNERS = st.sampled_from([*KNOWN, "cmp_" + "e" * 32])
 
 
-@given(READINGS, READINGS)
+def _owned(item: StoredObservation, component_id: str, replay: bool) -> StoredObservation:
+    flags = {*item.quality_flags, QualityFlag.REPLAY} if replay else item.quality_flags
+    return item.model_copy(
+        update={"component_id": component_id, "quality_flags": tuple(sorted(flags))}
+    )
+
+
+@st.composite
+def _pages(draw: st.DrawFn) -> tuple[list[StoredObservation], list[StoredObservation]]:
+    simulated = simulated_readings(draw(health_windows(NOW)))
+    items = [_owned(item, draw(OWNERS), draw(st.booleans())) for item in simulated]
+    if not items:
+        return [], []
+    page = st.lists(st.sampled_from(items), max_size=20)
+    return draw(page), draw(page)
+
+
+@given(_pages())
 def test_every_known_copy_lands_once_on_its_own_component(
-    latest: list[StoredObservation], window: list[StoredObservation]
+    pages: tuple[list[StoredObservation], list[StoredObservation]],
 ) -> None:
+    latest, window = pages
     split = split_observations(latest, window, KNOWN)
 
     assert set(split) == set(KNOWN)
@@ -38,8 +47,11 @@ def test_every_known_copy_lands_once_on_its_own_component(
         assert {item.component_id for item in items} <= {component_id}
 
 
-@given(READINGS)
-def test_merging_the_same_page_twice_changes_nothing(items: list[StoredObservation]) -> None:
+@given(_pages())
+def test_merging_the_same_page_twice_changes_nothing(
+    pages: tuple[list[StoredObservation], list[StoredObservation]],
+) -> None:
+    items, _ = pages
     assert split_observations(items, items, KNOWN) == split_observations(items, [], KNOWN)
 
 
