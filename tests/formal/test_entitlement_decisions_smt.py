@@ -1,0 +1,415 @@
+from __future__ import annotations
+
+import itertools
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+
+import pytest
+import z3
+
+from limnopulse_core.domain.billing import (
+    BillingBasis,
+    BillingFacts,
+    BillingStatus,
+    EnforcementMode,
+    EntitlementSnapshot,
+    StopKind,
+    UsageCounter,
+)
+from limnopulse_core.domain.entitlement_decisions import (
+    ACTION_TABLE,
+    ALWAYS_APPLIED,
+    GAP_VERDICTS,
+    EntitlementAction,
+    EntitlementDecision,
+    ResourceChange,
+    Rule,
+    SnapshotGap,
+    TenantEntitlements,
+    Verdict,
+    decide_action,
+    decide_resource_change,
+)
+from limnopulse_core.domain.plans import PlanVersion, catalog_plan_version
+from limnopulse_core.domain.v2_common import QuotaDimension
+from tests.support.billing_strategies import TENANT, day
+
+SOLVER_TIMEOUT_MS = 60000
+Action = EntitlementAction
+Status = BillingStatus
+COMMANDS = (Action.MANUAL_COMMAND, Action.ASSISTED_COMMAND, Action.AUTOMATIC_POLICY)
+COSTLY = (Action.CRITICAL_SMS, *COMMANDS)
+STOPPED = (Status.SUSPENDED, Status.CANCELED)
+WAIVED = (Action.INGEST_TELEMETRY, Action.READ_HISTORY, Action.INCREASE_RESOURCE)
+
+ActionSort, ACTIONS = z3.EnumSort("Action", [item.name for item in Action])
+StatusSort, STATUSES = z3.EnumSort("Status", [item.name for item in Status])
+_, VERDICTS = z3.EnumSort("Verdict", [item.name for item in Verdict])
+LookupSort, LOOKUPS = z3.EnumSort("Lookup", ["FOUND", "MISSING", "UNAVAILABLE"])
+Z_ACTION = dict(zip(Action, ACTIONS, strict=True))
+Z_STATUS = dict(zip(Status, STATUSES, strict=True))
+Z_VERDICT = dict(zip(Verdict, VERDICTS, strict=True))
+FOUND, MISSING, UNAVAILABLE = LOOKUPS
+Z_GAP = {SnapshotGap.MISSING: MISSING, SnapshotGap.UNAVAILABLE: UNAVAILABLE}
+ALLOW, DENY = Z_VERDICT[Verdict.ALLOW], Z_VERDICT[Verdict.DENY]
+NOW = day(100)
+
+
+@dataclass(frozen=True)
+class Policy:
+    table: Mapping[EntitlementAction, Mapping[BillingStatus, Rule]]
+    gaps: Mapping[EntitlementAction, Mapping[SnapshotGap, Verdict]]
+    always_applied: frozenset[EntitlementAction]
+    net_change_first: bool = True
+    trusts_uninitialized: bool = False
+    counts_the_net_change: bool = True
+
+
+POLICY = Policy(ACTION_TABLE, GAP_VERDICTS, ALWAYS_APPLIED)
+
+
+class Encoding:
+    def __init__(self, policy: Policy) -> None:
+        self.policy = policy
+        self.action = z3.Const("action", ActionSort)
+        self.status = z3.Const("status", StatusSort)
+        self.lookup = z3.Const("lookup", LookupSort)
+        self.enforce = z3.Bool("enforce")
+        self.included = z3.Bool("plan_includes_action")
+        self.initialized = z3.Bool("counter_initialized")
+        self.net, self.used, self.limit = z3.Ints("net used limit")
+        self.shape = self.limit >= 0
+
+    def is_action(self, *actions: EntitlementAction) -> z3.BoolRef:
+        return z3.Or(*[self.action == Z_ACTION[item] for item in actions])
+
+    def is_status(self, *statuses: BillingStatus) -> z3.BoolRef:
+        return z3.Or(*[self.status == Z_STATUS[item] for item in statuses])
+
+    def _within_quota(self) -> z3.BoolRef:
+        net = self.net if self.policy.counts_the_net_change else z3.IntVal(0)
+        within = self.used + net <= self.limit
+        if self.policy.trusts_uninitialized:
+            return within
+        return z3.Or(z3.Not(self.initialized), within)
+
+    def _rule(self, rule: Rule) -> z3.ExprRef:
+        if rule is Rule.DENY:
+            return DENY
+        if rule is Rule.PER_PLAN:
+            return z3.If(self.included, ALLOW, DENY)
+        if rule is Rule.WITHIN_QUOTA:
+            return z3.If(self._within_quota(), ALLOW, DENY)
+        return ALLOW
+
+    def verdict(self) -> z3.ExprRef:
+        result: z3.ExprRef = DENY
+        for action, row in self.policy.table.items():
+            for status, rule in row.items():
+                here = z3.And(self.lookup == FOUND, self.is_action(action), self.is_status(status))
+                result = z3.If(here, self._rule(rule), result)
+        for action, gaps in self.policy.gaps.items():
+            for gap, verdict in gaps.items():
+                here = z3.And(self.lookup == Z_GAP[gap], self.is_action(action))
+                result = z3.If(here, Z_VERDICT[verdict], result)
+        if self.policy.net_change_first:
+            unchanged = z3.And(self.is_action(Action.INCREASE_RESOURCE), self.net <= 0)
+            result = z3.If(unchanged, ALLOW, result)
+        return result
+
+    def permits(self) -> z3.BoolRef:
+        applied = z3.Or(self.enforce, self.is_action(*self.policy.always_applied))
+        return z3.Or(self.verdict() == ALLOW, z3.Not(applied))
+
+    def stopped_sms_or_command(self) -> z3.BoolRef:
+        reached = z3.And(self.lookup == FOUND, self.is_status(*STOPPED), self.is_action(*COSTLY))
+        return z3.And(reached, z3.Or(self.verdict() == ALLOW, self.permits()))
+
+    def denied_without_increase(self) -> z3.BoolRef:
+        return z3.And(
+            self.is_action(Action.INCREASE_RESOURCE), self.net <= 0, self.verdict() != ALLOW
+        )
+
+    def audit_blocks(self) -> z3.BoolRef:
+        return z3.And(z3.Not(self.enforce), self.is_action(*WAIVED), z3.Not(self.permits()))
+
+    def costly_without_a_snapshot(self) -> z3.BoolRef:
+        return z3.And(self.lookup != FOUND, self.is_action(*COSTLY), self.permits())
+
+    def telemetry_dropped_without_a_recorded_stop(self) -> z3.BoolRef:
+        read = z3.And(self.lookup == FOUND, self.is_status(*STOPPED))
+        return z3.And(self.is_action(Action.INGEST_TELEMETRY), z3.Not(read), self.verdict() == DENY)
+
+    def notification_denied(self) -> z3.BoolRef:
+        return z3.And(self.is_action(Action.CRITICAL_NOTIFICATION), z3.Not(self.permits()))
+
+    def over_the_limit(self) -> z3.BoolRef:
+        return z3.And(
+            self.is_action(Action.INCREASE_RESOURCE),
+            self.enforce,
+            self.net > 0,
+            self.initialized,
+            self.permits(),
+            z3.Or(
+                self.used + self.net > self.limit,
+                self.lookup != FOUND,
+                z3.Not(self.is_status(Status.TRIAL, Status.ACTIVE)),
+            ),
+        )
+
+    def uninitialized_counter_denies(self) -> z3.BoolRef:
+        return z3.And(
+            self.is_action(Action.INCREASE_RESOURCE),
+            self.lookup == FOUND,
+            self.is_status(Status.TRIAL, Status.ACTIVE),
+            z3.Not(self.initialized),
+            self.verdict() != ALLOW,
+        )
+
+    def command_beyond_its_status(self) -> z3.BoolRef:
+        automatic = self.is_action(Action.ASSISTED_COMMAND, Action.AUTOMATIC_POLICY)
+        return z3.And(
+            self.lookup == FOUND,
+            self.permits(),
+            z3.Or(
+                z3.And(self.is_action(*COMMANDS), self.is_status(Status.TRIAL, Status.RESTRICTED)),
+                z3.And(automatic, self.is_status(Status.GRACE)),
+                z3.And(self.is_action(Action.CRITICAL_SMS), self.is_status(Status.TRIAL)),
+                z3.And(self.is_action(*COSTLY), z3.Not(self.included)),
+            ),
+        )
+
+
+PROOFS = {
+    proof.__name__: proof
+    for proof in (
+        Encoding.stopped_sms_or_command,
+        Encoding.denied_without_increase,
+        Encoding.audit_blocks,
+        Encoding.costly_without_a_snapshot,
+        Encoding.telemetry_dropped_without_a_recorded_stop,
+        Encoding.notification_denied,
+        Encoding.over_the_limit,
+        Encoding.uninitialized_counter_denies,
+        Encoding.command_beyond_its_status,
+    )
+}
+
+
+def _violation(policy: Policy, proof: str) -> z3.CheckSatResult:
+    encoding = Encoding(policy)
+    solver = z3.Solver()
+    solver.set("timeout", SOLVER_TIMEOUT_MS)
+    solver.add(encoding.shape, PROOFS[proof](encoding))
+    result = solver.check()
+    assert result != z3.unknown, solver.reason_unknown()
+    return result
+
+
+def _cell(action: EntitlementAction, status: BillingStatus, rule: Rule) -> Callable[..., Policy]:
+    def mutate(policy: Policy) -> Policy:
+        row = {**policy.table[action], status: rule}
+        return replace(policy, table={**policy.table, action: row})
+
+    return mutate
+
+
+def _gap(action: EntitlementAction, gap: SnapshotGap, verdict: Verdict) -> Callable[..., Policy]:
+    def mutate(policy: Policy) -> Policy:
+        row = {**policy.gaps[action], gap: verdict}
+        return replace(policy, gaps={**policy.gaps, action: row})
+
+    return mutate
+
+
+def _flag(**changes: object) -> Callable[[Policy], Policy]:
+    return lambda policy: replace(policy, **changes)
+
+
+MUTANTS: dict[str, tuple[Callable[[Policy], Policy], str]] = {
+    **{
+        f"{action.value}-while-{status.value}": (
+            _cell(action, status, Rule.PER_PLAN),
+            "stopped_sms_or_command",
+        )
+        for action, status in itertools.product(COSTLY, STOPPED)
+    },
+    "sms-waived-in-audit": (
+        _flag(always_applied=ALWAYS_APPLIED - {Action.CRITICAL_SMS}),
+        "stopped_sms_or_command",
+    ),
+    "status-before-the-net-change": (_flag(net_change_first=False), "denied_without_increase"),
+    "telemetry-applied-in-audit": (
+        _flag(always_applied=ALWAYS_APPLIED | {Action.INGEST_TELEMETRY}),
+        "audit_blocks",
+    ),
+    "creates-applied-in-audit": (
+        _flag(always_applied=ALWAYS_APPLIED | {Action.INCREASE_RESOURCE}),
+        "audit_blocks",
+    ),
+    "sms-when-the-store-is-down": (
+        _gap(Action.CRITICAL_SMS, SnapshotGap.UNAVAILABLE, Verdict.ALLOW),
+        "costly_without_a_snapshot",
+    ),
+    "command-without-a-snapshot": (
+        _gap(Action.MANUAL_COMMAND, SnapshotGap.MISSING, Verdict.ALLOW),
+        "costly_without_a_snapshot",
+    ),
+    "telemetry-dropped-when-the-store-is-down": (
+        _gap(Action.INGEST_TELEMETRY, SnapshotGap.UNAVAILABLE, Verdict.DENY),
+        "telemetry_dropped_without_a_recorded_stop",
+    ),
+    "telemetry-dropped-while-restricted": (
+        _cell(Action.INGEST_TELEMETRY, Status.RESTRICTED, Rule.DENY),
+        "telemetry_dropped_without_a_recorded_stop",
+    ),
+    "notification-denied-while-restricted": (
+        _cell(Action.CRITICAL_NOTIFICATION, Status.RESTRICTED, Rule.DENY),
+        "notification_denied",
+    ),
+    "create-while-in-grace": (
+        _cell(Action.INCREASE_RESOURCE, Status.GRACE, Rule.WITHIN_QUOTA),
+        "over_the_limit",
+    ),
+    "create-without-a-quota": (
+        _cell(Action.INCREASE_RESOURCE, Status.ACTIVE, Rule.ALLOW),
+        "over_the_limit",
+    ),
+    "create-without-a-snapshot": (
+        _gap(Action.INCREASE_RESOURCE, SnapshotGap.MISSING, Verdict.ALLOW),
+        "over_the_limit",
+    ),
+    "quota-without-the-net-change": (_flag(counts_the_net_change=False), "over_the_limit"),
+    "uninitialized-counter-trusted": (
+        _flag(trusts_uninitialized=True),
+        "uninitialized_counter_denies",
+    ),
+    "command-while-restricted": (
+        _cell(Action.MANUAL_COMMAND, Status.RESTRICTED, Rule.PER_PLAN),
+        "command_beyond_its_status",
+    ),
+    "automatic-policy-while-in-grace": (
+        _cell(Action.AUTOMATIC_POLICY, Status.GRACE, Rule.PER_PLAN),
+        "command_beyond_its_status",
+    ),
+    "sms-outside-the-plan": (
+        _cell(Action.CRITICAL_SMS, Status.ACTIVE, Rule.ALLOW),
+        "command_beyond_its_status",
+    ),
+}
+
+
+@pytest.mark.parametrize("proof", sorted(PROOFS))
+def test_the_decision_table_holds(proof: str) -> None:
+    assert _violation(POLICY, proof) == z3.unsat
+
+
+@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+def test_a_mutant_of_the_table_is_caught(mutant: str) -> None:
+    mutate, proof = MUTANTS[mutant]
+    assert _violation(mutate(POLICY), proof) == z3.sat
+
+
+def test_every_proof_has_a_mutant() -> None:
+    assert {proof for _, proof in MUTANTS.values()} == set(PROOFS)
+
+
+SUBSCRIBED = {
+    "basis": BillingBasis.SUBSCRIPTION,
+    "subscribed_at": day(0),
+    "last_payment_at": day(90),
+    "paid_through": day(120),
+}
+FACTS = {
+    Status.TRIAL: BillingFacts(basis=BillingBasis.TRIAL, trial_started_at=day(95)),
+    Status.ACTIVE: BillingFacts(**SUBSCRIBED),
+    Status.GRACE: BillingFacts(**SUBSCRIBED, unpaid_at=day(95)),
+    Status.RESTRICTED: BillingFacts(**SUBSCRIBED, unpaid_at=day(85)),
+    Status.SUSPENDED: BillingFacts(**SUBSCRIBED, stopped_at=day(99), stop_kind=StopKind.SUSPENDED),
+    Status.CANCELED: BillingFacts(**SUBSCRIBED, stopped_at=day(99), stop_kind=StopKind.CANCELED),
+}
+
+
+def _plan(included: bool) -> PlanVersion:
+    farm = catalog_plan_version("farm@1")
+    assert farm is not None
+    flags = ("manual_commands", "assisted_commands", "automatic_policies")
+    entitlements = farm.entitlements.model_copy(
+        update={
+            "sms": farm.entitlements.sms.model_copy(update={"critical": included}),
+            **dict.fromkeys(flags, included),
+        }
+    )
+    return farm.model_copy(update={"entitlements": entitlements})
+
+
+def _lookup(found: BillingStatus | SnapshotGap, included: bool) -> TenantEntitlements | SnapshotGap:
+    if isinstance(found, SnapshotGap):
+        return found
+    snapshot = EntitlementSnapshot(
+        tenant_id=TENANT,
+        snapshot_version=1,
+        plan_version_id="farm@1",
+        facts=FACTS[found],
+        updated_at=day(0),
+    )
+    return TenantEntitlements(snapshot, _plan(included))
+
+
+def _assert_same(
+    encoding: Encoding,
+    decision: EntitlementDecision,
+    found: BillingStatus | SnapshotGap,
+    enforce: bool,
+    values: list[tuple[z3.ExprRef, z3.ExprRef]],
+) -> None:
+    gap = isinstance(found, SnapshotGap)
+    bound = [
+        (encoding.action, Z_ACTION[decision.action]),
+        (encoding.lookup, Z_GAP[found] if gap else FOUND),
+        (encoding.status, Z_STATUS[Status.ACTIVE if gap else found]),
+        (encoding.enforce, z3.BoolVal(enforce)),
+        *values,
+    ]
+    verdict = z3.simplify(z3.substitute(encoding.verdict(), *bound))
+    permits = z3.simplify(z3.substitute(encoding.permits(), *bound))
+    assert verdict.eq(Z_VERDICT[decision.verdict]), decision
+    assert z3.is_true(permits) == decision.permits, decision
+
+
+@pytest.mark.parametrize("mode", EnforcementMode)
+@pytest.mark.parametrize("found", [*Status, *SnapshotGap])
+def test_the_encoding_agrees_with_the_decision_function(
+    found: BillingStatus | SnapshotGap, mode: EnforcementMode
+) -> None:
+    encoding = Encoding(POLICY)
+    enforce = mode is EnforcementMode.ENFORCE
+    for included in (False, True):
+        lookup = _lookup(found, included)
+        for action in set(Action) - {Action.INCREASE_RESOURCE}:
+            decision = decide_action(action, lookup, mode, NOW)
+            values = [(encoding.included, z3.BoolVal(included))]
+            _assert_same(encoding, decision, found, enforce, values)
+    limit = _plan(True).entitlements.devices_max
+    for net, used, initialized in itertools.product(
+        (-1, 0, 1, 2), (-2, limit - 1, limit, limit + 3), (False, True)
+    ):
+        counter = UsageCounter(
+            tenant_id=TENANT,
+            dimension=QuotaDimension.DEVICES,
+            used=used,
+            initialized=initialized,
+            version=1,
+        )
+        decision = decide_resource_change(
+            [ResourceChange(QuotaDimension.DEVICES, net, counter)],
+            _lookup(found, True),
+            mode,
+            NOW,
+        )
+        numbers = ((encoding.net, net), (encoding.used, used), (encoding.limit, limit))
+        values = [
+            (encoding.initialized, z3.BoolVal(initialized)),
+            *[(symbol, z3.IntVal(value)) for symbol, value in numbers],
+        ]
+        _assert_same(encoding, decision, found, enforce, values)

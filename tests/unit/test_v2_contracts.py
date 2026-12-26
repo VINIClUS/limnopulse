@@ -405,6 +405,8 @@ def test_future_quota_dimensions_are_representable() -> None:
         "devices",
         "components",
         "notification_destinations",
+        "connector_accounts",
+        "active_alert_rules",
     ]
     assert QuotaDimension("notification_destinations") is QuotaDimension.NOTIFICATION_DESTINATIONS
 

@@ -1,0 +1,301 @@
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+
+from limnopulse_core.core.errors import AuthError, ConflictError, NotFoundError
+from limnopulse_core.domain.billing import (
+    BillingAccount,
+    BillingCurrency,
+    EntitlementSnapshot,
+    ExternalProviderEventReceipt,
+    ProviderEvidence,
+    SubscriptionFacts,
+    UsageCounter,
+    change_usage,
+    new_usage_counters,
+    recount_usage,
+)
+from limnopulse_core.domain.plans import (
+    EnterprisePlanVersion,
+    PlanVersion,
+    catalog_plan_version,
+)
+from limnopulse_core.domain.sms_budget import (
+    SmsBudgetPeriod,
+    SmsDenial,
+    SmsLedger,
+    SmsRequest,
+    SmsReservation,
+    align_sms_budget_period,
+    new_sms_budget_period,
+    reserve_sms,
+)
+from limnopulse_core.domain.v2_common import QuotaDimension
+from limnopulse_core.repositories.billing import (
+    CheckoutRequest,
+    OpenCheckout,
+    PlanChangePreview,
+    PlanChangeRequest,
+    ProviderEvent,
+    TenantPage,
+)
+from tests.support.billing_strategies import DAY_ZERO
+
+
+@dataclass
+class InMemoryBillingStore:
+    accounts: dict[str, BillingAccount] = field(default_factory=dict)
+    snapshots: dict[str, EntitlementSnapshot] = field(default_factory=dict)
+    counters: dict[tuple[str, QuotaDimension], UsageCounter] = field(default_factory=dict)
+    receipts: dict[tuple[str, str], ExternalProviderEventReceipt] = field(default_factory=dict)
+    customers: dict[tuple[str, str], str] = field(default_factory=dict)
+    plans: dict[str, PlanVersion] = field(default_factory=dict)
+    checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
+    sms_periods: dict[tuple[str, str], SmsBudgetPeriod] = field(default_factory=dict)
+    sms_reservations: dict[tuple[str, str, str], SmsReservation] = field(default_factory=dict)
+
+    async def get_entitlement_snapshot(
+        self, tenant_id: str, *, consistent: bool = False
+    ) -> EntitlementSnapshot | None:
+        return self.snapshots.get(tenant_id)
+
+    async def get_billing_account(self, tenant_id: str) -> BillingAccount | None:
+        return self.accounts.get(tenant_id)
+
+    async def create_billing_account(
+        self, account: BillingAccount, snapshot: EntitlementSnapshot
+    ) -> None:
+        if account.tenant_id in self.accounts:
+            raise ConflictError("the tenant already has a billing account")
+        self.accounts[account.tenant_id] = account
+        self.snapshots[account.tenant_id] = snapshot
+
+    async def save_billing_account(
+        self, account: BillingAccount, snapshot: EntitlementSnapshot, *, expected_version: int
+    ) -> BillingAccount:
+        self._require_version(account.tenant_id, expected_version)
+        saved = account.model_copy(update={"version": expected_version + 1})
+        self.accounts[account.tenant_id] = saved
+        self.snapshots[account.tenant_id] = snapshot
+        return saved
+
+    async def get_usage_counter(
+        self, tenant_id: str, dimension: QuotaDimension
+    ) -> UsageCounter | None:
+        return self.counters.get((tenant_id, dimension))
+
+    async def save_recount(
+        self,
+        tenant_id: str,
+        dimension: QuotaDimension,
+        *,
+        read_version: int | None,
+        counted: int,
+    ) -> UsageCounter:
+        key = (tenant_id, dimension)
+        self.counters[key] = recount_usage(
+            self.counters.get(key), tenant_id, dimension, read_version=read_version, counted=counted
+        )
+        return self.counters[key]
+
+    def seed_new_tenant(self, tenant_id: str) -> None:
+        for counter in new_usage_counters(tenant_id):
+            self.counters[(tenant_id, counter.dimension)] = counter
+
+    def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        key = (tenant_id, dimension)
+        self.counters[key] = change_usage(self.counters.get(key), tenant_id, dimension, net)
+
+    async def record_event_receipt(self, receipt: ExternalProviderEventReceipt) -> bool:
+        key = (receipt.provider, receipt.event_id)
+        if key in self.receipts:
+            return False
+        self.receipts[key] = receipt
+        return True
+
+    async def settle_event_receipt(self, receipt: ExternalProviderEventReceipt) -> None:
+        key = (receipt.provider, receipt.event_id)
+        if key not in self.receipts:
+            raise NotFoundError("the provider event has no receipt")
+        self.receipts[key] = receipt
+
+    async def get_event_receipt(
+        self, provider: str, event_id: str
+    ) -> ExternalProviderEventReceipt | None:
+        return self.receipts.get((provider, event_id))
+
+    async def link_provider_customer(
+        self, tenant_id: str, provider: str, provider_customer_id: str, *, expected_version: int
+    ) -> BillingAccount:
+        account = self._require_version(tenant_id, expected_version)
+        key = (provider, provider_customer_id)
+        if account.provider_customer_id is not None or key in self.customers:
+            raise ConflictError("the tenant or the provider customer is already linked")
+        self.customers[key] = tenant_id
+        self.accounts[tenant_id] = account.model_copy(
+            update={"provider_customer_id": provider_customer_id, "version": expected_version + 1}
+        )
+        return self.accounts[tenant_id]
+
+    async def find_customer_tenant(self, provider: str, provider_customer_id: str) -> str | None:
+        return self.customers.get((provider, provider_customer_id))
+
+    async def list_billed_tenants(self, *, cursor: str | None, limit: int) -> TenantPage:
+        remaining = [item for item in sorted(self.accounts) if cursor is None or item > cursor]
+        page = tuple(remaining[:limit])
+        return TenantPage(page, page[-1] if len(remaining) > limit else None)
+
+    async def create_enterprise_plan_version(self, plan: EnterprisePlanVersion) -> None:
+        if plan.plan_version_id in self.plans:
+            raise ConflictError("a PlanVersion is written once")
+        self.plans[plan.plan_version_id] = plan
+
+    async def get_plan_version(self, plan_version_id: str) -> PlanVersion | None:
+        return catalog_plan_version(plan_version_id) or self.plans.get(plan_version_id)
+
+    async def get_open_checkout(self, tenant_id: str) -> OpenCheckout | None:
+        return self.checkouts.get(tenant_id)
+
+    async def replace_open_checkout(
+        self, checkout: OpenCheckout, *, expected_session_id: str | None
+    ) -> None:
+        current = self.checkouts.get(checkout.tenant_id)
+        if (None if current is None else current.session_id) != expected_session_id:
+            raise ConflictError("another checkout session is open")
+        self.checkouts[checkout.tenant_id] = checkout
+
+    async def reserve_sms_budget(
+        self,
+        tenant_id: str,
+        period: str,
+        reservation_id: str,
+        plan: PlanVersion,
+        request: SmsRequest,
+    ) -> SmsLedger | SmsDenial:
+        existing = await self.get_sms_ledger(tenant_id, period, reservation_id)
+        if existing is not None:
+            return existing
+        stored = self.sms_periods.get((tenant_id, period))
+        current = (
+            new_sms_budget_period(tenant_id, period, plan)
+            if stored is None
+            else align_sms_budget_period(stored, plan)
+        )
+        result = reserve_sms(current, reservation_id, request)
+        if isinstance(result, SmsLedger):
+            self._store_sms(result)
+        return result
+
+    async def get_sms_budget_period(self, tenant_id: str, period: str) -> SmsBudgetPeriod | None:
+        return self.sms_periods.get((tenant_id, period))
+
+    async def get_sms_ledger(
+        self, tenant_id: str, period: str, reservation_id: str
+    ) -> SmsLedger | None:
+        budget = self.sms_periods.get((tenant_id, period))
+        reservation = self.sms_reservations.get((tenant_id, period, reservation_id))
+        if budget is None or reservation is None:
+            return None
+        return SmsLedger(budget, reservation)
+
+    async def save_sms_ledger(self, ledger: SmsLedger, *, expected: SmsLedger) -> None:
+        reservation = expected.reservation
+        stored = await self.get_sms_ledger(
+            reservation.tenant_id, reservation.period, reservation.reservation_id
+        )
+        if stored != expected:
+            raise ConflictError("the SMS budget changed")
+        self._store_sms(ledger)
+
+    def _store_sms(self, ledger: SmsLedger) -> None:
+        owner = (ledger.period.tenant_id, ledger.period.period)
+        self.sms_periods[owner] = ledger.period
+        self.sms_reservations[(*owner, ledger.reservation.reservation_id)] = ledger.reservation
+
+    def _require_version(self, tenant_id: str, expected_version: int) -> BillingAccount:
+        account = self.accounts.get(tenant_id)
+        if account is None or account.version != expected_version:
+            raise ConflictError("the billing account changed")
+        return account
+
+
+def _require_https(url: str) -> None:
+    if not url.startswith("https://"):
+        raise ValueError("a redirect uses https")
+
+
+@dataclass
+class FakeBillingProvider:
+    now: datetime = DAY_ZERO
+    customers: dict[str, str] = field(default_factory=dict)
+    subscriptions: dict[str, list[SubscriptionFacts]] = field(default_factory=dict)
+    checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
+    checkout_requests: dict[str, CheckoutRequest] = field(default_factory=dict)
+    events: dict[tuple[bytes, str], ProviderEvent] = field(default_factory=dict)
+    plan_changes: dict[str, PlanChangeRequest] = field(default_factory=dict)
+
+    async def create_customer(self, tenant_id: str, *, idempotency_key: str) -> str:
+        return self.customers.setdefault(idempotency_key, f"cus_{len(self.customers) + 1}")
+
+    async def open_checkout(self, request: CheckoutRequest) -> OpenCheckout:
+        _require_https(request.success_url)
+        _require_https(request.cancel_url)
+        key = request.idempotency_key
+        if self.checkout_requests.setdefault(key, request) != request:
+            raise ConflictError("the idempotency key belongs to another request")
+        session_id = f"cs_{key}"
+        return self.checkouts.setdefault(
+            session_id,
+            OpenCheckout(
+                session_id=session_id,
+                tenant_id=request.tenant_id,
+                plan_version_id=request.plan_version_id,
+                interval=request.interval,
+                currency=request.currency,
+                url=f"https://checkout.example/{session_id}",
+                expires_at=self.now + timedelta(hours=24),
+            ),
+        )
+
+    async def expire_checkout(self, session_id: str) -> None:
+        checkout = self.checkouts.get(session_id)
+        if checkout is None:
+            raise NotFoundError("the checkout session does not exist")
+        self.checkouts[session_id] = replace(
+            checkout, expires_at=min(self.now, checkout.expires_at)
+        )
+
+    async def open_portal(self, provider_customer_id: str, *, return_url: str) -> str:
+        self._require_customer(provider_customer_id)
+        _require_https(return_url)
+        return f"https://portal.example/{provider_customer_id}"
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+        self._require_customer(provider_customer_id)
+        return ProviderEvidence(
+            provider_customer_id=provider_customer_id,
+            retrieved_at=self.now,
+            subscriptions=tuple(self.subscriptions.get(provider_customer_id, [])),
+        )
+
+    async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
+        self._require_customer(request.provider_customer_id)
+        if catalog_plan_version(request.target_plan_version_id) is None:
+            raise NotFoundError("the target PlanVersion does not exist")
+        return PlanChangePreview(BillingCurrency.BRL, 0, request.effective_at)
+
+    async def schedule_plan_change(
+        self, request: PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        self._require_customer(request.provider_customer_id)
+        if self.plan_changes.setdefault(idempotency_key, request) != request:
+            raise ConflictError("the idempotency key belongs to another request")
+
+    def verify_event(self, payload: bytes, signature: str) -> ProviderEvent:
+        event = self.events.get((payload, signature))
+        if event is None:
+            raise AuthError("the event signature is not valid")
+        return event
+
+    def _require_customer(self, provider_customer_id: str) -> None:
+        if provider_customer_id not in self.customers.values():
+            raise NotFoundError("the provider customer does not exist")
