@@ -34,7 +34,7 @@ The API derives health when it is asked, with a pure function in `limnopulse_cor
 
 ## V4 traceability
 
-V4 §§10.3, 10.5, 11, 16.2 and 24 Phase 6 define the health dimensions, the calibration boundary and the condition keys. This record closes the Phase 6 gates of [ADR-004](ADR-004-effective-capability-is-derived.md), [ADR-006](ADR-006-telemetry-has-three-timestamps.md) and [ADR-008](ADR-008-hardware-accuracy-remains-customer-vendor-owned.md). V4 §20.3 lists `HEALTH#CURRENT` rows; this record replaces them with derivation on read.
+V4 §§10.3, 10.5, 11, 16.2 and 24 Phase 6 define the health dimensions, the calibration boundary and the condition keys. This record closes the Phase 6 gates of [ADR-004](ADR-004-effective-capability-is-derived.md), [ADR-006](ADR-006-telemetry-has-three-timestamps.md) and [ADR-008](ADR-008-hardware-accuracy-remains-customer-vendor-owned.md). V4 §20.3 lists `HEALTH#CURRENT` rows; this record replaces them with derivation on read. ADR-006 left the point-level sequence flags to Phase 6: they stay unwritten, because the counter counts messages and nothing says that each Component reports in each message.
 
 ## Implementation gate
 

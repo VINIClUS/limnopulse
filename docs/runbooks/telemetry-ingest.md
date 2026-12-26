@@ -61,6 +61,21 @@ are JSON log lines (`kubectl logs`), not a scrape endpoint.
   are replayed or deleted, and quarantine rows live 14 days. Within 30 days the completion ledger
   makes any replay idempotent.
 
+### A Device or Component is not healthy
+
+`GET /v2/tenants/<tenant_id>/devices/<device_id>/health` gives the state, the reasons with their evidence, and one summary per Component ([ADR-026](../adr/ADR-026-health-is-derived-from-received-evidence.md)). Health opens no alarm and changes nothing: it only reads.
+
+| Reason | Meaning | First response |
+|---|---|---|
+| `device_offline` | nothing received from the Device for more than 20 minutes | check power and network at the site, then the stream iterator age: a stopped job makes every Device look offline |
+| `telemetry_stale`, `telemetry_lost` | no reading for more than 15 minutes, or for 2 hours | with a `metric_key`, only that probe stopped; without one, the whole Component did |
+| `evidence_unavailable` | InfluxDB did not answer | check InfluxDB; the state comes from the ingest marks until it returns |
+| `evidence_truncated` | the ingest mark is newer than every reading found, or the query hit its row limit | check the clock of the Device: readings dated more than 12 hours back or 2 days ahead are not found |
+| `values_out_of_range` | the last run of readings is outside the plausible range | inspect the probe; the points are stored as `out_of_range` and rules do not use them |
+| `calibration_overdue` | the recorded calibration has lapsed | calibrate, then record it with `POST .../calibrations`; correct a wrong record by adding another with the same `performed_at` |
+
+A replay from quarantine never makes a Device look alive, because it keeps the first `received_at`.
+
 ## Dead-letter drill
 
 A dead letter needs a fixed cause before its replay. To rehearse it in an environment, give the job

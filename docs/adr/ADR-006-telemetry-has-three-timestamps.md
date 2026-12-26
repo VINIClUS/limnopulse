@@ -1,6 +1,6 @@
 # ADR-006 — Event time, receive time and ingest time are distinct.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-026](ADR-026-health-is-derived-from-received-evidence.md) closes the Phase 6 part: current-health views use the marks, and the point-level sequence flags stay unwritten.
 
 ## Context
 
