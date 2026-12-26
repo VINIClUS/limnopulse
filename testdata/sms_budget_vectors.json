@@ -1,0 +1,1658 @@
+{
+  "check_order": [
+    "sms_not_entitled",
+    "sms_country_not_ready",
+    "sms_price_above_cap",
+    "sms_calls_exhausted",
+    "sms_budget_exhausted"
+  ],
+  "ready_countries": [
+    "BR",
+    "US"
+  ],
+  "states": [
+    "reserved",
+    "released",
+    "provider_call_started",
+    "accepted",
+    "ambiguous",
+    "not_charged",
+    "settled"
+  ],
+  "transitions": {
+    "reserved": [
+      "provider_call_started",
+      "released"
+    ],
+    "provider_call_started": [
+      "accepted",
+      "ambiguous",
+      "not_charged",
+      "settled"
+    ],
+    "accepted": [
+      "settled"
+    ],
+    "ambiguous": [
+      "accepted",
+      "not_charged",
+      "settled"
+    ]
+  },
+  "checks": [
+    {
+      "name": "within_every_limit",
+      "period": {
+        "tenant_id": "tenant-1",
+        "period": "2027-01",
+        "plan_version_id": "farm@1",
+        "currency": "USD",
+        "message_limit": 10,
+        "monetary_limit_minor": 50,
+        "max_price_per_message_minor": 5,
+        "calls_reserved": 0,
+        "calls_started": 0,
+        "monetary_reserved_minor": 0,
+        "monetary_settled_minor": 0,
+        "monetary_released_minor": 0,
+        "version": 1
+      },
+      "price_minor": 5,
+      "country": "BR",
+      "entitled": true,
+      "denial": null
+    },
+    {
+      "name": "calls_exhausted_before_the_budget",
+      "period": {
+        "tenant_id": "tenant-1",
+        "period": "2027-01",
+        "plan_version_id": "farm@1",
+        "currency": "USD",
+        "message_limit": 10,
+        "monetary_limit_minor": 50,
+        "max_price_per_message_minor": 5,
+        "calls_reserved": 0,
+        "calls_started": 10,
+        "monetary_reserved_minor": 0,
+        "monetary_settled_minor": 50,
+        "monetary_released_minor": 0,
+        "version": 1
+      },
+      "price_minor": 5,
+      "country": "BR",
+      "entitled": true,
+      "denial": "sms_calls_exhausted"
+    },
+    {
+      "name": "reserved_and_started_calls_both_count",
+      "period": {
+        "tenant_id": "tenant-1",
+        "period": "2027-01",
+        "plan_version_id": "farm@1",
+        "currency": "USD",
+        "message_limit": 10,
+        "monetary_limit_minor": 50,
+        "max_price_per_message_minor": 5,
+        "calls_reserved": 4,
+        "calls_started": 6,
+        "monetary_reserved_minor": 0,
+        "monetary_settled_minor": 0,
+        "monetary_released_minor": 0,
+        "version": 1
+      },
+      "price_minor": 5,
+      "country": "BR",
+      "entitled": true,
+      "denial": "sms_calls_exhausted"
+    },
+    {
+      "name": "budget_exhausted",
+      "period": {
+        "tenant_id": "tenant-1",
+        "period": "2027-01",
+        "plan_version_id": "farm@1",
+        "currency": "USD",
+        "message_limit": 10,
+        "monetary_limit_minor": 50,
+        "max_price_per_message_minor": 5,
+        "calls_reserved": 0,
+        "calls_started": 0,
+        "monetary_reserved_minor": 0,
+        "monetary_settled_minor": 46,
+        "monetary_released_minor": 0,
+        "version": 1
+      },
+      "price_minor": 5,
+      "country": "BR",
+      "entitled": true,
+      "denial": "sms_budget_exhausted"
+    },
+    {
+      "name": "budget_filled_exactly",
+      "period": {
+        "tenant_id": "tenant-1",
+        "period": "2027-01",
+        "plan_version_id": "farm@1",
+        "currency": "USD",
+        "message_limit": 10,
+        "monetary_limit_minor": 50,
+        "max_price_per_message_minor": 5,
+        "calls_reserved": 0,
+        "calls_started": 0,
+        "monetary_reserved_minor": 20,
+        "monetary_settled_minor": 25,
+        "monetary_released_minor": 0,
+        "version": 1
+      },
+      "price_minor": 5,
+      "country": "BR",
+      "entitled": true,
+      "denial": null
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "failure_before_the_call_releases_both",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "release",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 5,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "released",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "release",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 5,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "released",
+            "settled_minor": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "accepted_keeps_the_reservation_until_the_cost_is_known",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "accepted",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "accepted",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "settle",
+          "reservation_id": "r1",
+          "actual_minor": 3,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 3,
+            "monetary_released_minor": 2,
+            "version": 5
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "settled",
+            "settled_minor": 3
+          }
+        },
+        {
+          "operation": "settle",
+          "reservation_id": "r1",
+          "actual_minor": 3,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 3,
+            "monetary_released_minor": 2,
+            "version": 5
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "settled",
+            "settled_minor": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "ambiguous_keeps_the_reservation",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "ambiguous",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "ambiguous",
+            "settled_minor": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "not_charged_releases_the_money_and_not_the_call",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "not_charged",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 5,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "not_charged",
+            "settled_minor": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_started_call_cannot_be_released_or_started_again",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "release",
+          "reservation_id": "r1",
+          "outcome": "conflict",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "conflict",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_cost_above_the_reservation_is_recorded_in_full",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "start",
+          "reservation_id": "r1",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "provider_call_started",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "settle",
+          "reservation_id": "r1",
+          "actual_minor": 9,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 1,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 9,
+            "monetary_released_minor": 0,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "settled",
+            "settled_minor": 9
+          }
+        }
+      ]
+    },
+    {
+      "name": "the_tenth_call_is_the_last_of_farm",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 1,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r2",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 2,
+            "calls_started": 0,
+            "monetary_reserved_minor": 2,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r2",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r3",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 3,
+            "calls_started": 0,
+            "monetary_reserved_minor": 3,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r3",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r4",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 4,
+            "calls_started": 0,
+            "monetary_reserved_minor": 4,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 5
+          },
+          "reservation": {
+            "reservation_id": "r4",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r5",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 5,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 6
+          },
+          "reservation": {
+            "reservation_id": "r5",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r6",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 6,
+            "calls_started": 0,
+            "monetary_reserved_minor": 6,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 7
+          },
+          "reservation": {
+            "reservation_id": "r6",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r7",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 7,
+            "calls_started": 0,
+            "monetary_reserved_minor": 7,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 8
+          },
+          "reservation": {
+            "reservation_id": "r7",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r8",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 8,
+            "calls_started": 0,
+            "monetary_reserved_minor": 8,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 9
+          },
+          "reservation": {
+            "reservation_id": "r8",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r9",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 9,
+            "calls_started": 0,
+            "monetary_reserved_minor": 9,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 10
+          },
+          "reservation": {
+            "reservation_id": "r9",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r10",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 10,
+            "calls_started": 0,
+            "monetary_reserved_minor": 10,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 11
+          },
+          "reservation": {
+            "reservation_id": "r10",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 1,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r11",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "sms_calls_exhausted",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 10,
+            "calls_started": 0,
+            "monetary_reserved_minor": 10,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 11
+          },
+          "reservation": null
+        }
+      ]
+    },
+    {
+      "name": "the_checks_run_in_order",
+      "plan_version_id": "farm@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 6,
+          "country": "AR",
+          "entitled": false,
+          "outcome": "sms_not_entitled",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 6,
+          "country": "AR",
+          "entitled": true,
+          "outcome": "sms_country_not_ready",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 6,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "sms_price_above_cap",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 0,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "sms_price_above_cap",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        }
+      ]
+    },
+    {
+      "name": "trial_has_no_sms",
+      "plan_version_id": "trial@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": false,
+          "outcome": "sms_not_entitled",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "trial@1",
+            "currency": "USD",
+            "message_limit": 0,
+            "monetary_limit_minor": 0,
+            "max_price_per_message_minor": 0,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 1,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "sms_price_above_cap",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "trial@1",
+            "currency": "USD",
+            "message_limit": 0,
+            "monetary_limit_minor": 0,
+            "max_price_per_message_minor": 0,
+            "calls_reserved": 0,
+            "calls_started": 0,
+            "monetary_reserved_minor": 0,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 1
+          },
+          "reservation": null
+        }
+      ]
+    },
+    {
+      "name": "a_downgrade_keeps_what_was_used",
+      "plan_version_id": "pro@1",
+      "steps": [
+        {
+          "operation": "reserve",
+          "reservation_id": "r1",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 1,
+            "calls_started": 0,
+            "monetary_reserved_minor": 5,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 2
+          },
+          "reservation": {
+            "reservation_id": "r1",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r2",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 2,
+            "calls_started": 0,
+            "monetary_reserved_minor": 10,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 3
+          },
+          "reservation": {
+            "reservation_id": "r2",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r3",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 3,
+            "calls_started": 0,
+            "monetary_reserved_minor": 15,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 4
+          },
+          "reservation": {
+            "reservation_id": "r3",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r4",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 4,
+            "calls_started": 0,
+            "monetary_reserved_minor": 20,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 5
+          },
+          "reservation": {
+            "reservation_id": "r4",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r5",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 5,
+            "calls_started": 0,
+            "monetary_reserved_minor": 25,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 6
+          },
+          "reservation": {
+            "reservation_id": "r5",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r6",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 6,
+            "calls_started": 0,
+            "monetary_reserved_minor": 30,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 7
+          },
+          "reservation": {
+            "reservation_id": "r6",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r7",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 7,
+            "calls_started": 0,
+            "monetary_reserved_minor": 35,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 8
+          },
+          "reservation": {
+            "reservation_id": "r7",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r8",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 8,
+            "calls_started": 0,
+            "monetary_reserved_minor": 40,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 9
+          },
+          "reservation": {
+            "reservation_id": "r8",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r9",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 9,
+            "calls_started": 0,
+            "monetary_reserved_minor": 45,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 10
+          },
+          "reservation": {
+            "reservation_id": "r9",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r10",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "pro@1",
+            "currency": "USD",
+            "message_limit": 50,
+            "monetary_limit_minor": 250,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 10,
+            "calls_started": 0,
+            "monetary_reserved_minor": 50,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 11
+          },
+          "reservation": {
+            "reservation_id": "r10",
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "amount_minor": 5,
+            "state": "reserved",
+            "settled_minor": null
+          }
+        },
+        {
+          "operation": "align",
+          "plan": "farm",
+          "outcome": "ok",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 10,
+            "calls_started": 0,
+            "monetary_reserved_minor": 50,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 11
+          },
+          "reservation": null
+        },
+        {
+          "operation": "reserve",
+          "reservation_id": "r11",
+          "price_minor": 5,
+          "country": "BR",
+          "entitled": true,
+          "outcome": "sms_calls_exhausted",
+          "period": {
+            "tenant_id": "tenant-1",
+            "period": "2027-01",
+            "plan_version_id": "farm@1",
+            "currency": "USD",
+            "message_limit": 10,
+            "monetary_limit_minor": 50,
+            "max_price_per_message_minor": 5,
+            "calls_reserved": 10,
+            "calls_started": 0,
+            "monetary_reserved_minor": 50,
+            "monetary_settled_minor": 0,
+            "monetary_released_minor": 0,
+            "version": 11
+          },
+          "reservation": null
+        }
+      ]
+    }
+  ]
+}
