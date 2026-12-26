@@ -20,6 +20,7 @@ from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definit
 from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
+    QualityFlag,
     QualityState,
     StoredObservation,
 )
@@ -39,6 +40,7 @@ _SELECTOR_TAGS = {"asset": "asset_id", "component": "component_id", "device": "d
 _SUMMARY_INTERVALS = {"24h": "5m", "7d": "1h", "30d": "1h"}
 _SUMMARY_PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
 _SUMMARY_STATISTICS = ("mean", "min", "max")
+_WITHOUT_REPLAY = f"""  |> filter(fn: (r) => r["quality_flags_json"] !~ /"{QualityFlag.REPLAY}"/)"""
 _RELATIVE_DURATION_PATTERN = re.compile(r"^-\d+(ns|us|ms|s|m|h|d|w)$")
 
 
@@ -98,6 +100,25 @@ class InfluxObservationReader:
         lines += [
             '  |> group(columns: ["component_id", "metric_key"])',
             '  |> sort(columns: ["_time"])',
+            '  |> last(column: "_time")',
+            "  |> group()",
+            '  |> sort(columns: ["component_id", "metric_key"])',
+        ]
+        return await self._run("\n".join(lines))
+
+    async def query_latest_live_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+    ) -> list[StoredObservation]:
+        lines = self._pivoted_points(tenant_id, selector, None, start=start, stop=stop)
+        lines += [
+            _WITHOUT_REPLAY,
+            '  |> group(columns: ["component_id", "metric_key"])',
+            '  |> sort(columns: ["received_at_ns", "_time"])',
             '  |> last(column: "_time")',
             "  |> group()",
             '  |> sort(columns: ["component_id", "metric_key"])',
