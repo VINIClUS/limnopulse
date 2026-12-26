@@ -268,6 +268,8 @@ class SubscriptionFacts(_ClosedRecord):
             raise ValueError("ended_at and end_reason are set together")
         if sum(invoice.is_first for invoice in self.invoices) > 1:
             raise ValueError("a subscription has one first invoice")
+        if len({invoice.invoice_id for invoice in self.invoices}) != len(self.invoices):
+            raise ValueError("an invoice is listed once")
         return self
 
     @property
@@ -293,6 +295,13 @@ class ProviderEvidence(_ClosedRecord):
     provider_customer_id: ProviderObjectId
     retrieved_at: Instant
     subscriptions: tuple[SubscriptionFacts, ...]
+
+    @model_validator(mode="after")
+    def validate_subscriptions(self) -> Self:
+        names = {subscription.subscription_id for subscription in self.subscriptions}
+        if len(names) != len(self.subscriptions):
+            raise ValueError("a subscription is listed once")
+        return self
 
     @property
     def settling(self) -> bool:

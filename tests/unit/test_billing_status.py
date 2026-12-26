@@ -9,7 +9,9 @@ from limnopulse_core.domain.billing import (
     LAUNCH_PERIODS,
     BillingAccount,
     BillingBasis,
+    BillingCurrency,
     BillingFacts,
+    BillingInterval,
     BillingStatus,
     EnforcementMode,
     EntitlementSnapshot,
@@ -584,6 +586,20 @@ def test_older_or_incomplete_or_foreign_evidence_changes_nothing() -> None:
         reconcile(account, foreign, day(31))
 
 
+def test_a_yearly_subscription_in_another_currency_keeps_its_terms() -> None:
+    yearly = subscription(invoice(0, PAID, first=True, period_end=365, settled=0)).model_copy(
+        update={"interval": BillingInterval.YEAR, "currency": BillingCurrency.USD}
+    )
+    ended = yearly.model_copy(update={"ended_at": day(20), "end_reason": SubscriptionEnd.OTHER})
+
+    account = see(see(trial_account(), 0, yearly), 21, ended)
+
+    assert account.billing_interval is BillingInterval.YEAR
+    assert account.billing_currency is BillingCurrency.USD
+    assert status(account, 364) is Status.ACTIVE
+    assert status(account, 365) is Status.RESTRICTED
+
+
 def test_the_snapshot_version_moves_only_with_the_plan_or_the_facts() -> None:
     account = subscribed()
     first = project_snapshot(account, None, day(0))
@@ -687,7 +703,9 @@ def test_contradictory_facts_are_rejected(facts: dict[str, object]) -> None:
         lambda: invoice(1, PAID, period_end=1),
         lambda: invoice(1, VOID, settling=True, period_end=1, settled=1),
         lambda: subscription(FIRST, ended=3),
-        lambda: subscription(FIRST, FIRST),
+        lambda: subscription(FIRST, invoice(1, PAID, first=True, period_end=1, settled=1)),
+        lambda: subscription(failed(), failed()),
+        lambda: evidence(1, subscription(FIRST), subscription(FIRST)),
     ],
 )
 def test_contradictory_provider_facts_are_rejected(build: Callable[[], object]) -> None:
