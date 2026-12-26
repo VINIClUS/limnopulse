@@ -250,7 +250,8 @@ def decide_history_read(
         return EntitlementDecision(
             action, Verdict.DENY, decision.applied, ReasonCode.HISTORY_CLOSED, decision.status
         )
-    if at - oldest > timedelta(days=lookup.plan.entitlements.history_days):
+    measured_from = at if stopped_at is None else stopped_at
+    if measured_from - oldest > timedelta(days=lookup.plan.entitlements.history_days):
         return EntitlementDecision(
             action, Verdict.DENY, decision.applied, ReasonCode.BEYOND_HORIZON, decision.status
         )

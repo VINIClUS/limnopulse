@@ -1,5 +1,5 @@
 import itertools
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from hypothesis import given
@@ -14,7 +14,11 @@ from limnopulse_core.domain.billing import (
     EntitlementSnapshot,
     StopKind,
     UsageCounter,
+    change_usage,
     effective_status,
+    new_usage_counters,
+    open_account,
+    project_snapshot,
 )
 from limnopulse_core.domain.entitlement_decisions import (
     ACTION_TABLE,
@@ -65,6 +69,10 @@ ROWS = {
     Action.ASSISTED_COMMAND: "no plan no no no",
     Action.AUTOMATIC_POLICY: "no plan no no no",
 }
+
+
+def days_of(number: int) -> timedelta:
+    return timedelta(days=number)
 
 
 def _plan(plan_version_id: str) -> PlanVersion:
@@ -273,6 +281,100 @@ def test_the_changes_of_one_dimension_are_added_up(
     assert decide_resource_change(changes, _with(status), ENFORCE, NOW).verdict is verdict
 
 
+@pytest.mark.parametrize(
+    ("dimension", "limit"),
+    [
+        (QuotaDimension.SITES, 3),
+        (QuotaDimension.DEVICES, 25),
+        (QuotaDimension.COMPONENTS, 75),
+        (QuotaDimension.CONNECTOR_ACCOUNTS, 1),
+        (QuotaDimension.ACTIVE_ALERT_RULES, 100),
+    ],
+)
+def test_each_dimension_has_its_own_tenant_limit(dimension: QuotaDimension, limit: int) -> None:
+    assert tenant_limit(_plan("farm@1").entitlements, dimension) == limit
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_release_over_its_limit_does_not_block_an_increase_within_its_own(
+    reverse: bool,
+) -> None:
+    over = UsageCounter(
+        tenant_id=TENANT,
+        dimension=QuotaDimension.COMPONENTS,
+        used=80,
+        initialized=True,
+        version=1,
+    )
+    changes = [*_devices(1, _counter(0)), ResourceChange(QuotaDimension.COMPONENTS, -1, over)]
+    if reverse:
+        changes.reverse()
+
+    decision = decide_resource_change(changes, _with(Status.ACTIVE), ENFORCE, NOW)
+
+    assert (decision.verdict, decision.reason, decision.dimension) == (
+        Verdict.ALLOW,
+        ReasonCode.ALLOWED,
+        QuotaDimension.DEVICES,
+    )
+
+
+@given(
+    st.lists(st.sampled_from(COUNTED_DIMENSIONS), min_size=2, max_size=2, unique=True),
+    st.integers(1, 3),
+    st.integers(1, 3),
+    st.integers(1, 50),
+    st.booleans(),
+)
+def test_a_release_still_over_its_limit_never_blocks_an_increase(
+    dimensions: list[QuotaDimension], added: int, released: int, excess: int, reverse: bool
+) -> None:
+    entitlements = _plan("business@1").entitlements
+    grown, shrunk = dimensions
+    limit = tenant_limit(entitlements, shrunk)
+    assert limit is not None
+    changes = [
+        ResourceChange(
+            dimension,
+            net,
+            UsageCounter(
+                tenant_id=TENANT, dimension=dimension, used=used, initialized=True, version=1
+            ),
+        )
+        for dimension, net, used in (
+            (grown, added, 0),
+            (shrunk, -released, limit + released + excess),
+        )
+    ]
+    if reverse:
+        changes.reverse()
+
+    decision = decide_resource_change(changes, _with(Status.ACTIVE, "business@1"), ENFORCE, NOW)
+
+    assert (decision.verdict, decision.reason, decision.dimension) == (
+        Verdict.ALLOW,
+        ReasonCode.ALLOWED,
+        grown,
+    )
+
+
+def test_a_new_enforced_tenant_is_held_to_the_trial_limits() -> None:
+    account = open_account(TENANT, ENFORCE, NOW)
+    snapshot = project_snapshot(account, None, NOW)
+    lookup = TenantEntitlements(snapshot, _plan(snapshot.plan_version_id))
+    counter = next(
+        item for item in new_usage_counters(TENANT) if item.dimension is QuotaDimension.DEVICES
+    )
+    reasons = []
+    for _ in range(3):
+        decision = decide_resource_change(_devices(1, counter), lookup, ENFORCE, NOW)
+        reasons.append(decision.reason)
+        counter = change_usage(counter, TENANT, QuotaDimension.DEVICES, 1)
+
+    assert snapshot.plan_version_id == "trial@1"
+    assert reasons == [ReasonCode.ALLOWED, ReasonCode.ALLOWED, ReasonCode.QUOTA_EXCEEDED]
+
+
 def test_only_the_counted_dimensions_have_a_tenant_limit() -> None:
     entitlements = _plan("farm@1").entitlements
     limited = {item for item in QuotaDimension if tenant_limit(entitlements, item) is not None}
@@ -291,6 +393,7 @@ def test_only_the_counted_dimensions_have_a_tenant_limit() -> None:
         (3, 1, Status.ACTIVE, ReasonCode.QUOTA_EXCEEDED),
         (9, -1, Status.SUSPENDED, ReasonCode.NO_NET_INCREASE),
         (0, 1, Status.GRACE, ReasonCode.BILLING_STATUS),
+        (2, 2, Status.ACTIVE, ReasonCode.QUOTA_EXCEEDED),
     ],
 )
 def test_push_destinations_are_limited_per_user(
@@ -318,6 +421,46 @@ def test_history_closes_30_days_after_the_recorded_stop(
     decision = decide_history_read(day(at), _with(status), ENFORCE, day(at))
 
     assert decision.reason is reason
+
+
+STOPPED_AT = day(28)
+STOPPED_TRIAL = BillingFacts(
+    basis=BillingBasis.TRIAL,
+    trial_started_at=day(0),
+    stopped_at=STOPPED_AT,
+    stop_kind=StopKind.SUSPENDED,
+)
+TICK = timedelta(microseconds=1)
+
+
+@pytest.mark.parametrize("since_stop", [days_of(8), days_of(29), days_of(30) - TICK])
+@pytest.mark.parametrize(
+    ("before_stop", "reason"),
+    [
+        (days_of(0), ReasonCode.ALLOWED),
+        (days_of(7), ReasonCode.ALLOWED),
+        (days_of(7) + TICK, ReasonCode.BEYOND_HORIZON),
+    ],
+)
+def test_the_horizon_of_a_stopped_tenant_is_measured_from_the_stop(
+    since_stop: timedelta, before_stop: timedelta, reason: ReasonCode
+) -> None:
+    decision = decide_history_read(
+        STOPPED_AT - before_stop,
+        _found(STOPPED_TRIAL, _plan("trial@1")),
+        ENFORCE,
+        STOPPED_AT + since_stop,
+    )
+
+    assert decision.reason is reason
+
+
+def test_history_closes_exactly_30_days_after_the_stop_of_a_trial() -> None:
+    lookup = _found(STOPPED_TRIAL, _plan("trial@1"))
+
+    decision = decide_history_read(STOPPED_AT, lookup, ENFORCE, STOPPED_AT + days_of(30))
+
+    assert decision.reason is ReasonCode.HISTORY_CLOSED
 
 
 def test_history_is_readable_when_the_snapshot_cannot_be_read() -> None:

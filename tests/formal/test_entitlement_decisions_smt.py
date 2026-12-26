@@ -3,11 +3,13 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import timedelta
 
 import pytest
 import z3
 
 from limnopulse_core.domain.billing import (
+    LAUNCH_PERIODS,
     BillingBasis,
     BillingFacts,
     BillingStatus,
@@ -28,6 +30,7 @@ from limnopulse_core.domain.entitlement_decisions import (
     TenantEntitlements,
     Verdict,
     decide_action,
+    decide_history_read,
     decide_resource_change,
 )
 from limnopulse_core.domain.plans import PlanVersion, catalog_plan_version
@@ -63,6 +66,7 @@ class Policy:
     net_change_first: bool = True
     trusts_uninitialized: bool = False
     counts_the_net_change: bool = True
+    horizon_from_the_stop: bool = True
 
 
 POLICY = Policy(ACTION_TABLE, GAP_VERDICTS, ALWAYS_APPLIED)
@@ -78,7 +82,12 @@ class Encoding:
         self.included = z3.Bool("plan_includes_action")
         self.initialized = z3.Bool("counter_initialized")
         self.net, self.used, self.limit = z3.Ints("net used limit")
-        self.shape = self.limit >= 0
+        self.age, self.since_stop, self.horizon, self.window = z3.Ints(
+            "age since_stop horizon window"
+        )
+        self.shape = z3.And(
+            self.limit >= 0, self.since_stop >= 0, self.horizon >= 0, self.window >= 0
+        )
 
     def is_action(self, *actions: EntitlementAction) -> z3.BoolRef:
         return z3.Or(*[self.action == Z_ACTION[item] for item in actions])
@@ -93,6 +102,10 @@ class Encoding:
             return within
         return z3.Or(z3.Not(self.initialized), within)
 
+    def _within_stop_window(self) -> z3.BoolRef:
+        age = self.age - self.since_stop if self.policy.horizon_from_the_stop else self.age
+        return z3.And(self.since_stop < self.window, age <= self.horizon)
+
     def _rule(self, rule: Rule) -> z3.ExprRef:
         if rule is Rule.DENY:
             return DENY
@@ -100,6 +113,10 @@ class Encoding:
             return z3.If(self.included, ALLOW, DENY)
         if rule is Rule.WITHIN_QUOTA:
             return z3.If(self._within_quota(), ALLOW, DENY)
+        if rule is Rule.WITHIN_HORIZON:
+            return z3.If(self.age <= self.horizon, ALLOW, DENY)
+        if rule is Rule.AFTER_STOP_WINDOW:
+            return z3.If(self._within_stop_window(), ALLOW, DENY)
         return ALLOW
 
     def verdict(self) -> z3.ExprRef:
@@ -166,6 +183,16 @@ class Encoding:
             self.verdict() != ALLOW,
         )
 
+    def stopped_history_denied_inside_its_bounds(self) -> z3.BoolRef:
+        return z3.And(
+            self.is_action(Action.READ_HISTORY),
+            self.lookup == FOUND,
+            self.is_status(*STOPPED),
+            self.since_stop < self.window,
+            self.age - self.since_stop <= self.horizon,
+            self.verdict() != ALLOW,
+        )
+
     def command_beyond_its_status(self) -> z3.BoolRef:
         automatic = self.is_action(Action.ASSISTED_COMMAND, Action.AUTOMATIC_POLICY)
         return z3.And(
@@ -192,6 +219,7 @@ PROOFS = {
         Encoding.over_the_limit,
         Encoding.uninitialized_counter_denies,
         Encoding.command_beyond_its_status,
+        Encoding.stopped_history_denied_inside_its_bounds,
     )
 }
 
@@ -292,6 +320,10 @@ MUTANTS: dict[str, tuple[Callable[[Policy], Policy], str]] = {
         _cell(Action.AUTOMATIC_POLICY, Status.GRACE, Rule.PER_PLAN),
         "command_beyond_its_status",
     ),
+    "horizon-from-now-after-a-stop": (
+        _flag(horizon_from_the_stop=False),
+        "stopped_history_denied_inside_its_bounds",
+    ),
     "sms-outside-the-plan": (
         _cell(Action.CRITICAL_SMS, Status.ACTIVE, Rule.ALLOW),
         "command_beyond_its_status",
@@ -386,7 +418,7 @@ def test_the_encoding_agrees_with_the_decision_function(
     enforce = mode is EnforcementMode.ENFORCE
     for included in (False, True):
         lookup = _lookup(found, included)
-        for action in set(Action) - {Action.INCREASE_RESOURCE}:
+        for action in set(Action) - {Action.INCREASE_RESOURCE, Action.READ_HISTORY}:
             decision = decide_action(action, lookup, mode, NOW)
             values = [(encoding.included, z3.BoolVal(included))]
             _assert_same(encoding, decision, found, enforce, values)
@@ -413,3 +445,35 @@ def test_the_encoding_agrees_with_the_decision_function(
             *[(symbol, z3.IntVal(value)) for symbol, value in numbers],
         ]
         _assert_same(encoding, decision, found, enforce, values)
+
+
+def _quarters(span: timedelta) -> int:
+    return span // timedelta(hours=6)
+
+
+@pytest.mark.parametrize("mode", EnforcementMode)
+@pytest.mark.parametrize("found", [*Status, *SnapshotGap])
+def test_the_encoding_agrees_with_the_history_decision(
+    found: BillingStatus | SnapshotGap, mode: EnforcementMode
+) -> None:
+    encoding = Encoding(POLICY)
+    enforce = mode is EnforcementMode.ENFORCE
+    lookup = _lookup(found, True)
+    horizon = timedelta(days=_plan(True).entitlements.history_days)
+    window = LAUNCH_PERIODS.history
+    tick = timedelta(hours=6)
+    stopped = found in STOPPED
+    elapsed = (timedelta(days=1), window - tick, window) if stopped else (timedelta(0),)
+    for since_stop in elapsed:
+        at = day(99) + since_stop if stopped else NOW
+        edge = horizon + since_stop
+        for age in (timedelta(0), horizon, horizon + tick, edge, edge + tick):
+            decision = decide_history_read(at - age, lookup, mode, at)
+            spans = (
+                (encoding.age, age),
+                (encoding.since_stop, since_stop),
+                (encoding.horizon, horizon),
+                (encoding.window, window),
+            )
+            values = [(symbol, z3.IntVal(_quarters(span))) for symbol, span in spans]
+            _assert_same(encoding, decision, found, enforce, values)

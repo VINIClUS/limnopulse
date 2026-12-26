@@ -20,6 +20,7 @@ GUARDED = {
     "api_domain": SOURCES["limnopulse_api"] / "domain",
     "api_repositories": SOURCES["limnopulse_api"] / "repositories",
     "api_v2": SOURCES["limnopulse_api"] / "api" / "v2",
+    "workers_domain": SOURCES["limnopulse_workers"] / "domain",
 }
 
 
