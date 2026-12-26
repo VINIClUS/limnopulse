@@ -44,7 +44,7 @@ WAIVED = (Action.INGEST_TELEMETRY, Action.READ_HISTORY, Action.INCREASE_RESOURCE
 
 ActionSort, ACTIONS = z3.EnumSort("Action", [item.name for item in Action])
 StatusSort, STATUSES = z3.EnumSort("Status", [item.name for item in Status])
-VerdictSort, VERDICTS = z3.EnumSort("Verdict", [item.name for item in Verdict])
+_, VERDICTS = z3.EnumSort("Verdict", [item.name for item in Verdict])
 LookupSort, LOOKUPS = z3.EnumSort("Lookup", ["FOUND", "MISSING", "UNAVAILABLE"])
 Z_ACTION = dict(zip(Action, ACTIONS, strict=True))
 Z_STATUS = dict(zip(Status, STATUSES, strict=True))
@@ -180,24 +180,27 @@ class Encoding:
         )
 
 
-PROOFS = (
-    "stopped_sms_or_command",
-    "denied_without_increase",
-    "audit_blocks",
-    "costly_without_a_snapshot",
-    "telemetry_dropped_without_a_recorded_stop",
-    "notification_denied",
-    "over_the_limit",
-    "uninitialized_counter_denies",
-    "command_beyond_its_status",
-)
+PROOFS = {
+    proof.__name__: proof
+    for proof in (
+        Encoding.stopped_sms_or_command,
+        Encoding.denied_without_increase,
+        Encoding.audit_blocks,
+        Encoding.costly_without_a_snapshot,
+        Encoding.telemetry_dropped_without_a_recorded_stop,
+        Encoding.notification_denied,
+        Encoding.over_the_limit,
+        Encoding.uninitialized_counter_denies,
+        Encoding.command_beyond_its_status,
+    )
+}
 
 
 def _violation(policy: Policy, proof: str) -> z3.CheckSatResult:
     encoding = Encoding(policy)
     solver = z3.Solver()
     solver.set("timeout", SOLVER_TIMEOUT_MS)
-    solver.add(encoding.shape, getattr(encoding, proof)())
+    solver.add(encoding.shape, PROOFS[proof](encoding))
     result = solver.check()
     assert result != z3.unknown, solver.reason_unknown()
     return result
@@ -296,7 +299,7 @@ MUTANTS: dict[str, tuple[Callable[[Policy], Policy], str]] = {
 }
 
 
-@pytest.mark.parametrize("proof", PROOFS)
+@pytest.mark.parametrize("proof", sorted(PROOFS))
 def test_the_decision_table_holds(proof: str) -> None:
     assert _violation(POLICY, proof) == z3.unsat
 

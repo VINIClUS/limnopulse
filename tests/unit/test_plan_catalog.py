@@ -198,6 +198,7 @@ def test_an_explicit_enterprise_contract_parses() -> None:
     plan = parse_enterprise_plan_version(_enterprise())
 
     assert plan.plan_version_id == "enterprise@7"
+    assert plan.entitlements.sms.overage is False
     assert plan.model_dump(mode="json") == _enterprise()
 
 

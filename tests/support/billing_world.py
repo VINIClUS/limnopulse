@@ -50,9 +50,22 @@ class BillingWorld:
         )
 
     def run(self, steps: list[Step]) -> None:
+        operations = {
+            "reconcile": self.reconcile,
+            "notify": self.notify,
+            "assign": self.assign,
+            "subscribe": self.subscribe,
+            "renew": self.renew,
+            "pay": self.pay,
+            "void": self.void,
+            "fail": self.fail,
+            "process": self.process,
+            "cancel": self.cancel,
+            "terminate": self.terminate,
+        }
         for step in steps:
             self.clock += step.wait
-            getattr(self, step.operation)(step.target)
+            operations[step.operation](step.target)
 
     def reconcile(self, _: int = 0) -> None:
         before, seen, at = self.account, self.evidence(), day(self.clock)
