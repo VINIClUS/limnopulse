@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from hypothesis import strategies as st
@@ -10,6 +11,9 @@ from scripts.dev.sensor_sim import (
     DeviceIdentity,
     Fault,
     FaultKind,
+    LevelShift,
+    Outage,
+    Silence,
     SimulationConfig,
     load_profiles,
 )
@@ -85,4 +89,42 @@ def health_windows(
         minutes=st.integers(1, 14),
         chosen=st.lists(st.sampled_from(metrics), min_size=min_metrics, max_size=3, unique=True),
         found=fault_sets(kinds) if kinds else st.just(()),
+    )
+
+
+def silences(metrics: Sequence[str], last_step: int) -> st.SearchStrategy[Silence]:
+    return st.builds(
+        Silence,
+        first_step=st.integers(0, last_step),
+        steps=st.none() | st.integers(1, last_step + 1),
+        metric_key=st.none() | st.sampled_from(metrics),
+    )
+
+
+def outages(last_step: int) -> st.SearchStrategy[Outage]:
+    return st.integers(0, last_step - 1).flatmap(
+        lambda first: st.builds(
+            Outage, first_step=st.just(first), steps=st.integers(1, last_step - first)
+        )
+    )
+
+
+def level_shifts(metrics: Sequence[str], last_step: int) -> st.SearchStrategy[LevelShift]:
+    return st.builds(
+        LevelShift,
+        metric_key=st.sampled_from(metrics),
+        relative_change=st.floats(-2.0, 2.0),
+        first_step=st.integers(0, last_step),
+    )
+
+
+@st.composite
+def disturbed(draw: st.DrawFn, configs: st.SearchStrategy[SimulationConfig]) -> SimulationConfig:
+    config = draw(configs)
+    last_step = config.steps - 1
+    return replace(
+        config,
+        silences=tuple(draw(st.lists(silences(config.metrics, last_step), max_size=3))),
+        outage=draw(st.none() | outages(last_step)) if last_step else None,
+        level_shift=draw(st.none() | level_shifts(config.metrics, last_step)),
     )

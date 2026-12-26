@@ -32,7 +32,7 @@ from limnopulse_core.domain.health import (
 from limnopulse_core.domain.ingestion import ConnectorHealth
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
 from limnopulse_core.domain.telemetry_v2 import StoredObservation
-from scripts.dev.sensor_sim import SimulationConfig
+from scripts.dev.sensor_sim import Outage, SimulationConfig
 from tests.support.health_evidence import (
     ACCOUNT,
     CADENCE,
@@ -52,14 +52,15 @@ from tests.support.health_evidence import (
     verdict_series,
     with_observed_at,
 )
-from tests.support.sensor_sim_strategies import health_windows
+from tests.support.sensor_sim_strategies import disturbed, health_windows
 
 METRICS = (OXYGEN, SALINITY, "water.ph", "device.rssi")
 WATER_METRICS = ("water.temperature", "water.ph", OXYGEN, SALINITY)
 ages = st.integers(0, 150 * 60).map(lambda seconds: timedelta(seconds=seconds))
 faulty_windows = health_windows(NOW).map(simulated_readings)
 steady_windows = health_windows(NOW, kinds=()).map(simulated_readings)
-windows = faulty_windows | steady_windows
+disturbed_windows = disturbed(health_windows(NOW)).map(simulated_readings)
+windows = faulty_windows | steady_windows | disturbed_windows
 marks = st.none() | ages.map(lambda age: NOW - age)
 reasons = st.builds(
     HealthReason,
@@ -414,3 +415,23 @@ def test_a_capability_is_available_only_when_declared_readable_and_reporting(
     )
     if declared.availability is CapabilityAvailability.UNAVAILABLE:
         assert result is CapabilityAvailability.UNAVAILABLE
+
+
+@given(st.integers(0, 2**32 - 1), st.integers(1, 20), st.integers(3, 23), st.integers(0, 4))
+def test_a_buffered_reconnection_needs_two_more_receipts_to_be_fresh(
+    seed: int, before: int, steps: int, after: int
+) -> None:
+    total = before + steps + 1 + after
+    config = SimulationConfig(
+        seed=seed,
+        steps=total,
+        interval=CADENCE,
+        start=NOW - CADENCE * (total - 1),
+        outage=Outage(before, steps),
+    )
+    result = assessed(simulated_readings(config))
+    stale = HealthReasonCode.TELEMETRY_STALE
+    unproven = HealthReasonCode.FRESHNESS_INCONCLUSIVE
+
+    assert (result.state is HealthState.HEALTHY) == (after >= 2)
+    assert bool(codes(result) & {stale, unproven}) == (after < 2)
