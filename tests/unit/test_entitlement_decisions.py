@@ -256,6 +256,23 @@ def test_a_request_is_denied_as_a_whole_and_names_the_dimension() -> None:
     assert decision.dimension is QuotaDimension.SITES
 
 
+@pytest.mark.parametrize(
+    ("nets", "used", "status", "verdict"),
+    [
+        ((1, -1), 99, Status.GRACE, Verdict.ALLOW),
+        ((2, -1), 24, Status.ACTIVE, Verdict.ALLOW),
+        ((1, 1), 24, Status.ACTIVE, Verdict.DENY),
+    ],
+)
+def test_the_changes_of_one_dimension_are_added_up(
+    nets: tuple[int, int], used: int, status: BillingStatus, verdict: Verdict
+) -> None:
+    counter = _counter(used)
+    changes = [change for net in nets for change in _devices(net, counter)]
+
+    assert decide_resource_change(changes, _with(status), ENFORCE, NOW).verdict is verdict
+
+
 def test_only_the_counted_dimensions_have_a_tenant_limit() -> None:
     entitlements = _plan("farm@1").entitlements
     limited = {item for item in QuotaDimension if tenant_limit(entitlements, item) is not None}

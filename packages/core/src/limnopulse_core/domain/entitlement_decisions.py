@@ -1,5 +1,5 @@
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -265,7 +265,12 @@ def decide_resource_change(
     periods: BillingPeriods = LAUNCH_PERIODS,
 ) -> EntitlementDecision:
     action = EntitlementAction.INCREASE_RESOURCE
-    increases = [change for change in changes if change.net > 0]
+    nets: dict[QuotaDimension, ResourceChange] = {}
+    for change in changes:
+        earlier = nets.get(change.dimension)
+        net = change.net if earlier is None else earlier.net + change.net
+        nets[change.dimension] = replace(change, net=net)
+    increases = [change for change in nets.values() if change.net > 0]
     if not increases:
         return EntitlementDecision(
             action, Verdict.ALLOW, is_applied(action, mode), ReasonCode.NO_NET_INCREASE
