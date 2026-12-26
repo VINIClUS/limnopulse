@@ -1,0 +1,161 @@
+{
+  "catalog_digest": "cd64843b2a35a09ceedcc91ef250dcc0dabbfeb3878fcba180af663591db39d8",
+  "plan_versions": [
+    {
+      "plan_version_id": "trial@1",
+      "digest": "6d7123682874dd835237070467366b99339731608eae97267e6348a9943086a8",
+      "plan_key": "trial",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 1,
+        "devices_max": 2,
+        "components_max": 4,
+        "connector_accounts_max": 0,
+        "active_alert_rules_max": 3,
+        "history_days": 7,
+        "push_destinations_per_user_max": 1,
+        "sms": {
+          "critical": false,
+          "monthly_messages_max": 0,
+          "monthly_budget_minor": 0,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 0,
+          "overage": false
+        },
+        "manual_commands": false,
+        "assisted_commands": false,
+        "automatic_policies": false
+      }
+    },
+    {
+      "plan_version_id": "starter@1",
+      "digest": "7915cf75133c6b7eb61010139abd7f8fec7f4fe8158e30f7bdf844e17b496ca2",
+      "plan_key": "starter",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 1,
+        "devices_max": 5,
+        "components_max": 15,
+        "connector_accounts_max": 0,
+        "active_alert_rules_max": 20,
+        "history_days": 30,
+        "push_destinations_per_user_max": 2,
+        "sms": {
+          "critical": false,
+          "monthly_messages_max": 0,
+          "monthly_budget_minor": 0,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 0,
+          "overage": false
+        },
+        "manual_commands": false,
+        "assisted_commands": false,
+        "automatic_policies": false
+      }
+    },
+    {
+      "plan_version_id": "farm@1",
+      "digest": "ffc2d5cf4deebbf3776f240dd75aeffc03b8e2d9c314a3584e6527f9fc55923a",
+      "plan_key": "farm",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 3,
+        "devices_max": 25,
+        "components_max": 75,
+        "connector_accounts_max": 1,
+        "active_alert_rules_max": 100,
+        "history_days": 90,
+        "push_destinations_per_user_max": 3,
+        "sms": {
+          "critical": true,
+          "monthly_messages_max": 10,
+          "monthly_budget_minor": 50,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 5,
+          "overage": false
+        },
+        "manual_commands": true,
+        "assisted_commands": false,
+        "automatic_policies": false
+      }
+    },
+    {
+      "plan_version_id": "pro@1",
+      "digest": "1f63797a49bbb23029c4a566094b7a7cb0636acd105a901507a31e036842ee1f",
+      "plan_key": "pro",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 10,
+        "devices_max": 100,
+        "components_max": 300,
+        "connector_accounts_max": 5,
+        "active_alert_rules_max": 500,
+        "history_days": 365,
+        "push_destinations_per_user_max": 5,
+        "sms": {
+          "critical": true,
+          "monthly_messages_max": 50,
+          "monthly_budget_minor": 250,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 5,
+          "overage": false
+        },
+        "manual_commands": true,
+        "assisted_commands": true,
+        "automatic_policies": false
+      }
+    },
+    {
+      "plan_version_id": "business@1",
+      "digest": "ecca7451675943e9482d256570067f9bd6e4790c0ed914dee8c402a419331629",
+      "plan_key": "business",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 50,
+        "devices_max": 500,
+        "components_max": 1500,
+        "connector_accounts_max": 20,
+        "active_alert_rules_max": 2000,
+        "history_days": 730,
+        "push_destinations_per_user_max": 10,
+        "sms": {
+          "critical": true,
+          "monthly_messages_max": 250,
+          "monthly_budget_minor": 1250,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 5,
+          "overage": false
+        },
+        "manual_commands": true,
+        "assisted_commands": true,
+        "automatic_policies": false
+      }
+    },
+    {
+      "plan_version_id": "grandfathered@1",
+      "digest": "fc92c211ef78a537076e465a335502b0b237c4da3aad7126355497c5467dcc51",
+      "plan_key": "grandfathered",
+      "version": 1,
+      "entitlements": {
+        "sites_max": 50,
+        "devices_max": 500,
+        "components_max": 1500,
+        "connector_accounts_max": 20,
+        "active_alert_rules_max": 2000,
+        "history_days": 730,
+        "push_destinations_per_user_max": 10,
+        "sms": {
+          "critical": false,
+          "monthly_messages_max": 0,
+          "monthly_budget_minor": 0,
+          "monthly_budget_currency": "USD",
+          "max_price_per_message_minor": 0,
+          "overage": false
+        },
+        "manual_commands": false,
+        "assisted_commands": false,
+        "automatic_policies": false
+      }
+    }
+  ]
+}
