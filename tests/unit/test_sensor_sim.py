@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import re
@@ -47,6 +48,9 @@ from scripts.dev.sensor_sim import (
     Fault,
     FaultKind,
     Frame,
+    LevelShift,
+    Outage,
+    Silence,
     SimulationConfig,
     deliveries,
     iot_delivery,
@@ -56,7 +60,14 @@ from scripts.dev.sensor_sim import (
     send_deliveries,
     simulate,
 )
-from tests.support.sensor_sim_strategies import device_identities, simulation_configs
+from tests.support.sensor_sim_strategies import (
+    device_identities,
+    disturbed,
+    level_shifts,
+    outages,
+    silences,
+    simulation_configs,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "dev" / "sensor_sim.py"
@@ -64,6 +75,23 @@ PROFILES = load_profiles()
 COMPONENT = "cmp_" + "3" * 32
 STREAM_NAME = "lp-local-telemetry"
 EVERY_FAULT = [f"{kind.value}:0.3" for kind in FaultKind]
+
+
+PINNED_FAULTS = [
+    argument
+    for kind in (
+        "noise",
+        "drift",
+        "spike",
+        "stuck",
+        "gap",
+        "duplicate",
+        "out_of_order",
+        "clock_skew",
+        "out_of_range",
+    )
+    for argument in ("--fault", f"{kind}:0.3")
+]
 
 
 def run_script(*arguments: str, hash_seed: str) -> subprocess.CompletedProcess[bytes]:
@@ -643,3 +671,218 @@ def test_the_excursion_option_reaches_the_emitted_messages(
         if observation["metric_key"] == "water.ph"
     ]
     assert values[1] == 4.5 and values[0] > 6 and values[2] > 6
+
+
+@pytest.mark.parametrize(
+    ("arguments", "digest"),
+    [
+        (
+            ["--seed", "1", "--steps", "40"],
+            "58ec53796445fc56a62b013e244b05f647a1483662aa3107b96a76ac4ebd737f",
+        ),
+        (
+            ["--seed", "20261209", "--steps", "60", *PINNED_FAULTS],
+            "8517d38c1c6b25af0237a7ddbc5fc73e1a387022a019b819e967069295897147",
+        ),
+        (
+            ["--seed", "7", "--steps", "40", "--excursion", "water.ph:4.5:10:5"]
+            + ["--fault", "duplicate:0.3"],
+            "33d8f3729fb42c578f550b45170dc6ccdf38afa81c76fe2dd448ad3211c7973d",
+        ),
+        (
+            ["--seed", "3", "--steps", "30", "--interval-seconds", "300", "--no-sequence"]
+            + ["--metrics", "water.salinity,device.rssi", "--component-id", COMPONENT],
+            "4d3af03aa905633912c27effca550734c9a805cfd9d5155d073acc9b12d50e1d",
+        ),
+    ],
+    ids=["plain", "every-fault", "excursion", "identity"],
+)
+def test_a_run_without_the_health_faults_keeps_the_bytes_it_had_before_them(
+    arguments: list[str], digest: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--emit", "jsonl", *arguments]) == 0
+
+    assert hashlib.sha256(capsys.readouterr().out.encode()).hexdigest() == digest
+
+
+@settings(max_examples=60)
+@given(disturbed(simulation_configs()), device_identities())
+def test_a_disturbed_run_is_deterministic_and_honours_the_ingress_contract(
+    config: SimulationConfig, identity: DeviceIdentity
+) -> None:
+    frames = simulate(config)
+
+    assert simulate(config) == frames
+    assert [frame.index for frame in frames] == list(range(len(frames)))
+    for frame in frames:
+        message = ProviderIngressMessage.model_validate(iot_delivery(frame, identity)["message"])
+        batch = ProviderObservationBatch.model_validate_json(message.payload())
+        assert len(batch.observations) == len(frame.readings) >= 1
+
+
+@settings(deadline=None)
+@given(simulation_configs(), st.data())
+def test_a_silence_only_removes_the_readings_it_covers(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    silence = data.draw(silences(config.metrics, config.steps - 1))
+    expected = [
+        (frame, kept)
+        for frame in simulate(config)
+        if (
+            kept := tuple(
+                item for item in frame.readings if not silence.covers(frame.step, item.metric_key)
+            )
+        )
+    ]
+    silenced = simulate(replace(config, silences=(silence,)))
+
+    assert [replace(frame, index=0) for frame in silenced] == [
+        replace(frame, index=0, readings=kept) for frame, kept in expected
+    ]
+
+
+@settings(deadline=None)
+@given(simulation_configs().filter(lambda config: config.steps > 1), st.data())
+def test_an_outage_delays_the_buffered_readings_to_one_reconnection_receipt(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    outage = data.draw(outages(config.steps - 1))
+    plain = [replace(frame, index=0) for frame in simulate(config)]
+    frames = [replace(frame, index=0) for frame in simulate(replace(config, outage=outage))]
+    held = [frame for frame in frames if outage.covers(frame.step)]
+    reconnection = config.start + config.interval * outage.reconnection_step
+
+    assert [frame for frame in frames if not outage.covers(frame.step)] == [
+        frame for frame in plain if not outage.covers(frame.step)
+    ]
+    assert [(frame.step, frame.observed_at, frame.readings) for frame in held] == [
+        (frame.step, frame.observed_at, frame.readings)
+        for frame in plain
+        if outage.covers(frame.step)
+    ]
+    assert len({frame.received_at for frame in held}) <= 1
+    for frame in held:
+        delay = frame.received_at - reconnection
+        assert timedelta(milliseconds=200) <= delay <= timedelta(seconds=3)
+
+
+def test_an_outage_flushes_its_buffer_with_the_reconnection_message() -> None:
+    config = SimulationConfig(seed=7, steps=8, outage=Outage(2, 3))
+    frames = simulate(config)
+
+    assert [frame.step for frame in frames] == list(range(8))
+    assert len({frame.received_at for frame in frames[2:6]}) == 1
+    assert len({frame.received_at for frame in frames}) == 5
+
+
+@settings(deadline=None)
+@given(simulation_configs(), st.data())
+def test_a_level_shift_only_moves_its_metric_from_its_first_step(
+    config: SimulationConfig, data: st.DataObject
+) -> None:
+    shift = data.draw(level_shifts(config.metrics, config.steps - 1))
+    profile = PROFILES[shift.metric_key]
+    plain = simulate(config)
+    shifted = simulate(replace(config, level_shift=shift))
+
+    assert len(plain) == len(shifted)
+    for before, after in zip(plain, shifted, strict=True):
+        assert replace(after, readings=before.readings) == before
+        for old, new in zip(before.readings, after.readings, strict=True):
+            moved = shift.covers(after.step, new.metric_key)
+            if moved and FaultKind.OUT_OF_RANGE not in old.faults:
+                target = profile.clamp(old.value * (1.0 + shift.relative_change))
+                assert new == replace(old, value=profile.emitted(target))
+            else:
+                assert new == old
+
+
+def test_a_live_run_sends_the_buffered_readings_at_the_reconnection() -> None:
+    stream = _Stream()
+    start = datetime(2030, 1, 1, tzinfo=UTC)
+    elapsed: list[float] = []
+
+    assert (
+        main(
+            ["--steps", "5", "--start", "2030-01-01T00:00:00Z", "--outage", "1:2"]
+            + ["--stream-name", STREAM_NAME],
+            client_factory=lambda: stream,
+            clock=lambda: start + timedelta(seconds=sum(elapsed)),
+            sleep=elapsed.append,
+        )
+        == 0
+    )
+    assert elapsed == [180.0, 60.0]
+    assert len(stream.puts) == 5
+
+
+@pytest.mark.parametrize(
+    ("arguments", "found"),
+    [
+        (["--silence", "2"], [(0, 3), (1, 3)]),
+        (["--silence", "2:1"], [(0, 3), (1, 3), (3, 3)]),
+        (["--silence", "2::water.ph"], [(0, 3), (1, 3), (2, 2), (3, 2)]),
+        (["--silence", "0:1", "--silence", "2:1:water.ph"], [(1, 3), (2, 2), (3, 3)]),
+    ],
+)
+def test_the_silence_option_reaches_the_emitted_messages(
+    arguments: list[str], found: list[tuple[int, int]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--emit", "jsonl", "--steps", "4", *arguments]) == 0
+
+    emitted = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [
+        (item["step"], len(item["device_payload"]["observations"])) for item in emitted
+    ] == found
+
+
+def test_the_level_shift_option_reaches_the_emitted_messages(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = ["--emit", "jsonl", "--steps", "4", "--metrics", "water.dissolved_oxygen"]
+    assert main([*arguments, "--level-shift", "water.dissolved_oxygen:0.7:2"]) == 0
+
+    values = [
+        json.loads(line)["device_payload"]["observations"][0]["value"]
+        for line in capsys.readouterr().out.splitlines()
+    ]
+    assert max(values[:2]) < 8 < min(values[2:])
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--silence", "-1"],
+        ["--silence", "1:0"],
+        ["--silence", "x"],
+        ["--silence", "1:2:water.turbidity"],
+        ["--silence", "1:2:water.ph:3"],
+        ["--outage", "1"],
+        ["--outage", "1:0"],
+        ["--outage", "-1:2"],
+        ["--outage", "1:9"],
+        ["--level-shift", "water.ph:0.5"],
+        ["--level-shift", "water.ph:nan:1"],
+        ["--level-shift", "water.ph:0.5:-1"],
+        ["--level-shift", "water.turbidity:0.5:1"],
+    ],
+)
+def test_an_unusable_health_fault_is_a_usage_error(arguments: list[str]) -> None:
+    option, value = arguments
+    with pytest.raises(SystemExit) as raised:
+        main(["--emit", "jsonl", "--steps", "10", f"{option}={value}"])
+
+    assert raised.value.code == 2
+
+
+def test_every_health_fault_changes_the_fingerprint() -> None:
+    config = SimulationConfig(seed=7)
+    changed = [
+        replace(config, silences=(Silence(2),)),
+        replace(config, silences=(Silence(2, 1),)),
+        replace(config, outage=Outage(1, 2)),
+        replace(config, level_shift=LevelShift("water.ph", 0.2, 3)),
+    ]
+
+    assert len({item.fingerprint() for item in [config, *changed]}) == len(changed) + 1
