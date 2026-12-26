@@ -132,6 +132,7 @@ EVIDENCE: dict[str, tuple[Proof, ...]] = {
         Proof(
             THIS,
             (
+                "test_only_the_classifier_builds_a_point_quality",
                 "test_no_writer_names_a_quality_state_outside_the_policy",
                 "test_the_writer_check_catches_a_planted_state",
             ),
@@ -375,7 +376,12 @@ PROOFS = tuple(
 def _python_problems(source: str, names: tuple[str, ...]) -> list[str]:
     tree = ast.parse(source)
     tests = _top_level_tests(tree)
-    problems = ["the module is skipped"] if _module_marks(tree) & SKIPPING_MARKERS else []
+    skipped = _module_marks(tree) & SKIPPING_MARKERS or any(
+        _skipping_calls(node)
+        for node in tree.body
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+    )
+    problems = ["the module is skipped"] if skipped else []
     for name in names:
         node = tests.get(name)
         if node is None:
@@ -403,7 +409,11 @@ def _go_problems(source: str, names: tuple[str, ...]) -> list[str]:
 
 def _frontend_problems(source: str, names: tuple[str, ...]) -> list[str]:
     declared = set(re.findall(r'^\s*it\(\s*"([^"]+)"', source, re.MULTILINE))
-    return [f"{name} is missing" for name in names if name not in declared]
+    skipped = re.search(r"\b(?:describe|it|test)\.(?:skip|only|todo)", source)
+    return [
+        *(["the module is skipped"] if skipped else []),
+        *(f"{name} is missing" for name in names if name not in declared),
+    ]
 
 
 def problems_of(root: Path, proof: Proof) -> list[str]:
@@ -443,7 +453,6 @@ def test_every_named_test_exists_and_runs(proof: Proof) -> None:
         ("a_test.go", "// func TestNamed(t *testing.T) {\n// }\n", "named is missing"),
         ("a_test.go", "func TestNamed(t *testing.T) {\n\tt.Skip()\n}\n", "named is skipped"),
         ("a.test.ts", 'it("other", () => {});\n', "named is missing"),
-        ("a.test.ts", 'it.skip("named", () => {});\n', "named is missing"),
         ("a.test.ts", '// it("named", () => {});\n', "named is missing"),
     ],
 )
@@ -454,6 +463,25 @@ def test_a_missing_or_skipped_test_is_caught(
     (tmp_path / path).write_text(source, encoding="utf-8")
 
     assert problems_of(tmp_path, Proof(path, (name,))) == [problem.replace("named", name)]
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("test_a.py", "pytestmark = pytest.mark.skip\ndef test_named() -> None: ...\n"),
+        (
+            "test_a.py",
+            "pytest.skip('no', allow_module_level=True)\ndef test_named() -> None: ...\n",
+        ),
+        ("test_a.py", "z3 = pytest.importorskip('z3')\ndef test_named() -> None: ...\n"),
+        ("a.test.ts", 'describe.skip("all", () => {\n  it("test_named", () => {});\n});\n'),
+        ("a.test.ts", 'it("test_named", () => {});\nit.only("other", () => {});\n'),
+    ],
+)
+def test_a_skipped_module_is_caught(tmp_path: Path, path: str, source: str) -> None:
+    (tmp_path / path).write_text(source, encoding="utf-8")
+
+    assert problems_of(tmp_path, Proof(path, ("test_named",))) == ["the module is skipped"]
 
 
 def test_a_missing_file_is_caught(tmp_path: Path) -> None:
@@ -514,6 +542,16 @@ def quality_offences(relative: str, source: str) -> set[str]:
         ):
             offences.add(f"writes {node.value}")
     return offences
+
+
+def test_only_the_classifier_builds_a_point_quality() -> None:
+    builders = {
+        path.relative_to(ROOT).as_posix()
+        for path in sorted((ROOT / "packages").glob("*/src/**/*.py"))
+        if "builds ObservationQuality" in quality_offences("", path.read_text(encoding="utf-8"))
+    }
+
+    assert builders == {CLASSIFIER}
 
 
 def test_no_writer_names_a_quality_state_outside_the_policy() -> None:
