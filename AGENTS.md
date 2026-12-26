@@ -85,10 +85,17 @@ case that proves the checker catches it. Existing examples:
 
 ### Sensor simulation
 
-A change to ingestion, telemetry parsing, deduplication or alert evaluation adds or
-extends a scenario driven by `scripts/dev/sensor_sim.py` (seeded, with a fault model)
-and runs it under `make verify-ingestion`. Property tests use the simulator's
+A change to ingestion, telemetry parsing, deduplication, health rules or alert evaluation
+adds or extends a scenario driven by `scripts/dev/sensor_sim.py` (seeded, with a fault
+model) and runs it under `make verify-ingestion`. Property tests use the simulator's
 hypothesis strategy instead of hand-built payloads.
+
+### Health rules
+
+Health is derived on read from received evidence (ADR-026). Changing a limit in
+`limnopulse_core.domain.health` is a new policy version, never an edit of
+`health-policy@1`. Nothing that writes telemetry imports the health rules, and missing or
+truncated evidence never reads as `healthy`.
 
 ### Property-based testing
 
