@@ -8,6 +8,7 @@ from limnopulse_api.services.notification_inbox import (
     NotificationInboxService,
     SubscriberDirectory,
 )
+from limnopulse_core.repositories.calibrations import CalibrationRepository
 from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
@@ -53,6 +54,11 @@ def get_component_reader(request: Request) -> ComponentReader:
     return reader
 
 
+def get_calibration_repository(request: Request) -> CalibrationRepository:
+    repository: CalibrationRepository = _get_state_dependency(request, "calibration_repository")
+    return repository
+
+
 def get_integration_repository(request: Request) -> IntegrationRepository:
     repository: IntegrationRepository = _get_state_dependency(request, "integration_repository")
     return repository
@@ -81,5 +87,6 @@ DeviceComponentRepositoryDep = Annotated[
 ]
 DeviceReaderDep = Annotated[DeviceReader, Depends(get_device_reader)]
 ComponentReaderDep = Annotated[ComponentReader, Depends(get_component_reader)]
+CalibrationRepositoryDep = Annotated[CalibrationRepository, Depends(get_calibration_repository)]
 IntegrationRepositoryDep = Annotated[IntegrationRepository, Depends(get_integration_repository)]
 DeploymentRepositoryDep = Annotated[DeploymentRepository, Depends(get_deployment_repository)]

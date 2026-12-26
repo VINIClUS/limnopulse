@@ -10,6 +10,7 @@ from starlette._utils import get_route_path
 
 from limnopulse_api.api.v2.routers import (
     assets,
+    calibrations,
     components,
     deployments,
     device_credentials,
@@ -31,6 +32,7 @@ def build_v2_router() -> APIRouter:
     v2_router.include_router(assets.router)
     v2_router.include_router(devices.router)
     v2_router.include_router(components.router)
+    v2_router.include_router(calibrations.router)
     v2_router.include_router(integrations.router)
     v2_router.include_router(deployments.router)
     v2_router.include_router(metric_definitions.router)
