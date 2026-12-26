@@ -5,11 +5,25 @@ import { describeDeviceHealth } from "../lib/deviceHealth";
 import { createLimiter } from "../lib/limit";
 const MAX_DEVICES = 20;
 const REFRESH_INTERVAL = 5 * 60000;
+const REGISTRATION = new Map([
+  ["active", "Cadastro ativo"],
+  ["provisioning", "Cadastro em ativação"],
+  ["suspended", "Cadastro suspenso"],
+  ["decommissioned", "Cadastro desativado"],
+]);
 const limitHealth = createLimiter(4);
 function situationText(
-  query: { isError: boolean; data: DeviceHealth | undefined } | undefined,
+  query:
+    | {
+        isError: boolean;
+        fetchStatus: "fetching" | "paused" | "idle";
+        data: DeviceHealth | undefined;
+      }
+    | undefined,
 ) {
   if (!query) return "Situação não consultada";
+  if (query.fetchStatus === "paused")
+    return "Situação não disponível sem conexão com a internet";
   if (query.isError) return "Situação não disponível";
   return query.data
     ? describeDeviceHealth(query.data)
@@ -47,7 +61,7 @@ function DeviceRows({
       {devices.map((device, index) => (
         <p key={device.device_id}>
           <strong>{device.name}</strong> ·{" "}
-          {device.status === "active" ? "Cadastro ativo" : device.status} ·{" "}
+          {REGISTRATION.get(device.status) ?? "Cadastro em outra situação"} ·{" "}
           {situationText(health[index])}
         </p>
       ))}

@@ -3,16 +3,15 @@ import type { DeviceHealth } from "./api";
 const NOT_ENOUGH = "Sem informações suficientes para avaliar";
 const RECEIVING_NOT_ENOUGH =
   "Dados recebidos, mas ainda sem informações suficientes para avaliar";
+const ATTENTION = "Requer atenção";
 const PROBLEM = "Com problema";
 const FINDING_STATES = new Map([
-  ["warning", "Requer atenção"],
+  ["warning", ATTENTION],
   ["degraded", PROBLEM],
   ["unreliable", PROBLEM],
   ["failed", PROBLEM],
 ]);
 const FINDINGS = new Map([
-  ["telemetry_lost", "sem leituras recentes"],
-  ["telemetry_stale", "leituras atrasadas"],
   ["values_out_of_range", "valores fora da faixa esperada"],
   ["repeated_jumps", "variações bruscas repetidas"],
 ]);
@@ -30,6 +29,38 @@ const CALIBRATION = new Map([
   ["calibration_overdue", "Calibração vencida"],
   ["calibration_unknown", "Calibração sem registro"],
 ]);
+
+const counted = (count: number, one: string, many: string) =>
+  count ? [`${count} ${count === 1 ? one : many}`] : [];
+
+function silenceTexts(components: DeviceHealth["components"]) {
+  let stopped = 0;
+  let late = 0;
+  let lateMetrics = 0;
+  for (const { reasons } of components) {
+    const stale = reasons.filter((item) => item.code === "telemetry_stale");
+    if (reasons.some((item) => item.code === "telemetry_lost")) stopped += 1;
+    else if (stale.some((item) => item.metric_key === null)) late += 1;
+    else lateMetrics += new Set(stale.map((item) => item.metric_key)).size;
+  }
+  return [
+    ...counted(
+      stopped,
+      "sensor parou de enviar leituras",
+      "sensores pararam de enviar leituras",
+    ),
+    ...counted(
+      late,
+      "sensor com leituras atrasadas",
+      "sensores com leituras atrasadas",
+    ),
+    ...counted(
+      lateMetrics,
+      "medida com leituras atrasadas",
+      "medidas com leituras atrasadas",
+    ),
+  ];
+}
 
 function offlineText(since: string | null) {
   const at = since === null ? NaN : Date.parse(since);
@@ -49,10 +80,9 @@ export function describeDeviceHealth(health: DeviceHealth): string {
   );
   const present = (labels: Map<string, string>) =>
     [...labels].filter(([code]) => codes.has(code)).map(([, label]) => label);
-  const explained = (text: string, labels: Map<string, string>) => {
-    const details = present(labels);
-    return details.length ? `${text}: ${details.join(", ")}` : text;
-  };
+  const explained = (text: string, details: string[]) =>
+    details.length ? `${text}: ${details.join(", ")}` : text;
+  const findings = [...silenceTexts(health.components), ...present(FINDINGS)];
   const receiving = health.dimensions.some(
     (item) => item.dimension === "connectivity" && item.status === "ok",
   );
@@ -61,7 +91,7 @@ export function describeDeviceHealth(health: DeviceHealth): string {
   const situation = () => {
     if (offline) return [offlineText(offline.last_at)];
     if (finding)
-      return [...(receiving ? ["Online"] : []), explained(finding, FINDINGS)];
+      return [...(receiving ? ["Online"] : []), explained(finding, findings)];
     if (health.state === "healthy" && receiving)
       return ["Online", "Sem problemas detectados"];
     return [
@@ -69,8 +99,9 @@ export function describeDeviceHealth(health: DeviceHealth): string {
         health.state === "unknown" && receiving
           ? RECEIVING_NOT_ENOUGH
           : NOT_ENOUGH,
-        MISSING,
+        present(MISSING),
       ),
+      ...(findings.length ? [explained(ATTENTION, findings)] : []),
     ];
   };
   return [...situation(), ...present(CALIBRATION)].join(" · ");

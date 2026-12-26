@@ -89,6 +89,7 @@ export const createNotificationSession = (
   });
 type HealthReason = {
   code: string;
+  metric_key: string | null;
   last_at: string | null;
 };
 export type DeviceHealth = {

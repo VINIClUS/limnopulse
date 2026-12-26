@@ -8,12 +8,13 @@ import {
 } from "@testing-library/react";
 import {
   focusManager,
+  onlineManager,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const { api, v2, getDeviceHealth, createNotificationSession, providers } =
   vi.hoisted(() => ({
     api: vi.fn(),
@@ -88,7 +89,10 @@ const observation = (
   component_id: componentId,
   quality: { state: "valid", flags: [], provenance: [] },
 });
-const listDevices = (count: number) => {
+const listDevices = (
+  count: number,
+  statusOf: (index: number) => string = () => "active",
+) => {
   const fallback = api.getMockImplementation()!;
   api.mockImplementation((path: string) =>
     path === "/tenants/tnt_1/devices"
@@ -98,7 +102,7 @@ const listDevices = (count: number) => {
             default_component_id: `cmp_${index + 1}`,
             pond_id: "pond_1",
             name: `Sensor ${index + 1}`,
-            status: "active",
+            status: statusOf(index),
           })),
         })
       : fallback(path),
@@ -117,6 +121,11 @@ const healthOf = (
 const deviceSummary = (count: number) =>
   screen.findByText(`Dispositivos (${count})`);
 const deviceRow = (name: string) => screen.getByText(name).closest("p")!;
+afterEach(() => {
+  vi.useRealTimers();
+  onlineManager.setOnline(true);
+  focusManager.setFocused(undefined);
+});
 beforeEach(() => {
   vi.clearAllMocks();
   getDeviceHealth.mockReset();
@@ -588,5 +597,75 @@ it("asks again on return to the page only when the answer is old", async () => {
   );
   await leaveAndReturn();
   expect(getDeviceHealth).toHaveBeenCalledTimes(2);
-  focusManager.setFocused(undefined);
+});
+it("hides an old good answer while the browser has no connection", async () => {
+  listDevices(1);
+  getDeviceHealth.mockResolvedValue(healthOf("healthy", "ok"));
+  const queryClient = renderDashboard();
+  fireEvent.click(await deviceSummary(1));
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent("Online"),
+  );
+  act(() => onlineManager.setOnline(false));
+  void queryClient.refetchQueries({ queryKey: ["device-health"] });
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent(
+      "Situação não disponível sem conexão com a internet",
+    ),
+  );
+  expect(deviceRow("Sensor 1")).not.toHaveTextContent("Online");
+  expect(getDeviceHealth).toHaveBeenCalledTimes(1);
+  act(() => onlineManager.setOnline(true));
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent("Online"),
+  );
+  expect(getDeviceHealth).toHaveBeenCalledTimes(2);
+});
+it("refreshes an open list every five minutes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  listDevices(1);
+  getDeviceHealth
+    .mockResolvedValueOnce(healthOf("healthy", "ok"))
+    .mockResolvedValue(
+      healthOf("failed", "attention", [
+        { code: "device_offline", last_at: null },
+      ]),
+    );
+  renderDashboard();
+  fireEvent.click(await deviceSummary(1));
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent("Online"),
+  );
+  await act(() => vi.advanceTimersByTimeAsync(4 * 60000));
+  expect(getDeviceHealth).toHaveBeenCalledTimes(1);
+  await act(() => vi.advanceTimersByTimeAsync(61000));
+  expect(getDeviceHealth).toHaveBeenCalledTimes(2);
+  await waitFor(() =>
+    expect(deviceRow("Sensor 1")).toHaveTextContent("Offline"),
+  );
+});
+it("writes the registration status in Portuguese", async () => {
+  const statuses = [
+    "active",
+    "provisioning",
+    "suspended",
+    "decommissioned",
+    "hibernating",
+  ];
+  listDevices(statuses.length, (index) => statuses[index]);
+  getDeviceHealth.mockResolvedValue(healthOf("unknown", "not_evaluated"));
+  renderDashboard();
+  fireEvent.click(await deviceSummary(statuses.length));
+  await waitFor(() => expect(deviceRow("Sensor 1")).toBeInTheDocument());
+  [
+    "Cadastro ativo",
+    "Cadastro em ativação",
+    "Cadastro suspenso",
+    "Cadastro desativado",
+    "Cadastro em outra situação",
+  ].forEach((text, index) =>
+    expect(deviceRow(`Sensor ${index + 1}`)).toHaveTextContent(
+      `Sensor ${index + 1} · ${text} ·`,
+    ),
+  );
 });

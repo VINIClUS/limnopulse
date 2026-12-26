@@ -16,6 +16,8 @@ const CODES = [
   "device_never_reported",
   "device_suspended",
   "telemetry_stale",
+  "telemetry_lost",
+  "repeated_jumps",
   "values_out_of_range",
   "calibration_unknown",
   "calibration_overdue",
@@ -30,6 +32,10 @@ const oneOf = (known: string[]) =>
 const reasons = fc.array(
   fc.record({
     code: oneOf(CODES),
+    metric_key: fc.oneof(
+      fc.constant(null),
+      fc.constantFrom("water.ph", "water.temperature"),
+    ),
     last_at: fc.oneof(
       fc.constant(null),
       fc.string(),
@@ -76,8 +82,13 @@ const assessment = (changes: Partial<DeviceHealth> = {}): DeviceHealth => ({
   components: [],
   ...changes,
 });
-const reason = (code: string, last_at: string | null = null) => ({
+const reason = (
+  code: string,
+  last_at: string | null = null,
+  metric_key: string | null = null,
+) => ({
   code,
+  metric_key,
   last_at,
 });
 
@@ -109,6 +120,27 @@ describe("describeDeviceHealth", () => {
       if (health.state !== "unknown" && STATES.includes(health.state)) return;
       expect(text).toMatch(/sem informações suficientes para avaliar/i);
       expect(text).not.toMatch(/online|offline|sem problemas/i);
+    });
+  });
+
+  it("keeps every finding of a device that is not offline or healthy", () => {
+    check((text, health) => {
+      if (isOffline(health) || health.state === "healthy") return;
+      const has = (code: string) =>
+        [health, ...health.components].some((item) =>
+          item.reasons.some((found) => found.code === code),
+        );
+      expect(text.includes("variações bruscas repetidas")).toBe(
+        has("repeated_jumps"),
+      );
+      expect(text.includes("valores fora da faixa esperada")).toBe(
+        has("values_out_of_range"),
+      );
+      expect(/par(ou|aram) de enviar/.test(text)).toBe(
+        health.components.some((item) =>
+          item.reasons.some((found) => found.code === "telemetry_lost"),
+        ),
+      );
     });
   });
 
@@ -162,7 +194,7 @@ describe("describeDeviceHealth", () => {
           { reasons: [reason("telemetry_stale")] },
         ],
       }),
-      "Online · Com problema: leituras atrasadas",
+      "Online · Com problema: 2 sensores com leituras atrasadas",
     ],
     [
       assessment({
@@ -179,6 +211,49 @@ describe("describeDeviceHealth", () => {
         components: [{ reasons: [reason("evidence_unavailable")] }],
       }),
       "Dados recebidos, mas ainda sem informações suficientes para avaliar: histórico de leituras indisponível",
+    ],
+    [
+      assessment({
+        state: "unknown",
+        reasons: [reason("component_unknown")],
+        components: [
+          { reasons: [reason("repeated_jumps", null, "water.ph")] },
+          { reasons: [reason("no_readings")] },
+        ],
+      }),
+      "Dados recebidos, mas ainda sem informações suficientes para avaliar: sensor sem leituras · Requer atenção: variações bruscas repetidas",
+    ],
+    [
+      assessment({
+        state: "degraded",
+        reasons: [reason("component_degraded")],
+        components: [
+          { reasons: [] },
+          { reasons: [reason("telemetry_lost"), reason("telemetry_stale")] },
+        ],
+      }),
+      "Online · Com problema: 1 sensor parou de enviar leituras",
+    ],
+    [
+      assessment({
+        state: "degraded",
+        reasons: [reason("component_degraded")],
+        components: [
+          { reasons: [reason("telemetry_stale", null, "water.ph")] },
+        ],
+      }),
+      "Online · Com problema: 1 medida com leituras atrasadas",
+    ],
+    [
+      assessment({
+        state: "degraded",
+        reasons: [reason("component_degraded")],
+        components: [
+          { reasons: [reason("telemetry_lost"), reason("telemetry_stale")] },
+          { reasons: [reason("telemetry_stale")] },
+        ],
+      }),
+      "Online · Com problema: 1 sensor parou de enviar leituras, 1 sensor com leituras atrasadas",
     ],
     [
       assessment({ state: "failed", reasons: [reason("device_offline")] }),
