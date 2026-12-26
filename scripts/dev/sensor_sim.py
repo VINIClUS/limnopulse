@@ -128,9 +128,59 @@ class Excursion:
 
     def covers(self, step: int, metric_key: str) -> bool:
         return (
-            metric_key == self.metric_key
-            and self.first_step <= step < self.first_step + self.steps
+            metric_key == self.metric_key and self.first_step <= step < self.first_step + self.steps
         )
+
+
+@dataclass(frozen=True)
+class Silence:
+    first_step: int
+    steps: int | None = None
+    metric_key: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.first_step < 0 or (self.steps is not None and self.steps < 1):
+            raise ValueError("a silence covers at least one step from step 0 on")
+
+    def covers(self, step: int, metric_key: str) -> bool:
+        return (
+            self.metric_key in (None, metric_key)
+            and self.first_step <= step
+            and (self.steps is None or step < self.first_step + self.steps)
+        )
+
+
+@dataclass(frozen=True)
+class Outage:
+    first_step: int
+    steps: int
+
+    def __post_init__(self) -> None:
+        if self.first_step < 0 or self.steps < 1:
+            raise ValueError("an outage covers at least one step from step 0 on")
+
+    @property
+    def reconnection_step(self) -> int:
+        return self.first_step + self.steps
+
+    def covers(self, step: int) -> bool:
+        return self.first_step <= step < self.reconnection_step
+
+
+@dataclass(frozen=True)
+class LevelShift:
+    metric_key: str
+    relative_change: float
+    first_step: int
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.relative_change):
+            raise ValueError("the relative change of a level shift must be finite")
+        if self.first_step < 0:
+            raise ValueError("a level shift starts at step 0 or later")
+
+    def covers(self, step: int, metric_key: str) -> bool:
+        return metric_key == self.metric_key and step >= self.first_step
 
 
 @dataclass(frozen=True)
@@ -143,6 +193,9 @@ class SimulationConfig:
     faults: tuple[Fault, ...] = ()
     first_sequence: int = 1
     excursion: Excursion | None = None
+    silences: tuple[Silence, ...] = ()
+    outage: Outage | None = None
+    level_shift: LevelShift | None = None
 
     def __post_init__(self) -> None:
         if self.steps < 1:
@@ -162,6 +215,17 @@ class SimulationConfig:
             raise ValueError("first_sequence must not be negative")
         if self.excursion is not None and self.excursion.metric_key not in self.metrics:
             raise ValueError("the excursion metric must be simulated")
+        if any(item.metric_key not in (None, *self.metrics) for item in self.silences):
+            raise ValueError("the silence metric must be simulated")
+        if self.outage is not None and self.outage.reconnection_step >= self.steps:
+            raise ValueError("the outage must reconnect inside the simulated steps")
+        if self.level_shift is not None and self.level_shift.metric_key not in self.metrics:
+            raise ValueError("the level shift metric must be simulated")
+
+    def delivery_step(self, step: int) -> int:
+        if self.outage is not None and self.outage.covers(step):
+            return self.outage.reconnection_step
+        return step
 
     def fault(self, kind: FaultKind) -> Fault | None:
         return next((fault for fault in self.faults if fault.kind is kind), None)
@@ -178,6 +242,12 @@ class SimulationConfig:
         }
         if self.excursion is not None:
             description["excursion"] = asdict(self.excursion)
+        if self.silences:
+            description["silences"] = [asdict(silence) for silence in self.silences]
+        if self.outage is not None:
+            description["outage"] = asdict(self.outage)
+        if self.level_shift is not None:
+            description["level_shift"] = asdict(self.level_shift)
         canonical = json.dumps(description, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
@@ -255,6 +325,7 @@ class _Simulation:
         self.drift: dict[str, float] = {}
         self.last: dict[str, float] = {}
         self.stuck: dict[str, int] = {}
+        self.received: list[datetime] = []
 
     def fires(self, kind: FaultKind) -> Fault | None:
         fault = self.config.fault(kind)
@@ -321,6 +392,7 @@ class _Simulation:
                 observed = at + timedelta(seconds=skew.magnitude)
                 tags.add(FaultKind.CLOCK_SKEW)
             received = at + timedelta(milliseconds=self.rng.randint(200, 3000))
+            self.received.append(received)
             if dropping == 0 and (gap := self.fires(FaultKind.GAP)):
                 dropping = gap.count
             if dropping > 0:
@@ -365,14 +437,63 @@ class _Simulation:
                             faults=frame.faults | {FaultKind.DUPLICATE},
                         )
                     )
-        return [replace(frame, index=index) for index, frame in enumerate(emitted)]
+        return emitted
+
+    def shifted(self, reading: Reading, step: int) -> Reading:
+        shift = self.config.level_shift
+        excursion = self.config.excursion
+        if (
+            shift is None
+            or not shift.covers(step, reading.metric_key)
+            or FaultKind.OUT_OF_RANGE in reading.faults
+            or (excursion is not None and excursion.covers(step, reading.metric_key))
+        ):
+            return reading
+        profile = next(item for item in self.profiles if item.metric_key == reading.metric_key)
+        value = profile.clamp(reading.value * (1.0 + shift.relative_change))
+        return replace(reading, value=profile.emitted(value))
+
+    def disturbed(self, frames: list[Frame]) -> list[Frame]:
+        measured: list[Frame] = []
+        for frame in frames:
+            readings = tuple(
+                self.shifted(reading, frame.step)
+                for reading in frame.readings
+                if not any(
+                    silence.covers(frame.step, reading.metric_key)
+                    for silence in self.config.silences
+                )
+            )
+            if readings:
+                measured.append(replace(frame, readings=readings))
+        return self.buffered(measured)
+
+    def buffered(self, frames: list[Frame]) -> list[Frame]:
+        outage = self.config.outage
+        if outage is None:
+            return frames
+        received = self.received[outage.reconnection_step]
+        held = [
+            replace(frame, received_at=received) for frame in frames if outage.covers(frame.step)
+        ]
+        live = [frame for frame in frames if not outage.covers(frame.step)]
+        flush = next(
+            (
+                position
+                for position, frame in enumerate(live)
+                if frame.step >= outage.reconnection_step
+            ),
+            len(live),
+        )
+        return [*live[:flush], *held, *live[flush:]]
 
 
 def simulate(
     config: SimulationConfig, profiles: Mapping[str, SensorProfile] | None = None
 ) -> tuple[Frame, ...]:
     simulation = _Simulation(config, load_profiles() if profiles is None else profiles)
-    return tuple(simulation.stream(simulation.frames()))
+    emitted = simulation.disturbed(simulation.stream(simulation.frames()))
+    return tuple(replace(frame, index=index) for index, frame in enumerate(emitted))
 
 
 def _observations(frame: Frame, identity: DeviceIdentity) -> list[dict[str, Any]]:
@@ -438,7 +559,7 @@ def _now() -> datetime:
 
 
 def send_time(config: SimulationConfig, item: Mapping[str, Any]) -> datetime:
-    return config.start + int(item["step"]) * config.interval
+    return config.start + config.delivery_step(int(item["step"])) * config.interval
 
 
 class StreamClient(Protocol):
@@ -504,6 +625,35 @@ def parse_excursion(text: str) -> Excursion:
         ) from None
 
 
+def parse_silence(text: str) -> Silence:
+    try:
+        first_step, _, rest = text.partition(":")
+        steps, _, metric_key = rest.partition(":")
+        return Silence(int(first_step), int(steps) if steps else None, metric_key or None)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"a silence is FIRST_STEP[:[STEPS][:METRIC]] ({error})"
+        ) from None
+
+
+def parse_outage(text: str) -> Outage:
+    try:
+        first_step, steps = text.split(":")
+        return Outage(int(first_step), int(steps))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"an outage is FIRST_STEP:STEPS ({error})") from None
+
+
+def parse_level_shift(text: str) -> LevelShift:
+    try:
+        metric_key, relative_change, first_step = text.split(":")
+        return LevelShift(metric_key, float(relative_change), int(first_step))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            f"a level shift is METRIC:RELATIVE_CHANGE:FIRST_STEP ({error})"
+        ) from None
+
+
 def parse_start(text: str) -> datetime:
     if text == "now":
         return datetime.now(UTC).replace(microsecond=0)
@@ -531,6 +681,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--metrics", default=",".join(DEFAULT_METRICS))
     parser.add_argument("--fault", type=parse_fault, action="append", default=[])
     parser.add_argument("--excursion", type=parse_excursion)
+    parser.add_argument("--silence", type=parse_silence, action="append", default=[])
+    parser.add_argument("--outage", type=parse_outage)
+    parser.add_argument("--level-shift", type=parse_level_shift)
     parser.add_argument("--component-id")
     parser.add_argument("--device-integration-id", default=DEFAULT_DEVICE_INTEGRATION_ID)
     parser.add_argument("--environment", default=DEFAULT_ENVIRONMENT)
@@ -566,6 +719,9 @@ def main(
             metrics=tuple(item.strip() for item in arguments.metrics.split(",") if item.strip()),
             faults=tuple(arguments.fault),
             excursion=arguments.excursion,
+            silences=tuple(arguments.silence),
+            outage=arguments.outage,
+            level_shift=arguments.level_shift,
         )
         identity = DeviceIdentity(
             component_id=arguments.component_id,
