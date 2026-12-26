@@ -97,6 +97,8 @@ def test_a_later_copy_with_another_value_never_changes_the_result(
     found: list[StoredObservation], mark: datetime | None, delays: list[timedelta], value: float
 ) -> None:
     unique = list({item.event_id: item for item in found}.values())
+    receipts = [item.received_at for item in unique]
+    explained = mark if mark is None or not receipts else min(mark, max(receipts))
     copies = [
         item.model_copy(
             update={
@@ -107,9 +109,13 @@ def test_a_later_copy_with_another_value_never_changes_the_result(
         for item, delay in zip(unique, cycle(delays), strict=False)
     ]
 
-    assert assessed([*copies, *unique], last_received_at=mark) == assessed(
-        unique, last_received_at=mark
+    assert assessed([*copies, *unique], last_received_at=explained) == assessed(
+        unique, last_received_at=explained
     )
+    received = [item.received_at for item in copies if item.received_at <= NOW]
+    latest = max(received, default=None)
+    repeated = assessed([*copies, *unique], last_received_at=latest)
+    assert HealthReasonCode.EVIDENCE_TRUNCATED not in codes(repeated)
 
 
 @given(windows, windows, marks)
