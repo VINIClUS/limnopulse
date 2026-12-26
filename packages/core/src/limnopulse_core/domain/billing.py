@@ -396,6 +396,24 @@ def stop_schedule(
     return StopSchedule(max(facts.paid_through, facts.ended_at), StopKind.CANCELED, False)
 
 
+def stop_is_allowed(
+    facts: BillingFacts,
+    observed_at: datetime,
+    at: datetime,
+    *,
+    settling: bool,
+    periods: BillingPeriods = LAUNCH_PERIODS,
+) -> bool:
+    schedule = stop_schedule(facts, periods)
+    if schedule is None or observed_at < schedule.due_at:
+        return False
+    if settling and observed_at < schedule.due_at + periods.settling:
+        return False
+    return not schedule.needs_notice or (
+        facts.notice_at is not None and at >= facts.notice_at + periods.notice
+    )
+
+
 def notice_is_due(
     facts: BillingFacts, at: datetime, periods: BillingPeriods = LAUNCH_PERIODS
 ) -> bool:
@@ -675,11 +693,9 @@ def _record_stop(
 ) -> BillingAccount:
     facts = account.facts
     schedule = stop_schedule(facts, periods)
-    if schedule is None or observed_at < schedule.due_at:
-        return account
-    if settling and observed_at < schedule.due_at + periods.settling:
-        return account
-    if schedule.needs_notice and (facts.notice_at is None or at < facts.notice_at + periods.notice):
+    if schedule is None or not stop_is_allowed(
+        facts, observed_at, at, settling=settling, periods=periods
+    ):
         return account
     return _replace_account(
         account, facts=_replace_facts(facts, stopped_at=at, stop_kind=schedule.kind)
