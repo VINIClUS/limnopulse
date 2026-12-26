@@ -340,6 +340,39 @@ async def test_out_of_order_delivery_gives_the_verdict_of_the_ordered_one(
     assert verdict(found.device) == HEALTHY_LINK
 
 
+async def test_late_messages_are_judged_when_they_arrive_not_when_they_were_measured(
+    device_world: ProviderLocal,  # noqa: F811
+) -> None:
+    good = simulation(3, metrics=(SALINITY,))
+    late = followed_by(good, 3, faults=(Fault(FaultKind.OUT_OF_RANGE, 1.0, 1.0),))
+    newer = followed_by(late, 3)
+    delay = CADENCE * 6
+    async with station(device_world) as probe:
+        await probe.receive(good)
+        before = await probe.health(await probe.receive(newer))
+        for frame in simulate(late):
+            message = iot_delivery(replace(frame, received_at=frame.received_at + delay), IDENTITY)[
+                "message"
+            ]
+            device_world.send(json.dumps(message))
+        await probe.wait_handled(9, category="processed")
+        after = await probe.health(late.start + delay + CADENCE * 2 + timedelta(seconds=5))
+
+    uncalibrated = each(Code.CALIBRATION_UNKNOWN, (SALINITY,))
+    by_receipt = sorted(after.evidence.observations, key=lambda item: item.received_at)
+    by_measurement = sorted(after.evidence.observations, key=lambda item: item.observed_at)
+    out_of_range = [QualityState.OUT_OF_RANGE] * 3
+    assert device_world.metrics.total("ingress_sequence_events_total", event="late") == 3
+    assert [item.quality_state for item in by_receipt[6:]] == out_of_range
+    assert [item.quality_state for item in by_measurement[3:6]] == out_of_range
+    assert verdict(before.component) == (State.HEALTHY, uncalibrated)
+    assert verdict(after.component) == (
+        State.UNRELIABLE,
+        uncalibrated | each(Code.VALUES_OUT_OF_RANGE, (SALINITY,)),
+    )
+    assert verdict(after.device) == COMPONENT_FAULT
+
+
 async def test_out_of_range_values_enter_and_leave_after_three_consecutive_readings(
     device_world: ProviderLocal,  # noqa: F811
 ) -> None:

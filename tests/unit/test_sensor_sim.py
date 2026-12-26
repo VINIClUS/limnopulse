@@ -8,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -705,6 +706,106 @@ def test_a_run_without_the_health_faults_keeps_the_bytes_it_had_before_them(
     assert hashlib.sha256(capsys.readouterr().out.encode()).hexdigest() == digest
 
 
+def delivered(frame: Frame) -> Frame:
+    return replace(frame, index=0, faults=frame.faults - {FaultKind.OUT_OF_ORDER})
+
+
+def composed(config: SimulationConfig, frame: Frame) -> dict[str, set[float | int]]:
+    found: dict[str, set[float | int]] = {}
+    for reading in frame.readings:
+        key = reading.metric_key
+        if any(silence.covers(frame.step, key) for silence in config.silences):
+            continue
+        shift, excursion = config.level_shift, config.excursion
+        found[key] = {reading.value}
+        if (
+            shift is not None
+            and shift.covers(frame.step, key)
+            and FaultKind.OUT_OF_RANGE not in reading.faults
+            and not (excursion is not None and excursion.covers(frame.step, key))
+        ):
+            profile = PROFILES[key]
+            moved = profile.emitted(profile.clamp(reading.value * (1.0 + shift.relative_change)))
+            found[key] = {moved, reading.value} if FaultKind.STUCK in reading.faults else {moved}
+    return found
+
+
+@settings(max_examples=200, deadline=None)
+@given(disturbed(simulation_configs()))
+def test_the_health_faults_compose_reading_by_reading(config: SimulationConfig) -> None:
+    outage = config.outage
+    undisturbed = replace(config, silences=(), outage=None, level_shift=None)
+    expected = [
+        (frame, readings)
+        for frame in simulate(undisturbed)
+        if (readings := composed(config, frame))
+    ]
+    if outage is not None:
+        held = [item for item in expected if outage.covers(item[0].step)]
+        live = [item for item in expected if not outage.covers(item[0].step)]
+        resumed = [item[0].step >= outage.reconnection_step for item in live]
+        flush = resumed.index(True) if True in resumed else len(live)
+        expected = [*live[:flush], *held, *live[flush:]]
+    frames = simulate(config)
+
+    assert len(frames) == len(expected)
+    newest = -1
+    for frame, (plain, readings) in zip(frames, expected, strict=True):
+        assert (frame.step, frame.sequence, frame.observed_at) == (
+            plain.step,
+            plain.sequence,
+            plain.observed_at,
+        )
+        assert delivered(frame).faults == delivered(plain).faults
+        assert (FaultKind.OUT_OF_ORDER in frame.faults) == (frame.step < newest)
+        assert [item.metric_key for item in frame.readings] == list(readings)
+        assert all(item.value in readings[item.metric_key] for item in frame.readings)
+        if outage is None or not outage.covers(frame.step):
+            assert frame.received_at == plain.received_at
+        else:
+            reconnection = config.start + config.interval * outage.reconnection_step
+            assert timedelta(0) < frame.received_at - reconnection <= timedelta(seconds=3)
+        newest = max(newest, frame.step)
+
+
+def test_a_frame_that_a_silence_puts_back_in_order_is_not_labelled_late() -> None:
+    config = SimulationConfig(
+        seed=7,
+        steps=10,
+        faults=(Fault(FaultKind.OUT_OF_ORDER, 0.4, 2.0),),
+        silences=(Silence(3, 4),),
+    )
+    labelled = tagged(simulate(replace(config, silences=())), FaultKind.OUT_OF_ORDER)
+    frames = simulate(config)
+    late = [
+        frame for frame in frames if any(item.step > frame.step for item in frames[: frame.index])
+    ]
+
+    assert tagged(frames, FaultKind.OUT_OF_ORDER) == late
+    assert {frame.step for frame in labelled} & {frame.step for frame in frames} > {
+        frame.step for frame in late
+    }
+
+
+@settings(deadline=None)
+@given(st.integers(0, 2**32 - 1), st.floats(0.0, 1.0), st.floats(-0.9, 2.0), st.integers(0, 24))
+def test_a_stuck_reading_repeats_the_previous_one_through_a_level_shift(
+    seed: int, rate: float, relative_change: float, first_step: int
+) -> None:
+    config = SimulationConfig(
+        seed=seed,
+        steps=25,
+        faults=(Fault(FaultKind.STUCK, rate, 3.0),),
+        level_shift=LevelShift("water.ph", relative_change, first_step),
+    )
+    frames = simulate(config)
+
+    for previous, frame in pairwise(frames):
+        for before, reading in zip(previous.readings, frame.readings, strict=True):
+            if FaultKind.STUCK in reading.faults:
+                assert reading.value == before.value
+
+
 @settings(max_examples=60)
 @given(disturbed(simulation_configs()), device_identities())
 def test_a_disturbed_run_is_deterministic_and_honours_the_ingress_contract(
@@ -737,8 +838,8 @@ def test_a_silence_only_removes_the_readings_it_covers(
     ]
     silenced = simulate(replace(config, silences=(silence,)))
 
-    assert [replace(frame, index=0) for frame in silenced] == [
-        replace(frame, index=0, readings=kept) for frame, kept in expected
+    assert [delivered(frame) for frame in silenced] == [
+        replace(delivered(frame), readings=kept) for frame, kept in expected
     ]
 
 
@@ -748,8 +849,8 @@ def test_an_outage_delays_the_buffered_readings_to_one_reconnection_receipt(
     config: SimulationConfig, data: st.DataObject
 ) -> None:
     outage = data.draw(outages(config.steps - 1))
-    plain = [replace(frame, index=0) for frame in simulate(config)]
-    frames = [replace(frame, index=0) for frame in simulate(replace(config, outage=outage))]
+    plain = [delivered(frame) for frame in simulate(config)]
+    frames = [delivered(frame) for frame in simulate(replace(config, outage=outage))]
     held = [frame for frame in frames if outage.covers(frame.step)]
     reconnection = config.start + config.interval * outage.reconnection_step
 
@@ -791,8 +892,11 @@ def test_a_level_shift_only_moves_its_metric_from_its_first_step(
         assert replace(after, readings=before.readings) == before
         for old, new in zip(before.readings, after.readings, strict=True):
             moved = shift.covers(after.step, new.metric_key)
-            if moved and FaultKind.OUT_OF_RANGE not in old.faults:
-                target = profile.clamp(old.value * (1.0 + shift.relative_change))
+            target = profile.clamp(old.value * (1.0 + shift.relative_change))
+            if moved and FaultKind.STUCK in old.faults:
+                assert replace(new, value=old.value) == old
+                assert new.value in {old.value, profile.emitted(target)}
+            elif moved and FaultKind.OUT_OF_RANGE not in old.faults:
                 assert new == replace(old, value=profile.emitted(target))
             else:
                 assert new == old

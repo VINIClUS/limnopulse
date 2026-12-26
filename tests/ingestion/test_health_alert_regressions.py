@@ -1,10 +1,12 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import boto3
 import pytest
 
+from limnopulse_core.domain.health import HealthState
 from limnopulse_core.domain.telemetry_v2 import QualityFlag, QualityState
 from scripts.dev.sensor_sim import (
     Fault,
@@ -12,6 +14,7 @@ from scripts.dev.sensor_sim import (
     LevelShift,
     Outage,
     Silence,
+    SimulationConfig,
     simulate,
 )
 from tests.ingestion.test_alert_notification_scenario import (
@@ -20,13 +23,21 @@ from tests.ingestion.test_alert_notification_scenario import (
     evaluate,
     seed_rule,
 )
-from tests.ingestion.test_health_scenarios import CADENCE, followed_by, simulation, station
+from tests.ingestion.test_health_scenarios import (
+    CADENCE,
+    UNCALIBRATED,
+    Code,
+    each,
+    followed_by,
+    simulation,
+    station,
+)
 from tests.ingestion.test_provider_ingress_local import ProviderLocal
 from tests.ingestion.test_sensor_sim_scenarios import (
     device_world,  # noqa: F401
     written,
 )
-from tests.support.health_stores import stored_health
+from tests.support.health_stores import Finding, verdict
 from tests.support.ingestion_harness import dynamodb_client
 from tests.support.ingestion_probes import recent
 from tests.support.ingestion_world import ASSET
@@ -37,7 +48,7 @@ pytestmark = pytest.mark.asyncio
 PHASE = 10
 
 
-async def test_a_rule_selects_every_plausible_point_whatever_health_finds_in_it(
+async def test_every_plausible_point_is_stored_as_valid_whatever_happened_to_it(
     device_world: ProviderLocal,  # noqa: F811
 ) -> None:
     config = simulation(
@@ -54,7 +65,7 @@ async def test_a_rule_selects_every_plausible_point_whatever_health_finds_in_it(
     async with station(device_world) as probe:
         at = await probe.receive(config)
         before = written(device_world.bucket)
-        found = await stored_health(device_world.tables, device_world.bucket, at)
+        found = await probe.health(at)
 
     expected = {
         (reading.metric_key, frame.observed_at): reading.value
@@ -71,8 +82,85 @@ async def test_a_rule_selects_every_plausible_point_whatever_health_finds_in_it(
     assert selected == expected
     assert 0 < len(selected) < len(before)
     assert flags == {QualityFlag.CLOCK_SKEW_FUTURE, QualityFlag.DELAYED}
-    assert found.component.reasons
     assert written(device_world.bucket) == before
+
+
+@dataclass(frozen=True)
+class Disturbance:
+    config: SimulationConfig
+    window_end: timedelta
+    flags: tuple[QualityFlag, ...]
+    state: HealthState
+    findings: set[Finding]
+
+
+JUMP = {(Code.ISOLATED_JUMP, METRIC)}
+DELAYED = Disturbance(
+    simulation(11, outage=Outage(7, 3), level_shift=LevelShift(METRIC, -0.7, 7)),
+    CADENCE * 10,
+    (QualityFlag.DELAYED,),
+    HealthState.DEGRADED,
+    UNCALIBRATED | each(Code.TELEMETRY_STALE) | JUMP,
+)
+SKEWED = Disturbance(
+    simulation(
+        10,
+        faults=(Fault(FaultKind.CLOCK_SKEW, 1.0, 600.0),),
+        level_shift=LevelShift(METRIC, -0.7, 7),
+    ),
+    CADENCE * 12,
+    (QualityFlag.CLOCK_SKEW_FUTURE,),
+    HealthState.HEALTHY,
+    UNCALIBRATED | JUMP,
+)
+JUMPING = Disturbance(
+    simulation(10, level_shift=LevelShift(METRIC, -0.7, 9)),
+    CADENCE * 10,
+    (),
+    HealthState.HEALTHY,
+    UNCALIBRATED | JUMP,
+)
+
+
+def alert_world(world: ProviderLocal, binaries: Path, start: datetime) -> RelayWorld:
+    client = dynamodb_client()
+    table = boto3.resource(
+        "dynamodb",
+        region_name="us-east-1",
+        endpoint_url=client.meta.endpoint_url,
+        aws_access_key_id="local",
+        aws_secret_access_key="local",
+    ).Table(world.tables.domain)
+    seed_rule(table, ASSET, start, FIVE_MINUTES)
+    return RelayWorld(build_roles(binaries), table, client.meta.endpoint_url, "http://127.0.0.1:9")
+
+
+@pytest.mark.parametrize(
+    "disturbance", [DELAYED, SKEWED, JUMPING], ids=["delayed", "clock-skewed", "jumping"]
+)
+async def test_a_rule_opens_on_the_readings_that_health_finds_fault_with(
+    device_world: ProviderLocal,  # noqa: F811
+    tmp_path: Path,
+    disturbance: Disturbance,
+) -> None:
+    config = replace(disturbance.config, start=recent() - CADENCE * 12)
+    end = config.start + disturbance.window_end
+    async with station(device_world) as probe:
+        found = await probe.health(await probe.receive(config))
+    low = [
+        item
+        for item in found.evidence.observations
+        if item.metric_key == METRIC and item.value < 4 and item.observed_at < end
+    ]
+    summary = evaluate(
+        alert_world(device_world, tmp_path, config.start), device_world.bucket, end, FIVE_MINUTES
+    )
+
+    assert low and max(low, key=lambda item: item.observed_at).observed_at == end - CADENCE
+    assert {item.quality_flags for item in low} == {disturbance.flags}
+    assert verdict(found.component) == (disturbance.state, disturbance.findings)
+    assert (summary["rules_evaluated"], summary["rules_with_error"]) == (1, 0)
+    assert summary["incidents_fired"] == 1
 
 
 async def test_silence_neither_opens_nor_resolves_an_incident(
@@ -83,16 +171,7 @@ async def test_silence_neither_opens_nor_resolves_an_incident(
     good = replace(simulation(PHASE), start=start)
     low = followed_by(good, PHASE, silent_steps=PHASE, level_shift=LevelShift(METRIC, -0.7, 0))
     recovered = followed_by(low, PHASE, silent_steps=PHASE)
-    client = dynamodb_client()
-    table = boto3.resource(
-        "dynamodb",
-        region_name="us-east-1",
-        endpoint_url=client.meta.endpoint_url,
-        aws_access_key_id="local",
-        aws_secret_access_key="local",
-    ).Table(device_world.tables.domain)
-    seed_rule(table, ASSET, start, FIVE_MINUTES)
-    world = RelayWorld(build_roles(tmp_path), table, client.meta.endpoint_url, "http://127.0.0.1:9")
+    world = alert_world(device_world, tmp_path, start)
 
     def after(phases: int) -> tuple[Any, ...]:
         at = start + CADENCE * PHASE * phases

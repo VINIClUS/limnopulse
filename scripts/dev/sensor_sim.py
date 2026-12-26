@@ -325,6 +325,7 @@ class _Simulation:
         self.drift: dict[str, float] = {}
         self.last: dict[str, float] = {}
         self.stuck: dict[str, int] = {}
+        self.measured: dict[str, int] = {}
         self.received: list[datetime] = []
 
     def fires(self, kind: FaultKind) -> Fault | None:
@@ -333,7 +334,7 @@ class _Simulation:
             return None
         return fault
 
-    def reading(self, profile: SensorProfile) -> Reading:
+    def reading(self, profile: SensorProfile, step: int) -> Reading:
         key = profile.metric_key
         tags: set[FaultKind] = set()
         value = profile.centre + self.rng.gauss(0.0, profile.spread / 4)
@@ -366,6 +367,8 @@ class _Simulation:
             tags.add(FaultKind.OUT_OF_RANGE)
         else:
             self.last[key] = value
+            if FaultKind.STUCK not in tags:
+                self.measured[key] = step
         return Reading(key, profile.emitted(value), profile.source_unit, frozenset(tags))
 
     def during_excursion(self, reading: Reading, step: int) -> Reading:
@@ -384,7 +387,8 @@ class _Simulation:
         for step in range(config.steps):
             at = config.start + config.interval * step
             readings = tuple(
-                self.during_excursion(self.reading(profile), step) for profile in self.profiles
+                self.shifted(self.during_excursion(self.reading(profile, step), step), step)
+                for profile in self.profiles
             )
             tags: set[FaultKind] = set()
             observed = at
@@ -421,11 +425,7 @@ class _Simulation:
             keyed.append((position + (delay.count + 0.5 if delay else 0.0), frame))
         ordered = [frame for _, frame in sorted(keyed, key=lambda pair: pair[0])]
         emitted: list[Frame] = []
-        newest = -1
         for frame in ordered:
-            if frame.step < newest:
-                frame = replace(frame, faults=frame.faults | {FaultKind.OUT_OF_ORDER})
-            newest = max(newest, frame.step)
             emitted.append(frame)
             if duplicate := self.fires(FaultKind.DUPLICATE):
                 for _ in range(duplicate.count):
@@ -442,9 +442,11 @@ class _Simulation:
     def shifted(self, reading: Reading, step: int) -> Reading:
         shift = self.config.level_shift
         excursion = self.config.excursion
+        stuck = FaultKind.STUCK in reading.faults
+        measured_at = self.measured[reading.metric_key] if stuck else step
         if (
             shift is None
-            or not shift.covers(step, reading.metric_key)
+            or not shift.covers(measured_at, reading.metric_key)
             or FaultKind.OUT_OF_RANGE in reading.faults
             or (excursion is not None and excursion.covers(step, reading.metric_key))
         ):
@@ -457,7 +459,7 @@ class _Simulation:
         measured: list[Frame] = []
         for frame in frames:
             readings = tuple(
-                self.shifted(reading, frame.step)
+                reading
                 for reading in frame.readings
                 if not any(
                     silence.covers(frame.step, reading.metric_key)
@@ -466,7 +468,17 @@ class _Simulation:
             )
             if readings:
                 measured.append(replace(frame, readings=readings))
-        return self.buffered(measured)
+        return self.labelled(self.buffered(measured))
+
+    def labelled(self, frames: list[Frame]) -> list[Frame]:
+        labelled: list[Frame] = []
+        newest = -1
+        for frame in frames:
+            if frame.step < newest:
+                frame = replace(frame, faults=frame.faults | {FaultKind.OUT_OF_ORDER})
+            newest = max(newest, frame.step)
+            labelled.append(frame)
+        return labelled
 
     def buffered(self, frames: list[Frame]) -> list[Frame]:
         outage = self.config.outage
