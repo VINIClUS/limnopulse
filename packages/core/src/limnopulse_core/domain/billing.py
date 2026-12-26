@@ -334,6 +334,10 @@ class _PaidSubscription:
     paid_through: datetime
     last_settlement_at: datetime
 
+    def unpaid(self, at: datetime, unpaid_at: datetime | None) -> bool:
+        owing = unpaid_at is not None and self.last_payment_at <= unpaid_at
+        return self.subscription.unpaid(at, owing=owing)
+
 
 def _paid_subscription(subscription: SubscriptionFacts) -> _PaidSubscription | None:
     first_paid_at = subscription.first_paid_at
@@ -579,14 +583,14 @@ def _paid_since_assignment(
 
 
 def _current(
-    candidates: Sequence[_PaidSubscription], at: datetime, *, owing: bool
+    candidates: Sequence[_PaidSubscription], at: datetime, unpaid_at: datetime | None
 ) -> _PaidSubscription:
     live = [paid for paid in candidates if paid.subscription.live]
     if live:
         return min(
             live,
             key=lambda paid: (
-                paid.subscription.unpaid(at, owing=owing),
+                paid.unpaid(at, unpaid_at),
                 paid.subscription.created_at,
                 paid.subscription.subscription_id,
             ),
@@ -603,8 +607,8 @@ def _fold(
         return account
     subscribed_at = max(paid.first_paid_at for paid in candidates)
     replaced = facts.subscribed_at is None or subscribed_at > facts.subscribed_at
-    owing = facts.unpaid_at is not None and not replaced
-    current = _current(candidates, evidence.retrieved_at, owing=owing)
+    unpaid_at = None if replaced else facts.unpaid_at
+    current = _current(candidates, evidence.retrieved_at, unpaid_at)
     subscription = current.subscription
     last_payment_at = max(paid.last_payment_at for paid in candidates)
     observed = BillingFacts(
@@ -618,7 +622,7 @@ def _fold(
         end_reason=subscription.end_reason,
     )
     before = _replace_facts(observed, ended_at=None, end_reason=None) if replaced else facts
-    if subscription.unpaid(evidence.retrieved_at, owing=owing):
+    if current.unpaid(evidence.retrieved_at, unpaid_at):
         folded = _fold_debt(before, observed, at, periods)
     elif subscription.live:
         folded = observed

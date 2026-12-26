@@ -111,6 +111,15 @@ class BillingWorld:
 
     def process(self, target: int) -> None:
         self._change_invoice(target, settling=True)
+        unpaid_at = self.account.facts.unpaid_at
+        if unpaid_at is not None and any(
+            paid.state is InvoiceState.PAID
+            and paid.settled_at is not None
+            and paid.settled_at > unpaid_at
+            for owner in self.subscriptions
+            for paid in owner.invoices
+        ):
+            self.relieved = True
 
     def cancel(self, target: int) -> None:
         self._end(target, SubscriptionEnd.CUSTOMER)

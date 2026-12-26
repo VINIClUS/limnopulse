@@ -574,6 +574,63 @@ def test_a_payment_in_process_on_another_subscription_does_not_clear_the_debt() 
     assert after.facts.unpaid_at == day(37)
 
 
+PAID_LATE = invoice(1, PAID, period_end=60, settled=61.8)
+
+
+def second_invoice(**changes: object) -> InvoiceFacts:
+    return invoice(2, OPEN, period_end=90, due=61).model_copy(update=changes)
+
+
+@pytest.mark.parametrize(
+    "seen_before",
+    [
+        pytest.param([(61.5, (failed(), second_invoice(settling=True)))], id="seen-in-process"),
+        pytest.param([], id="no-pass-between"),
+        pytest.param([(61.5, (failed(), second_invoice()))], id="seen-overdue"),
+        pytest.param([(61.9, (PAID_LATE, second_invoice()))], id="paid-in-an-earlier-pass"),
+    ],
+)
+def test_a_payment_after_the_unpaid_date_clears_the_debt_when_the_rest_is_in_process(
+    seen_before: list[tuple[float, tuple[InvoiceFacts, ...]]],
+) -> None:
+    account = see(subscribed(), 30, subscription(FIRST, failed()))
+    for at, invoices in seen_before:
+        account = see(account, at, subscription(FIRST, *invoices))
+        assert account.facts.unpaid_at == day(30)
+
+    after = see(account, 62, subscription(FIRST, PAID_LATE, second_invoice(settling=True)))
+    assert after.facts.unpaid_at is None
+    assert status(after, 62) is Status.ACTIVE
+
+    refused = subscription(FIRST, PAID_LATE, second_invoice(attempt_failed=True))
+    again = see(after, 64, refused)
+    assert again.facts.unpaid_at == day(64)
+    assert status(again, 64) is Status.GRACE
+
+
+def test_a_payment_that_leaves_the_rest_in_process_clears_a_recorded_stop() -> None:
+    account = notify(see(subscribed(), 30, subscription(FIRST, failed())), 48)
+    stopped = see(account, 51, subscription(FIRST, failed()))
+    assert status(stopped, 51) is Status.SUSPENDED
+
+    after = see(stopped, 62, subscription(FIRST, PAID_LATE, second_invoice(settling=True)))
+
+    assert status(after, 62) is Status.ACTIVE
+
+
+def test_a_payment_before_the_unpaid_date_or_a_void_leaves_a_payment_in_process_owed() -> None:
+    account = see(subscribed(), 62, subscription(FIRST, PAID_LATE, second_invoice()))
+    in_process = second_invoice(settling=True)
+    voided = invoice(1, VOID, period_end=60, settled=61.8)
+    owing = see(subscribed(), 30, subscription(FIRST, failed()))
+
+    paid_before = see(account, 63, subscription(FIRST, PAID_LATE, in_process))
+    void_after = see(owing, 62, subscription(FIRST, voided, in_process))
+
+    assert paid_before.facts.unpaid_at == day(62)
+    assert void_after.facts.unpaid_at == day(30)
+
+
 def test_a_change_of_the_account_moves_its_update_instant() -> None:
     account = see(subscribed(), 30, subscription(FIRST, failed()))
 

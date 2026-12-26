@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -9,6 +9,7 @@ from limnopulse_core.domain.billing import (
     BillingFacts,
     BillingStatus,
     EntitlementSnapshot,
+    InvoiceState,
     ProviderEvidence,
     StopKind,
     SubscriptionFacts,
@@ -49,6 +50,17 @@ PROVIDER_OPERATIONS = [
 ]
 
 
+def _owed(owner: SubscriptionFacts, facts: BillingFacts, at: datetime) -> bool:
+    paid_since = any(
+        invoice.state is InvoiceState.PAID
+        and invoice.settled_at is not None
+        and facts.unpaid_at is not None
+        and invoice.settled_at > facts.unpaid_at
+        for invoice in owner.invoices
+    )
+    return owner.unpaid(at, owing=facts.unpaid_at is not None and not paid_since)
+
+
 def _steps(operations: list[str]) -> st.SearchStrategy[list[Step]]:
     return st.lists(
         st.builds(Step, st.integers(0, 12), st.sampled_from(operations), st.integers(0, 5)),
@@ -58,6 +70,15 @@ def _steps(operations: list[str]) -> st.SearchStrategy[list[Step]]:
 
 PREFIXES: tuple[tuple[Step, ...], ...] = (
     (),
+    (
+        Step(0, "subscribe", 0),
+        Step(0, "pay", 0),
+        Step(30, "renew", 0),
+        Step(0, "fail", 0),
+        Step(0, "reconcile", 0),
+        Step(6, "renew", 0),
+        Step(6, "reconcile", 0),
+    ),
     (Step(0, "subscribe", 0), Step(0, "pay", 0), Step(0, "reconcile", 0)),
     (
         Step(0, "subscribe", 0),
@@ -220,7 +241,7 @@ def test_every_stop_is_due_and_announced_and_nothing_was_paid(steps: list[Step])
             assert schedule.due_at + LAUNCH_PERIODS.settling <= seen.evidence.retrieved_at
         assigned = facts.plan_assigned_at
         assert not any(
-            owner.live and not owner.unpaid(seen.at)
+            owner.live and not _owed(owner, facts, seen.at)
             for owner in seen.evidence.subscriptions
             if owner.first_paid_at is not None
             and (assigned is None or owner.first_paid_at > assigned)
@@ -260,8 +281,25 @@ def test_lost_passes_converge_to_the_provider_state(steps: list[Step]) -> None:
             facts = world.account.facts
             owes = facts.unpaid_at is not None
             assert owes or not current.unpaid(seen.retrieved_at)
-            assert not owes or current.unpaid(seen.retrieved_at, owing=True)
+            assert not owes or _owed(current, facts, seen.retrieved_at)
             assert facts.unpaid_at is not None or facts.stopped_at is None
+
+
+@given(WORLDS)
+def test_the_debt_does_not_depend_on_how_many_passes_ran_before(steps: list[Step]) -> None:
+    passes = _world(steps).passes
+    for index, last in enumerate(passes):
+        recorded = last.before.facts
+        for earlier in passes[:index]:
+            facts = earlier.after.facts
+            if recorded.unpaid_at is None or (facts.unpaid_at, facts.subscribed_at) != (
+                recorded.unpaid_at,
+                recorded.subscribed_at,
+            ):
+                continue
+            skipped = reconcile(earlier.after, last.evidence, last.at)
+            assert skipped.facts.unpaid_at == last.after.facts.unpaid_at
+            assert skipped.provider_subscription_id == last.after.provider_subscription_id
 
 
 def test_the_worlds_reach_every_status() -> None:
