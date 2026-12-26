@@ -39,6 +39,7 @@ GENERATORS: list[tuple[Callable[[], str], str]] = [
     (ids.new_device_integration_id, "di"),
     (ids.new_deployment_id, "dep"),
     (ids.new_capability_id, "cap"),
+    (ids.new_calibration_id, "cal"),
     (ids.new_ingress_id, "ing"),
 ]
 DERIVED: list[tuple[Callable[[str, str], str], str]] = [

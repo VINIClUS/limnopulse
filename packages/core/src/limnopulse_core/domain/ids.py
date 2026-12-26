@@ -61,6 +61,10 @@ def new_capability_id() -> str:
     return f"cap_{uuid4().hex}"
 
 
+def new_calibration_id() -> str:
+    return f"cal_{uuid4().hex}"
+
+
 def new_ingress_id() -> str:
     return f"ing_{uuid4().hex}"
 
