@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -22,6 +23,7 @@ from limnopulse_core.domain.billing import (
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_workers.admin import billing
+from limnopulse_workers.billing import BillingWorkerSettings
 from tests.support.billing_strategies import (
     DAY_ZERO,
     day,
@@ -31,6 +33,7 @@ from tests.support.billing_strategies import (
     trial_account,
 )
 from tests.support.billing_worker_world import CountingBillingStore
+from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 
 NOW = day(5)
 DEVICES = QuotaDimension.DEVICES
@@ -476,3 +479,47 @@ def test_the_digest_follows_the_content_and_not_the_order(order: list[int], chan
         reports
     )
     assert billing.report_digest([changed, *reports[1:]]) != billing.report_digest(reports)
+
+
+class Unreachable(IngestionDynamoClient):
+    def __getattribute__(self, name: str) -> Any:
+        if name in ("get_item", "query"):
+            raise ClientError({"Error": {"Code": "ThrottlingException"}}, name)
+        return super().__getattribute__(name)
+
+
+def command_line(path: str) -> dict[str, list[str]]:
+    return {
+        "assign": ["assign", "--tenant", "a", "--plan", "farm@1", "--operator", "ana", "--apply"],
+        "preflight": ["preflight", "--inventory", path],
+    }
+
+
+@pytest.mark.parametrize("command", ["assign", "preflight"])
+def test_the_entry_point_reports_a_store_that_does_not_answer(command: str, tmp_path: Path) -> None:
+    out = io.StringIO()
+    code = billing.main(
+        command_line(inventory(tmp_path, "a"))[command],
+        settings=BillingWorkerSettings(),
+        dynamodb_client=Unreachable(),
+        out=out,
+    )
+
+    assert code != 0
+    assert "Traceback" not in out.getvalue()
+    lines = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert lines[-1] == {"error": "store_unavailable"}
+
+
+def test_the_entry_point_reads_the_tables_of_the_settings(tmp_path: Path) -> None:
+    out = io.StringIO()
+    code = billing.main(
+        command_line(inventory(tmp_path, "a"))["preflight"],
+        settings=BillingWorkerSettings(),
+        dynamodb_client=IngestionDynamoClient(),
+        out=out,
+    )
+
+    assert code == billing.EXIT_PARTIAL
+    first, *_ = (json.loads(line) for line in out.getvalue().splitlines())
+    assert first["failures"][:3] == ["missing_registration", "missing_account", "missing_snapshot"]

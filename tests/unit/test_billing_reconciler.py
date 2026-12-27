@@ -11,6 +11,7 @@ from limnopulse_core.domain.billing import (
     BillingStatus,
     EnforcementMode,
     InvoiceState,
+    ProviderEvidence,
     StopKind,
     SubscriptionEnd,
     SubscriptionFacts,
@@ -19,6 +20,7 @@ from limnopulse_core.domain.billing import (
     open_account,
     reconcile,
 )
+from limnopulse_core.domain.billing_audit import BillingAuditEvent
 from limnopulse_workers import billing
 from limnopulse_workers.services import billing_reconciler
 from limnopulse_workers.services.billing_outcomes import (
@@ -31,6 +33,7 @@ from limnopulse_workers.services.billing_reconciler import (
     SAVE_ALLOWANCE,
     StopNotice,
     account_transition,
+    audited_objects,
     evidence_is_fresh,
 )
 from tests.support.billing_strategies import (
@@ -395,3 +398,35 @@ def test_every_change_of_the_account_has_an_audited_transition(seen: list[object
         named = transition is not None and transition.action == "billing.stop_recorded"
         assert named is stopped
         account = after
+
+
+@given(histories(), st.none() | st.from_regex(r"evt_[a-zA-Z0-9]{1,24}", fullmatch=True))
+def test_the_audited_objects_fit_in_an_audit_record(
+    seen: list[ProviderEvidence], event_id: str | None
+) -> None:
+    limit = BillingAuditEvent.model_fields["provider_evidence"].metadata[0].max_length
+    account = trial_account()
+    for found in seen:
+        account = reconcile(account, found, found.retrieved_at)
+        named = audited_objects(account, found, event_id)
+        known = {event_id, CUSTOMER, account.provider_subscription_id} | {
+            item.invoice_id for held in found.subscriptions for item in held.invoices
+        }
+        assert len(named) <= limit
+        assert CUSTOMER in named
+        assert set(named) <= known
+
+
+@pytest.mark.asyncio
+async def test_an_assigned_plan_survives_the_reconciliation_of_its_old_subscription() -> None:
+    world = BillingWorkerWorld(live())
+    assert await reconcile_on(world, 2) is TenantResult.SAVED
+    held = world.account
+    world.store.add_account(
+        assign_plan(held, "business@1", day(3)).model_copy(update={"version": held.version})
+    )
+
+    for number in (4, 5):
+        assert await reconcile_on(world, number) is TenantResult.SAVED
+        assert world.account.plan_version_id == "business@1"
+        assert world.account.reconciled_at == day(number)

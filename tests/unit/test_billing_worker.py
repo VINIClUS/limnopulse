@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from limnopulse_workers.services.billing_messages import (
     park,
 )
 from limnopulse_workers.services.billing_outcomes import EventCategory, PassResult
+from limnopulse_workers.services.billing_reconciler import SAVE_ALLOWANCE, SAVE_TIMEOUT_SECONDS
 from limnopulse_workers.settings import WorkerSettings
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
 from tests.support.billing_worker_world import BillingWorkerWorld, billing_event
@@ -456,3 +458,21 @@ async def test_the_loop_settles_an_event_and_runs_the_pass() -> None:
     assert world.account.plan_version_id == "farm@1"
     assert world.metrics.labelled("billing_passes_total", "result") == ["completed"]
     assert len(world.store.audits) == 1 + 5
+
+
+def test_a_save_and_its_repeats_end_within_the_allowance_of_the_evidence() -> None:
+    configs: list[Any] = []
+
+    def factory(service: str, **options: Any) -> object:
+        configs.append(options["config"])
+        return object()
+
+    entrypoint.build_worker(
+        entrypoint.BillingWorkerSettings(), provider=None, client_factory=factory
+    )
+    (config,) = configs
+    attempts = config.retries["total_max_attempts"]
+    longest_backoff = sum(2**number for number in range(attempts - 1))
+    call = attempts * (config.connect_timeout + config.read_timeout) + longest_backoff
+
+    assert timedelta(seconds=SAVE_TIMEOUT_SECONDS + call) <= SAVE_ALLOWANCE
