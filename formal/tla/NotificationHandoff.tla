@@ -459,7 +459,10 @@ OpenNoticesAreNeverSilenced ==
     [][\A d \in Notices :
         state'[d] = "cancelled" /\ state[d] # "cancelled" => ~member \/ d \in withdrawn \/ d \in expired]_vars
 ANewRoundFollowsAnUnreachedOne ==
-    [][retryDue' /\ ~retryDue => FirstRoundIsOver]_vars
+    [][retryDue' /\ ~retryDue =>
+        \/ "billing" \in withdrawn
+        \/ state["billing"] \in UnreachedStates
+        \/ "billing" \in expired /\ state["billing"] = "pending"]_vars
 OnlyAnAcceptedNoticeIsRecorded ==
     [][recorded' /\ ~recorded =>
         \E d \in Notices \ withdrawn : state[d] \in ReachedStates /\ runs[d] > 0]_vars
