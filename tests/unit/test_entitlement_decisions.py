@@ -33,6 +33,7 @@ from limnopulse_core.domain.entitlement_decisions import (
     Verdict,
     decide_action,
     decide_history_read,
+    decide_ingestion,
     decide_push_destination,
     decide_resource_change,
     tenant_limit,
@@ -566,3 +567,76 @@ def test_a_change_without_net_increase_is_always_admitted(
     shrinking = [ResourceChange(item.dimension, -abs(item.net), item.counter) for item in changes]
 
     assert decide_resource_change(shrinking, lookup, mode, at).permits
+
+
+INGEST = Action.INGEST_TELEMETRY
+STOPPED = (Status.SUSPENDED, Status.CANCELED)
+
+
+@pytest.mark.parametrize("mode", EnforcementMode)
+@pytest.mark.parametrize("status", Status)
+def test_a_reading_received_now_is_denied_only_to_a_stopped_tenant(
+    status: BillingStatus, mode: EnforcementMode
+) -> None:
+    decision = decide_ingestion(_with(status).snapshot, mode, NOW, NOW)
+
+    assert decision.verdict is (Verdict.DENY if status in STOPPED else Verdict.ALLOW)
+    assert decision.reason is (
+        ReasonCode.BILLING_STATUS if status in STOPPED else ReasonCode.ALLOWED
+    )
+    assert decision.status is status
+    assert decision.applied is (mode is ENFORCE)
+
+
+@pytest.mark.parametrize("status", STOPPED)
+@pytest.mark.parametrize(
+    ("offset", "verdict"),
+    [
+        (timedelta(microseconds=-1), Verdict.ALLOW),
+        (timedelta(0), Verdict.DENY),
+        (timedelta(microseconds=1), Verdict.DENY),
+        (None, Verdict.ALLOW),
+    ],
+    ids=["before", "at", "after", "unknown"],
+)
+def test_the_stop_instant_separates_the_readings_of_a_stopped_tenant(
+    status: BillingStatus, offset: timedelta | None, verdict: Verdict
+) -> None:
+    snapshot = _with(status).snapshot
+    assert snapshot.facts.stopped_at is not None
+    received_at = None if offset is None else snapshot.facts.stopped_at + offset
+
+    assert decide_ingestion(snapshot, ENFORCE, received_at, NOW).verdict is verdict
+
+
+@given(st.sampled_from(SnapshotGap), st.sampled_from(EnforcementMode), st.none() | days())
+def test_an_ingestion_gap_gets_the_verdict_of_the_action_table(
+    gap: SnapshotGap, mode: EnforcementMode, received_at: datetime | None
+) -> None:
+    decision = decide_ingestion(gap, mode, received_at, NOW)
+
+    assert decision == decide_action(INGEST, gap, mode, NOW)
+    assert decision.verdict is not Verdict.DENY
+
+
+@given(
+    billing_facts(),
+    st.sampled_from(LAUNCH_CATALOG),
+    st.sampled_from(EnforcementMode),
+    days(),
+    st.integers(-3, 3).map(lambda seconds: timedelta(seconds=seconds))
+    | st.timedeltas(timedelta(days=-90), timedelta(days=90)),
+)
+def test_ingestion_agrees_with_the_action_table_from_the_stop_on_and_allows_before(
+    facts: BillingFacts, plan: PlanVersion, mode: EnforcementMode, at: datetime, offset: timedelta
+) -> None:
+    found = _found(facts, plan)
+    received_at = (facts.stopped_at or at) + offset
+
+    decision = decide_ingestion(found.snapshot, mode, received_at, at)
+
+    if facts.stopped_at is not None and received_at < facts.stopped_at:
+        assert decision.verdict is Verdict.ALLOW
+        assert decision.status is effective_status(facts, at)
+    else:
+        assert decision == decide_action(INGEST, found, mode, at)
