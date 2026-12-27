@@ -43,6 +43,14 @@ from limnopulse_core.repositories.v2_contracts import (
     DeviceComponentRepository,
     DeviceReader,
 )
+from tests.support.counted_writes import (
+    USAGE_PREFIX,
+    assert_counted,
+    encoded,
+    plain,
+    split_usage,
+    updated_usage,
+)
 
 NOW = datetime(2026, 8, 25, 12, 0, 0, 500000, tzinfo=UTC)
 LATER = datetime(2026, 8, 25, 13, 30, 15, 250000, tzinfo=UTC)
@@ -115,6 +123,7 @@ class FakeDynamoClient:
             error, self.fail_with = self.fail_with, None
             raise error
         actions = kwargs["TransactItems"]
+        assert_counted(actions)
         reasons = []
         for action in actions:
             ((kind, request),) = action.items()
@@ -183,6 +192,11 @@ class FakeDynamoClient:
         key = self._key(request["Key"])
         expression = request["UpdateExpression"]
         assert expression.startswith("SET ")
+        if key[1].startswith(USAGE_PREFIX):
+            stored = self.items.get(key)
+            before = None if stored is None else plain(stored)
+            self.items[key] = encoded(updated_usage(before, request))
+            return
         names = request["ExpressionAttributeNames"]
         values = request["ExpressionAttributeValues"]
         item = self.items[key]
@@ -283,9 +297,15 @@ def legacy_device_items(tenant_id: str = TENANT_A, device_id: str = "local-devic
 
 
 def transaction(client: FakeDynamoClient) -> list[dict]:
-    return next(kwargs for name, kwargs in client.calls if name == "transact_write_items")[
-        "TransactItems"
-    ]
+    call = next(kwargs for name, kwargs in client.calls if name == "transact_write_items")
+    host, _ = split_usage(call["TransactItems"])
+    return host
+
+
+def usage_changes(client: FakeDynamoClient) -> dict[str, int]:
+    call = next(kwargs for name, kwargs in client.calls if name == "transact_write_items")
+    _, changes = split_usage(call["TransactItems"])
+    return changes
 
 
 def transaction_item_keys(client: FakeDynamoClient) -> list[tuple[str, str]]:
@@ -317,6 +337,7 @@ async def test_create_device_writes_tenant_record_lookup_and_receipt() -> None:
         (f"DEVICE#{DEVICE_1}", "META"),
         ("TENANT#tnt_a", f"IDEMPOTENCY#device-create#{idempotency_key_hash('device-create-key')}"),
     ]
+    assert usage_changes(client) == {"devices": 1}
     actions = transaction(client)
     assert actions[0]["Put"]["ConditionExpression"] == "attribute_not_exists(PK)"
     assert actions[1]["Put"]["ConditionExpression"] == "attribute_not_exists(PK)"
@@ -623,6 +644,7 @@ async def test_update_component_updates_both_mirrors_with_same_version() -> None
         assert stored["status"] == "replaced"
         assert stored["name"] == "Probe Z"
         assert stored["updated_at"] == "2026-08-25T13:30:15.250000Z"
+    assert usage_changes(client) == {"components": -1}
     actions = transaction(client)
     assert len(actions) == 2
     for action in actions:

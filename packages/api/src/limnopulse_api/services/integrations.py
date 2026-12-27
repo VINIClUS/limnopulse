@@ -15,7 +15,12 @@ from limnopulse_core.adapters.dynamodb_v2 import (
     idempotency_key_hash,
     utc_now,
 )
-from limnopulse_core.core.errors import ConflictError, LimnopulseError, NotFoundError
+from limnopulse_core.core.errors import (
+    ConflictError,
+    LimnopulseError,
+    NotFoundError,
+    QuotaDeniedError,
+)
 from limnopulse_core.domain.devices_v2 import DeviceStatus, DeviceV2
 from limnopulse_core.domain.ids import new_device_integration_id, new_integration_account_id
 from limnopulse_core.domain.ingestion import TRANSPORT_PROVIDER_KEYS
@@ -243,7 +248,7 @@ class IntegrationService:
     ) -> IdempotentCreateResult:
         try:
             await create()
-        except ConflictError:
+        except (ConflictError, QuotaDeniedError):
             replay = await self.repository.get_idempotency_replay(
                 tenant_id, scope, key_hash, request_hash
             )

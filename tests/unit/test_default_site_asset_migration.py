@@ -28,6 +28,7 @@ from limnopulse_core.adapters.dynamodb_deployments import (
 )
 from limnopulse_core.adapters.dynamodb_devices_v2 import component_to_item
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.adapters.transaction_retry import CONFLICT_ATTEMPTS
 from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
 from limnopulse_core.domain.entities import Device, Pond, Tenant
 from limnopulse_core.domain.ids import (
@@ -42,6 +43,7 @@ from limnopulse_core.domain.legacy_projection import (
     default_site_for_tenant,
     deployment_for_legacy_device,
 )
+from tests.support.counted_writes import assert_counted, split_usage
 
 TABLE = "LimnopulseDomain"
 KEYS = DynamoV2KeyBuilder()
@@ -242,6 +244,7 @@ class FakeMigrationDynamo:
         self._maybe_fail("transact_write_items")
         actions = kwargs["TransactItems"]
         assert 1 <= len(actions) <= 25
+        assert_counted(actions)
         keys = [self._action_key(action) for action in actions]
         assert len(set(keys)) == len(keys), "transaction keys must be distinct"
         if self.before_transact is not None:
@@ -925,7 +928,9 @@ def test_record_transactions_are_conditional_bounded_and_grouped() -> None:
     )
     run(client, apply=True)
 
-    site_tx, pond_tx, device_tx = client.transactions
+    split = [split_usage(transaction) for transaction in client.transactions]
+    (site_tx, pond_tx, device_tx), usage = zip(*split, strict=True)
+    assert usage == ({"sites": 1}, {}, {"components": 1})
     assert [next(iter(action)) for action in site_tx] == ["Put", "ConditionCheck"]
     tenant_fence = site_tx[1]["ConditionCheck"]
     assert tenant_fence["Key"] == client.serialize({"PK": "TENANT#tnt_1", "SK": "META"})
@@ -1392,7 +1397,7 @@ def test_exhausted_transaction_conflicts_fail_only_that_tenant() -> None:
     assert result.tenants_completed == 1
     assert result.scope_completed is False
     assert result.assets_created == 1  # tnt_2
-    assert len(sleeps) == 3
+    assert len(sleeps) == CONFLICT_ATTEMPTS - 1
     assert client.get_raw(*KEYS.migration_receipt("tnt_1").values()) is None
     assert client.get_raw(*KEYS.migration_receipt("tnt_2").values()) is not None
 

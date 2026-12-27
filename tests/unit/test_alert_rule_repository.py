@@ -17,6 +17,13 @@ from limnopulse_api.domain.alerts import (
 )
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
+from tests.support.counted_writes import (
+    action_key,
+    assert_counted,
+    is_usage,
+    split_usage,
+    updated_usage,
+)
 
 
 class TransactionFailure(Exception):
@@ -59,10 +66,14 @@ class RecordingDynamoClient:
         return {"Item": self._encode_item(item)}
 
     def transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
+        assert_counted(kwargs["TransactItems"])
         self.transact_write_items_calls.append(kwargs)
         candidate = deepcopy(self.items)
         for operation in kwargs["TransactItems"]:
-            if "Put" in operation:
+            if is_usage(operation):
+                key = (operation["Update"]["TableName"], *action_key(operation))
+                candidate[key] = updated_usage(candidate.get(key), operation["Update"])
+            elif "Put" in operation:
                 self._apply_put(candidate, operation["Put"])
             elif "Update" in operation:
                 self._apply_update(candidate, operation["Update"])
@@ -296,7 +307,8 @@ async def test_create_rule_atomically_puts_rule_and_redacted_audit() -> None:
     created = await repository.create_rule(make_rule(), audit_context())
 
     assert created.version == 1
-    transaction = client.transact_write_items_calls[0]["TransactItems"]
+    transaction, usage = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    assert usage == {"active_alert_rules": 1}
     assert [operation["Put"]["TableName"] for operation in transaction] == [
         "LimnopulseDomain",
         "LimnopulseAudit",
@@ -368,7 +380,8 @@ async def test_update_rule_conditions_on_version_and_writes_audit() -> None:
     assert updated.threshold == 4.5
     assert updated.enabled is False
     assert updated.evaluation_revision == 2
-    transaction = client.transact_write_items_calls[0]["TransactItems"]
+    transaction, usage = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    assert usage == {"active_alert_rules": -1}
     assert [set(operation) for operation in transaction] == [
         {"Update"},
         {"ConditionCheck"},
@@ -909,7 +922,8 @@ async def test_replace_rule_is_atomic_and_replays_same_request() -> None:
     assert first.replaced.replaced_by_rule_id == "rule_new"
     assert first.replacement.replaces_rule_id == "rule_old"
     assert len(client.transact_write_items_calls) == 1
-    transaction = client.transact_write_items_calls[0]["TransactItems"]
+    transaction, usage = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    assert usage == {"active_alert_rules": 0}
     assert [set(operation) for operation in transaction] == [
         {"Update"},
         {"ConditionCheck"},

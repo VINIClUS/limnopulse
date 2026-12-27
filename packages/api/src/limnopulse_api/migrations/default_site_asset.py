@@ -52,10 +52,15 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import (
     component_from_item,
     component_to_item,
 )
+from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     parse_canonical_timestamp,
     utc_now,
+)
+from limnopulse_core.adapters.transaction_retry import (
+    CONFLICT_ATTEMPTS,
+    conflict_backoff_seconds,
 )
 from limnopulse_core.domain.assets import AssetStatus, PondProfile, SiteStatus
 from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
@@ -410,6 +415,7 @@ class DefaultSiteAssetMigrator:
     ) -> None:
         self.store = DynamoDefaultSiteAssetMigrationStore(table_name, client, clock=clock)
         self.keys = self.store.keys
+        self._quotas = QuotaWriter(table_name)
         self._clock = clock
         self._monotonic = monotonic
         self._sleep = sleep
@@ -1276,13 +1282,9 @@ class DefaultSiteAssetMigrator:
                 break
             self._check_deadline(deadline)
             try:
-                self.store.transact_write_sync(action)
+                self._write_counted(plan.tenant.tenant_id, "default site", action, deadline)
             except DynamoConditionalConflict:
                 pass
-            except ClientError as exc:
-                if not _is_transaction_conflict(exc):
-                    raise
-                self._backoff(attempt)
             else:
                 counts["default_sites_created"] += 1
                 return
@@ -1302,18 +1304,32 @@ class DefaultSiteAssetMigrator:
             # Checked before every write, retries included: nothing is written after it.
             self._check_deadline(deadline)
             try:
-                self.store.transact_write_sync(record.actions)
+                self._write_counted(
+                    plan.tenant.tenant_id, record.kind, record.actions, deadline
+                )
             except DynamoConditionalConflict:
                 pass
-            except ClientError as exc:
-                if not _is_transaction_conflict(exc):
-                    raise
-                self._backoff(attempt)
             else:
                 counts.update(record.counts())
                 return
             record = self._replan(record, plan, counts, deadline)
         raise _RetryExhausted(record.kind)
+
+    def _write_counted(
+        self, tenant_id: str, kind: str, actions: Sequence[Mapping[str, Any]], deadline: float
+    ) -> None:
+        transaction = self._quotas.counted(tenant_id, actions)
+        for attempt in range(1, CONFLICT_ATTEMPTS + 1):
+            self._check_deadline(deadline)
+            try:
+                self.store.transact_write_sync(transaction)
+                return
+            except ClientError as exc:
+                if not _is_transaction_conflict(exc):
+                    raise
+            if attempt < CONFLICT_ATTEMPTS:
+                self._sleep(conflict_backoff_seconds(attempt))
+        raise _RetryExhausted(kind)
 
     def _replan(
         self, record: _RecordPlan, plan: _TenantPlan, counts: Counter[str], deadline: float

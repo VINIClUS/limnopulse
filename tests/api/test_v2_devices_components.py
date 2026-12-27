@@ -16,6 +16,13 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRe
 from limnopulse_core.domain.entities import Membership
 from limnopulse_core.domain.ids import is_canonical_id
 from limnopulse_core.domain.roles import TenantRole
+from tests.support.counted_writes import (
+    USAGE_PREFIX,
+    assert_counted,
+    encoded,
+    plain,
+    updated_usage,
+)
 
 NOW = datetime(2026, 8, 25, 12, 0, 0, 500000, tzinfo=UTC)
 TENANT = "tnt_a"
@@ -81,6 +88,7 @@ class FakeDynamoClient:
             error, self.fail_with = self.fail_with, None
             raise error
         actions = kwargs["TransactItems"]
+        assert_counted(actions)
         reasons = []
         for action in actions:
             ((kind, request),) = action.items()
@@ -149,6 +157,11 @@ class FakeDynamoClient:
         key = self._key(request["Key"])
         expression = request["UpdateExpression"]
         assert expression.startswith("SET ")
+        if key[1].startswith(USAGE_PREFIX):
+            stored = self.items.get(key)
+            before = None if stored is None else plain(stored)
+            self.items[key] = encoded(updated_usage(before, request))
+            return
         names = request["ExpressionAttributeNames"]
         values = request["ExpressionAttributeValues"]
         item = self.items[key]
