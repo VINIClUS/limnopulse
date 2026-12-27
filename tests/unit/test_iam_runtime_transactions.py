@@ -1600,6 +1600,26 @@ def test_the_api_sends_to_exactly_two_queues() -> None:
         ),
         pytest.param(
             _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def extra(self) -> None:\n"
+            "        self.sqs.delete_message(QueueUrl=self.queue_url)\n\n"
+            "    def delete_message(self) -> None:\n"
+            "        return None\n\n"
+            "    async def publish(",
+            "a queue call that the scan cannot see",
+            id="unseen-client-named-like-a-method",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def extra(self) -> None:\n"
+            '        getattr(self.client, "delete_message")(QueueUrl=self.queue_url)\n\n'
+            "    async def publish(",
+            "a queue call that the scan cannot see",
+            id="call-by-getattr",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
             "QueueUrl=self.queue_url,",
             "",
             "the queue is not a QueueUrl keyword",

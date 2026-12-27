@@ -1723,10 +1723,23 @@ def _api_queue_required(modules: tuple[tuple[str, str], ...]) -> set[Grant]:
             for position in (node.func, *node.args)
         }
         for node in nodes:
+            if (
+                isinstance(node, ast.Call)
+                and ast.unparse(node.func) == "getattr"
+                and len(node.args) >= 2
+                and isinstance(name := node.args[1], ast.Constant)
+            ):
+                assert not any(
+                    action.startswith("sqs:")
+                    for action in _client_operations().get(str(name.value), frozenset())
+                ), f"{module}: a queue call that the scan cannot see"
             if not isinstance(node, ast.Attribute):
                 continue
             on_a_client = ast.unparse(node.value) in CLIENT_RECEIVERS
-            if not on_a_client and node.attr in sources.functions:
+            sends = id(node) in calls and any(
+                keyword.arg == "QueueUrl" for keyword in calls[id(node)].keywords
+            )
+            if not on_a_client and not sends and node.attr in sources.functions:
                 continue
             for action in _client_operations().get(node.attr, frozenset()):
                 if not action.startswith("sqs:"):
