@@ -51,7 +51,7 @@ entitlement decision tenant=<tenant-id> mode=audit action=increase_resource verd
 
 For telemetry, read the counters of the stream job: `ingress_suspension_would_drop_total` in `audit`,
 `ingress_suspension_dropped_total` in `enforce`. A record that could not be checked in `audit` is not
-counted.
+counted. In `enforce` its reading is retried, and then goes to the dead letters.
 
 ## Settings
 
@@ -425,4 +425,10 @@ Two limits on how far a release can go back:
 - **SMS after a downgrade.** Messages reserved under the old plan can still start under the new one. SMS
   is not enabled.
 - **Schedules in Stripe.** One that was edited by hand can read as nothing scheduled.
+- **A void after the end.** When the subscription has already ended, voiding its unpaid invoice does not
+  clear the stop. Assign a plan instead.
+- **The name of a stop.** When invoices of several subscriptions are settled late, a stop can be recorded as
+  `canceled` where `suspended` was expected, or the reverse.
+- **An upgrade in the first second of a period** is refused with `billing_provider_refused`. Nothing is
+  charged, and a new request works.
 - **Second tenant.** Each tenant of one user gets its own trial. The preflight shows them.
