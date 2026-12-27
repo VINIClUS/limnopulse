@@ -61,6 +61,7 @@ SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_WEBHOOK_SECRETS = 2
 PAGE_LIMIT = 100
 CLOCK_SKEW = timedelta(minutes=1)
+_SETTLED_MARK = "billing_settled"
 _SUCCESS = range(200, 300)
 _CONFLICT = 409
 _FAILED_DEPENDENCY = 424
@@ -197,6 +198,7 @@ class _EventIdentifiers(BaseModel):
 @dataclass(frozen=True)
 class _Payments:
     intents: Mapping[str, stripe.PaymentIntent]
+    charges: Mapping[str, stripe.Charge]
     failed: frozenset[str]
     succeeded: frozenset[str]
 
@@ -472,7 +474,7 @@ class StripeBillingProvider:
             if invoice.status != "draft"
         }
         payments = (
-            self._payments(customer_id) if invoices else _Payments({}, frozenset(), frozenset())
+            self._payments(customer_id) if invoices else _Payments({}, {}, frozenset(), frozenset())
         )
         facts: dict[str, list[tuple[int, InvoiceFacts]]] = {name: [] for name in subscriptions}
         for invoice in invoices.values():
@@ -482,7 +484,7 @@ class StripeBillingProvider:
                 facts[owner].append((invoice.created, self._invoice_facts(invoice, payments)))
             elif owner in listed:
                 self._require_mode(invoice.livemode)
-                if self._payment_taken(invoice, payments):
+                if self._has_unsettled_payment(invoice, payments):
                     raise _unexpected(BillingProviderErrorCode.PAYMENT_ON_EXPIRED_SUBSCRIPTION)
         return ProviderEvidence(
             provider_customer_id=customer_id,
@@ -502,13 +504,17 @@ class StripeBillingProvider:
                 {"customer": customer_id, "limit": PAGE_LIMIT}
             ).auto_paging_iter()
         }
+        charges: dict[str, stripe.Charge] = {}
         charged: dict[str, set[str]] = {"failed": set(), "succeeded": set()}
         for charge in self._stripe.v1.charges.list(
             {"customer": customer_id, "limit": PAGE_LIMIT}
         ).auto_paging_iter():
+            charges[charge.id] = charge
             if charge.status in charged:
                 charged[charge.status].add(_identifier(charge.payment_intent) or charge.id)
-        return _Payments(intents, frozenset(charged["failed"]), frozenset(charged["succeeded"]))
+        return _Payments(
+            intents, charges, frozenset(charged["failed"]), frozenset(charged["succeeded"])
+        )
 
     def _subscription_facts(
         self, subscription: stripe.Subscription, invoices: Iterable[tuple[int, InvoiceFacts]]
@@ -606,17 +612,23 @@ class StripeBillingProvider:
     def _intent(self, name: str, payments: _Payments) -> stripe.PaymentIntent:
         return payments.intents.get(name) or self._stripe.v1.payment_intents.retrieve(name)
 
-    def _payment_taken(self, invoice: stripe.Invoice, payments: _Payments) -> bool:
-        if invoice.status == "paid":
-            return True
+    def _has_unsettled_payment(self, invoice: stripe.Invoice, payments: _Payments) -> bool:
+        any_taken = False
         for item in self._payment_items(invoice):
-            intent = _identifier(getattr(item.payment, "payment_intent", None))
+            name = _identifier(getattr(item.payment, "payment_intent", None))
             charge = _identifier(getattr(item.payment, "charge", None))
-            if item.status == "paid" or not payments.succeeded.isdisjoint((intent, charge)):
+            taken = item.status == "paid" or not payments.succeeded.isdisjoint((name, charge))
+            intent = None if name is None else self._intent(name, payments)
+            if not (taken or (intent is not None and intent.status == "succeeded")):
+                continue
+            marked = intent or (invoice if charge is None else self._charge(charge, payments))
+            if not _is_settled(marked):
                 return True
-            if intent is not None and self._intent(intent, payments).status == "succeeded":
-                return True
-        return False
+            any_taken = True
+        return invoice.status == "paid" and not any_taken and not _is_settled(invoice)
+
+    def _charge(self, name: str, payments: _Payments) -> stripe.Charge:
+        return payments.charges.get(name) or self._stripe.v1.charges.retrieve(name)
 
     def _payment_items(self, invoice: stripe.Invoice) -> Iterable[stripe.InvoicePayment]:
         listed = invoice.payments
@@ -688,9 +700,11 @@ class StripeBillingProvider:
 
     def _upgrade_now(self, change: _PlanChange, key: str) -> None:
         schedule = change.schedule
+        if schedule is not None and _next_phase(schedule) is not None:
+            raise ConflictError("another plan change is scheduled")
+        if change.target.price_id == change.current.price_id:
+            return
         if schedule is not None:
-            if _next_phase(schedule) is not None:
-                raise ConflictError("another plan change is scheduled")
             self._stripe.v1.subscription_schedules.release(
                 schedule.id, {}, {"idempotency_key": _derived_key("release", key)}
             )
@@ -739,12 +753,18 @@ class StripeBillingProvider:
         except stripe.IdempotencyError as error:
             refused = error
         stored = self._stripe.v1.subscription_schedules.retrieve(schedule.id)
-        upcoming = _next_phase(stored)
+        running = _current_phase(stored)
+        upcoming = running if running.start_date == change.effective_at else _next_phase(stored)
         if upcoming is None or (upcoming.start_date, _phase_price(upcoming)) != (
             change.effective_at,
             change.target.price_id,
         ):
             raise refused or ConflictError("the scheduled plan change is not in effect")
+
+
+def _is_settled(marked: stripe.PaymentIntent | stripe.Charge | stripe.Invoice) -> bool:
+    metadata: Any = marked.metadata
+    return metadata is not None and bool(metadata.to_dict().get(_SETTLED_MARK, "").strip())
 
 
 def portal_violations(configuration: stripe.billing_portal.Configuration) -> tuple[str, ...]:

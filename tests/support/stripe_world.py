@@ -207,6 +207,10 @@ class StripeWorld:
             }
         )
 
+    async def start_period(self, provider_subscription_id: str, start: datetime) -> None:
+        item = self.stub.objects[provider_subscription_id]["items"]["data"][0]
+        item["current_period_start"] = int(start.timestamp())
+
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
         paid = InvoiceState.PAID
         start = (self.at.replace(microsecond=0) - DAY_ZERO) / timedelta(days=1)
@@ -306,12 +310,14 @@ class StripeWorld:
                 "status": _intent_status(facts),
                 "next_action": None,
                 "last_payment_error": None,
+                "metadata": {},
             }
         )
         return self.stub.add(
             {
                 "id": facts.invoice_id,
                 "object": "invoice",
+                "metadata": {},
                 "customer": customer,
                 "created": created,
                 "status": STATUS[facts.state],

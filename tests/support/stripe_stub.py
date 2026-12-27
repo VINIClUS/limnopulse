@@ -277,6 +277,9 @@ class StripeStub:
     def get_payment_intent(self, params: Document, name: str) -> Document:
         return self._get("payment_intent", name)
 
+    def get_charge(self, params: Document, name: str) -> Document:
+        return self._get("charge", name)
+
     def list_charges(self, params: Document) -> Document:
         return self._page("/v1/charges", self._of_customer("charge", params), params)
 
@@ -421,6 +424,7 @@ _ROUTES: tuple[tuple[str, str, Callable[..., Document]], ...] = (
     ("get", r"/v1/payment_intents", StripeStub.list_payment_intents),
     ("get", r"/v1/payment_intents/([^/]+)", StripeStub.get_payment_intent),
     ("get", r"/v1/charges", StripeStub.list_charges),
+    ("get", r"/v1/charges/([^/]+)", StripeStub.get_charge),
     ("post", r"/v1/subscription_schedules", StripeStub.create_schedule),
     ("get", r"/v1/subscription_schedules/([^/]+)", StripeStub.get_schedule),
     ("post", r"/v1/subscription_schedules/([^/]+)", StripeStub.update_schedule),

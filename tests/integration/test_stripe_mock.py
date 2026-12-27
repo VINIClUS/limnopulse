@@ -187,6 +187,7 @@ READ_FIELDS = {
             "payments.has_more",
             "payments.data.0.status",
             "payments.data.0.payment.type",
+            "metadata",
         )
     ),
     "invoices/in_1/lines": ("has_more", "data.0.period.end", "data.0.parent.type"),
@@ -196,8 +197,16 @@ READ_FIELDS = {
         "data.0.status",
         "data.0.last_payment_error",
         "data.0.next_action.type",
+        "data.0.metadata",
     ),
-    "charges?customer=cus_1": ("data.0.id", "data.0.status", "data.0.payment_intent"),
+    "payment_intents/pi_1": ("id", "status", "metadata"),
+    "charges?customer=cus_1": (
+        "data.0.id",
+        "data.0.status",
+        "data.0.payment_intent",
+        "data.0.metadata",
+    ),
+    "charges/ch_1": ("id", "metadata"),
     "billing_portal/configurations/bpc_1": (
         "livemode",
         "active",
