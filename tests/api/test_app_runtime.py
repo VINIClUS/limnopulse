@@ -47,6 +47,18 @@ CONTROL_PLANE_STATE_NAMES = (
     "provider_identity_naming",
     "provisioning_command_publisher",
 )
+BILLING_STATE_NAMES = ("billing_store", "billing_gateway", "billing_event_intake")
+STRIPE = {
+    "stripe_mode": "test",
+    "stripe_secret_key": "sk_test_1",
+    "stripe_webhook_secrets": "whsec_1",
+    "stripe_portal_configuration_id": "bpc_1",
+    "billing_web_base_url": "https://app.example",
+    "billing_events_queue_url": "https://queue",
+    "billing_price_catalog": (
+        '[{"price_id":"price_1","plan_version_id":"farm@1","interval":"month","currency":"BRL"}]'
+    ),
+}
 
 
 class FakeRedisClient:
@@ -411,9 +423,41 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(monkeypatch) ->
         assert {repository.table_name for repository in repositories} == {"DomainUnderTest"}
 
 
+@pytest.mark.parametrize("missing", [None, *STRIPE])
+def test_billing_is_wired_only_with_its_whole_configuration(
+    monkeypatch, missing: str | None
+) -> None:
+    services: list[str] = []
+
+    def client(service: str, **_: object) -> object:
+        services.append(service)
+        return object()
+
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
+    values = {**STRIPE, **({missing: ""} if missing else {})}
+    app = create_app(Settings(_env_file=None, app_env="test", auth_mode="dev", **values))
+
+    with TestClient(app) as http:
+        assert hasattr(app.state, "billing_store")
+        assert hasattr(app.state, "billing_gateway") is (missing is None)
+        assert hasattr(app.state, "billing_event_intake") is (missing is None)
+        assert http.get("/readyz").status_code == 200
+    configured = services.count("sqs")
+
+    services.clear()
+    with TestClient(create_app(Settings(_env_file=None, app_env="test", auth_mode="dev"))):
+        assert configured - services.count("sqs") == (1 if missing is None else 0)
+
+
 @pytest.mark.parametrize(
     "prewired_name",
-    [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES, "subscriber_directory"],
+    [
+        *M1_REPOSITORY_TYPES,
+        *P2_STATE_NAMES,
+        *CONTROL_PLANE_STATE_NAMES,
+        *BILLING_STATE_NAMES,
+        "subscriber_directory",
+    ],
 )
 def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name: str) -> None:
     def fail(*args, **kwargs):

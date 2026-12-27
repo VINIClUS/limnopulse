@@ -625,4 +625,8 @@ def test_a_402_is_declared_where_a_denial_is_possible() -> None:
         ("POST", RULES),
         ("PATCH", f"{RULES}/{{rule_id}}"),
         ("POST", f"{RULES}/{{rule_id}}/replace"),
+        ("POST", "/v1/tenants/{t}/billing/checkout-sessions"),
+        ("POST", "/v1/tenants/{t}/billing/portal-sessions"),
+        ("POST", "/v1/tenants/{t}/billing/plan-change-preview"),
+        ("POST", "/v1/tenants/{t}/billing/plan-changes"),
     }

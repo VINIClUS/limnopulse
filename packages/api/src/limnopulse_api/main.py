@@ -23,7 +23,9 @@ from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.leads import DynamoLeadRepository
 from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
 from limnopulse_api.adapters.redis import RedisCacheRepository
+from limnopulse_api.adapters.sqs_billing_events import SqsBillingEventPublisher
 from limnopulse_api.adapters.sqs_provisioning_commands import SqsProvisioningCommandPublisher
+from limnopulse_api.adapters.stripe_composition import compose_billing
 from limnopulse_api.api.router import build_api_router
 from limnopulse_api.api.v2.router import v2_safe_request_validation_exception_handler
 from limnopulse_api.auth.providers import build_auth_provider
@@ -33,11 +35,12 @@ from limnopulse_api.core.config import (
     get_settings,
     sqs_client_kwargs,
 )
+from limnopulse_api.services.billing_events import BillingEventIntake
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
-from limnopulse_core.adapters.dynamodb_billing import DynamoBillingRepository
+from limnopulse_core.adapters.dynamodb_billing_requests import DynamoBillingRequestRepository
 from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
@@ -64,6 +67,9 @@ _PROVISIONING_SQS_CONFIG = Config(
 _DYNAMODB_CONFIG = Config(
     connect_timeout=1, read_timeout=5, retries={"mode": "standard", "total_max_attempts": 4}
 )
+_BILLING_SQS_CONFIG = Config(
+    connect_timeout=2, read_timeout=3, retries={"mode": "standard", "total_max_attempts": 2}
+)
 _COGNITO_CONFIG = Config(
     connect_timeout=0.5, read_timeout=1, retries={"mode": "standard", "total_max_attempts": 2}
 )
@@ -85,8 +91,8 @@ def _notification_credentials(settings: Settings) -> tuple[str, str] | None:
     return None
 
 
-def _billing_repository(settings: Settings, client: Any) -> DynamoBillingRepository:
-    return DynamoBillingRepository(
+def _billing_repository(settings: Settings, client: Any) -> DynamoBillingRequestRepository:
+    return DynamoBillingRequestRepository(
         settings.dynamodb_domain_table, client, audit_table_name=settings.dynamodb_audit_table
     )
 
@@ -140,6 +146,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "provisioning_command_publisher",
                 "subscriber_directory",
                 "history_gate",
+                "billing_store",
+                "billing_gateway",
+                "billing_event_intake",
             )
         ):
             yield
@@ -154,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             config=_DYNAMODB_CONFIG,
         )
         billing = _billing_repository(resolved_settings, dynamodb_client)
+        app.state.billing_store = billing
         quotas = QuotaWriter(
             resolved_settings.dynamodb_domain_table,
             store=billing,
@@ -222,6 +232,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.provisioning_command_publisher = SqsProvisioningCommandPublisher(
                 client=sqs_client,
                 queue_url=resolved_settings.provisioning_commands_queue_url,
+            )
+        composed = compose_billing(resolved_settings)
+        if composed is not None:
+            app.state.billing_gateway = composed.gateway
+            billing_sqs_client = boto3.client(
+                "sqs", **sqs_client_kwargs(resolved_settings), config=_BILLING_SQS_CONFIG
+            )
+            app.state.billing_event_intake = BillingEventIntake(
+                composed.provider,
+                SqsBillingEventPublisher(
+                    client=billing_sqs_client, queue_url=composed.events_queue_url
+                ),
             )
         if resolved_settings.auth_mode == "dev":
             app.state.cognito_identity_verifier = DevIdentityVerifier()

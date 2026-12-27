@@ -1,6 +1,32 @@
 {
   "components": {
     "schemas": {
+      "ActionResponse": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/EntitlementAction"
+          },
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "enforced": {
+            "title": "Enforced",
+            "type": "boolean"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReasonCode"
+          }
+        },
+        "required": [
+          "action",
+          "allowed",
+          "enforced",
+          "reason"
+        ],
+        "title": "ActionResponse",
+        "type": "object"
+      },
       "AlertAggregation": {
         "enum": [
           "min",
@@ -710,6 +736,489 @@
         "title": "AlertSeverity",
         "type": "string"
       },
+      "BillingBasis": {
+        "enum": [
+          "trial",
+          "internal",
+          "subscription"
+        ],
+        "title": "BillingBasis",
+        "type": "string"
+      },
+      "BillingCurrency": {
+        "enum": [
+          "BRL",
+          "USD"
+        ],
+        "title": "BillingCurrency",
+        "type": "string"
+      },
+      "BillingDatesResponse": {
+        "properties": {
+          "grace_ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grace Ends At"
+          },
+          "history_readable_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History Readable Until"
+          },
+          "notice_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice At"
+          },
+          "paid_through": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid Through"
+          },
+          "restricted_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restricted From"
+          },
+          "stop_not_before": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Not Before"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "subscription_ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscription Ended At"
+          },
+          "trial_ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends At"
+          },
+          "trial_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Started At"
+          },
+          "unpaid_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unpaid At"
+          }
+        },
+        "required": [
+          "trial_started_at",
+          "trial_ends_at",
+          "paid_through",
+          "subscription_ended_at",
+          "unpaid_at",
+          "grace_ends_at",
+          "restricted_from",
+          "notice_at",
+          "stop_not_before",
+          "stopped_at",
+          "history_readable_until"
+        ],
+        "title": "BillingDatesResponse",
+        "type": "object"
+      },
+      "BillingEntitlementsResponse": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionResponse"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "dates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingDatesResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enforcement": {
+            "$ref": "#/components/schemas/EnforcementMode"
+          },
+          "initialized": {
+            "title": "Initialized",
+            "type": "boolean"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingPlanResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usage": {
+            "items": {
+              "$ref": "#/components/schemas/UsageResponse"
+            },
+            "title": "Usage",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enforcement",
+          "initialized",
+          "status",
+          "plan",
+          "dates",
+          "usage",
+          "actions"
+        ],
+        "title": "BillingEntitlementsResponse",
+        "type": "object"
+      },
+      "BillingInterval": {
+        "enum": [
+          "month",
+          "year"
+        ],
+        "title": "BillingInterval",
+        "type": "string"
+      },
+      "BillingPlanResponse": {
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/Entitlements"
+          },
+          "plan_key": {
+            "$ref": "#/components/schemas/PlanKey"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_key",
+          "plan_version_id",
+          "limits"
+        ],
+        "title": "BillingPlanResponse",
+        "type": "object"
+      },
+      "BillingPlansResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OfferedPlanResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BillingPlansResponse",
+        "type": "object"
+      },
+      "BillingReturnPath": {
+        "enum": [
+          "/settings/billing",
+          "/settings/billing/success"
+        ],
+        "title": "BillingReturnPath",
+        "type": "string"
+      },
+      "BillingStatus": {
+        "enum": [
+          "trial",
+          "active",
+          "grace",
+          "restricted",
+          "suspended",
+          "canceled"
+        ],
+        "title": "BillingStatus",
+        "type": "string"
+      },
+      "BillingSubscriptionResponse": {
+        "properties": {
+          "billing_interval": {
+            "$ref": "#/components/schemas/BillingInterval"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/BillingCurrency"
+          }
+        },
+        "required": [
+          "billing_interval",
+          "currency"
+        ],
+        "title": "BillingSubscriptionResponse",
+        "type": "object"
+      },
+      "BillingSummaryResponse": {
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingDatesResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enforcement": {
+            "$ref": "#/components/schemas/EnforcementMode"
+          },
+          "initialized": {
+            "title": "Initialized",
+            "type": "boolean"
+          },
+          "monitoring_stopped_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monitoring Stopped At"
+          },
+          "open_plan_change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenPlanChangeResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingPlanResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "self_service_available": {
+            "title": "Self Service Available",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stop_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StopKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscription": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BillingSubscriptionResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usage": {
+            "items": {
+              "$ref": "#/components/schemas/UsageResponse"
+            },
+            "title": "Usage",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enforcement",
+          "initialized",
+          "status",
+          "plan",
+          "dates",
+          "usage",
+          "basis",
+          "stop_kind",
+          "monitoring_stopped_at",
+          "subscription",
+          "open_plan_change",
+          "self_service_available"
+        ],
+        "title": "BillingSummaryResponse",
+        "type": "object"
+      },
+      "CheckoutSessionCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "billing_interval": {
+            "$ref": "#/components/schemas/BillingInterval"
+          },
+          "cancel_path": {
+            "$ref": "#/components/schemas/BillingReturnPath"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/BillingCurrency"
+          },
+          "plan_key": {
+            "$ref": "#/components/schemas/PlanKey"
+          },
+          "success_path": {
+            "$ref": "#/components/schemas/BillingReturnPath"
+          }
+        },
+        "required": [
+          "plan_key",
+          "billing_interval",
+          "currency",
+          "success_path",
+          "cancel_path"
+        ],
+        "title": "CheckoutSessionCreate",
+        "type": "object"
+      },
+      "CheckoutSessionResponse": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at"
+        ],
+        "title": "CheckoutSessionResponse",
+        "type": "object"
+      },
       "DeviceCreate": {
         "properties": {
           "firmware_version": {
@@ -874,6 +1383,138 @@
         "title": "DeviceUpdate",
         "type": "object"
       },
+      "DimensionFitResponse": {
+        "properties": {
+          "dimension": {
+            "$ref": "#/components/schemas/QuotaDimension"
+          },
+          "fit": {
+            "$ref": "#/components/schemas/Fit"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "used": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used"
+          }
+        },
+        "required": [
+          "dimension",
+          "used",
+          "limit",
+          "fit"
+        ],
+        "title": "DimensionFitResponse",
+        "type": "object"
+      },
+      "EnforcementMode": {
+        "enum": [
+          "audit",
+          "enforce"
+        ],
+        "title": "EnforcementMode",
+        "type": "string"
+      },
+      "EntitlementAction": {
+        "enum": [
+          "ingest_telemetry",
+          "critical_notification",
+          "increase_resource",
+          "read_history",
+          "critical_sms",
+          "manual_command",
+          "assisted_command",
+          "automatic_policy"
+        ],
+        "title": "EntitlementAction",
+        "type": "string"
+      },
+      "Entitlements": {
+        "additionalProperties": false,
+        "properties": {
+          "active_alert_rules_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Active Alert Rules Max",
+            "type": "integer"
+          },
+          "assisted_commands": {
+            "title": "Assisted Commands",
+            "type": "boolean"
+          },
+          "automatic_policies": {
+            "title": "Automatic Policies",
+            "type": "boolean"
+          },
+          "components_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Components Max",
+            "type": "integer"
+          },
+          "connector_accounts_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Connector Accounts Max",
+            "type": "integer"
+          },
+          "devices_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Devices Max",
+            "type": "integer"
+          },
+          "history_days": {
+            "maximum": 36500.0,
+            "minimum": 0.0,
+            "title": "History Days",
+            "type": "integer"
+          },
+          "manual_commands": {
+            "title": "Manual Commands",
+            "type": "boolean"
+          },
+          "push_destinations_per_user_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Push Destinations Per User Max",
+            "type": "integer"
+          },
+          "sites_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Sites Max",
+            "type": "integer"
+          },
+          "sms": {
+            "$ref": "#/components/schemas/SmsEntitlement"
+          }
+        },
+        "required": [
+          "sites_max",
+          "devices_max",
+          "components_max",
+          "connector_accounts_max",
+          "active_alert_rules_max",
+          "history_days",
+          "push_destinations_per_user_max",
+          "sms",
+          "manual_commands",
+          "assisted_commands",
+          "automatic_policies"
+        ],
+        "title": "Entitlements",
+        "type": "object"
+      },
       "ErrorResponse": {
         "properties": {
           "detail": {
@@ -886,6 +1527,15 @@
         ],
         "title": "ErrorResponse",
         "type": "object"
+      },
+      "Fit": {
+        "enum": [
+          "fits",
+          "exceeds",
+          "unknown"
+        ],
+        "title": "Fit",
+        "type": "string"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1009,6 +1659,198 @@
           "cognito_sub"
         ],
         "title": "MeResponse",
+        "type": "object"
+      },
+      "OfferedPlanResponse": {
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/Entitlements"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/PlanOfferResponse"
+            },
+            "title": "Offers",
+            "type": "array"
+          },
+          "plan_key": {
+            "$ref": "#/components/schemas/PlanKey"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_key",
+          "plan_version_id",
+          "limits",
+          "offers"
+        ],
+        "title": "OfferedPlanResponse",
+        "type": "object"
+      },
+      "OpenPlanChangeResponse": {
+        "properties": {
+          "effective_at": {
+            "format": "date-time",
+            "title": "Effective At",
+            "type": "string"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/PlanChangeTiming"
+          }
+        },
+        "required": [
+          "plan_version_id",
+          "timing",
+          "effective_at",
+          "started_at"
+        ],
+        "title": "OpenPlanChangeResponse",
+        "type": "object"
+      },
+      "PlanChangeCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_key": {
+            "$ref": "#/components/schemas/PlanKey"
+          }
+        },
+        "required": [
+          "plan_key"
+        ],
+        "title": "PlanChangeCreate",
+        "type": "object"
+      },
+      "PlanChangePreviewResponse": {
+        "properties": {
+          "amount_due_minor": {
+            "title": "Amount Due Minor",
+            "type": "integer"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/BillingCurrency"
+          },
+          "effective_at": {
+            "format": "date-time",
+            "title": "Effective At",
+            "type": "string"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/PlanChangeTiming"
+          },
+          "usage_fit": {
+            "$ref": "#/components/schemas/PlanFitResponse"
+          }
+        },
+        "required": [
+          "plan_version_id",
+          "timing",
+          "effective_at",
+          "currency",
+          "amount_due_minor",
+          "usage_fit"
+        ],
+        "title": "PlanChangePreviewResponse",
+        "type": "object"
+      },
+      "PlanChangeResponse": {
+        "properties": {
+          "effective_at": {
+            "format": "date-time",
+            "title": "Effective At",
+            "type": "string"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/PlanChangeTiming"
+          },
+          "usage_fit": {
+            "$ref": "#/components/schemas/PlanFitResponse"
+          }
+        },
+        "required": [
+          "plan_version_id",
+          "timing",
+          "effective_at",
+          "usage_fit"
+        ],
+        "title": "PlanChangeResponse",
+        "type": "object"
+      },
+      "PlanChangeTiming": {
+        "enum": [
+          "now",
+          "period_end",
+          "keep"
+        ],
+        "title": "PlanChangeTiming",
+        "type": "string"
+      },
+      "PlanFitResponse": {
+        "properties": {
+          "dimensions": {
+            "items": {
+              "$ref": "#/components/schemas/DimensionFitResponse"
+            },
+            "title": "Dimensions",
+            "type": "array"
+          },
+          "fit": {
+            "$ref": "#/components/schemas/Fit"
+          }
+        },
+        "required": [
+          "fit",
+          "dimensions"
+        ],
+        "title": "PlanFitResponse",
+        "type": "object"
+      },
+      "PlanKey": {
+        "enum": [
+          "trial",
+          "starter",
+          "farm",
+          "pro",
+          "business",
+          "grandfathered",
+          "enterprise"
+        ],
+        "title": "PlanKey",
+        "type": "string"
+      },
+      "PlanOfferResponse": {
+        "properties": {
+          "billing_interval": {
+            "$ref": "#/components/schemas/BillingInterval"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/BillingCurrency"
+          }
+        },
+        "required": [
+          "billing_interval",
+          "currency"
+        ],
+        "title": "PlanOfferResponse",
         "type": "object"
       },
       "PondCreate": {
@@ -1149,6 +1991,104 @@
         "title": "PondUpdate",
         "type": "object"
       },
+      "PortalSessionResponse": {
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "PortalSessionResponse",
+        "type": "object"
+      },
+      "QuotaDimension": {
+        "enum": [
+          "sites",
+          "assets",
+          "devices",
+          "components",
+          "notification_destinations",
+          "connector_accounts",
+          "active_alert_rules"
+        ],
+        "title": "QuotaDimension",
+        "type": "string"
+      },
+      "ReasonCode": {
+        "enum": [
+          "allowed",
+          "no_net_increase",
+          "no_tenant_limit",
+          "counter_uninitialized",
+          "nothing_new_to_report",
+          "entitlement_snapshot_missing",
+          "entitlement_store_unavailable",
+          "billing_status_denies",
+          "plan_excludes_action",
+          "quota_exceeded",
+          "history_beyond_horizon",
+          "history_window_closed"
+        ],
+        "title": "ReasonCode",
+        "type": "string"
+      },
+      "SmsEntitlement": {
+        "additionalProperties": false,
+        "properties": {
+          "critical": {
+            "title": "Critical",
+            "type": "boolean"
+          },
+          "max_price_per_message_minor": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Max Price Per Message Minor",
+            "type": "integer"
+          },
+          "monthly_budget_currency": {
+            "const": "USD",
+            "title": "Monthly Budget Currency",
+            "type": "string"
+          },
+          "monthly_budget_minor": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Monthly Budget Minor",
+            "type": "integer"
+          },
+          "monthly_messages_max": {
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Monthly Messages Max",
+            "type": "integer"
+          },
+          "overage": {
+            "title": "Overage",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "critical",
+          "monthly_messages_max",
+          "monthly_budget_minor",
+          "monthly_budget_currency",
+          "max_price_per_message_minor",
+          "overage"
+        ],
+        "title": "SmsEntitlement",
+        "type": "object"
+      },
+      "StopKind": {
+        "enum": [
+          "suspended",
+          "canceled"
+        ],
+        "title": "StopKind",
+        "type": "string"
+      },
       "TenantCreate": {
         "properties": {
           "city": {
@@ -1279,6 +2219,47 @@
           "expected_version"
         ],
         "title": "TenantUpdate",
+        "type": "object"
+      },
+      "UsageResponse": {
+        "properties": {
+          "dimension": {
+            "$ref": "#/components/schemas/QuotaDimension"
+          },
+          "initialized": {
+            "title": "Initialized",
+            "type": "boolean"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "used": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used"
+          }
+        },
+        "required": [
+          "dimension",
+          "initialized",
+          "used",
+          "limit"
+        ],
+        "title": "UsageResponse",
         "type": "object"
       },
       "ValidationError": {
@@ -2344,6 +3325,561 @@
         "summary": "Replace Alert Rule",
         "tags": [
           "alert-rules"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/checkout-sessions": {
+      "post": {
+        "operationId": "create_checkout_session_v1_tenants__tenant_id__billing_checkout_sessions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutSessionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment Required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Checkout Session",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/entitlements": {
+      "get": {
+        "operationId": "get_billing_entitlements_v1_tenants__tenant_id__billing_entitlements_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingEntitlementsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Billing Entitlements",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/plan-change-preview": {
+      "post": {
+        "operationId": "preview_plan_change_v1_tenants__tenant_id__billing_plan_change_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanChangeCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanChangePreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment Required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Preview Plan Change",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/plan-changes": {
+      "post": {
+        "operationId": "change_plan_v1_tenants__tenant_id__billing_plan_changes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanChangeCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanChangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment Required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Change Plan",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/plans": {
+      "get": {
+        "operationId": "list_billing_plans_v1_tenants__tenant_id__billing_plans_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingPlansResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Billing Plans",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/portal-sessions": {
+      "post": {
+        "operationId": "create_portal_session_v1_tenants__tenant_id__billing_portal_sessions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalSessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment Required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Portal Session",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/summary": {
+      "get": {
+        "operationId": "get_billing_summary_v1_tenants__tenant_id__billing_summary_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingSummaryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Billing Summary",
+        "tags": [
+          "billing"
         ]
       }
     },
