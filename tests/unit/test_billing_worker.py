@@ -32,6 +32,7 @@ from limnopulse_workers.services.billing_messages import (
     park,
 )
 from limnopulse_workers.services.billing_outcomes import EventCategory, PassResult
+from limnopulse_workers.services.billing_pass import BillingPass
 from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_MAX_AGE,
     EVIDENCE_TIMEOUT_SECONDS,
@@ -47,6 +48,7 @@ from tests.support.billing_strategies import (
     trial_account,
 )
 from tests.support.billing_worker_world import BillingWorkerWorld, billing_event, queue_message
+from tests.support.stripe_world import StripeWorld
 
 ROOT = Path(__file__).resolve().parents[2]
 RETRY = RetrySchedule(base=30, cap=900, random=lambda: 1.0)
@@ -617,6 +619,29 @@ async def test_an_event_that_hits_the_deadline_is_counted() -> None:
     assert counted == ["unexpected"] * len(retried)
 
 
+@pytest.mark.asyncio
+async def test_an_event_that_keeps_hitting_the_deadline_backs_off() -> None:
+    world = BillingWorkerWorld()
+
+    class Hanging:
+        async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+            await asyncio.sleep(60)
+            raise AssertionError("unreachable")
+
+    world.source = Hanging()
+    queue = Queue(billing_event().to_json())
+    queue.counts["m-0"] = 2
+    worker = BillingWorkerLoop(
+        lane=EventLane(queue, world.processor()),
+        run_pass=completed,
+        config=config(processing_deadline_seconds=0.05, drain_seconds=2.0),
+    )
+
+    await run_until(worker, lambda: len(queue.hidden) >= 1)
+
+    assert queue.hidden[0][1] == 120
+
+
 @pytest.mark.parametrize(
     "name", ["billing_processing_deadline_seconds", "billing_tenant_deadline_seconds"]
 )
@@ -639,12 +664,22 @@ def test_a_deadline_leaves_room_for_a_retrieval_that_times_out(name: str) -> Non
         settings(**{name: int(EVIDENCE_TIMEOUT_SECONDS)})
 
 
-def test_the_default_pass_stays_within_the_read_allocation_of_the_provider() -> None:
+@pytest.mark.asyncio
+async def test_the_default_pass_stays_within_the_read_allocation_of_the_provider() -> None:
+    world = StripeWorld()
+    customer = await world.provider.create_customer("tenant-1", idempotency_key="customer")
+    await world.seed_paid_subscription(customer)
+    world.stub.calls.clear()
+    await world.provider.retrieve_evidence(customer)
+    reads = [
+        call
+        for call in world.stub.calls
+        if call.method == "get" and not call.path.endswith("/lines")
+    ]
     interval = settings().billing_pass_interval_seconds
-    reads_of_a_tenant = 5 * timedelta(days=30) / timedelta(seconds=interval)
 
     assert interval == BillingLoopConfig().pass_interval_seconds == 43_200
-    assert reads_of_a_tenant <= 500
+    assert len(reads) * timedelta(days=30) / timedelta(seconds=interval) <= 500
 
 
 @pytest.mark.asyncio
@@ -653,12 +688,25 @@ async def test_the_event_lane_is_composed_from_the_settings(
 ) -> None:
     world = BillingWorkerWorld()
     monkeypatch.setattr(entrypoint, "DynamoBillingRepository", lambda *_, **__: world.store)
+    built: dict[str, Any] = {}
+    real_pass = BillingPass
+
+    def recording_pass(**options: Any) -> Any:
+        built.update(options)
+        return real_pass(**options)
+
+    monkeypatch.setattr("limnopulse_workers.billing.BillingPass", recording_pass)
     worker = entrypoint.build_worker(
         settings(
             billing_events_queue_url="http://q",
             billing_retry_base_seconds=7,
             billing_retry_cap_seconds=70,
             billing_visibility_seconds=150,
+            billing_processing_deadline_seconds=100,
+            billing_drain_seconds=20,
+            billing_pass_interval_seconds=600,
+            billing_pass_budget_seconds=200,
+            billing_tenant_deadline_seconds=80,
         ),
         provider=world.provider,
         client_factory=client,
@@ -671,6 +719,10 @@ async def test_the_event_lane_is_composed_from_the_settings(
     retry = worker.lane.processor.retry
     assert (retry.base, retry.cap) == (7, 70)
     assert worker.config.visibility_seconds == 150
+    assert worker.config.processing_deadline_seconds == 100
+    assert worker.config.drain_seconds == 20
+    assert worker.config.pass_interval_seconds == 600
+    assert (built["budget_seconds"], built["tenant_deadline_seconds"]) == (200, 80)
     await worker.lane.processor.process(queue_message(billing_event().to_json()))
     (audit,) = world.store.audits.values()
     assert audit.source == "billing_worker.event"
