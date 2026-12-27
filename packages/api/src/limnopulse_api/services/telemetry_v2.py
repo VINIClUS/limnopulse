@@ -2,10 +2,12 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from limnopulse_core.core.errors import NotFoundError
 from limnopulse_core.domain.telemetry_v2 import QualityState, StoredObservation
 from limnopulse_core.repositories.telemetry_v2 import (
+    SUMMARY_PERIODS,
     ObservationReader,
     ObservationSelector,
     ObservationSummary,
@@ -23,6 +25,10 @@ class ObservationWindowError(ValueError):
     """The resolved `[start, stop)` window is empty, reversed or longer than 31 days."""
 
 
+class HistoryGate(Protocol):
+    async def require_readable(self, tenant_id: str, oldest: datetime, now: datetime) -> None: ...
+
+
 class ObservationReadService:
     def __init__(
         self,
@@ -32,12 +38,14 @@ class ObservationReadService:
         devices: DeviceReader,
         components: ComponentReader,
         clock: Callable[[], datetime],
+        history: HistoryGate | None = None,
     ) -> None:
         self.reader = reader
         self.site_assets = site_assets
         self.devices = devices
         self.components = components
         self.clock = clock
+        self.history = history
 
     async def query_observations(
         self,
@@ -64,6 +72,8 @@ class ObservationReadService:
         if stop - start > MAX_OBSERVATION_RANGE:
             raise ObservationWindowError("the observation range is at most 31 days")
         await self._require_selector(tenant_id, selector)
+        if self.history is not None:
+            await self.history.require_readable(tenant_id, start, self.clock())
         return await self.reader.query_observations(
             tenant_id=tenant_id,
             selector=selector,
@@ -82,12 +92,15 @@ class ObservationReadService:
         metric_keys: frozenset[str] | None,
     ) -> list[StoredObservation]:
         await self._require_selector(tenant_id, selector)
+        now = self.clock()
+        if self.history is not None:
+            await self.history.require_readable(tenant_id, now - LATEST_OBSERVATION_LOOKBACK, now)
         return await self.reader.query_latest_observations(
             tenant_id=tenant_id,
             selector=selector,
             metric_keys=metric_keys,
             lookback=LATEST_OBSERVATION_LOOKBACK,
-            now=self.clock(),
+            now=now,
         )
 
     async def query_observation_summary(
@@ -99,12 +112,15 @@ class ObservationReadService:
         period: SummaryPeriod,
     ) -> ObservationSummary:
         await self._require_selector(tenant_id, ObservationSelector("asset", asset_id))
+        now = self.clock()
+        if self.history is not None:
+            await self.history.require_readable(tenant_id, now - SUMMARY_PERIODS[period], now)
         return await self.reader.query_observation_summary(
             tenant_id=tenant_id,
             asset_id=asset_id,
             metric_keys=metric_keys,
             period=period,
-            now=self.clock(),
+            now=now,
         )
 
     async def _require_selector(self, tenant_id: str, selector: ObservationSelector) -> None:

@@ -30,8 +30,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, TypeGuard
 
-from botocore.exceptions import ClientError
-
 from limnopulse_api.adapters.dynamodb import (
     DynamoKeyBuilder,
     is_legacy_device_item,
@@ -71,14 +69,18 @@ from limnopulse_core.adapters.dynamodb_deployments import (
     deployment_to_item,
 )
 from limnopulse_core.adapters.dynamodb_devices_v2 import component_from_item, component_to_item
+from limnopulse_core.adapters.dynamodb_quota import (
+    ConflictBudget,
+    CountedRepositoryBase,
+    QuotaWriter,
+)
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
-    DynamoV2RepositoryBase,
     canonical_timestamp_key,
     parse_canonical_timestamp,
     utc_now,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.assets import AssetStatus, SiteStatus
 from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
 from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceStatus
@@ -196,19 +198,6 @@ class _Plan:
         return {self.labels[index] for index in indexes if index < len(self.labels)}
 
 
-def _only_transaction_conflicts(exc: ClientError) -> bool:
-    response = exc.response
-    if response.get("Error", {}).get("Code") != "TransactionCanceledException":
-        return False
-    reasons = response.get("CancellationReasons")
-    if not isinstance(reasons, list):
-        return False
-    codes = {reason.get("Code") for reason in reasons if isinstance(reason, Mapping)}
-    codes.discard("None")
-    codes.discard(None)
-    return codes == {"TransactionConflict"}
-
-
 @contextmanager
 def _v2_compatible(entity: str) -> Iterator[None]:
     """Legacy identifiers the v2 codecs reject (non-canonical `dev_`, '#', ...) are a 409."""
@@ -226,7 +215,7 @@ async def _jittered_sleep(attempt: int) -> None:
     await asyncio.sleep(random.uniform(0.01, 0.05) * attempt)
 
 
-class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
+class DynamoV1PondDeviceProjection(CountedRepositoryBase):
     """Implements `V1PondDeviceProjection` over the shared single table."""
 
     def __init__(
@@ -236,8 +225,9 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
         *,
         clock: Callable[[], datetime] = utc_now,
         retry_sleep: Callable[[int], Awaitable[None]] = _jittered_sleep,
+        quotas: QuotaWriter | None = None,
     ) -> None:
-        super().__init__(table_name, client, clock=clock)
+        super().__init__(table_name, client, clock=clock, quotas=quotas)
         self._retry_sleep = retry_sleep
 
     # Reads (legacy rows only) ------------------------------------------------------------
@@ -302,7 +292,7 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
             self._put_asset_and_profile(plan, pond, site_id)
             return pond
 
-        return await self._transact(plan_create)
+        return await self._transact(tenant_id, plan_create)
 
     async def update_pond(
         self,
@@ -404,7 +394,7 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
             )
             return updated
 
-        return await self._transact(plan_update)
+        return await self._transact(tenant_id, plan_update)
 
     # Device writes -------------------------------------------------------------------------
 
@@ -453,7 +443,7 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
             self._put_marker(plan, deployment, seq=1, last_ended_at=None)
             return device
 
-        return await self._transact(plan_create)
+        return await self._transact(tenant_id, plan_create)
 
     async def update_device(
         self,
@@ -509,7 +499,7 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
             await self._project_device_update(plan, device_item["pond_id"], updated, now)
             return updated
 
-        return await self._transact(plan_update)
+        return await self._transact(tenant_id, plan_update)
 
     # Projection planning -------------------------------------------------------------------
 
@@ -951,7 +941,11 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
 
     # Internals -----------------------------------------------------------------------------
 
-    async def _transact[T](self, build: Callable[[_Plan], Awaitable[T]]) -> T:
+    async def _transact[T](
+        self, tenant_id: str, build: Callable[[_Plan], Awaitable[T]]
+    ) -> T:
+        budget = ConflictBudget()
+        replanned_denial = False
         for attempt in range(1, MAX_ATTEMPTS + 1):
             plan = _Plan()
             try:
@@ -964,20 +958,20 @@ class DynamoV1PondDeviceProjection(DynamoV2RepositoryBase):
             if len(plan.actions) > MAX_PROJECTION_ACTIONS:
                 raise ValueError("projection transaction exceeds 25 actions")
             try:
-                await self.transact_write(plan.actions)
+                await self.counted_write(tenant_id, plan.actions, budget=budget)
             except DynamoConditionalConflict as exc:
                 labels = plan.failed_labels(exc.failed_indexes)
                 definitive = labels - _RETRYABLE_LABELS
                 if definitive:
                     label = sorted(definitive)[0]
                     raise ConflictError(_CONFLICT_MESSAGES.get(label, "conflict")) from exc
-                if attempt == MAX_ATTEMPTS:
+                if attempt == MAX_ATTEMPTS or budget.expired:
                     raise ConflictError("concurrent projection update") from exc
                 await self._retry_sleep(attempt)
-            except ClientError as exc:
-                if attempt == MAX_ATTEMPTS or not _only_transaction_conflicts(exc):
+            except QuotaDeniedError:
+                if replanned_denial or attempt == MAX_ATTEMPTS or budget.expired:
                     raise
-                await self._retry_sleep(attempt)
+                replanned_denial = True
             else:
                 return result
         raise AssertionError("unreachable")  # pragma: no cover

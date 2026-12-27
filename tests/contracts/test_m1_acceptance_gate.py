@@ -1820,13 +1820,13 @@ def test_runbook_fenced_device_delete_refuses_projected_devices(state: str) -> N
     before = client.snapshot()
 
     if state == "never_projected":
-        client.transact_write_items(TransactItems=request)
+        client.operator_transact_write_items(TransactItems=request)
         assert _legacy_device_rows(client, LEGACY_DEVICE) == [None, None]
         component_id = default_component_id_for_legacy_device(TENANT, LEGACY_DEVICE)
         assert client.item(f"COMPONENT#{component_id}", "META") is None
         return
     with pytest.raises(ClientError) as cancelled:
-        client.transact_write_items(TransactItems=request)
+        client.operator_transact_write_items(TransactItems=request)
     assert cancelled.value.response["Error"]["Code"] == "TransactionCanceledException"
     assert client.snapshot() == before
 
@@ -1860,7 +1860,9 @@ def test_missing_pond_and_unsafe_device_id_remedies() -> None:
     )
     assert conflicts() == [("device_invalid", f"TENANT#{TENANT}/DEVICE#dev_bad")]
     # It was never projected, so the runbook's fenced delete retires it and the tenant converges.
-    client.transact_write_items(TransactItems=runbook_fenced_delete(TENANT, "dev_bad", 2))
+    client.operator_transact_write_items(
+        TransactItems=runbook_fenced_delete(TENANT, "dev_bad", 2)
+    )
     assert conflicts() == []
     assert migrate(client, apply=True).result == "success"
 

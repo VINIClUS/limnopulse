@@ -29,6 +29,7 @@ from limnopulse_core.domain.integrations import (
 )
 from limnopulse_core.repositories import ingestion as ports
 from limnopulse_core.services.device_provisioning import DeviceProvisioningService
+from tests.support.counted_writes import split_usage
 from tests.support.ingestion_contract_kits import (
     ACCOUNT,
     AUDIT,
@@ -309,9 +310,11 @@ async def test_account_transition_is_one_update_that_keeps_other_attributes() ->
     assert item["display_name"] == account.display_name
     assert item["created_at"] == "2026-01-01T00:00:00.000000Z"
     (transaction,) = [call for call in subject.client.calls if call.operation in WRITE_OPERATIONS]
+    host, changes = split_usage(transaction.request["TransactItems"])
+    assert changes == {"connector_accounts": 0}
     domain_actions = [
         kind
-        for action in transaction.request["TransactItems"]
+        for action in host
         for kind, body in action.items()
         if body["TableName"] == DOMAIN_TABLE
     ]
@@ -506,7 +509,7 @@ async def test_transitions_set_only_the_changed_fields() -> None:
     subject = fake_subject()
     await subject.seed_account(integration_account())
     await _transition_account(subject, IntegrationAccountStatus.ERROR)
-    (account_update,) = _domain_updates(subject).values()
+    account_update, _counter_update = _domain_updates(subject).values()
     assert _set_targets(account_update) <= {"status", "updated_at", "version"}
 
     subject = fake_subject()

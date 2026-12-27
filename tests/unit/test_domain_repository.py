@@ -5,6 +5,7 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository, DynamoKeyBuilder
 from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.billing import COUNTED_DIMENSIONS
 from limnopulse_core.domain.entities import Tenant
 
 
@@ -172,7 +173,16 @@ async def test_create_tenant_with_owner_uses_low_level_transaction_and_no_scan()
     assert tenant.created_at.tzinfo == UTC
     assert len(client.transact_write_items_calls) == 1
     items = client.transact_write_items_calls[0]["TransactItems"]
-    assert len(items) == 3
+    keys = [(item["Put"]["Item"]["PK"]["S"], item["Put"]["Item"]["SK"]["S"]) for item in items]
+    assert keys == [
+        ("TENANT#tnt_1", "META"),
+        ("USER#sub_1", "TENANT#tnt_1"),
+        ("TENANT#tnt_1", "MEMBER#sub_1"),
+        ("TENANT#tnt_1", "BILLING#ACCOUNT"),
+        ("TENANT#tnt_1", "BILLING#ENTITLEMENTS"),
+        ("BILLING#TENANTS", "TENANT#tnt_1"),
+        *(("TENANT#tnt_1", f"USAGE#{dimension.value}") for dimension in COUNTED_DIMENSIONS),
+    ]
     assert all("ConditionExpression" in item["Put"] for item in items)
     assert all(item["Put"]["Item"]["PK"] == {"S": item["Put"]["Item"]["PK"]["S"]} for item in items)
     assert client.scan_calls == 0

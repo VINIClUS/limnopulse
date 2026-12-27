@@ -82,6 +82,7 @@ async def get_pond(
     response_model=PondResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
@@ -105,6 +106,7 @@ async def create_pond(
     "/{pond_id}",
     response_model=PondResponse,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},

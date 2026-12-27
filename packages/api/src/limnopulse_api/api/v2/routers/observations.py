@@ -14,7 +14,7 @@ from limnopulse_api.api.v2.dependencies import (
     SiteAssetReaderDep,
 )
 from limnopulse_api.api.v2.routers.devices import V2JsonSafeRoute
-from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES
+from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, V2_QUOTA_RESPONSES
 from limnopulse_api.api.v2.schemas.observations import (
     V2LatestObservationQuery,
     V2ObservationListResponse,
@@ -23,7 +23,11 @@ from limnopulse_api.api.v2.schemas.observations import (
     V2ObservationSummaryQuery,
     V2ObservationSummaryResponse,
 )
-from limnopulse_api.api.v2.telemetry_dependencies import ClockDep, ObservationReaderDep
+from limnopulse_api.api.v2.telemetry_dependencies import (
+    ClockDep,
+    HistoryGateDep,
+    ObservationReaderDep,
+)
 from limnopulse_api.services.telemetry_v2 import ObservationReadService, ObservationWindowError
 from limnopulse_core.core.errors import NotFoundError, TelemetryQueryError
 from limnopulse_core.domain.entities import TenantAccess
@@ -35,6 +39,7 @@ router = APIRouter(
 )
 
 _RESPONSES: dict[int | str, dict[str, object]] = {
+    **V2_QUOTA_RESPONSES,
     403: {"model": ErrorResponse},
     **V2_ERROR_RESPONSES,
 }
@@ -87,9 +92,15 @@ async def list_observations(
     devices: DeviceReaderDep,
     components: ComponentReaderDep,
     clock: ClockDep,
+    history: HistoryGateDep,
 ) -> V2ObservationListResponse:
     service = ObservationReadService(
-        reader=reader, site_assets=site_assets, devices=devices, components=components, clock=clock
+        reader=reader,
+        site_assets=site_assets,
+        devices=devices,
+        components=components,
+        clock=clock,
+        history=history,
     )
     try:
         items = await service.query_observations(
@@ -121,9 +132,15 @@ async def list_latest_observations(
     devices: DeviceReaderDep,
     components: ComponentReaderDep,
     clock: ClockDep,
+    history: HistoryGateDep,
 ) -> V2ObservationListResponse:
     service = ObservationReadService(
-        reader=reader, site_assets=site_assets, devices=devices, components=components, clock=clock
+        reader=reader,
+        site_assets=site_assets,
+        devices=devices,
+        components=components,
+        clock=clock,
+        history=history,
     )
     try:
         items = await service.query_latest_observations(
@@ -147,9 +164,15 @@ async def summarize_observations(
     devices: DeviceReaderDep,
     components: ComponentReaderDep,
     clock: ClockDep,
+    history: HistoryGateDep,
 ) -> V2ObservationSummaryResponse:
     service = ObservationReadService(
-        reader=reader, site_assets=site_assets, devices=devices, components=components, clock=clock
+        reader=reader,
+        site_assets=site_assets,
+        devices=devices,
+        components=components,
+        clock=clock,
+        history=history,
     )
     try:
         summary = await service.query_observation_summary(

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -28,8 +29,12 @@ from limnopulse_api.domain.alerts import (
     AlertRuleUpdates,
     window_is_long_enough,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
+from limnopulse_core.adapters.dynamodb_usage import UsageChange
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.counted_resources import counts_alert_rule, net_change
+from limnopulse_core.domain.v2_common import QuotaDimension
 
 AUDIT_RETENTION = timedelta(days=90)
 IDEMPOTENCY_RETENTION = timedelta(hours=24)
@@ -47,11 +52,13 @@ class DynamoAlertRuleRepository:
         client: Any,
         *,
         clock: Callable[[], datetime] = utc_now,
+        quotas: QuotaWriter | None = None,
     ) -> None:
         self.domain_table_name = domain_table_name
         self.audit_table_name = audit_table_name
         self.client = client
         self.clock = clock
+        self.quotas = QuotaWriter(domain_table_name) if quotas is None else quotas
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
 
@@ -90,11 +97,12 @@ class DynamoAlertRuleRepository:
             context=audit,
             now=now,
         )
-        self._transact(
+        await self._transact(
+            rule.tenant_id,
             [
                 self._conditioned_put(self.domain_table_name, rule_item),
                 self._conditioned_put(self.audit_table_name, audit_item),
-            ]
+            ],
         )
         return rule
 
@@ -112,6 +120,7 @@ class DynamoAlertRuleRepository:
         window = updates.get("window", existing.window)
         if updates.get("enabled") is True and not window_is_long_enough(window):
             raise ConflictError(f"{WINDOW_TOO_SHORT_MESSAGE} to enable the rule")
+        self._require_current(existing, expected_version)
 
         now = self.clock()
         semantic_change = any(
@@ -158,24 +167,30 @@ class DynamoAlertRuleRepository:
             if semantic_change
             else []
         )
-        self._transact(
-            [
-                self._conditioned_rule_update(
-                    tenant_id=tenant_id,
-                    rule_id=rule_id,
-                    expected_version=expected_version,
-                    updates={
-                        **dict(updates),
-                        "updated_at": now.isoformat(),
-                        "version": expected_version + 1,
-                        **operational_updates,
-                    },
-                    remove_fields=removed_fields,
-                ),
-                *resolution_operations,
-                self._conditioned_put(self.audit_table_name, audit_item),
-            ]
-        )
+        try:
+            await self._transact(
+                tenant_id,
+                [
+                    self._conditioned_rule_update(
+                        tenant_id=tenant_id,
+                        rule_id=rule_id,
+                        expected_version=expected_version,
+                        updates={
+                            **dict(updates),
+                            "updated_at": now.isoformat(),
+                            "version": expected_version + 1,
+                            **operational_updates,
+                        },
+                        remove_fields=removed_fields,
+                    ),
+                    *resolution_operations,
+                    self._conditioned_put(self.audit_table_name, audit_item),
+                ],
+                changes=[self._change(existing, updated)] if "enabled" in updates else [],
+            )
+        except QuotaDeniedError:
+            self._require_still_current(tenant_id, rule_id, expected_version)
+            raise
         return updated
 
     async def replace_rule(
@@ -251,15 +266,29 @@ class DynamoAlertRuleRepository:
                 "ExpressionAttributeValues": self._serialize_values({":now": int(now.timestamp())}),
             }
         }
+        sent = 0
+
+        async def send(operations: Sequence[Mapping[str, Any]]) -> None:
+            nonlocal sent
+            token = self._client_request_token(tenant_id, idempotency_key, request_hash, sent)
+            sent += 1
+            await asyncio.to_thread(
+                self.client.transact_write_items,
+                TransactItems=operations,
+                ClientRequestToken=token,
+            )
+
         try:
+            self._require_current(existing, expected_version)
             resolution_operations = self._administrative_resolution_operations(
                 existing,
                 audit,
                 now,
                 reason="rule_replaced",
             )
-            self.client.transact_write_items(
-                TransactItems=[
+            await self.quotas.commit(
+                tenant_id,
+                [
                     self._conditioned_rule_update(
                         tenant_id=tenant_id,
                         rule_id=rule_id,
@@ -282,20 +311,19 @@ class DynamoAlertRuleRepository:
                     self._conditioned_put(self.audit_table_name, audit_item),
                     idempotency_put,
                 ],
-                ClientRequestToken=self._client_request_token(
-                    tenant_id,
-                    idempotency_key,
-                    request_hash,
-                ),
+                send,
+                changes=[self._change(existing, replaced)],
             )
         except Exception as exc:
             replay = self._replay_idempotency(
-                self._get_item(self.domain_table_name, idempotency_key_fields),
+                self._get_item(self.domain_table_name, idempotency_key_fields, consistent=True),
                 request_hash,
                 now,
             )
             if replay is not None:
                 return replay
+            if isinstance(exc, QuotaDeniedError):
+                self._require_still_current(tenant_id, rule_id, expected_version)
             self._raise_if_conflict(exc)
             raise
         return result
@@ -460,6 +488,7 @@ class DynamoAlertRuleRepository:
         item = self._get_item(
             self.domain_table_name,
             self._rule_key(tenant_id, rule_id),
+            consistent=True,
         )
         if item is None:
             return None
@@ -541,9 +570,36 @@ class DynamoAlertRuleRepository:
             }
         }
 
-    def _transact(self, operations: list[dict[str, Any]]) -> None:
+    def _change(self, before: AlertRule, after: AlertRule) -> UsageChange:
+        return UsageChange(
+            QuotaDimension.ACTIVE_ALERT_RULES,
+            net_change(
+                before=counts_alert_rule(before.status, enabled=before.enabled),
+                after=counts_alert_rule(after.status, enabled=after.enabled),
+            ),
+        )
+
+    def _require_current(self, rule: AlertRule, expected_version: int) -> None:
+        if rule.version != expected_version or rule.status != "active":
+            raise ConflictError(f"Alert rule {rule.rule_id} changed")
+
+    def _require_still_current(self, tenant_id: str, rule_id: str, expected_version: int) -> None:
+        current = self._get_rule(tenant_id, rule_id)
+        if current is not None:
+            self._require_current(current, expected_version)
+
+    async def _transact(
+        self,
+        tenant_id: str,
+        operations: Sequence[Mapping[str, Any]],
+        *,
+        changes: Sequence[UsageChange] = (),
+    ) -> None:
+        async def send(actions: Sequence[Mapping[str, Any]]) -> None:
+            await asyncio.to_thread(self.client.transact_write_items, TransactItems=actions)
+
         try:
-            self.client.transact_write_items(TransactItems=operations)
+            await self.quotas.commit(tenant_id, operations, send, changes=changes)
         except Exception as exc:
             self._raise_if_conflict(exc)
             raise
@@ -629,8 +685,10 @@ class DynamoAlertRuleRepository:
         tenant_id: str,
         idempotency_key: str,
         request_hash: str,
+        sent: int,
     ) -> str:
-        value = f"{tenant_id}\0{idempotency_key}\0{request_hash}".encode()
+        parts = [tenant_id, idempotency_key, request_hash, *([str(sent)] if sent else [])]
+        value = "\0".join(parts).encode()
         return sha256(value).hexdigest()[:36]
 
     def _rule_to_item(self, rule: AlertRule) -> dict[str, Any]:

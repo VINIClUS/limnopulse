@@ -22,6 +22,7 @@ from botocore.exceptions import ClientError
 
 from tests.contracts import m1_fakes
 from tests.contracts.m1_fakes import ConditionalDynamoClient, _split_top_level
+from tests.support.counted_writes import assert_counted
 from tests.support.dynamodb_reserved_words import DYNAMODB_RESERVED_WORDS
 
 _ALL_OLD = "ALL_OLD"
@@ -175,6 +176,7 @@ class IngestionDynamoClient(ConditionalDynamoClient):
         )
         with self.lock:
             self.write_calls += 1
+            assert_counted(actions)
             self.transactions.append(actions)
             keys = [self._action_key(action) for action in actions]
             assert len(set(keys)) == len(keys), "transaction keys must be distinct"
@@ -214,6 +216,8 @@ class IngestionDynamoClient(ConditionalDynamoClient):
 
     def _single(self, kind: str, request: dict[str, Any], operation: str) -> tuple[str, str]:
         action = {kind: request}
+        if kind == "Update":
+            assert_counted([action])
         with self.lock:
             self.write_calls += 1
             key = self._action_key(action)

@@ -14,15 +14,17 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from limnopulse_core.adapters.dynamodb_quota import CountedRepositoryBase, QuotaWriter
+from limnopulse_core.adapters.dynamodb_usage import UsageChange
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
-    DynamoV2RepositoryBase,
     canonical_timestamp_key,
     parse_canonical_timestamp,
     utc_now,
 )
 from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain.audit import AuditContext
+from limnopulse_core.domain.counted_resources import counts_connector_account, net_change
 from limnopulse_core.domain.devices_v2 import DeviceStatus
 from limnopulse_core.domain.ingestion import ingest_audit_item
 from limnopulse_core.domain.integrations import (
@@ -33,7 +35,7 @@ from limnopulse_core.domain.integrations import (
     ensure_device_integration_transition,
     ensure_integration_account_transition,
 )
-from limnopulse_core.domain.v2_common import IdempotencyReceipt
+from limnopulse_core.domain.v2_common import IdempotencyReceipt, QuotaDimension
 
 INTEGRATION_ACCOUNT_ENTITY_TYPE = "integration_account"
 DEVICE_INTEGRATION_ENTITY_TYPE = "device_integration"
@@ -149,7 +151,7 @@ _STATUS_UPDATE_NAMES = {"#status": "status", "#updated_at": "updated_at", "#vers
 _STATUS_CONDITION = "attribute_exists(PK) AND #version = :version AND #status = :current"
 
 
-class DynamoIntegrationRepository(DynamoV2RepositoryBase):
+class DynamoIntegrationRepository(CountedRepositoryBase):
     """`IntegrationRepository`, `ExternalIdentityResolver` and `IntegrationLifecycleRepository`
     over the shared single table; no Scan and no GSI. Lifecycle transitions also write one D23
     audit item into `audit_table_name`, which they therefore require."""
@@ -161,8 +163,9 @@ class DynamoIntegrationRepository(DynamoV2RepositoryBase):
         *,
         audit_table_name: str | None = None,
         clock: Callable[[], datetime] = utc_now,
+        quotas: QuotaWriter | None = None,
     ) -> None:
-        super().__init__(table_name, client, clock=clock)
+        super().__init__(table_name, client, clock=clock, quotas=quotas)
         self.audit_table_name = audit_table_name
 
     async def get_integration_account(
@@ -196,7 +199,7 @@ class DynamoIntegrationRepository(DynamoV2RepositoryBase):
             {"Put": self.receipt_put_request(receipt)},
         ]
         try:
-            await self.transact_write(actions)
+            await self.counted_write(account.tenant_id, actions)
         except DynamoConditionalConflict as exc:
             if _ACCOUNT_RECEIPT_INDEX in exc.failed_indexes:
                 raise ConflictError(_IDEMPOTENCY_CONFLICT) from exc
@@ -354,8 +357,16 @@ class DynamoIntegrationRepository(DynamoV2RepositoryBase):
                 )
             },
         ]
+        net = net_change(
+            before=counts_connector_account(current.status, current.provider_key),
+            after=counts_connector_account(updated.status, updated.provider_key),
+        )
         try:
-            await self.transact_write(actions)
+            await self.counted_write(
+                tenant_id,
+                actions,
+                changes=[UsageChange(QuotaDimension.CONNECTOR_ACCOUNTS, net)],
+            )
         except DynamoConditionalConflict as exc:
             raise ConflictError("integration account version conflict") from exc
         return updated

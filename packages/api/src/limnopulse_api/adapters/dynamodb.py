@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
+from limnopulse_core.adapters.dynamodb_billing import DynamoBillingRepository
+from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
 from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.billing import open_account, project_snapshot
 from limnopulse_core.domain.entities import Device, Membership, Pond, Tenant
 from limnopulse_core.domain.roles import TenantRole
 
@@ -85,9 +89,13 @@ class DynamoKeyBuilder:
 
 
 class DynamoDomainRepository:
-    def __init__(self, table_name: str, client: Any) -> None:
+    def __init__(
+        self, table_name: str, client: Any, *, quotas: QuotaWriter | None = None
+    ) -> None:
         self.table_name = table_name
         self.client = client
+        self.quotas = QuotaWriter(table_name) if quotas is None else quotas
+        self._billing = DynamoBillingRepository(table_name, client, audit_table_name=table_name)
         self.keys = DynamoKeyBuilder()
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
@@ -126,6 +134,8 @@ class DynamoDomainRepository:
         settings: Mapping[str, object] | None = None,
     ) -> Tenant:
         now = utc_now()
+        account = open_account(tenant_id, self.quotas.mode, now)
+        snapshot = project_snapshot(account, None, now)
         tenant_item = {
             **self.keys.tenant(tenant_id),
             "entity_type": "tenant",
@@ -163,12 +173,15 @@ class DynamoDomainRepository:
             "schema_version": 1,
         }
         try:
-            self.client.transact_write_items(
-                TransactItems=[
+            await self._commit(
+                tenant_id,
+                [
                     self._conditioned_put(tenant_item),
                     self._conditioned_put(membership_item),
                     self._conditioned_put(tenant_member_item),
-                ]
+                    *self._billing.new_account_actions(account, snapshot),
+                    *self._billing.usage.new_tenant(tenant_id),
+                ],
             )
         except Exception as exc:  # pragma: no cover - defensive adapter mapping
             self._raise_if_conflict(exc)
@@ -342,11 +355,12 @@ class DynamoDomainRepository:
             "schema_version": 1,
         }
         try:
-            self.client.transact_write_items(
-                TransactItems=[
+            await self._commit(
+                tenant_id,
+                [
                     self._conditioned_put(device_item),
                     self._conditioned_put(lookup_item),
-                ]
+                ],
             )
         except Exception as exc:  # pragma: no cover - defensive adapter mapping
             self._raise_if_conflict(exc)
@@ -411,6 +425,12 @@ class DynamoDomainRepository:
             "version": next_version,
         }
         return self._device_from_item(merged_item)
+
+    async def _commit(self, tenant_id: str, actions: Sequence[Mapping[str, Any]]) -> None:
+        async def send(transaction: Sequence[Mapping[str, Any]]) -> None:
+            await asyncio.to_thread(self.client.transact_write_items, TransactItems=transaction)
+
+        await self.quotas.commit(tenant_id, actions, send)
 
     def _query_tenant_prefix(self, tenant_id: str, sk_prefix: str) -> list[dict[str, Any]]:
         """Every page of a tenant-partition prefix Query, in key order."""

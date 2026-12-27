@@ -66,6 +66,7 @@ from limnopulse_core.domain.integrations import (
     IntegrationAccountStatus,
 )
 from limnopulse_core.domain.v2_common import IDEMPOTENCY_RECEIPT_TTL, IdempotencyReceipt
+from tests.support.counted_writes import assert_counted
 
 TABLE = "LimnopulseDomain"
 
@@ -297,6 +298,10 @@ class ConditionalDynamoClient:
         return {}
 
     def transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
+        assert_counted(kwargs["TransactItems"])
+        return self.operator_transact_write_items(**kwargs)
+
+    def operator_transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
         actions = kwargs["TransactItems"]
         assert 1 <= len(actions) <= 100
         with self.lock:
@@ -325,6 +330,8 @@ class ConditionalDynamoClient:
 
     def _single(self, kind: str, request: dict[str, Any], operation: str) -> tuple[str, str]:
         action = {kind: request}
+        if kind == "Update":
+            assert_counted([action])
         with self.lock:
             self.write_calls += 1
             key = self._action_key(action)

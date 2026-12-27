@@ -19,6 +19,7 @@ from limnopulse_core.domain.integrations import (
 )
 from limnopulse_core.domain.v2_common import new_idempotency_receipt
 from limnopulse_core.repositories.v2_contracts import IntegrationRepository
+from tests.support.counted_writes import assert_counted, split_usage
 
 NOW = datetime(2026, 8, 25, 12, 0, tzinfo=UTC)
 TABLE = "LimnopulseDomain"
@@ -73,6 +74,7 @@ class FakeDynamoClient:
 
     def transact_write_items(self, **kwargs):
         self.calls.append(("transact_write_items", kwargs))
+        assert_counted(kwargs["TransactItems"])
         if self.fail_with is not None:
             error, self.fail_with = self.fail_with, None
             raise error
@@ -82,6 +84,14 @@ class FakeDynamoClient:
         raise AssertionError(f"unexpected client call: {name}")
 
     def transaction(self) -> list[dict]:
+        host, _ = split_usage(self._last_transaction())
+        return host
+
+    def usage_changes(self) -> dict[str, int]:
+        _, changes = split_usage(self._last_transaction())
+        return changes
+
+    def _last_transaction(self) -> list[dict]:
         return [kwargs for name, kwargs in self.calls if name == "transact_write_items"][-1][
             "TransactItems"
         ]
@@ -301,6 +311,7 @@ async def test_integration_account_create_transacts_row_and_receipt() -> None:
         (f"TENANT#{TENANT}", f"INTEGRATION_ACCOUNT#{ACCOUNT_ID}"),
         (f"TENANT#{TENANT}", f"IDEMPOTENCY#integration-account-create#{KEY_HASH}"),
     ]
+    assert client.usage_changes() == {"connector_accounts": 1}
     row = transaction_items(client)[0]
     assert row["entity_type"] == "integration_account"
     assert row["status"] == "pending"
