@@ -88,7 +88,15 @@ def test_a_partial_configuration_turns_all_of_it_off(
     missing: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     assert compose_billing(_settings(**{missing: ""})) is None
-    assert _errors(caplog) == ["billing provider is off: its configuration is incomplete"]
+    assert _errors(caplog) == [f"billing provider is off: {missing.upper()} is missing"]
+
+
+def test_every_missing_setting_is_named(caplog: pytest.LogCaptureFixture) -> None:
+    given = {"billing_events_queue_url": "https://private"}
+    assert compose_billing(_settings(**dict.fromkeys(COMPLETE, " ") | given)) is None
+    (line,) = _errors(caplog)
+    assert {name for name in COMPLETE if name.upper() in line} == set(COMPLETE) - set(given)
+    assert "private" not in line
 
 
 @pytest.mark.parametrize(
@@ -130,6 +138,8 @@ def test_a_wrong_value_is_off_and_logged_once_without_it(
     assert compose_billing(_settings(**wrong)) is None
     (line,) = _errors(caplog)
     assert "private" not in line and "whsec" not in line
+    named = "stripe_mode" if wrong.get("stripe_mode") == "live" else next(iter(wrong))
+    assert [name for name in COMPLETE if name.upper() in line] == [named]
 
 
 @pytest.mark.parametrize(
@@ -157,7 +167,7 @@ def test_production_accepts_only_live_keys(caplog: pytest.LogCaptureFixture) -> 
     }
     assert compose_billing(_settings(**prod)) is None
     assert _errors(caplog) == [
-        "billing provider is off: its mode does not belong to this environment"
+        "billing provider is off: STRIPE_MODE does not belong to this environment"
     ]
     live = {"stripe_mode": "live", "stripe_secret_key": "sk_live_private"}
     assert compose_billing(_settings(**prod, **live)) is not None
