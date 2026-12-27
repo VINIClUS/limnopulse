@@ -12,6 +12,7 @@ _TOKEN = re.compile(
     r"|\|->|==|=>|/\\|\\/|>=|<=|\\|[#=<>+\-~()\[\]{},.!:@])"
 )
 _HEADER = re.compile(r"^(\w+)(?:\(([^)]*)\))? ==", flags=re.MULTILINE)
+_BOUNDARY = re.compile(r"-{4}|={4}|\\\*|\(\*|(?:VARIABLES?|CONSTANTS?|EXTENDS|ASSUME|RECURSIVE)\b")
 _NAME = re.compile(r"[A-Za-z_]\w*\Z")
 _COMPARISONS: dict[str, Callable[[Value, Value], bool]] = {
     "=": operator.eq,
@@ -308,6 +309,10 @@ class TlaModule:
             if value in ("TRUE", "FALSE") or value.isdigit()
         }
         headers = list(_HEADER.finditer(text))
+        defined = text[headers[0].start() :] if headers else ""
+        for line in defined.split("\n"):
+            if line[:1].strip() and not (_HEADER.match(line) or _BOUNDARY.match(line)):
+                raise ValueError(f"unrecognised line at column 0 after a definition: {line!r}")
         self._sources: dict[str, tuple[tuple[str, ...], str]] = {}
         for header in headers:
             end = re.compile(r"\n(?=\S)").search(text, header.end())

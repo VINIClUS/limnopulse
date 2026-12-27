@@ -744,3 +744,55 @@ def test_a_planted_change_of_the_pass_is_noticed(original: str, planted: str) ->
             examples=1500,
             derandomize=True,
         )
+
+
+_CANCELED_WITH_SETTLING_CHARGES = (
+    *("confirm", "tick", "tick", "renew:settling", "second:settling", "end:customer"),
+    *("tick", "pass"),
+)
+PAID_WHILE_ANOTHER_IS_OPEN_THEN_VOIDED = (
+    *_CANCELED_WITH_SETTLING_CHARGES,
+    *("pay:0", "fail:0", "pass", "void:0", "pass"),
+)
+PAID_AND_VOIDED_IN_ONE_PASS = (
+    *_CANCELED_WITH_SETTLING_CHARGES,
+    *("pay:0", "fail:0", "void:0", "pass"),
+)
+VOIDED_THEN_THE_OTHER_PAID = (
+    *_CANCELED_WITH_SETTLING_CHARGES,
+    *("fail:1", "void:1", "pass", "pay:0", "pass"),
+)
+VOIDED_WITHOUT_A_PAYMENT = (
+    *_CANCELED_WITH_SETTLING_CHARGES,
+    *("void:0", "fail:0", "pass", "void:0", "pass"),
+)
+
+
+@pytest.mark.parametrize(
+    ("history", "stopped_at", "kind", "status"),
+    [
+        (PAID_WHILE_ANOTHER_IS_OPEN_THEN_VOIDED, 1000, "none", "active"),
+        (PAID_AND_VOIDED_IN_ONE_PASS, 1000, "none", "active"),
+        (VOIDED_THEN_THE_OTHER_PAID, 1000, "none", "active"),
+        (VOIDED_WITHOUT_A_PAYMENT, 3, "canceled", "canceled"),
+    ],
+)
+def test_a_payment_beside_an_open_charge_counts_once_that_charge_is_voided(
+    history: tuple[str, ...], stopped_at: int, kind: str, status: str
+) -> None:
+    differential = _differential(spec_text(SPEC))
+
+    account = _last_account(differential, history)
+
+    assert (account["stoppedAt"], account["stopKind"]) == (stopped_at, kind)
+    assert differential.module.value("Status", account, history.count("tick")) == status
+
+
+def test_a_stopped_account_that_takes_the_payment_of_a_new_debt_is_noticed() -> None:
+    original = "extended == IF b.stoppedAt # Never THEN b"
+    text = spec_text(SPEC)
+    assert text.count(original) == 1, original
+    differential = _differential(text.replace(original, "extended == IF FALSE THEN b"))
+
+    with pytest.raises(AssertionError):
+        differential.run(list(PAID_WHILE_ANOTHER_IS_OPEN_THEN_VOIDED))
