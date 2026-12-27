@@ -1,10 +1,11 @@
 import asyncio
+import random
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError, create_model
@@ -135,6 +136,25 @@ NOT_RETRIED = (
     _cancelled("None", "None"),
     ClientError({"Error": {"Code": "ValidationException", "Message": "bad"}}, "PutItem"),
     ClientError({"Error": {"Code": "TransactionCanceledException", "Message": ""}}, "Write"),
+    _cancelled("ThrottlingError"),
+    _cancelled("ValidationError", "TransactionConflict"),
+    ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException", "Message": ""},
+            "CancellationReasons": [{}, {"Code": "TransactionConflict"}],
+        },
+        "TransactWriteItems",
+    ),
+    ClientError({"Error": {"Code": "ThrottlingException", "Message": ""}}, "Write"),
+    ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": ""}}, "Write"
+    ),
+)
+UNKNOWN_OUTCOMES = (
+    ReadTimeoutError(endpoint_url="http://127.0.0.1"),
+    ConnectionClosedError(endpoint_url="http://127.0.0.1"),
+    ClientError({"Error": {"Code": "InternalServerError", "Message": ""}}, "Write"),
+    ClientError({"Error": {"Code": "TransactionInProgressException", "Message": ""}}, "Write"),
 )
 
 
@@ -612,6 +632,22 @@ async def test_any_other_failure_is_never_retried(error: ClientError) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", UNKNOWN_OUTCOMES)
+async def test_a_write_of_unknown_outcome_is_never_sent_again(error: Exception) -> None:
+    calls = 0
+
+    async def write() -> None:
+        nonlocal calls
+        calls += 1
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        await commit_transaction(write)
+    assert raised.value is error
+    assert calls == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failures", range(CONFLICT_ATTEMPTS + 2))
 async def test_a_pure_conflict_is_retried_a_bounded_number_of_times(failures: int) -> None:
     calls, slept = 0, []
@@ -643,6 +679,33 @@ async def test_a_pure_conflict_is_retried_a_bounded_number_of_times(failures: in
 
 
 @pytest.mark.asyncio
+async def test_a_committed_write_gets_the_whole_budget_and_really_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = retry_transaction_conflicts.__kwdefaults__
+    assert defaults == {
+        "attempts": CONFLICT_ATTEMPTS,
+        "sleep": asyncio.sleep,
+        "random": random.random,
+    }
+    calls, slept = 0, []
+
+    async def write() -> None:
+        nonlocal calls
+        calls += 1
+        raise CONFLICT
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setitem(defaults, "sleep", sleep)
+    with pytest.raises(ConflictError):
+        await commit_transaction(write)
+    assert calls == CONFLICT_ATTEMPTS
+    assert len(slept) == CONFLICT_ATTEMPTS - 1
+
+
+@pytest.mark.asyncio
 async def test_a_retry_needs_an_attempt() -> None:
     with pytest.raises(ValueError):
         await retry_transaction_conflicts(lambda: asyncio.sleep(0), attempts=0)
@@ -651,6 +714,13 @@ async def test_a_retry_needs_an_attempt() -> None:
 @given(st.integers(-5, 10_000), st.floats(0, 1, exclude_max=True))
 def test_the_backoff_is_bounded(attempt: int, chosen: float) -> None:
     assert 0 <= conflict_backoff_seconds(attempt, random=lambda: chosen) <= CONFLICT_CAP_SECONDS
+
+
+@given(st.integers(-5, 10_000), st.floats(0, 1))
+def test_the_backoff_scales_with_the_jitter(attempt: int, chosen: float) -> None:
+    longest = conflict_backoff_seconds(attempt, random=lambda: 1.0)
+
+    assert conflict_backoff_seconds(attempt, random=lambda: chosen) == chosen * longest
 
 
 @pytest.mark.asyncio
