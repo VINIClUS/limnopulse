@@ -1995,3 +1995,57 @@ def test_the_newest_subscription_is_never_replaced_by_its_own_first_payment(
     assert account.facts.notice_at is not None
     assert account.facts.stopped_at == day(60)
     assert status(account, 60) is Status.SUSPENDED
+
+
+def left_without_debt(at: float) -> SubscriptionFacts:
+    first = invoice(0, PAID, first=True, period_end=30, settled=0, subscription="sub_b")
+    if at < 5:
+        return subscription(first, name="sub_b")
+    return subscription(first, name="sub_b", ended=5, reason=SubscriptionEnd.CUSTOMER)
+
+
+def paid_late_after_it_ended(at: float) -> SubscriptionFacts:
+    if at < 20:
+        invoices = (invoice(0, OPEN, first=True, period_end=40),)
+    else:
+        invoices = (
+            invoice(0, PAID, first=True, period_end=40, settled=20),
+            invoice(1, OPEN, failed=True, period_end=40),
+        )
+    if at < 10:
+        return subscription(*invoices)
+    return subscription(*invoices, ended=10, reason=SubscriptionEnd.CUSTOMER)
+
+
+def daily(
+    first_pass: int, *histories: Callable[[float], SubscriptionFacts]
+) -> tuple[BillingAccount, dict[int, BillingStatus]]:
+    account = trial_account()
+    steps: dict[int, BillingStatus] = {}
+    for at in range(first_pass, 61):
+        account = see_and_notify(account, at, *[history(at) for history in histories])
+        steps[at] = status(account, at)
+    return account, steps
+
+
+@pytest.mark.parametrize("first_pass", [2, 25])
+def test_a_first_payment_after_the_end_does_not_replace_the_debt_of_its_own_subscription(
+    first_pass: int,
+) -> None:
+    account, steps = daily(first_pass, left_without_debt, paid_late_after_it_ended)
+
+    assert steps == {
+        **dict.fromkeys(range(first_pass, 30), Status.ACTIVE),
+        **dict.fromkeys(range(30, 37), Status.GRACE),
+        **dict.fromkeys(range(37, 51), Status.RESTRICTED),
+        **dict.fromkeys(range(51, 61), Status.SUSPENDED),
+    }
+    assert account.facts.unpaid_at == day(30)
+    assert account.facts.notice_at == day(48)
+    assert account.facts.stopped_at == day(51)
+    assert account.facts.stop_kind is StopKind.SUSPENDED
+
+    alone, alone_steps = daily(30, paid_late_after_it_ended)
+
+    assert alone_steps == {at: step for at, step in steps.items() if at >= 30}
+    assert alone.facts == account.facts

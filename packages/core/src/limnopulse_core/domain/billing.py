@@ -577,7 +577,11 @@ def _paid_since_assignment(
 
 def _replaced_by(paid: _PaidSubscription, first_payment_at: datetime) -> bool:
     ended_at = paid.subscription.ended_at
-    return ended_at is not None and ended_at < first_payment_at
+    return (
+        paid.first_paid_at < first_payment_at
+        and ended_at is not None
+        and ended_at < first_payment_at
+    )
 
 
 def _current(
@@ -601,9 +605,7 @@ def _current(
         if paid.subscription.subscription_id == recorded:
             return paid
     newest = max(paid.first_paid_at for paid in candidates)
-    counted = [
-        paid for paid in candidates if paid not in owing or not _replaced_by(paid, newest)
-    ] or candidates
+    counted = [paid for paid in candidates if paid not in owing or not _replaced_by(paid, newest)]
     running = [paid for paid in counted if paid not in owing and paid.paid_through > at]
     return max(
         running or [paid for paid in counted if paid in owing] or counted,
@@ -640,7 +642,7 @@ def _settled_late(candidates: Sequence[_PaidSubscription]) -> bool:
             or (invoice.due_at is not None and invoice.settled_at > invoice.due_at)
         )
         for paid in candidates
-        if not (paid.first_paid_at < newest and _replaced_by(paid, newest))
+        if not _replaced_by(paid, newest)
         for invoice in paid.subscription.invoices
     )
 
