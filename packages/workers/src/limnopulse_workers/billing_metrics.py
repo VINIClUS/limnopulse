@@ -22,7 +22,10 @@ def _values(names: type[StrEnum]) -> frozenset[str]:
 BILLING_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
     "billing_events_total": {"category": _values(EventCategory)},
     "billing_tenants_reconciled_total": {"result": _values(TenantResult)},
-    "billing_provider_errors_total": {"code": PROVIDER_ERROR_CODES},
+    "billing_provider_errors_total": {
+        "code": PROVIDER_ERROR_CODES,
+        "retryable": frozenset({"true", "false"}),
+    },
     "billing_counter_recounts_total": {"result": _values(RecountResult)},
     "billing_stops_recorded_total": {"kind": _values(StopKind)},
     "billing_duplicate_subscriptions_total": {},

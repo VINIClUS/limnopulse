@@ -38,6 +38,7 @@ logger = logging.getLogger("limnopulse.billing")
 EVIDENCE_MAX_AGE = timedelta(minutes=5)
 SAVE_ALLOWANCE = timedelta(minutes=1)
 SAVE_TIMEOUT_SECONDS = 30.0
+EVIDENCE_TIMEOUT_SECONDS = 60.0
 RECONCILE_ATTEMPTS = 4
 MAX_AUDITED_INVOICES = 16
 
@@ -103,6 +104,28 @@ def account_transition(
 
 def evidence_is_fresh(evidence: ProviderEvidence | None, at: datetime) -> bool:
     return evidence is None or at - evidence.retrieved_at <= EVIDENCE_MAX_AGE - SAVE_ALLOWANCE
+
+
+def _discard(retrieval: asyncio.Task[ProviderEvidence]) -> None:
+    if not retrieval.cancelled():
+        retrieval.exception()
+
+
+async def retrieved_in_time(provider: EvidenceSource, customer: str) -> ProviderEvidence:
+    retrieval = asyncio.create_task(_retrieve(provider, customer))
+    try:
+        await asyncio.wait({retrieval}, timeout=EVIDENCE_TIMEOUT_SECONDS)
+        if not retrieval.done():
+            raise TimeoutError("the provider evidence took too long")
+        return retrieval.result()
+    finally:
+        if not retrieval.done():
+            retrieval.add_done_callback(_discard)
+            retrieval.cancel()
+
+
+async def _retrieve(provider: EvidenceSource, customer: str) -> ProviderEvidence:
+    return await provider.retrieve_evidence(customer)
 
 
 def audited_objects(
@@ -179,12 +202,22 @@ class TenantReconciler:
         if customer is None or self._provider is None:
             return None
         try:
-            evidence = await self._provider.retrieve_evidence(customer)
+            evidence = await retrieved_in_time(self._provider, customer)
         except Exception as error:
             failure = evidence_failure(error)
             if failure is None:
                 raise
-            self._metrics.record("billing_provider_errors_total", code=failure.code)
+            self._metrics.record(
+                "billing_provider_errors_total",
+                code=failure.code,
+                retryable="true" if failure.retryable else "false",
+            )
+            if not failure.retryable:
+                logger.error(
+                    "billing tenant needs an operator: tenant_id=%s code=%s",
+                    account.tenant_id,
+                    failure.code,
+                )
             raise failure from error
         if evidence.live_paid_subscriptions > 1:
             self._metrics.record("billing_duplicate_subscriptions_total")

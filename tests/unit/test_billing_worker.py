@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 import os
 import signal
 import subprocess
@@ -476,3 +478,40 @@ def test_a_save_and_its_repeats_end_within_the_allowance_of_the_evidence() -> No
     call = attempts * (config.connect_timeout + config.read_timeout) + longest_backoff
 
     assert timedelta(seconds=SAVE_TIMEOUT_SECONDS + call) <= SAVE_ALLOWANCE
+
+
+def test_a_complete_configuration_turns_the_provider_and_the_events_on(
+    isolated: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    price = {
+        "price_id": "price_1",
+        "plan_version_id": "farm@1",
+        "interval": "month",
+        "currency": "BRL",
+    }
+    isolated.setenv("BILLING_EVENTS_QUEUE_URL", "http://sqs.example.test/q")
+    isolated.setenv("STRIPE_MODE", "test")
+    isolated.setenv("STRIPE_SECRET_KEY", "sk_test_worker")
+    isolated.setenv("BILLING_PRICE_CATALOG", json.dumps([price]))
+    seen: list[tuple[bool, bool]] = []
+    build = entrypoint.build_worker
+
+    def build_and_stop(*args: Any, **options: Any) -> BillingWorkerLoop:
+        worker = build(*args, **options, client_factory=client)
+        seen.append((worker.lane is not None, options["livemode"]))
+
+        async def one_pass() -> PassResult:
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.sleep(0.1)
+            return PassResult.COMPLETED
+
+        worker._run_pass = one_pass  # type: ignore[method-assign]
+        return worker
+
+    isolated.setattr(entrypoint, "build_worker", build_and_stop)
+    caplog.set_level(logging.INFO, logger="limnopulse.billing")
+
+    assert entrypoint.main([]) == entrypoint.EXIT_STOPPED
+    assert seen == [(True, False)]
+    assert "provider=on events=on" in caplog.text
+    assert "sk_test_worker" not in caplog.text

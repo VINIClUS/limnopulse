@@ -2,11 +2,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
-from limnopulse_core.core.errors import LimnopulseError, NotFoundError
+from limnopulse_core.core.errors import (
+    BillingProviderError,
+    BillingProviderErrorCode,
+    LimnopulseError,
+    NotFoundError,
+)
 from limnopulse_core.domain.billing import BillingAccount
 
-OBJECT_MISSING = "object_missing"
-PROVIDER_ERROR_CODES = frozenset({OBJECT_MISSING})
+RETRIEVAL_TIMED_OUT = "retrieval_timed_out"
+PROVIDER_ERROR_CODES = frozenset({code.value for code in BillingProviderErrorCode}) | {
+    RETRIEVAL_TIMED_OUT
+}
 
 
 class TenantResult(StrEnum):
@@ -74,5 +81,9 @@ class EvidenceExpired(LimnopulseError):
 
 def evidence_failure(error: Exception) -> EvidenceUnavailable | None:
     if isinstance(error, NotFoundError):
-        return EvidenceUnavailable(OBJECT_MISSING, retryable=False)
+        return EvidenceUnavailable(BillingProviderErrorCode.OBJECT_MISSING.value, retryable=False)
+    if isinstance(error, BillingProviderError):
+        return EvidenceUnavailable(error.code.value, retryable=error.retryable)
+    if isinstance(error, TimeoutError):
+        return EvidenceUnavailable(RETRIEVAL_TIMED_OUT, retryable=True)
     return None

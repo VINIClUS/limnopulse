@@ -40,6 +40,7 @@ from limnopulse_workers.billing_loop import (
     no_liveness,
 )
 from limnopulse_workers.billing_metrics import StructuredLogBillingMetrics
+from limnopulse_workers.billing_provider import compose_provider
 from limnopulse_workers.services.billing_messages import BillingEventProcessor, RetrySchedule
 from limnopulse_workers.services.billing_outcomes import BillingMetrics
 from limnopulse_workers.services.billing_pass import BillingPass
@@ -222,7 +223,18 @@ async def _run(settings: BillingWorkerSettings) -> int:
         worker=_liveness.BILLING_WORKER,
     )
     try:
-        worker = build_worker(settings, provider=None, liveness=stamp.mark)
+        configured = compose_provider(
+            app_env=settings.app_env,
+            mode=settings.stripe_mode,
+            secret_key=settings.stripe_secret_key.get_secret_value(),
+            price_catalog=settings.billing_price_catalog,
+        )
+        worker = build_worker(
+            settings,
+            provider=None if configured is None else configured.source,
+            livemode=configured is not None and configured.livemode,
+            liveness=stamp.mark,
+        )
     except Exception as error:
         logger.error("billing worker could not be composed (%s)", type(error).__name__)
         return EXIT_FAILURE
@@ -250,7 +262,11 @@ async def _run(settings: BillingWorkerSettings) -> int:
         loop.add_signal_handler(signum, request_stop)
     watchdog.start()
     try:
-        logger.info("billing worker started: events=%s", "off" if worker.lane is None else "on")
+        logger.info(
+            "billing worker started: provider=%s events=%s",
+            "off" if configured is None else "on",
+            "off" if worker.lane is None else "on",
+        )
         await asyncio.wait({run})
     finally:
         watchdog.close()
