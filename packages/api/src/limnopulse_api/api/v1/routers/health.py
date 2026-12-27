@@ -1,13 +1,17 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+
+from limnopulse_core.adapters.stripe_billing import api_version_matches
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/healthz")
-def healthz() -> dict[str, str]:
+async def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
 @router.get("/readyz")
-def readyz() -> dict[str, str]:
+async def readyz() -> dict[str, str]:
+    if not api_version_matches():
+        raise HTTPException(status_code=503, detail="billing_api_version_mismatch")
     return {"status": "ready"}

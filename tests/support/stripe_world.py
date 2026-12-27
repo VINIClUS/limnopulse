@@ -97,7 +97,7 @@ def portal_document(**changes: Any) -> Document:
     }
 
 
-def event_document(data: Document, **changes: Any) -> Document:
+def event_document(data: Any, **changes: Any) -> Document:
     return {
         "id": "evt_1",
         "object": "event",
@@ -110,8 +110,18 @@ def event_document(data: Document, **changes: Any) -> Document:
     }
 
 
+DEEP = 100_000
+NESTED = "[" * DEEP + "]" * DEEP
+NESTED_OBJECT = json.dumps(event_document("deep")).replace(
+    '"deep"', '{"":' * 50_000 + "1" + "}" * 50_000
+)
+
+
 def signed(document: Document, secret: str = SECRETS[0], *, age: int = 0) -> tuple[bytes, str]:
-    payload = json.dumps(document)
+    return signed_text(json.dumps(document), secret, age=age)
+
+
+def signed_text(payload: str, secret: str = SECRETS[0], *, age: int = 0) -> tuple[bytes, str]:
     header = stripe.WebhookSignature.generate_signature_header(
         payload, secret, timestamp=int(time()) - age
     )

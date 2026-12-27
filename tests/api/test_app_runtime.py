@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -22,6 +25,7 @@ from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import _COGNITO_CONFIG, _DYNAMODB_CONFIG, create_app
+from limnopulse_api.services.billing_events import EventIntakeResult
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
@@ -31,6 +35,7 @@ from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepo
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from tests.support.stripe_world import INVOICE_EVENT, signed
 
 TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/pool_1"
 M1_REPOSITORY_TYPES = {
@@ -47,6 +52,18 @@ CONTROL_PLANE_STATE_NAMES = (
     "provider_identity_naming",
     "provisioning_command_publisher",
 )
+BILLING_STATE_NAMES = ("billing_store", "billing_gateway", "billing_event_intake")
+STRIPE = {
+    "stripe_mode": "test",
+    "stripe_secret_key": "sk_test_1",
+    "stripe_webhook_secrets": "whsec_1",
+    "stripe_portal_configuration_id": "bpc_1",
+    "billing_web_base_url": "https://app.example",
+    "billing_events_queue_url": "https://queue",
+    "billing_price_catalog": (
+        '[{"price_id":"price_1","plan_version_id":"farm@1","interval":"month","currency":"BRL"}]'
+    ),
+}
 
 
 class FakeRedisClient:
@@ -411,9 +428,59 @@ def test_lifespan_wires_m1_repositories_to_the_one_dynamo_client(monkeypatch) ->
         assert {repository.table_name for repository in repositories} == {"DomainUnderTest"}
 
 
+@pytest.mark.parametrize("missing", [None, *STRIPE])
+def test_billing_is_wired_only_with_its_whole_configuration(
+    monkeypatch, missing: str | None
+) -> None:
+    services: list[str] = []
+
+    def client(service: str, **_: object) -> object:
+        services.append(service)
+        return object()
+
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", client)
+    values = {**STRIPE, **({missing: ""} if missing else {})}
+    app = create_app(Settings(_env_file=None, app_env="test", auth_mode="dev", **values))
+
+    with TestClient(app) as http:
+        assert hasattr(app.state, "billing_store")
+        assert hasattr(app.state, "billing_gateway") is (missing is None)
+        assert hasattr(app.state, "billing_event_intake") is (missing is None)
+        assert http.get("/readyz").status_code == 200
+    configured = services.count("sqs")
+
+    services.clear()
+    with TestClient(create_app(Settings(_env_file=None, app_env="test", auth_mode="dev"))):
+        assert configured - services.count("sqs") == (1 if missing is None else 0)
+
+
+def test_every_webhook_result_reaches_the_output_of_the_process_once() -> None:
+    script = (
+        "from limnopulse_api.core.config import Settings\n"
+        "from limnopulse_api.main import create_app\n"
+        "from limnopulse_api.services.billing_events import EventIntakeResult, count_event\n"
+        "for _ in range(2):\n"
+        "    create_app(Settings(_env_file=None, app_env='test', auth_mode='dev'))\n"
+        "for result in EventIntakeResult:\n"
+        "    count_event(result)\n"
+    )
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60
+    )
+    lines = [line for line in done.stderr.splitlines() if line.startswith('{"metric"')]
+    counted = [json.loads(line)["labels"]["result"] for line in lines]
+    assert counted == [result.value for result in EventIntakeResult]
+
+
 @pytest.mark.parametrize(
     "prewired_name",
-    [*M1_REPOSITORY_TYPES, *P2_STATE_NAMES, *CONTROL_PLANE_STATE_NAMES, "subscriber_directory"],
+    [
+        *M1_REPOSITORY_TYPES,
+        *P2_STATE_NAMES,
+        *CONTROL_PLANE_STATE_NAMES,
+        *BILLING_STATE_NAMES,
+        "subscriber_directory",
+    ],
 )
 def test_prewired_m1_repository_skips_runtime_wiring(monkeypatch, prewired_name: str) -> None:
     def fail(*args, **kwargs):
@@ -643,3 +710,24 @@ def test_an_absent_or_complete_notification_configuration_is_silent(
 def test_the_dynamodb_client_gives_up_within_the_published_limits() -> None:
     assert (_DYNAMODB_CONFIG.connect_timeout, _DYNAMODB_CONFIG.read_timeout) == (1, 5)
     assert _DYNAMODB_CONFIG.retries == {"mode": "standard", "total_max_attempts": 4}
+
+
+def test_a_webhook_event_goes_to_the_billing_queue(monkeypatch) -> None:
+    sent: list[dict[str, object]] = []
+
+    class Client:
+        def send_message(self, **request: object) -> dict[str, str]:
+            sent.append(request)
+            return {"MessageId": "1"}
+
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *_, **__: Client())
+    app = create_app(Settings(_env_file=None, app_env="test", auth_mode="dev", **STRIPE))
+    payload, signature = signed(INVOICE_EVENT, "whsec_1")
+
+    with TestClient(app) as http:
+        response = http.post(
+            "/webhooks/stripe", content=payload, headers={"Stripe-Signature": signature}
+        )
+
+    assert response.status_code == 200
+    assert [request["QueueUrl"] for request in sent] == [STRIPE["billing_events_queue_url"]]

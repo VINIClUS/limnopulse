@@ -51,6 +51,21 @@ class BillingKeyBuilder:
     def open_checkout(self, tenant_id: str) -> dict[str, str]:
         return {"PK": self.tenant_partition(tenant_id), "SK": "BILLING#CHECKOUT"}
 
+    def plan_change(self, tenant_id: str) -> dict[str, str]:
+        return {"PK": self.tenant_partition(tenant_id), "SK": "BILLING#PLAN_CHANGE"}
+
+    def plan_change_answer(self, tenant_id: str, request_hash: str) -> dict[str, str]:
+        return {
+            "PK": self.tenant_partition(tenant_id),
+            "SK": f"BILLING#PLAN_CHANGE_ANSWER#{_part(request_hash)}",
+        }
+
+    def provider_key_attempt(self, tenant_id: str, purpose: str) -> dict[str, str]:
+        return {
+            "PK": self.tenant_partition(tenant_id),
+            "SK": f"BILLING#PROVIDER_KEY#{_part(purpose)}",
+        }
+
     def provider_customer(self, provider: str, customer_id: str) -> dict[str, str]:
         return {"PK": f"BILLING_CUSTOMER#{_part(provider)}#{_part(customer_id)}", "SK": "META"}
 

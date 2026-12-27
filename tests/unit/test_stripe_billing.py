@@ -68,6 +68,8 @@ from tests.support.stripe_stub import PAGE_SIZE, Call, Document, StripeStub, Stu
 from tests.support.stripe_world import (
     CATALOG,
     INVOICE_EVENT,
+    NESTED,
+    NESTED_OBJECT,
     SECRETS,
     StripeWorld,
     config,
@@ -76,6 +78,7 @@ from tests.support.stripe_world import (
     price_document,
     seconds,
     signed,
+    signed_text,
 )
 
 OPEN, PAID, VOID = InvoiceState.OPEN, InvoiceState.PAID, InvoiceState.VOID
@@ -292,6 +295,69 @@ async def test_a_lost_response_creates_one_checkout_session(world: StripeWorld) 
         item for item in world.stub.objects.values() if item["object"] == "checkout.session"
     ]
     assert len(sessions) == 1
+
+
+def _fail_the_read_back(world: StripeWorld, failure: stripe.StripeError) -> None:
+    def fail(call: Call) -> None:
+        if call.method == "get" and call.path.startswith("/v1/checkout/sessions/"):
+            raise failure
+
+    world.stub.before = fail
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        *(
+            pytest.param(stripe.APIError("down", http_status=status), id=str(status))
+            for status in (200, 424, 500, 503)
+        ),
+        pytest.param(
+            stripe.InvalidRequestError(
+                "gone",
+                "id",
+                code="resource_missing",
+                http_status=404,
+                json_body={"error": {"code": "resource_missing"}},
+            ),
+            id="404",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_session_that_cannot_be_read_back_is_found_again_with_its_key(
+    world: StripeWorld, failure: stripe.StripeError
+) -> None:
+    customer = await _customer(world)
+
+    _fail_the_read_back(world, failure)
+    with pytest.raises(BillingProviderError) as lost:
+        await world.provider.open_checkout(_checkout(customer))
+    world.stub.before = None
+    again = await world.provider.open_checkout(_checkout(customer))
+
+    assert (lost.value.code, lost.value.retryable) == (
+        BillingProviderErrorCode.CONNECTION_FAILED,
+        True,
+    )
+    sessions = [name for name in world.stub.objects if name.startswith("cs_")]
+    assert sessions == [again.session_id]
+
+
+@pytest.mark.asyncio
+async def test_refused_credentials_on_the_read_back_are_not_a_lost_connection(
+    world: StripeWorld,
+) -> None:
+    customer = await _customer(world)
+
+    _fail_the_read_back(world, stripe.AuthenticationError("no", http_status=401))
+    with pytest.raises(BillingProviderError) as refused:
+        await world.provider.open_checkout(_checkout(customer))
+
+    assert (refused.value.code, refused.value.retryable) == (
+        BillingProviderErrorCode.CREDENTIALS_REFUSED,
+        False,
+    )
 
 
 @pytest.mark.asyncio
@@ -2335,6 +2401,16 @@ def test_no_event_is_accepted_without_a_secret() -> None:
     world = StripeWorld(config=config(webhook_secrets=()))
     with pytest.raises(AuthError):
         world.provider.verify_event(*signed(INVOICE_EVENT))
+
+
+@pytest.mark.parametrize("payload", [NESTED, NESTED_OBJECT], ids=["array", "object"])
+def test_a_signed_body_nested_too_deeply_is_malformed(payload: str, world: StripeWorld) -> None:
+    with pytest.raises(ProviderEventRejected) as rejected:
+        world.provider.verify_event(*signed_text(payload))
+    assert (rejected.value.reason, rejected.value.event_id) == (
+        ProviderEventRejection.MALFORMED,
+        None,
+    )
 
 
 @given(st.binary(max_size=64), st.text(max_size=64))

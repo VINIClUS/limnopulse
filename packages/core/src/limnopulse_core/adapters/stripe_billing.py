@@ -283,7 +283,20 @@ class StripeBillingProvider:
                     )
                 },
             )
-            session, state = self._checkout_session(session.id)
+            try:
+                session, state = self._checkout_session(session.id)
+            except stripe.StripeError as error:
+                code, _ = _failure(error, error.http_status or 0)
+                if code not in (
+                    BillingProviderErrorCode.PROVIDER_UNAVAILABLE,
+                    BillingProviderErrorCode.OBJECT_MISSING,
+                ):
+                    raise
+                raise BillingProviderError(
+                    "the created checkout session could not be read back",
+                    retryable=True,
+                    code=BillingProviderErrorCode.CONNECTION_FAILED,
+                ) from None
             if state is not CheckoutState.OPEN:
                 raise ConflictError("the checkout session is no longer open")
             if session.url is None:
@@ -1171,7 +1184,7 @@ def _signed_by(payload: bytes, signature: str, secret: str) -> bool:
 def _parsed[T](parse: Callable[[], T]) -> T | None:
     try:
         return parse()
-    except ValueError:
+    except (RecursionError, ValueError):
         return None
 
 
