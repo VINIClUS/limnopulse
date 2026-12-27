@@ -382,6 +382,20 @@ async def test_a_portal_that_allows_more_than_the_policy_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_a_portal_without_the_pause_feature_is_accepted(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    document = portal_document()
+    del document["features"]["subscription_pause"]
+    world.stub.add(document)
+    assert await world.provider.open_portal(customer, return_url="https://app.example")
+
+    del document["features"]["subscription_update"]
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.open_portal(customer, return_url="https://app.example")
+    assert (caught.value.retryable, caught.value.code) == (False, "invalid_facts")
+
+
+@pytest.mark.asyncio
 async def test_a_portal_session_names_the_checked_configuration(world: StripeWorld) -> None:
     customer = await _customer(world)
     await world.provider.open_portal(customer, return_url="https://app.example")
@@ -666,6 +680,61 @@ async def test_an_upgrade_bills_the_previewed_proration(world: StripeWorld) -> N
         await world.provider.schedule_plan_change(
             replace(change, target_plan_version_id="starter@1"), idempotency_key="c1"
         )
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_key_belongs_to_one_target(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    world.seed(customer, subscription(FIRST, plan="starter@1"))
+    change = _change(customer, "farm@1", DAY_ZERO)
+    await world.provider.schedule_plan_change(change, idempotency_key="c1")
+    with pytest.raises(ConflictError, match="idempotency key"):
+        await world.provider.schedule_plan_change(
+            replace(change, target_plan_version_id="pro@1"), idempotency_key="c1"
+        )
+    assert (await _only(world, customer)).plan_version_id == "farm@1"
+
+
+@pytest.mark.asyncio
+async def test_a_cheaper_plan_never_starts_inside_the_period(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    before = len(world.stub.writes())
+    change = _change(customer, "starter@1", DAY_ZERO)
+    with pytest.raises(ConflictError):
+        await world.provider.preview_plan_change(change)
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert len(world.stub.writes()) == before
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"livemode": True}, "mode_mismatch"),
+        ({"currency": "usd"}, "price_catalog_mismatch"),
+        ({"recurring": None}, "price_catalog_mismatch"),
+        ({"unit_amount": None}, "price_without_amount"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_upgrade_price_must_match_the_catalog(
+    world: StripeWorld, changes: Document, code: str
+) -> None:
+    customer, _ = await _subscribed(world)
+    world.stub.prices["price_pro_month"].update(changes)
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.preview_plan_change(_change(customer, "pro@1", DAY_ZERO))
+    assert caught.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_a_partly_paid_invoice_is_not_settling(world: StripeWorld) -> None:
+    renewal = invoice(1, period_end=60)
+    customer, _ = await _subscribed(world, renewal)
+    _intent_change(world, renewal, status="succeeded")
+    world.stub.objects[renewal.invoice_id]["payments"][0]["status"] = "paid"
+    seen = (await _only(world, customer)).invoices[1]
+    assert (seen.settling, seen.attempt_failed) == (False, True)
 
 
 @pytest.mark.asyncio

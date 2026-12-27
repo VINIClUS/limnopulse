@@ -8,6 +8,7 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Any, Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import stripe
 from anyio import to_thread
@@ -279,7 +280,9 @@ class StripeBillingProvider:
         def call() -> None:
             state = CheckoutState.EXPIRED
             try:
-                self._stripe.v1.checkout.sessions.expire(session_id)
+                self._stripe.v1.checkout.sessions.expire(
+                    session_id, {}, {"idempotency_key": _single_use_key("expire")}
+                )
             except stripe.InvalidRequestError as error:
                 if error.code == "resource_missing":
                     raise
@@ -311,7 +314,8 @@ class StripeBillingProvider:
                     "customer": provider_customer_id,
                     "configuration": configuration_id,
                     "return_url": return_url,
-                }
+                },
+                {"idempotency_key": _single_use_key("portal")},
             )
             self._require_mode(session.livemode)
             return session.url
@@ -485,14 +489,17 @@ class StripeBillingProvider:
             raise _unexpected("unexpected_subscription_items")
         item: stripe.SubscriptionItem = items.data[0]
         price = self._config.prices.known(item.price.id)
-        recurring = item.price.recurring
-        if (
-            recurring is None
-            or (recurring.interval, recurring.interval_count) != (price.interval.value, 1)
-            or subscription.currency.upper() != price.currency.value
-        ):
-            raise _unexpected("price_catalog_mismatch")
+        _require_catalog_price(item.price, price, subscription.currency)
         return item, price
+
+    def _require_no_downgrade(self, item: stripe.SubscriptionItem, target: CatalogPrice) -> None:
+        stored = self._stripe.v1.prices.retrieve(target.price_id)
+        self._require_mode(stored.livemode)
+        _require_catalog_price(stored, target, stored.currency)
+        if stored.unit_amount is None or item.price.unit_amount is None:
+            raise _unexpected("price_without_amount")
+        if stored.unit_amount < item.price.unit_amount:
+            raise ConflictError("a cheaper plan starts at the end of the period")
 
     def _invoice_facts(self, invoice: stripe.Invoice, payments: _Payments) -> InvoiceFacts:
         state = _INVOICE_STATES.get(invoice.status)
@@ -553,7 +560,7 @@ class StripeBillingProvider:
             intent = _identifier(getattr(item.payment, "payment_intent", None))
             charge = _identifier(getattr(item.payment, "charge", None))
             names.update(name for name in (intent, charge) if name is not None)
-            if intent is not None and item.status != "canceled":
+            if intent is not None and item.status == "open":
                 active.append(intent)
         return active, names
 
@@ -589,6 +596,8 @@ class StripeBillingProvider:
             started and request.effective_at <= self._clock() + CLOCK_SKEW
         ):
             raise ConflictError("the billing period does not match the plan change")
+        if not at_period_end and target.price_id != current.price_id:
+            self._require_no_downgrade(item, target)
         return _PlanChange(subscription, item, current, target, effective_at, not at_period_end)
 
     def _attached_schedule(self, change: _PlanChange) -> stripe.SubscriptionSchedule | None:
@@ -651,10 +660,11 @@ class StripeBillingProvider:
 def portal_violations(configuration: stripe.billing_portal.Configuration) -> tuple[str, ...]:
     features = configuration.features
     cancel = features.subscription_cancel
+    pause = getattr(features, "subscription_pause", None)
     checks = {
         "inactive": not configuration.active,
         "subscription_update": features.subscription_update.enabled,
-        "subscription_pause": features.subscription_pause.enabled,
+        "subscription_pause": pause is not None and pause.enabled,
         "customer_update": features.customer_update.enabled,
         "subscription_cancel": not cancel.enabled or cancel.mode != "at_period_end",
     }
@@ -671,7 +681,7 @@ def _guarded[T](operation: str, call: Callable[[], T]) -> T:
         return call()
     except stripe.StripeError as error:
         failure = _classified(operation, error)
-    except ValueError:
+    except (ValueError, AttributeError, KeyError):
         failure = BillingProviderError(
             f"{operation} returned facts outside the contract",
             retryable=False,
@@ -719,6 +729,10 @@ def _derived_key(purpose: str, key: str) -> str:
     return f"{purpose}-{sha256(key.encode()).hexdigest()}"
 
 
+def _single_use_key(purpose: str) -> str:
+    return f"{purpose}-{uuid4()}"
+
+
 def _instant(timestamp: int) -> datetime:
     return datetime.fromtimestamp(timestamp, UTC)
 
@@ -734,6 +748,16 @@ def _identifier(value: object) -> str | None:
         return value
     found = value.get("id") if isinstance(value, Mapping) else getattr(value, "id", None)
     return found if isinstance(found, str) else None
+
+
+def _require_catalog_price(stored: stripe.Price, price: CatalogPrice, currency: str) -> None:
+    recurring = stored.recurring
+    if (
+        recurring is None
+        or (recurring.interval, recurring.interval_count) != (price.interval.value, 1)
+        or currency.upper() != price.currency.value
+    ):
+        raise _unexpected("price_catalog_mismatch")
 
 
 def _invoice_subscription(invoice: stripe.Invoice) -> str | None:
@@ -806,8 +830,8 @@ def _carried(
         kept["default_payment_method"] = method
     if phase.collection_method is not None:
         kept["collection_method"] = phase.collection_method
-    if phase.automatic_tax is not None:
-        kept["automatic_tax"] = {"enabled": phase.automatic_tax.enabled}
+    if (tax := getattr(phase, "automatic_tax", None)) is not None:
+        kept["automatic_tax"] = {"enabled": tax.enabled}
     if phase.default_tax_rates:
         kept["default_tax_rates"] = [rate.id for rate in phase.default_tax_rates]
     if phase.discounts:

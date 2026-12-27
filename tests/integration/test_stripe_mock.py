@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Mapping
 from datetime import timedelta
@@ -128,3 +129,126 @@ def test_the_mock_refuses_an_unknown_parameter() -> None:
     client = stripe.StripeClient("sk_test_stub", stripe_version=API_VERSION, http_client=transport)
     with pytest.raises(stripe.InvalidRequestError):
         client.v1.customers.create({"unknown_parameter": "1"})
+
+
+READ_FIELDS = {
+    "customers/cus_1": ("id", "livemode"),
+    "prices/price_1": (
+        "id",
+        "livemode",
+        "currency",
+        "unit_amount",
+        "recurring.interval",
+        "recurring.interval_count",
+    ),
+    "subscriptions?customer=cus_1&status=all": tuple(
+        f"data.0.{name}"
+        for name in (
+            "id",
+            "livemode",
+            "customer",
+            "status",
+            "created",
+            "currency",
+            "cancel_at",
+            "cancel_at_period_end",
+            "canceled_at",
+            "ended_at",
+            "cancellation_details.reason",
+            "schedule",
+            "items.has_more",
+            "items.data.0.id",
+            "items.data.0.quantity",
+            "items.data.0.current_period_start",
+            "items.data.0.current_period_end",
+            "items.data.0.price.id",
+            "items.data.0.price.unit_amount",
+            "items.data.0.price.recurring.interval_count",
+        )
+    ),
+    "invoices?customer=cus_1&expand[]=data.payments": tuple(
+        f"data.0.{name}"
+        for name in (
+            "id",
+            "livemode",
+            "created",
+            "status",
+            "billing_reason",
+            "attempted",
+            "attempt_count",
+            "due_date",
+            "period_end",
+            "status_transitions.paid_at",
+            "status_transitions.voided_at",
+            "parent.subscription_details.subscription",
+            "lines.has_more",
+            "lines.data.0.period.end",
+            "payments.has_more",
+            "payments.data.0.status",
+            "payments.data.0.payment.type",
+        )
+    ),
+    "invoices/in_1/lines": ("has_more", "data.0.period.end"),
+    "invoice_payments?invoice=in_1": ("data.0.status", "data.0.payment.type"),
+    "payment_intents?customer=cus_1": (
+        "data.0.id",
+        "data.0.status",
+        "data.0.last_payment_error",
+        "data.0.next_action.type",
+    ),
+    "charges?customer=cus_1": ("data.0.id", "data.0.status", "data.0.payment_intent"),
+    "billing_portal/configurations/bpc_1": (
+        "livemode",
+        "active",
+        "features.customer_update.enabled",
+        "features.subscription_update.enabled",
+        "features.subscription_cancel.enabled",
+        "features.subscription_cancel.mode",
+    ),
+    "subscription_schedules/sub_sched_1": (
+        "id",
+        "current_phase.start_date",
+        "phases.0.start_date",
+        "phases.0.items.0.price",
+        "phases.0.metadata",
+        "phases.0.default_payment_method",
+        "phases.0.collection_method",
+        "phases.0.default_tax_rates",
+        "phases.0.discounts",
+    ),
+}
+
+
+def _has(document: Any, path: str) -> bool:
+    for name in path.split("."):
+        if isinstance(document, list):
+            if len(document) <= int(name):
+                return False
+            document = document[int(name)]
+        elif isinstance(document, dict) and name in document:
+            document = document[name]
+        else:
+            return False
+    return True
+
+
+def _fetched(method: str, path: str, form: str | None = None) -> Any:
+    headers = {"Authorization": "Bearer sk_test_stub", "Stripe-Version": API_VERSION}
+    if form is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    body, status, _ = LocalTransport().request(method, f"{MOCK}/v1/{path}", headers, form)
+    assert status == 200, body
+    return json.loads(body)
+
+
+@pytest.mark.parametrize("path", sorted(READ_FIELDS))
+def test_the_specification_has_every_field_that_the_adapter_reads(path: str) -> None:
+    document = _fetched("get", path)
+    assert [name for name in READ_FIELDS[path] if not _has(document, name)] == []
+
+
+def test_the_specification_has_the_fields_of_a_preview_and_a_portal_session() -> None:
+    preview = _fetched("post", "invoices/create_preview", "customer=cus_1")
+    portal = _fetched("post", "billing_portal/sessions", "customer=cus_1")
+    assert all(_has(preview, name) for name in ("livemode", "currency", "amount_due"))
+    assert all(_has(portal, name) for name in ("livemode", "url"))

@@ -263,6 +263,11 @@ class StripeStub:
     def list_charges(self, params: Document) -> Document:
         return self._page("/v1/charges", self._of_customer("charge", params), params)
 
+    def get_price(self, params: Document, name: str) -> Document:
+        if name not in self.prices:
+            raise _missing("price")
+        return {"livemode": self.livemode, **self.prices[name]}
+
     def create_preview(self, params: Document) -> Document:
         self._get("customer", params["customer"], "customer")
         subscription = self._get("subscription", params["subscription"], "subscription")
@@ -340,7 +345,6 @@ class StripeStub:
 
 def _phase(values: Document, price: str) -> Document:
     return {
-        "automatic_tax": None,
         "collection_method": None,
         "default_payment_method": values.get("default_payment_method"),
         "default_tax_rates": [{"id": rate} for rate in values.get("default_tax_rates", [])],
@@ -368,6 +372,7 @@ _ROUTES: tuple[tuple[str, str, Callable[..., Document]], ...] = (
     ("get", r"/v1/subscriptions/([^/]+)", StripeStub.get_subscription),
     ("post", r"/v1/subscriptions/([^/]+)", StripeStub.update_subscription),
     ("get", r"/v1/invoices", StripeStub.list_invoices),
+    ("get", r"/v1/prices/([^/]+)", StripeStub.get_price),
     ("post", r"/v1/invoices/create_preview", StripeStub.create_preview),
     ("get", r"/v1/invoices/([^/]+)/lines", StripeStub.list_lines),
     ("get", r"/v1/invoice_payments", StripeStub.list_invoice_payments),
