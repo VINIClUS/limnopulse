@@ -133,13 +133,26 @@ class DynamoBillingNoticeOutbox(DynamoV2RepositoryBase):
             return False
         return True
 
-    async def cancel_intent(self, intent: BillingNoticeIntent, at: datetime) -> None:
-        await self.update_item(
-            self.update_request(
-                _intent_key(intent),
-                update_expression="SET #cancelled_at = :cancelled_at",
-                condition="attribute_exists(PK)",
-                names={"#cancelled_at": "cancelled_at"},
-                values={":cancelled_at": fixed_instant(at)},
-            )
-        )
+    async def cancel_intent(
+        self, intent: BillingNoticeIntent, at: datetime, *, account_version: int
+    ) -> None:
+        actions = [
+            {
+                "ConditionCheck": self.version_check_request(
+                    _KEYS.account(intent.tenant_id), account_version
+                )
+            },
+            {
+                "Update": self.update_request(
+                    _intent_key(intent),
+                    update_expression="SET #cancelled_at = :cancelled_at",
+                    condition="attribute_exists(PK)",
+                    names={"#cancelled_at": "cancelled_at"},
+                    values={":cancelled_at": fixed_instant(at)},
+                )
+            },
+        ]
+        try:
+            await commit_transaction(lambda: self.transact_write(actions))
+        except DynamoConditionalConflict as conflict:
+            raise ConflictError("the billing account changed before the withdrawal") from conflict

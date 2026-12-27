@@ -63,10 +63,24 @@ async def a_cancellation_keeps_the_progress_of_the_relay(stage: NoticeStage) -> 
     await stage.outbox.write_intent(stop_intent(), account_version=1)
     stage.expand(stop_intent(), ("ana",))
 
-    await stage.outbox.cancel_intent(stop_intent(), day(27))
+    await stage.outbox.cancel_intent(stop_intent(), day(27), account_version=1)
 
     cancelled = stop_intent().model_copy(update={"cancelled_at": day(27)})
     assert await stage.outbox.list_intents(TENANT) == (StoredIntent(cancelled, True),)
+
+
+async def a_cancellation_is_fenced_by_the_account_version(stage: NoticeStage) -> None:
+    stage.set_account_version(TENANT, 1)
+    await stage.outbox.write_intent(stop_intent(), account_version=1)
+    stage.set_account_version(TENANT, 2)
+
+    with pytest.raises(ConflictError):
+        await stage.outbox.cancel_intent(stop_intent(), day(27), account_version=1)
+    assert await stage.outbox.list_intents(TENANT) == (StoredIntent(stop_intent(), False),)
+
+    await stage.outbox.cancel_intent(stop_intent(), day(27), account_version=2)
+    cancelled = stop_intent().model_copy(update={"cancelled_at": day(27)})
+    assert await stage.outbox.list_intents(TENANT) == (StoredIntent(cancelled, False),)
 
 
 async def a_handoff_counts_only_what_the_provider_accepted(stage: NoticeStage) -> None:
@@ -120,6 +134,7 @@ NOTICE_OUTBOX_CONTRACT: tuple[Callable[[NoticeStage], Awaitable[None]], ...] = (
     an_intent_without_its_account_is_refused,
     the_intents_of_another_tenant_are_not_listed,
     a_cancellation_keeps_the_progress_of_the_relay,
+    a_cancellation_is_fenced_by_the_account_version,
     a_handoff_counts_only_what_the_provider_accepted,
     a_fan_out_without_deliveries_is_settled,
     only_an_active_member_of_the_tenant_counts,

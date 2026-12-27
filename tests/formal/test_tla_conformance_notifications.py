@@ -195,7 +195,7 @@ async def test_the_worker_records_and_opens_a_round_only_where_the_spec_does(
     accepted = day(25.1) if state in REACHED_STATES else None
     stage.set_delivery(first.intent, "ana", state, accepted)
     if silenced == "withdrawn":
-        await stage.cancel_intent(first.intent, day(25.2))
+        await stage.cancel_intent(first.intent, day(25.2), account_version=account.version)
     seen_at = first.intent.send_until if silenced == "expired" else day(25.5)
 
     recorded = await notices.announce(account, seen_at, facts_are_current=True)

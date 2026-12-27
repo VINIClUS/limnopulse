@@ -40,6 +40,7 @@ from limnopulse_workers.services.billing_reconciler import (
     SAVE_TIMEOUT_SECONDS,
 )
 from limnopulse_workers.settings import WorkerSettings
+from tests.support.billing_notice_stages import InMemoryNoticeOutbox
 from tests.support.billing_strategies import (
     DAY_ZERO,
     TENANT,
@@ -57,7 +58,6 @@ BILLING_FIELDS = {
     "stripe_secret_key",
     "stripe_mode",
     "billing_price_catalog",
-    "billing_enforcement",
     "billing_max_messages",
     "billing_wait_seconds",
     "billing_visibility_seconds",
@@ -382,6 +382,30 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPa
     for name in entrypoint.BillingWorkerSettings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)
     return monkeypatch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "writes"), [(None, 0), ("", 0), ("  ", 0), ("audit", 0), ("enforce", 1)]
+)
+async def test_only_enforce_writes_a_billing_notice(
+    value: str | None, writes: int, isolated: pytest.MonkeyPatch
+) -> None:
+    if value is not None:
+        isolated.setenv("BILLING_ENFORCEMENT", value)
+    world = BillingWorkerWorld(account=trial_account(customer=None))
+    outbox = InMemoryNoticeOutbox()
+    outbox.set_member(TENANT, "ana", "active")
+    isolated.setattr(entrypoint, "DynamoBillingRepository", lambda *_, **__: world.store)
+    isolated.setattr(entrypoint, "DynamoBillingNoticeOutbox", lambda *_, **__: outbox)
+    worker = entrypoint.build_worker(
+        settings(), provider=None, client_factory=client, clock=world.clock
+    )
+    world.at_day(12)
+    outbox.set_account_version(TENANT, world.account.version)
+
+    assert await worker._run_pass() is PassResult.COMPLETED
+    assert outbox.writes == writes
 
 
 def test_main_refuses_unknown_arguments_and_invalid_settings(

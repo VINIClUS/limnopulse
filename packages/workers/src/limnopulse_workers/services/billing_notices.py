@@ -49,10 +49,14 @@ class NoticeOutbox(Protocol):
 
     async def write_intent(self, intent: BillingNoticeIntent, *, account_version: int) -> bool: ...
 
-    async def cancel_intent(self, intent: BillingNoticeIntent, at: datetime) -> None: ...
+    async def cancel_intent(
+        self, intent: BillingNoticeIntent, at: datetime, *, account_version: int
+    ) -> None: ...
 
 
 class BillingNotices(Protocol):
+    async def withdraw(self, account: BillingAccount, at: datetime) -> None: ...
+
     async def announce(
         self, account: BillingAccount, at: datetime, *, facts_are_current: bool
     ) -> datetime | None: ...
@@ -63,11 +67,14 @@ class AuditedNotices:
         self._outbox = outbox
         self._metrics = metrics
 
+    async def withdraw(self, account: BillingAccount, at: datetime) -> None:
+        stored = await self._outbox.list_intents(account.tenant_id)
+        await _cancel_others(self._outbox, self._metrics, account, stored, None, at)
+
     async def announce(
         self, account: BillingAccount, at: datetime, *, facts_are_current: bool
     ) -> datetime | None:
-        stored = await self._outbox.list_intents(account.tenant_id)
-        await _cancel_others(self._outbox, self._metrics, stored, None, at)
+        await self.withdraw(account, at)
         notice = due_notice(account.facts, at) if facts_are_current else None
         if notice is not None:
             _record(self._metrics, notice.step, NoticeResult.AUDITED)
@@ -85,14 +92,17 @@ class RelayedNotices:
         self._outbox = outbox
         self._metrics = metrics
 
+    async def withdraw(self, account: BillingAccount, at: datetime) -> None:
+        return None
+
     async def announce(
         self, account: BillingAccount, at: datetime, *, facts_are_current: bool
     ) -> datetime | None:
-        if not facts_are_current:
-            return None
         notice = due_notice(account.facts, at)
         stored = await self._outbox.list_intents(account.tenant_id)
-        await _cancel_others(self._outbox, self._metrics, stored, notice, at)
+        await _cancel_others(self._outbox, self._metrics, account, stored, notice, at)
+        if not facts_are_current:
+            return None
         recorded = account.facts.notice_at is not None
         if notice is None or (notice.step is NoticeStep.STOP_DUE and recorded):
             return None
@@ -131,6 +141,7 @@ class RelayedNotices:
 async def _cancel_others(
     outbox: NoticeOutbox,
     metrics: BillingMetrics,
+    account: BillingAccount,
     stored: tuple[StoredIntent, ...],
     notice: DueNotice | None,
     at: datetime,
@@ -138,7 +149,7 @@ async def _cancel_others(
     for found in stored:
         intent = found.intent
         if intent.may_be_sent(at) and (notice is None or not intent.announces(notice)):
-            await outbox.cancel_intent(intent, at)
+            await outbox.cancel_intent(intent, at, account_version=account.version)
             _record(metrics, intent.step, NoticeResult.CANCELLED)
 
 

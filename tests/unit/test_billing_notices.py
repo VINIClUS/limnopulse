@@ -1,13 +1,30 @@
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pytest
 
-from limnopulse_core.domain.billing import InvoiceState, StopKind, SubscriptionFacts
+from limnopulse_core.domain.billing import (
+    InvoiceState,
+    ProviderEvidence,
+    StopKind,
+    SubscriptionFacts,
+    assign_plan,
+)
 from limnopulse_core.domain.billing_notices import NoticeStep
 from limnopulse_workers.billing_notice_outbox import intent_from_item, intent_to_item
-from limnopulse_workers.services.billing_notices import AuditedNotices, RelayedNotices
+from limnopulse_workers.services.billing_notices import (
+    AuditedNotices,
+    RelayedNotices,
+    StoredIntent,
+)
+from limnopulse_workers.services.billing_outcomes import (
+    EvidenceExpired,
+    EvidenceUnavailable,
+    TenantResult,
+)
 from tests.support.billing_dynamo_kits import DynamoWorld
 from tests.support.billing_notice_kits import NOTICE_OUTBOX_CONTRACT, stop_intent
 from tests.support.billing_notice_stages import (
@@ -56,10 +73,9 @@ class Scene:
         for name in members:
             self.stage.set_member(TENANT, name, "active")
 
-    async def reconcile(self, number: float) -> None:
-        self.world.at_day(number)
+    @contextmanager
+    def versions_followed(self) -> Iterator[None]:
         self.stage.set_account_version(TENANT, self.world.account.version)
-        reconciler = self.world.reconciler()
         store = self.world.store
         save = store.save_billing_account
 
@@ -70,9 +86,14 @@ class Scene:
 
         store.save_billing_account = saved  # type: ignore[assignment,method-assign]
         try:
-            await reconciler.reconcile_tenant(TENANT)
+            yield
         finally:
             store.save_billing_account = save  # type: ignore[method-assign]
+
+    async def reconcile(self, number: float) -> TenantResult:
+        self.world.at_day(number)
+        with self.versions_followed():
+            return (await self.world.reconciler().reconcile_tenant(TENANT)).result
 
     async def visit(self, number: float) -> None:
         await self.reconcile(number)
@@ -244,13 +265,44 @@ async def test_an_acceptance_of_an_older_debt_does_not_count_for_a_new_one() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_later_step_cancels_the_open_notice_of_the_earlier_one() -> None:
+async def test_a_notice_past_its_limit_is_not_sent_when_the_next_step_opens() -> None:
     scene = Scene()
     await scene.reconcile(24.9)
     await scene.reconcile(25)
     scene.relay.run(day(25))
 
     assert scene.sent == [(STEP.STOP_DUE, 1)]
+    assert [stored.intent.cancelled_at for stored in scene.stage.intents.values()] == [None, None]
+    assert scene.results(STEP.RESTRICTED) == ["written"]
+
+
+def of_another_cause(stored: StoredIntent) -> StoredIntent:
+    intent = stored.intent.model_copy(update={"caused_at": day(27)})
+    return StoredIntent(intent, expanded=False)
+
+
+@pytest.mark.asyncio
+async def test_the_open_notice_of_another_cause_is_cancelled_while_a_new_one_is_due() -> None:
+    scene = Scene()
+    await scene.reconcile(25)
+    (stored,) = scene.stage.intents.values()
+    old = of_another_cause(stored)
+    scene.stage.intents = {old.intent.outbox_id: old}
+
+    await scene.reconcile(25.5)
+
+    assert scene.stage.intents[old.intent.outbox_id].intent.cancelled_at == day(25.5)
+    assert scene.stage.intents[stored.intent.outbox_id].intent.cancelled_at is None
+
+
+@pytest.mark.asyncio
+async def test_each_step_of_a_trial_is_sent_once() -> None:
+    scene = Scene()
+    for half_day in range(20, 80):
+        await scene.visit(half_day / 2)
+
+    steps = [STEP.TRIAL_ENDING, STEP.RESTRICTED, STEP.STOP_DUE, STEP.STOPPED]
+    assert scene.sent == [(step, 1) for step in steps]
 
 
 @pytest.mark.asyncio
@@ -344,3 +396,176 @@ async def test_a_notice_that_audit_mode_withdrew_does_not_count_later() -> None:
 
     assert scene.world.account.facts.notice_at is None
     assert [stored.intent.round for stored in scene.stage.intents.values()] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_customer_without_a_provider_gets_no_notice_from_stored_facts() -> None:
+    scene = Scene(live())
+    await scene.visit(2)
+    scene.world.show(live(FAILED))
+    await scene.reconcile(31)
+    scene.world.source = None
+    before = dict(scene.stage.intents)
+
+    for half_day in range(63, 130):
+        await scene.reconcile(half_day / 2)
+
+    assert scene.stage.intents == before
+    assert scene.world.account.facts.notice_at is None
+
+
+@pytest.mark.asyncio
+async def test_stale_facts_neither_write_nor_record_an_accepted_notice() -> None:
+    scene = Scene()
+    await scene.visit(25)
+    intents, writes = dict(scene.stage.intents), scene.stage.writes
+    recorded = list(scene.world.metrics.recorded)
+
+    found = await RelayedNotices(scene.stage, scene.world.metrics).announce(
+        scene.world.account, day(25.5), facts_are_current=False
+    )
+
+    assert found is None
+    assert (scene.stage.intents, scene.stage.writes) == (intents, writes)
+    assert scene.world.metrics.recorded == recorded
+
+
+@pytest.mark.asyncio
+async def test_stale_facts_cancel_only_the_open_notice_they_no_longer_announce() -> None:
+    scene = Scene()
+    await scene.reconcile(25)
+    (stored,) = scene.stage.intents.values()
+    old = of_another_cause(stored)
+    scene.stage.intents[old.intent.outbox_id] = old
+    recorded = len(scene.world.metrics.recorded)
+
+    found = await RelayedNotices(scene.stage, scene.world.metrics).announce(
+        scene.world.account, day(25.5), facts_are_current=False
+    )
+
+    cancelled = old.intent.model_copy(update={"cancelled_at": day(25.5)})
+    assert found is None
+    assert scene.stage.intents == {
+        stored.intent.outbox_id: stored,
+        old.intent.outbox_id: StoredIntent(cancelled, expanded=False),
+    }
+    assert [labels["result"] for _, _, labels in scene.world.metrics.recorded[recorded:]] == [
+        "cancelled"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_plan_assigned_without_a_provider_cancels_the_open_notice() -> None:
+    scene = Scene(live())
+    await scene.visit(2)
+    scene.world.show(live(FAILED))
+    await scene.reconcile(31)
+    held = scene.world.account
+    assigned = assign_plan(held, "business@1", day(31.5))
+    scene.world.store.add_account(assigned.model_copy(update={"version": held.version + 1}))
+    scene.world.source = None
+
+    await scene.reconcile(32)
+    scene.relay.run(day(32))
+
+    assert scene.sent == []
+    assert scene.results(STEP.PAYMENT_FAILED) == ["written", "cancelled"]
+
+
+class FailingSource:
+    async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+        raise TimeoutError
+
+
+class OlderSource:
+    def __init__(self, scene: Scene) -> None:
+        self.scene = scene
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+        found = await self.scene.world.provider.retrieve_evidence(provider_customer_id)
+        reconciled_at = self.scene.world.account.reconciled_at
+        assert reconciled_at is not None
+        return found.model_copy(update={"retrieved_at": reconciled_at - timedelta(minutes=1)})
+
+
+async def the_provider_fails(scene: Scene) -> None:
+    scene.world.source = FailingSource()
+    with pytest.raises(EvidenceUnavailable):
+        await scene.reconcile(31.1)
+
+
+async def the_evidence_is_too_old(scene: Scene) -> None:
+    scene.world.probe.after = lambda: scene.world.advance(minutes=6)
+    with pytest.raises(EvidenceExpired):
+        await scene.reconcile(31.1)
+
+
+async def the_evidence_is_superseded(scene: Scene) -> None:
+    scene.world.source = OlderSource(scene)
+    assert await scene.reconcile(31 + 1 / 1440) is TenantResult.SUPERSEDED
+
+
+async def the_subscription_is_missing(scene: Scene) -> None:
+    scene.world.show()
+    assert await scene.reconcile(31.1) is TenantResult.SUBSCRIPTION_MISSING
+
+
+ENDS_WITHOUT_A_NOTICE = (
+    the_provider_fails,
+    the_evidence_is_too_old,
+    the_evidence_is_superseded,
+    the_subscription_is_missing,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ENDS_WITHOUT_A_NOTICE, ids=lambda item: item.__name__)
+@pytest.mark.parametrize("audit", [True, False], ids=["audit", "enforce"])
+async def test_an_attempt_that_ends_early_withdraws_only_in_audit_mode(
+    end: Callable[[Scene], Awaitable[None]], audit: bool
+) -> None:
+    scene = Scene(live())
+    await scene.visit(2)
+    scene.world.show(live(FAILED))
+    await scene.reconcile(31)
+    if audit:
+        scene.world.notices = AuditedNotices(scene.stage, scene.world.metrics)
+    before = dict(scene.stage.intents)
+
+    await end(scene)
+    withdrawn = scene.stage.intents != before
+    scene.relay.run(scene.world.now + timedelta(minutes=1))
+
+    assert withdrawn is audit
+    assert scene.sent == ([] if audit else [(STEP.PAYMENT_FAILED, 1)])
+
+
+@pytest.mark.asyncio
+async def test_an_older_reconciliation_does_not_cancel_the_notice_of_a_newer_debt() -> None:
+    scene = Scene(live())
+    await scene.visit(2)
+    scene.world.show(paid_on(30.5))
+    list_intents = scene.stage.list_intents
+    arrived, release = asyncio.Event(), asyncio.Event()
+
+    async def held_once(tenant_id: str) -> tuple[StoredIntent, ...]:
+        if not arrived.is_set():
+            arrived.set()
+            await release.wait()
+        return await list_intents(tenant_id)
+
+    scene.stage.list_intents = held_once  # type: ignore[method-assign]
+    scene.world.at_day(59)
+    with scene.versions_followed():
+        older = asyncio.create_task(scene.world.reconciler().reconcile_tenant(TENANT))
+        await arrived.wait()
+        again = invoice(2, failed=True, period_end=90, due=60)
+        scene.world.show(subscription(*paid_on(30.5).invoices, again))
+        scene.world.at_day(61)
+        await scene.world.reconciler().reconcile_tenant(TENANT)
+        release.set()
+        await older
+    scene.relay.run(day(61.1))
+
+    assert [stored.intent.cancelled_at for stored in scene.stage.intents.values()] == [None]
+    assert scene.sent == [(STEP.PAYMENT_FAILED, 1)]

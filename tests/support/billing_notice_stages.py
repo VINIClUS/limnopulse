@@ -112,7 +112,11 @@ class InMemoryNoticeOutbox:
         self.intents[intent.outbox_id] = StoredIntent(intent, expanded=False)
         return True
 
-    async def cancel_intent(self, intent: BillingNoticeIntent, at: datetime) -> None:
+    async def cancel_intent(
+        self, intent: BillingNoticeIntent, at: datetime, *, account_version: int
+    ) -> None:
+        if self.versions.get(intent.tenant_id) != account_version:
+            raise ConflictError("the billing account changed before the withdrawal")
         self.writes += 1
         stored = self.intents[intent.outbox_id]
         cancelled = stored.intent.model_copy(update={"cancelled_at": at})
@@ -205,6 +209,9 @@ class IssuingNotices:
     issued: list[tuple[str, DueNotice]] = field(default_factory=list)
     accepts: bool = True
     clock: Callable[[], datetime] | None = None
+
+    async def withdraw(self, account: BillingAccount, at: datetime) -> None:
+        return None
 
     async def announce(
         self, account: BillingAccount, at: datetime, *, facts_are_current: bool

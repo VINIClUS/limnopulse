@@ -151,12 +151,18 @@ class TenantReconciler:
         if account is None:
             return TenantOutcome(TenantResult.NO_ACCOUNT)
         snapshot = await self._store.get_entitlement_snapshot(tenant_id, consistent=True)
-        evidence = await self._evidence(account)
+        try:
+            evidence = await self._evidence(account)
+        except Exception:
+            await self._notices.withdraw(account, self._clock())
+            raise
         at = self._clock()
         if not evidence_is_fresh(evidence, at):
+            await self._notices.withdraw(account, at)
             raise EvidenceExpired("the evidence is too old to be written")
         reconciled = reconcile(account, evidence, at)
         if evidence is not None and reconciled is account:
+            await self._notices.withdraw(account, at)
             return self._ignored(account, evidence)
         transition = account_transition(account, reconciled, at)
         if evidence is None and transition is None:
