@@ -1,12 +1,21 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 from unittest.mock import patch
 
 import pytest
 
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import (
+    BillingProviderError,
+    BillingProviderErrorCode,
+    ConflictError,
+    NotFoundError,
+    ProviderEventRejected,
+    ProviderEventRejection,
+)
 from limnopulse_core.domain import billing
 from limnopulse_core.domain.billing_audit import BillingAuditEvent
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
@@ -28,6 +37,7 @@ from tests.support.billing_contract_kits import (
     BillingStore,
     PlacedSubscription,
     ProviderSubject,
+    a_closed_checkout_needs_a_new_key,
     a_customer_link_is_audited_with_its_write,
     a_first_recount_does_not_lose_a_concurrent_change,
     a_live_event_is_reported_as_live,
@@ -36,6 +46,7 @@ from tests.support.billing_contract_kits import (
     a_recount_does_not_lose_a_concurrent_change,
     a_recount_is_audited_with_its_write,
     a_snapshot_version_names_one_content,
+    a_subscription_that_never_started_is_left_out,
     a_write_with_a_recorded_event_changes_nothing,
     account_save_requires_an_existing_account,
     an_account_creation_is_audited_with_its_write,
@@ -45,8 +56,10 @@ from tests.support.billing_contract_kits import (
     an_account_save_keeps_the_provider_customer,
     an_audit_record_is_identified_by_tenant_instant_and_event,
     changes_keep_a_counter_initialized_and_versioned,
+    checkout_key_belongs_to_one_tenant,
     checkout_reports_what_was_requested,
     checkout_retry_returns_the_same_session,
+    checkout_state_is_read_from_the_provider,
     concurrent_account_creations_keep_one,
     concurrent_account_writes_keep_one,
     concurrent_changes_are_all_counted,
@@ -100,7 +113,11 @@ from tests.support.billing_contract_kits import (
     usage_counters_belong_to_one_dimension,
     usage_counters_belong_to_one_tenant,
 )
-from tests.support.billing_fakes import FakeBillingProvider, InMemoryBillingStore
+from tests.support.billing_fakes import (
+    RETRYABLE_PROVIDER_ERRORS,
+    FakeBillingProvider,
+    InMemoryBillingStore,
+)
 from tests.support.billing_strategies import day, invoice, subscription
 
 EVENT = ports.ProviderEvent(
@@ -199,6 +216,9 @@ class _Subject:
     async def checkout_is_expired(self, session_id: str) -> bool:
         return self.provider.checkouts[session_id].expires_at <= self.provider.now
 
+    async def complete_checkout(self, session_id: str) -> None:
+        self.provider.completed_checkouts.add(session_id)
+
     async def scheduled_plan_change(
         self, provider_subscription_id: str
     ) -> ports.PlanChangeRequest | None:
@@ -269,6 +289,124 @@ async def test_the_fake_provider_follows_the_contract(
     scenario: Callable[[ProviderSubject], Awaitable[None]],
 ) -> None:
     await scenario(_subject(FakeBillingProvider()))
+
+
+class NewestFirst(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        listed = tuple(
+            item.model_copy(update={"invoices": item.invoices[::-1]})
+            for item in reversed(seen.subscriptions)
+        )
+        return seen.model_copy(update={"subscriptions": listed})
+
+
+class RefusesPastChanges(FakeBillingProvider):
+    async def preview_plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> ports.PlanChangePreview:
+        self._require_future(request)
+        return await super().preview_plan_change(request)
+
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        self._require_future(request)
+        await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+
+    def _require_future(self, request: ports.PlanChangeRequest) -> None:
+        if request.effective_at < self.now:
+            raise ConflictError("the change is in the past")
+
+
+class _RandomNames(_Subject):
+    async def put_subscription(
+        self, provider_customer_id: str, wanted: billing.SubscriptionFacts
+    ) -> PlacedSubscription:
+        placed = await super().put_subscription(provider_customer_id, wanted)
+        renamed = replace(
+            placed,
+            subscription_id=f"sub_{_digest(placed.subscription_id)}",
+            invoice_ids=tuple(f"in_{_digest(name)}" for name in placed.invoice_ids),
+        )
+        held = self.provider.subscriptions[provider_customer_id]
+        held[-1] = _held(wanted, renamed)
+        return renamed
+
+
+def _digest(name: str) -> str:
+    return sha256(name.encode()).hexdigest()[:16]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subject", [_Subject, _RandomNames])
+@pytest.mark.parametrize("provider", [NewestFirst, RefusesPastChanges])
+@pytest.mark.parametrize("scenario", BILLING_PROVIDER_CONTRACT, ids=lambda item: item.__name__)
+async def test_the_contract_accepts_another_order_other_names_and_another_clock(
+    scenario: Callable[[ProviderSubject], Awaitable[None]],
+    provider: type[FakeBillingProvider],
+    subject: type[_Subject],
+) -> None:
+    held = provider(now=day(60))
+    held.events[(b"{}", "signed")] = EVENT
+    await scenario(subject(held))
+
+
+Call = Callable[[FakeBillingProvider], Awaitable[object]]
+CHANGE = ports.PlanChangeRequest("cus_1", "sub_a", "starter@1", day(30))
+CHECKOUT = ports.CheckoutRequest(
+    tenant_id="tenant-1",
+    provider_customer_id="cus_1",
+    plan_version_id="farm@1",
+    interval=billing.BillingInterval.MONTH,
+    currency=billing.BillingCurrency.BRL,
+    success_url="https://app.example/ok",
+    cancel_url="https://app.example/back",
+    idempotency_key="request-1",
+)
+PROVIDER_CALLS: dict[str, Call] = {
+    "create_customer": lambda fake: fake.create_customer("tenant-2", idempotency_key="k2"),
+    "open_checkout": lambda fake: fake.open_checkout(CHECKOUT),
+    "read_checkout": lambda fake: fake.read_checkout("cs_1"),
+    "expire_checkout": lambda fake: fake.expire_checkout("cs_1"),
+    "open_portal": lambda fake: fake.open_portal("cus_1", return_url="https://app.example"),
+    "retrieve_evidence": lambda fake: fake.retrieve_evidence("cus_1"),
+    "preview_plan_change": lambda fake: fake.preview_plan_change(CHANGE),
+    "schedule_plan_change": lambda fake: fake.schedule_plan_change(CHANGE, idempotency_key="c1"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", BillingProviderErrorCode)
+@pytest.mark.parametrize("name", PROVIDER_CALLS)
+async def test_the_fake_fails_the_next_call_once_and_changes_nothing(
+    name: str, code: BillingProviderErrorCode
+) -> None:
+    fake = FakeBillingProvider()
+    await fake.create_customer("tenant-1", idempotency_key="k1")
+    await fake.open_checkout(CHECKOUT)
+    before = deepcopy(fake)
+    fake.fail_next_call(code)
+    with pytest.raises(BillingProviderError) as caught:
+        await PROVIDER_CALLS[name](fake)
+    assert (caught.value.code, caught.value.retryable) == (code, code in RETRYABLE_PROVIDER_ERRORS)
+    assert fake == before
+    await PROVIDER_CALLS[name](fake)
+
+
+def test_every_asynchronous_call_of_the_port_can_fail() -> None:
+    declared = {name for name in vars(ports.BillingProvider) if not name.startswith("_")}
+    assert declared - {"verify_event"} == set(PROVIDER_CALLS)
+
+
+@pytest.mark.parametrize("reason", ProviderEventRejection)
+def test_the_fake_rejects_the_next_event_once(reason: ProviderEventRejection) -> None:
+    fake = FakeBillingProvider(events={(b"{}", "signed"): EVENT})
+    fake.reject_next_event(reason, event_id="evt_1")
+    with pytest.raises(ProviderEventRejected) as caught:
+        fake.verify_event(b"{}", "signed")
+    assert (caught.value.reason, caught.value.event_id) == (reason, "evt_1")
+    assert fake.verify_event(b"{}", "signed") == EVENT
 
 
 CONFLICTING_WRITES = (
@@ -1378,6 +1516,103 @@ class CachedEndedSubscriptions(FakeBillingProvider):
         return seen.model_copy(update={"subscriptions": kept})
 
 
+def _limited_history(seen: billing.SubscriptionFacts) -> billing.SubscriptionFacts:
+    if len(seen.invoices) <= 11:
+        return seen
+    return seen.model_copy(update={"invoices": (seen.invoices[0], *seen.invoices[-10:])})
+
+
+ForgetsSettlingAfterAFailure = _reports_invoices(
+    "ForgetsSettlingAfterAFailure",
+    lambda seen: seen.model_copy(update={"settling": seen.settling and not seen.attempt_failed}),
+)
+ForgetsSettlingAfterTheDueDate = _reports_invoices(
+    "ForgetsSettlingAfterTheDueDate",
+    lambda seen: seen.model_copy(update={"settling": seen.settling and seen.due_at is None}),
+)
+DropsDueAtWhileSettling = _reports_invoices(
+    "DropsDueAtWhileSettling",
+    lambda seen: seen.model_copy(update={"due_at": None if seen.settling else seen.due_at}),
+)
+DropsAttemptFailedWhileSettling = _reports_invoices(
+    "DropsAttemptFailedWhileSettling",
+    lambda seen: seen.model_copy(
+        update={"attempt_failed": seen.attempt_failed and not seen.settling}
+    ),
+)
+DropsDueAtOnClosedInvoices = _reports_invoices(
+    "DropsDueAtOnClosedInvoices",
+    lambda seen: seen.model_copy(
+        update={"due_at": None if seen.state in CLOSED_UNPAID else seen.due_at}
+    ),
+)
+OnlyPaidSubscriptions = _reports(
+    "OnlyPaidSubscriptions", lambda seen: seen if seen.first_paid_at is not None else None
+)
+OnlyLatestTenInvoices = _reports(
+    "OnlyLatestTenInvoices",
+    lambda seen: seen.model_copy(update={"invoices": seen.invoices[-10:]}),
+)
+OnlyFirstAndLatestTenInvoices = _reports("OnlyFirstAndLatestTenInvoices", _limited_history)
+
+
+class OnlyLatestTenSubscriptions(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        return seen.model_copy(update={"subscriptions": seen.subscriptions[-10:]})
+
+
+class ReportsTheNeverStarted(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        every = tuple(self.subscriptions.get(provider_customer_id, []))
+        return seen.model_copy(update={"subscriptions": every})
+
+
+class AlwaysReadsOpen(FakeBillingProvider):
+    async def read_checkout(self, session_id: str) -> ports.CheckoutState:
+        await super().read_checkout(session_id)
+        return ports.CheckoutState.OPEN
+
+
+class ReadsCompleteAsExpired(FakeBillingProvider):
+    async def read_checkout(self, session_id: str) -> ports.CheckoutState:
+        state = await super().read_checkout(session_id)
+        return state if state is ports.CheckoutState.OPEN else ports.CheckoutState.EXPIRED
+
+
+class ReadsAnUnknownCheckoutAsExpired(FakeBillingProvider):
+    async def read_checkout(self, session_id: str) -> ports.CheckoutState:
+        if session_id not in self.checkouts:
+            return ports.CheckoutState.EXPIRED
+        return await super().read_checkout(session_id)
+
+
+class ExpiresACompleteCheckout(FakeBillingProvider):
+    async def expire_checkout(self, session_id: str) -> None:
+        self.completed_checkouts.discard(session_id)
+        await super().expire_checkout(session_id)
+
+
+class ReplaysAClosedCheckout(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        try:
+            return await super().open_checkout(request)
+        except ConflictError:
+            key = (request.tenant_id, request.idempotency_key)
+            if self.checkout_requests[key] != request:
+                raise
+            return self.checkouts[f"cs_{list(self.checkout_requests).index(key) + 1}"]
+
+
+class CheckoutKeyWithoutTenant(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        for (_, key), held in self.checkout_requests.items():
+            if key == request.idempotency_key and held.tenant_id != request.tenant_id:
+                return await super().open_checkout(held)
+        return await super().open_checkout(request)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "scenario"),
@@ -1413,6 +1648,22 @@ class CachedEndedSubscriptions(FakeBillingProvider):
         (CachedSubscriptionIds, evidence_follows_a_change_at_the_provider),
         (CachedInvoiceIds, evidence_follows_a_change_at_the_provider),
         (CachedEndedSubscriptions, evidence_follows_a_change_at_the_provider),
+        (ForgetsSettlingAfterAFailure, evidence_reports_every_invoice_state_and_ending),
+        (ForgetsSettlingAfterTheDueDate, evidence_reports_every_invoice_state_and_ending),
+        (DropsDueAtWhileSettling, evidence_reports_every_invoice_state_and_ending),
+        (DropsAttemptFailedWhileSettling, evidence_reports_every_invoice_state_and_ending),
+        (DropsDueAtOnClosedInvoices, evidence_reports_every_invoice_state_and_ending),
+        (OnlyPaidSubscriptions, evidence_reports_every_invoice_state_and_ending),
+        (OnlyLatestTenInvoices, evidence_reports_every_invoice_state_and_ending),
+        (OnlyFirstAndLatestTenInvoices, evidence_reports_every_invoice_state_and_ending),
+        (OnlyLatestTenSubscriptions, evidence_reports_every_invoice_state_and_ending),
+        (ReportsTheNeverStarted, a_subscription_that_never_started_is_left_out),
+        (AlwaysReadsOpen, checkout_state_is_read_from_the_provider),
+        (ReadsCompleteAsExpired, checkout_state_is_read_from_the_provider),
+        (ReadsAnUnknownCheckoutAsExpired, checkout_state_is_read_from_the_provider),
+        (ExpiresACompleteCheckout, checkout_state_is_read_from_the_provider),
+        (ReplaysAClosedCheckout, a_closed_checkout_needs_a_new_key),
+        (CheckoutKeyWithoutTenant, checkout_key_belongs_to_one_tenant),
     ],
 )
 async def test_the_provider_contract_rejects_a_wrong_provider(

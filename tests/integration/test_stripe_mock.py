@@ -70,9 +70,7 @@ class MirrorTransport(StubTransport):
 def _mirrored() -> tuple[StripeWorld, MirrorTransport]:
     world = StripeWorld()
     transport = MirrorTransport(world.stub)
-    world.provider = StripeBillingProvider(
-        world.config, clock=lambda: world.now, http_client=transport
-    )
+    world.provider = StripeBillingProvider(world.config, clock=world.now, http_client=transport)
     return world, transport
 
 
@@ -106,7 +104,7 @@ async def test_the_specification_accepts_the_other_requests() -> None:
     down = PlanChangeRequest(customer, seeded.subscription_id, "starter@1", period_end)
     keep = PlanChangeRequest(customer, seeded.subscription_id, "farm@1", period_end)
     up = PlanChangeRequest(customer, seeded.subscription_id, "pro@1", day(1))
-    world.now = day(1) + timedelta(minutes=5)
+    world.at = day(1) + timedelta(minutes=5)
     await world.provider.schedule_plan_change(down, idempotency_key="c1")
     await world.provider.schedule_plan_change(keep, idempotency_key="c2")
     stored["status"] = "void"

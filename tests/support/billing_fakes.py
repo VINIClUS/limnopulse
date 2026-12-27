@@ -2,7 +2,15 @@ import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
-from limnopulse_core.core.errors import AuthError, ConflictError, NotFoundError
+from limnopulse_core.core.errors import (
+    AuthError,
+    BillingProviderError,
+    BillingProviderErrorCode,
+    ConflictError,
+    NotFoundError,
+    ProviderEventRejected,
+    ProviderEventRejection,
+)
 from limnopulse_core.domain.billing import (
     BillingAccount,
     BillingCurrency,
@@ -39,6 +47,7 @@ from limnopulse_core.domain.sms_budget import (
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_core.repositories.billing import (
     CheckoutRequest,
+    CheckoutState,
     OpenCheckout,
     PlanChangePreview,
     PlanChangeRequest,
@@ -375,27 +384,58 @@ def _require_https(url: str) -> None:
         raise ValueError("a redirect uses https")
 
 
+RETRYABLE_PROVIDER_ERRORS = frozenset(
+    {
+        BillingProviderErrorCode.CONNECTION_FAILED,
+        BillingProviderErrorCode.PROVIDER_UNAVAILABLE,
+        BillingProviderErrorCode.RATE_LIMITED,
+        BillingProviderErrorCode.REQUEST_IN_PROGRESS,
+    }
+)
+
+
+def provider_error(code: BillingProviderErrorCode) -> BillingProviderError:
+    return BillingProviderError(
+        f"the fake provider failed: {code.value}",
+        retryable=code in RETRYABLE_PROVIDER_ERRORS,
+        code=code,
+    )
+
+
 @dataclass
 class FakeBillingProvider:
     now: datetime = DAY_ZERO
     customers: dict[str, str] = field(default_factory=dict)
     subscriptions: dict[str, list[SubscriptionFacts]] = field(default_factory=dict)
     checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
-    checkout_requests: dict[str, CheckoutRequest] = field(default_factory=dict)
+    checkout_requests: dict[tuple[str, str], CheckoutRequest] = field(default_factory=dict)
+    completed_checkouts: set[str] = field(default_factory=set)
     events: dict[tuple[bytes, str], ProviderEvent] = field(default_factory=dict)
     plan_changes: dict[str, PlanChangeRequest] = field(default_factory=dict)
+    next_failure: BillingProviderErrorCode | None = None
+    next_rejection: ProviderEventRejected | None = None
+
+    def fail_next_call(self, code: BillingProviderErrorCode) -> None:
+        self.next_failure = code
+
+    def reject_next_event(
+        self, reason: ProviderEventRejection, *, event_id: str | None = None
+    ) -> None:
+        self.next_rejection = ProviderEventRejected(reason, event_id=event_id)
 
     async def create_customer(self, tenant_id: str, *, idempotency_key: str) -> str:
+        self._raise_planned_failure()
         return self.customers.setdefault(idempotency_key, f"cus_{len(self.customers) + 1}")
 
     async def open_checkout(self, request: CheckoutRequest) -> OpenCheckout:
+        self._raise_planned_failure()
         _require_https(request.success_url)
         _require_https(request.cancel_url)
-        key = request.idempotency_key
+        key = (request.tenant_id, request.idempotency_key)
         if self.checkout_requests.setdefault(key, request) != request:
             raise ConflictError("the idempotency key belongs to another request")
-        session_id = f"cs_{key}"
-        return self.checkouts.setdefault(
+        session_id = f"cs_{list(self.checkout_requests).index(key) + 1}"
+        checkout = self.checkouts.setdefault(
             session_id,
             OpenCheckout(
                 session_id=session_id,
@@ -407,29 +447,49 @@ class FakeBillingProvider:
                 expires_at=self.now + timedelta(hours=24),
             ),
         )
+        if self._checkout_state(checkout) is not CheckoutState.OPEN:
+            raise ConflictError("the checkout session is no longer open")
+        return checkout
+
+    async def read_checkout(self, session_id: str) -> CheckoutState:
+        self._raise_planned_failure()
+        checkout = self.checkouts.get(session_id)
+        if checkout is None:
+            raise provider_error(BillingProviderErrorCode.OBJECT_MISSING)
+        return self._checkout_state(checkout)
 
     async def expire_checkout(self, session_id: str) -> None:
+        self._raise_planned_failure()
         checkout = self.checkouts.get(session_id)
         if checkout is None:
             raise NotFoundError("the checkout session does not exist")
+        if session_id in self.completed_checkouts:
+            raise ConflictError("the checkout session is complete")
         self.checkouts[session_id] = replace(
             checkout, expires_at=min(self.now, checkout.expires_at)
         )
 
     async def open_portal(self, provider_customer_id: str, *, return_url: str) -> str:
+        self._raise_planned_failure()
         self._require_customer(provider_customer_id)
         _require_https(return_url)
         return f"https://portal.example/{provider_customer_id}"
 
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+        self._raise_planned_failure()
         self._require_customer(provider_customer_id)
         return ProviderEvidence(
             provider_customer_id=provider_customer_id,
             retrieved_at=self.now,
-            subscriptions=tuple(self.subscriptions.get(provider_customer_id, [])),
+            subscriptions=tuple(
+                item
+                for item in self.subscriptions.get(provider_customer_id, [])
+                if item.live or item.first_paid_at is not None
+            ),
         )
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
+        self._raise_planned_failure()
         self._require_customer(request.provider_customer_id)
         if catalog_plan_version(request.target_plan_version_id) is None:
             raise NotFoundError("the target PlanVersion does not exist")
@@ -438,15 +498,30 @@ class FakeBillingProvider:
     async def schedule_plan_change(
         self, request: PlanChangeRequest, *, idempotency_key: str
     ) -> None:
+        self._raise_planned_failure()
         self._require_customer(request.provider_customer_id)
         if self.plan_changes.setdefault(idempotency_key, request) != request:
             raise ConflictError("the idempotency key belongs to another request")
 
     def verify_event(self, payload: bytes, signature: str) -> ProviderEvent:
+        rejection, self.next_rejection = self.next_rejection, None
+        if rejection is not None:
+            raise rejection
         event = self.events.get((payload, signature))
         if event is None:
             raise AuthError("the event signature is not valid")
         return event
+
+    def _raise_planned_failure(self) -> None:
+        code, self.next_failure = self.next_failure, None
+        if code is not None:
+            raise provider_error(code)
+
+    def _checkout_state(self, checkout: OpenCheckout) -> CheckoutState:
+        if checkout.session_id in self.completed_checkouts:
+            return CheckoutState.COMPLETE
+        expired = checkout.expires_at <= self.now
+        return CheckoutState.EXPIRED if expired else CheckoutState.OPEN
 
     def _require_customer(self, provider_customer_id: str) -> None:
         if provider_customer_id not in self.customers.values():

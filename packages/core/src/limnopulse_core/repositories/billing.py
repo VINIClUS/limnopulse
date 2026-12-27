@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from limnopulse_core.domain.billing import (
@@ -38,6 +39,12 @@ class OpenCheckout:
     currency: BillingCurrency
     url: str
     expires_at: datetime
+
+
+class CheckoutState(StrEnum):
+    OPEN = "open"
+    COMPLETE = "complete"
+    EXPIRED = "expired"
 
 
 @dataclass(frozen=True)
@@ -205,6 +212,8 @@ class BillingProvider(Protocol):
     async def create_customer(self, tenant_id: str, *, idempotency_key: str) -> str: ...
 
     async def open_checkout(self, request: CheckoutRequest) -> OpenCheckout: ...
+
+    async def read_checkout(self, session_id: str) -> CheckoutState: ...
 
     async def expire_checkout(self, session_id: str) -> None: ...
 

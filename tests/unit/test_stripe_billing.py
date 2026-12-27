@@ -20,7 +20,6 @@ from stripe._api_version import _ApiVersion
 from limnopulse_core.adapters.stripe_billing import (
     PINNED_API_VERSION,
     CatalogPrice,
-    CheckoutState,
     PriceCatalog,
     StripeBillingConfig,
     StripeBillingProvider,
@@ -50,9 +49,11 @@ from limnopulse_core.domain.billing import (
 from limnopulse_core.repositories.billing import (
     BillingProvider,
     CheckoutRequest,
+    CheckoutState,
     PlanChangeRequest,
 )
 from tests.support.billing_contract_kits import BILLING_PROVIDER_CONTRACT
+from tests.support.billing_fakes import RETRYABLE_PROVIDER_ERRORS
 from tests.support.billing_strategies import DAY_ZERO, day, invoice, subscription, subscriptions
 from tests.support.package_imports import package_imports, package_sources
 from tests.support.stripe_stub import Call, Document, StripeStub, StubTransport
@@ -478,7 +479,7 @@ async def _seeded_facts_come_back(data: st.DataObject) -> None:
     names = data.draw(st.lists(st.sampled_from(["sub_a", "sub_b", "sub_c"]), unique=True))
     seeded = [world.seed(mine, data.draw(subscriptions(name, 60))) for name in names]
     other = world.seed(theirs, data.draw(subscriptions("sub_other", 60)))
-    world.now = day(61)
+    world.at = day(61)
 
     seen = await world.provider.retrieve_evidence(mine)
     expected = sorted(seeded, key=lambda facts: (facts.created_at, facts.subscription_id))
@@ -492,12 +493,12 @@ async def test_the_retrieval_instant_is_before_the_first_request(world: StripeWo
     customer, _ = await _subscribed(world)
 
     def advance(call: Call) -> None:
-        world.now += timedelta(minutes=1)
+        world.at += timedelta(minutes=1)
 
     world.stub.before = advance
     seen = await world.provider.retrieve_evidence(customer)
     assert seen.retrieved_at == DAY_ZERO
-    assert world.now > DAY_ZERO
+    assert world.at > DAY_ZERO
 
 
 @pytest.mark.asyncio
@@ -741,7 +742,7 @@ async def test_facts_outside_the_contract_do_not_echo_the_answer(world: StripeWo
 @pytest.mark.asyncio
 async def test_an_upgrade_bills_the_previewed_proration(world: StripeWorld) -> None:
     customer, stored = await _subscribed(world)
-    world.now = day(10)
+    world.at = day(10)
     change = _change(customer, "pro@1", day(10))
     preview = await world.provider.preview_plan_change(change)
     previewed = world.stub.calls[-1].params["subscription_details"]
@@ -1015,7 +1016,7 @@ async def test_an_upgrade_leaves_a_schedule_that_has_nothing_to_come(world: Stri
     schedule = world.stub.objects[stored["schedule"]]
     last = schedule["phases"][1]
     schedule["current_phase"] = {"start_date": last["start_date"], "end_date": last["end_date"]}
-    world.now = day(31)
+    world.at = day(31)
     stored["items"]["data"][0].update(
         price=world.stub.prices["price_starter_month"],
         current_period_start=last["start_date"],
@@ -1187,6 +1188,7 @@ async def test_a_provider_failure_is_classified_without_its_payload(
 
     assert caught.value.retryable is retryable
     assert caught.value.code == code
+    assert retryable == (code in RETRYABLE_PROVIDER_ERRORS)
     assert isinstance(caught.value.code, BillingProviderErrorCode)
     assert caught.value.__context__ is None
     shown = f"{caught.value!r} {caplog.text}"

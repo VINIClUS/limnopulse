@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import time
 from typing import Any
 
@@ -8,7 +8,6 @@ import stripe
 
 from limnopulse_core.adapters.stripe_billing import (
     CatalogPrice,
-    CheckoutState,
     PriceCatalog,
     StripeBillingConfig,
     StripeBillingProvider,
@@ -23,6 +22,7 @@ from limnopulse_core.domain.billing import (
     SubscriptionFacts,
 )
 from limnopulse_core.repositories.billing import PlanChangeRequest, ProviderEvent
+from tests.support.billing_contract_kits import PlacedSubscription
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
 from tests.support.stripe_stub import API_VERSION, Document, StripeStub, StubTransport
 
@@ -131,15 +131,14 @@ INVOICE_EVENT = event_document(
 @dataclass
 class StripeWorld:
     config: StripeBillingConfig = field(default_factory=config)
-    now: datetime = DAY_ZERO
+    at: datetime = DAY_ZERO
+    placements: int = 0
 
     def __post_init__(self) -> None:
-        self.stub = StripeStub(now=seconds(self.now))
+        self.stub = StripeStub(now=seconds(self.at))
         self.stub.prices = {price.price_id: price_document(price) for price in CATALOG.prices}
         self.stub.add(portal_document())
-        self.provider = StripeBillingProvider(
-            self.config, clock=lambda: self.now, http_client=StubTransport(self.stub)
-        )
+        self.provider = self._provider(self.config)
         self.signed_payload, self.signature = signed(INVOICE_EVENT)
         self.event = ProviderEvent(
             event_id="evt_1",
@@ -148,6 +147,60 @@ class StripeWorld:
             created_at=DAY_ZERO,
             provider_customer_id="cus_1",
             provider_subscription_id="sub_1",
+        )
+
+    def _provider(self, configured: StripeBillingConfig) -> StripeBillingProvider:
+        return StripeBillingProvider(
+            configured, clock=self.now, http_client=StubTransport(self.stub)
+        )
+
+    def now(self) -> datetime:
+        return self.at
+
+    async def pass_time(self) -> None:
+        self.at += timedelta(minutes=1)
+
+    async def put_subscription(
+        self, provider_customer_id: str, wanted: SubscriptionFacts
+    ) -> PlacedSubscription:
+        self.placements += 1
+        return self._place(provider_customer_id, f"sub_p{self.placements}", wanted)
+
+    async def change_subscription(
+        self, placed: PlacedSubscription, wanted: SubscriptionFacts
+    ) -> PlacedSubscription:
+        customer = self.stub.objects[placed.subscription_id]["customer"]
+        return self._place(customer, placed.subscription_id, wanted)
+
+    def _place(self, customer: str, name: str, wanted: SubscriptionFacts) -> PlacedSubscription:
+        invoices = tuple(
+            item.model_copy(update={"invoice_id": f"in_{name}_{number}"})
+            for number, item in enumerate(wanted.invoices)
+        )
+        facts = wanted.model_copy(update={"subscription_id": name, "invoices": invoices})
+        placed = self.seed(customer, facts)
+        if facts.first_paid_at is None:
+            status = "incomplete" if facts.live else "incomplete_expired"
+            self.stub.objects[name].update(status=status, ended_at=None, canceled_at=None)
+        return PlacedSubscription(
+            name, placed.price_id, tuple(item.invoice_id for item in invoices)
+        )
+
+    async def portal_customer(self, portal_url: str) -> str:
+        return portal_url.removeprefix("https://portal.example/")
+
+    def sign_event(self, event: ProviderEvent) -> tuple[bytes, str]:
+        if event.livemode:
+            live = replace(self.config, mode=StripeMode.LIVE, secret_key="sk_live_stub")
+            self.provider = self._provider(live)
+        return signed(
+            {
+                **INVOICE_EVENT,
+                "id": event.event_id,
+                "type": event.event_type,
+                "livemode": event.livemode,
+                "created": seconds(event.created_at),
+            }
         )
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
@@ -159,7 +212,10 @@ class StripeWorld:
         return self.seed(provider_customer_id, facts)
 
     async def checkout_is_expired(self, session_id: str) -> bool:
-        return await self.provider.read_checkout(session_id) is CheckoutState.EXPIRED
+        return bool(self.stub.objects[session_id]["status"] == "expired")
+
+    async def complete_checkout(self, session_id: str) -> None:
+        self.stub.objects[session_id].update(status="complete", url=None)
 
     async def scheduled_plan_change(
         self, provider_subscription_id: str

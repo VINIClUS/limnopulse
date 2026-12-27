@@ -45,6 +45,7 @@ from limnopulse_core.domain.plans import PlanVersionId
 from limnopulse_core.domain.v2_common import require_utc
 from limnopulse_core.repositories.billing import (
     CheckoutRequest,
+    CheckoutState,
     OpenCheckout,
     PlanChangePreview,
     PlanChangeRequest,
@@ -93,12 +94,6 @@ _END_REASONS: Mapping[str | None, SubscriptionEnd] = {
 class StripeMode(StrEnum):
     TEST = "test"
     LIVE = "live"
-
-
-class CheckoutState(StrEnum):
-    OPEN = "open"
-    COMPLETE = "complete"
-    EXPIRED = "expired"
 
 
 class CatalogPrice(BaseModel):
