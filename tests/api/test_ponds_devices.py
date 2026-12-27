@@ -17,6 +17,7 @@ from limnopulse_core.domain.ids import (
     default_component_id_for_legacy_device,
 )
 from limnopulse_core.domain.roles import TenantRole
+from tests.support.counted_writes import assert_counted, is_usage, updated_usage
 
 
 class FakeMembershipService:
@@ -295,6 +296,7 @@ class InMemoryDynamoClient:
         return {"Items": [self._encode(item) for _, item in rows]}
 
     def transact_write_items(self, **kwargs):
+        assert_counted(kwargs["TransactItems"])
         self.transactions.append(kwargs["TransactItems"])
         for action in kwargs["TransactItems"]:
             ((kind, request),) = action.items()
@@ -306,6 +308,8 @@ class InMemoryDynamoClient:
             identity = (key["PK"], key["SK"])
             if kind == "Delete":
                 self.items.pop(identity, None)
+            elif kind == "Update" and is_usage(action):
+                self.items[identity] = updated_usage(self.items.get(identity), request)
             elif kind == "Update":
                 updated = dict(self.items.get(identity, key))
                 names = request.get("ExpressionAttributeNames", {})

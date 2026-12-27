@@ -15,7 +15,7 @@ from limnopulse_core.adapters.dynamodb_v2 import (
     idempotency_key_hash,
     utc_now,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.devices_v2 import (
     CompatibilityLevel,
     DeviceStatus,
@@ -99,7 +99,7 @@ async def create_idempotently[EntityT: BaseModel](
     )
     try:
         created = await persist(entity, receipt)
-    except ConflictError:
+    except (ConflictError, QuotaDeniedError):
         # A concurrent request with the same key may have won the receipt race.
         snapshot = await repository.get_idempotency_replay(tenant_id, scope, key_hash, request_hash)
         if snapshot is None:

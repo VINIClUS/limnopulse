@@ -86,6 +86,7 @@ async def get_device(
     response_model=DeviceResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
@@ -111,6 +112,7 @@ async def create_device(
     "/{device_id}",
     response_model=DeviceResponse,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},

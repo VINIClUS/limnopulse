@@ -26,6 +26,7 @@ from limnopulse_core.domain.assets import (
 )
 from limnopulse_core.domain.v2_common import new_idempotency_receipt
 from limnopulse_core.repositories.v2_contracts import SiteAssetReader, SiteAssetRepository
+from tests.support.counted_writes import split_usage
 
 TABLE = "LimnopulseDomain"
 NOW = datetime(2026, 8, 25, 12, 0, 0, 123456, tzinfo=UTC)
@@ -349,7 +350,8 @@ async def test_create_site_writes_site_and_receipt_once() -> None:
 
     assert created == site()
     assert len(client.transact_write_items_calls) == 1
-    actions = client.transact_write_items_calls[0]["TransactItems"]
+    actions, changes = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    assert changes == {"sites": 1}
     assert [item_kind(action) for action in actions] == ["site", "receipt"]
     assert actions[0]["Put"]["ConditionExpression"] == "attribute_not_exists(PK)"
     assert plain(actions[1]["Put"]["Item"]) == idempotency_receipt_to_item(
@@ -469,14 +471,52 @@ async def test_update_site_is_version_fenced_and_returns_new_state() -> None:
         TENANT, SITE_ID, 2, name="Farm 2", status=SiteStatus.ARCHIVED
     )
 
-    request = client.update_item_calls[0]
+    (action,), changes = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    request = action["Update"]
+    assert client.update_item_calls == []
+    assert changes == {"sites": -1}
     assert request["ConditionExpression"] == "attribute_exists(PK) AND #version = :expected_version"
-    assert request["ReturnValues"] == "ALL_NEW"
     assert plain(request["ExpressionAttributeValues"])[":expected_version"] == 2
     assert updated.name == "Farm 2"
     assert updated.status is SiteStatus.ARCHIVED
     assert updated.version == 3
     assert updated.updated_at == NOW
+
+
+@pytest.mark.asyncio
+async def test_a_site_rename_is_one_fenced_update_without_a_counter() -> None:
+    client = FakeDynamoClient()
+    client.seed(site_to_item(site(version=2)))
+
+    updated = await build(client).update_site(TENANT, SITE_ID, 2, name="Farm 2", status=None)
+
+    (request,) = client.update_item_calls
+    assert request["ConditionExpression"] == "attribute_exists(PK) AND #version = :expected_version"
+    assert request["ReturnValues"] == "ALL_NEW"
+    assert (updated.name, updated.version) == ("Farm 2", 3)
+    assert client.transact_write_items_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [SiteStatus.ACTIVE, SiteStatus.ARCHIVED])
+async def test_a_site_patch_to_its_status_is_a_net_change_of_zero(status: SiteStatus) -> None:
+    client = FakeDynamoClient()
+    client.seed(site_to_item(site(status=status)))
+
+    await build(client).update_site(TENANT, SITE_ID, 1, name=None, status=status)
+
+    _, changes = split_usage(client.transact_write_items_calls[0]["TransactItems"])
+    assert changes == {"sites": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_site_archive_at_another_version_writes_nothing() -> None:
+    client = FakeDynamoClient()
+    client.seed(site_to_item(site(version=2)))
+
+    with pytest.raises(ConflictError, match="conditional write conflict"):
+        await build(client).update_site(TENANT, SITE_ID, 1, name=None, status=SiteStatus.ARCHIVED)
+    assert client.transact_write_items_calls == []
 
 
 @pytest.mark.asyncio

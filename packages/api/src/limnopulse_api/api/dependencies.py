@@ -73,7 +73,9 @@ def get_v1_pond_device_projection(request: Request) -> V1PondDeviceProjection:
     client = getattr(site_assets, "client", None)
     if table_name is None or client is None:
         raise HTTPException(status_code=503, detail="service unavailable")
-    return DynamoV1PondDeviceProjection(table_name=table_name, client=client)
+    return DynamoV1PondDeviceProjection(
+        table_name=table_name, client=client, quotas=getattr(site_assets, "quotas", None)
+    )
 
 
 def get_integration_lifecycle_repository(request: Request) -> IntegrationLifecycleRepository:

@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
+from limnopulse_api.services.telemetry_v2 import HistoryGate
 from limnopulse_core.repositories.telemetry_v2 import LiveObservationReader, ObservationReader
 
 
@@ -19,6 +20,11 @@ def get_live_observation_reader(request: Request) -> LiveObservationReader | Non
     return reader
 
 
+def get_history_gate(request: Request) -> HistoryGate | None:
+    gate: HistoryGate | None = getattr(request.app.state, "history_gate", None)
+    return gate
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -31,4 +37,5 @@ ObservationReaderDep = Annotated[ObservationReader, Depends(get_observation_read
 LiveObservationReaderDep = Annotated[
     LiveObservationReader | None, Depends(get_live_observation_reader)
 ]
+HistoryGateDep = Annotated[HistoryGate | None, Depends(get_history_gate)]
 ClockDep = Annotated[Callable[[], datetime], Depends(get_clock)]

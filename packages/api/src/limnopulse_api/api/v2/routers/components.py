@@ -11,7 +11,11 @@ from limnopulse_api.api.v2.schemas.capabilities import (
     V2CapabilityListResponse,
     V2CapabilityResponse,
 )
-from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, IdempotencyKeyHeader
+from limnopulse_api.api.v2.schemas.common import (
+    V2_ERROR_RESPONSES,
+    V2_QUOTA_RESPONSES,
+    IdempotencyKeyHeader,
+)
 from limnopulse_api.api.v2.schemas.components import (
     V2ComponentCreateRequest,
     V2ComponentListResponse,
@@ -76,7 +80,7 @@ async def list_device_components(
     "/devices/{device_id}/components",
     response_model=V2ComponentResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=_RESPONSES,
+    responses={**V2_QUOTA_RESPONSES, **_RESPONSES},
 )
 async def create_device_component(
     tenant_id: str,

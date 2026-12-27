@@ -110,3 +110,14 @@ class ProviderEventRejected(LimnopulseError):
         super().__init__(f"a signed provider event was rejected: {reason.value}")
         self.reason = reason
         self.event_id = event_id
+
+
+class QuotaDeniedError(LimnopulseError):
+    def __init__(self, code: str, dimension: str | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.dimension = dimension
+
+
+class EntitlementsUnavailableError(LimnopulseError):
+    pass

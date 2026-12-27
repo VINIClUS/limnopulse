@@ -8,7 +8,11 @@ from limnopulse_api.api.dependencies import ProviderIdentityNamingDep, require_t
 from limnopulse_api.api.redacted_validation import _RedactedValidationRoute
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v2.dependencies import DeviceReaderDep, IntegrationRepositoryDep
-from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, IdempotencyKeyHeader
+from limnopulse_api.api.v2.schemas.common import (
+    V2_ERROR_RESPONSES,
+    V2_QUOTA_RESPONSES,
+    IdempotencyKeyHeader,
+)
 from limnopulse_api.api.v2.schemas.integrations import (
     DeviceIntegrationCreate,
     DeviceIntegrationListResponse,
@@ -84,7 +88,7 @@ async def list_integration_accounts(
     "/integration-accounts",
     response_model=IntegrationAccountResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=_RESPONSES,
+    responses={**V2_QUOTA_RESPONSES, **_RESPONSES},
 )
 async def create_integration_account(
     tenant_id: str,

@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Literal, Protocol, runtime_checkable
 
 from limnopulse_core.domain.ids import require_canonical_id, require_device_id
@@ -11,6 +12,9 @@ from limnopulse_core.domain.telemetry_v2 import (
 )
 
 SummaryPeriod = Literal["24h", "7d", "30d"]
+SUMMARY_PERIODS: Mapping[SummaryPeriod, timedelta] = MappingProxyType(
+    {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
+)
 
 
 @dataclass(frozen=True)

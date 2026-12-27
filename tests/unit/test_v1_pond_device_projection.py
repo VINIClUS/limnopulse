@@ -4,6 +4,7 @@ import re
 import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
@@ -40,8 +41,10 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import (
     device_lookup_to_item,
     device_v2_to_item,
 )
-from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.adapters.dynamodb_quota import ConflictBudget, QuotaWriter
+from limnopulse_core.adapters.dynamodb_v2 import DynamoConditionalConflict, DynamoV2KeyBuilder
+from limnopulse_core.adapters.transaction_retry import CONFLICT_ATTEMPTS
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
@@ -63,6 +66,12 @@ from limnopulse_core.domain.ids import (
 from limnopulse_core.domain.legacy_projection import (
     asset_and_profile_for_legacy_pond,
     default_site_for_tenant,
+)
+from tests.support.counted_writes import (
+    USAGE_PREFIX,
+    assert_counted,
+    split_usage,
+    updated_usage,
 )
 
 TABLE = "LimnopulseDomain"
@@ -246,6 +255,7 @@ class FakeDynamoClient:
     def transact_write_items(self, **kwargs):
         actions = kwargs["TransactItems"]
         assert 1 <= len(actions) <= 25
+        assert_counted(actions)
         with self.lock:
             self.transactions.append(actions)
             if self.fail_transactions:
@@ -298,6 +308,8 @@ class FakeDynamoClient:
         ).evaluate()
 
     def _apply_update(self, request: dict, item: dict | None, key: tuple[str, str]) -> dict:
+        if key[1].startswith(USAGE_PREFIX):
+            return updated_usage(item, request)
         updated = dict(item or {"PK": key[0], "SK": key[1]})
         names = request.get("ExpressionAttributeNames", {})
         values = self._plain(request.get("ExpressionAttributeValues", {}))
@@ -444,7 +456,11 @@ def projection(
     client: FakeDynamoClient, clock: Clock | None = None
 ) -> DynamoV1PondDeviceProjection:
     return DynamoV1PondDeviceProjection(
-        TABLE, client, clock=clock or Clock("2026-08-25T10:00:00.123456Z"), retry_sleep=_no_sleep
+        TABLE,
+        client,
+        clock=clock or Clock("2026-08-25T10:00:00.123456Z"),
+        retry_sleep=_no_sleep,
+        quotas=QuotaWriter(TABLE, sleep=_no_sleep),
     )
 
 
@@ -624,7 +640,9 @@ async def test_first_pond_provisions_default_site_asset_and_profile_atomically()
         "description": "Shallow",
     }
     assert len(client.transactions) == 1
-    assert len(client.transactions[0]) == 4
+    host, usage = split_usage(client.transactions[0])
+    assert len(host) == 4
+    assert usage == {"sites": 1}
     site_id = default_site_id(TENANT)
     asset_id = asset_id_for_legacy_pond(TENANT, "pond_west")
     pond_row = client.item(KEYS.legacy_pond(TENANT, "pond_west"))
@@ -689,16 +707,66 @@ async def test_transaction_conflicts_are_retried_but_other_errors_are_not() -> N
     assert len(client.transactions) == 2
 
     client = store()
-    client.fail_transactions = [cancelled("TransactionConflict")] * 3
+    client.fail_transactions = [cancelled("TransactionConflict")] * CONFLICT_ATTEMPTS
     with pytest.raises(ClientError):
         await projection(client).create_pond(TENANT, "pond_west", "West", None)
-    assert len(client.transactions) == 3
+    assert len(client.transactions) == CONFLICT_ATTEMPTS
 
     client = store()
     client.fail_transactions = [cancelled("ThrottlingError", "TransactionConflict")]
     with pytest.raises(ClientError):
         await projection(client).create_pond(TENANT, "pond_west", "West", None)
     assert len(client.transactions) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_plan_is_made_again_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projection_module, "ConflictBudget", lambda: ConflictBudget(seconds=0))
+    client = store()
+    reasons = [{"Code": "ConditionalCheckFailed"}, *[{"Code": "None"}] * 4]
+    client.fail_transactions = [
+        ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "x"},
+                "CancellationReasons": reasons,
+            },
+            "TransactWriteItems",
+        )
+    ]
+
+    with pytest.raises(ConflictError, match="concurrent projection update"):
+        await projection(client).create_pond(TENANT, "pond_west", "West", None)
+    assert len(client.transactions) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seconds", "outcomes"),
+    [
+        (0, [QuotaDeniedError("quota_exceeded")]),
+        (
+            10,
+            [
+                DynamoConditionalConflict((0,)),
+                DynamoConditionalConflict((0,)),
+                QuotaDeniedError("quota_exceeded"),
+            ],
+        ),
+    ],
+    ids=["deadline", "attempts"],
+)
+async def test_a_denial_without_time_or_attempts_left_is_raised(
+    seconds: float, outcomes: list[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = ConflictBudget(seconds=seconds)
+    monkeypatch.setattr(projection_module, "ConflictBudget", lambda: budget)
+    repository = projection(store())
+    write = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(repository, "counted_write", write)
+
+    with pytest.raises(QuotaDeniedError):
+        await repository.create_pond(TENANT, "pond_west", "West", None)
+    assert write.await_count == len(outcomes)
 
 
 @pytest.mark.asyncio

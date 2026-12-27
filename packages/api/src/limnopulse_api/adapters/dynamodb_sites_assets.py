@@ -10,14 +10,15 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from limnopulse_core.adapters.dynamodb_quota import CountedRepositoryBase
+from limnopulse_core.adapters.dynamodb_usage import UsageChange
 from limnopulse_core.adapters.dynamodb_v2 import (
     DynamoConditionalConflict,
     DynamoV2KeyBuilder,
-    DynamoV2RepositoryBase,
     canonical_timestamp_key,
     parse_canonical_timestamp,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
@@ -27,7 +28,8 @@ from limnopulse_core.domain.assets import (
     Site,
     SiteStatus,
 )
-from limnopulse_core.domain.v2_common import IdempotencyReceipt
+from limnopulse_core.domain.counted_resources import counts_site, net_change
+from limnopulse_core.domain.v2_common import IdempotencyReceipt, QuotaDimension
 
 SITE_ENTITY_TYPE = "site"
 ASSET_ENTITY_TYPE = "asset"
@@ -133,7 +135,7 @@ def pond_profile_from_item(item: Mapping[str, Any]) -> PondProfile:
     )
 
 
-class DynamoSiteAssetRepository(DynamoV2RepositoryBase):
+class DynamoSiteAssetRepository(CountedRepositoryBase):
     # Reads ---------------------------------------------------------------------------------
 
     async def get_site(self, tenant_id: str, site_id: str) -> Site | None:
@@ -175,11 +177,18 @@ class DynamoSiteAssetRepository(DynamoV2RepositoryBase):
             {"Put": self.receipt_put_request(receipt)},
         ]
         try:
-            await self.transact_write(actions)
+            await self.counted_write(site.tenant_id, actions)
         except DynamoConditionalConflict as exc:
             if _SITE_RECEIPT_INDEX in exc.failed_indexes:
                 return Site.model_validate_json(await self._replay_after_conflict(exc, receipt))
             raise ConflictError("site already exists") from exc
+        except QuotaDeniedError:
+            snapshot = await self.get_idempotency_replay(
+                receipt.tenant_id, receipt.scope, receipt.key_hash, receipt.request_hash
+            )
+            if snapshot is None:
+                raise
+            return Site.model_validate_json(snapshot)
         return site
 
     async def update_site(
@@ -191,11 +200,13 @@ class DynamoSiteAssetRepository(DynamoV2RepositoryBase):
         name: str | None,
         status: SiteStatus | None,
     ) -> Site:
+        if status is not None:
+            return await self._update_site_status(
+                tenant_id, site_id, expected_version, name=name, status=status
+            )
         assignments, names, values = self._versioned_set(expected_version)
         if name is not None:
             self._assign(assignments, names, values, "name", name)
-        if status is not None:
-            self._assign(assignments, names, values, "status", status.value)
         item = await self.update_item(
             self.update_request(
                 self.keys.site(tenant_id, site_id),
@@ -207,6 +218,45 @@ class DynamoSiteAssetRepository(DynamoV2RepositoryBase):
             )
         )
         return site_from_item(item)
+
+    async def _update_site_status(
+        self,
+        tenant_id: str,
+        site_id: str,
+        expected_version: int,
+        *,
+        name: str | None,
+        status: SiteStatus,
+    ) -> Site:
+        key = self.keys.site(tenant_id, site_id)
+        current = await self.get_site(tenant_id, site_id)
+        if current is None or current.version != expected_version:
+            raise ConflictError("conditional write conflict")
+        updated = Site.model_validate(
+            {
+                **current.model_dump(),
+                "name": current.name if name is None else name,
+                "status": status,
+                "updated_at": max(self.clock(), current.updated_at),
+                "version": expected_version + 1,
+            }
+        )
+        assignments, names, values = self._versioned_set(expected_version, now=updated.updated_at)
+        if name is not None:
+            self._assign(assignments, names, values, "name", name)
+        self._assign(assignments, names, values, "status", updated.status.value)
+        update = self.update_request(
+            key,
+            update_expression="SET " + ", ".join(assignments),
+            condition=_VERSION_FENCE,
+            names=names,
+            values=values,
+        )
+        net = net_change(before=counts_site(current.status), after=counts_site(updated.status))
+        await self.counted_write(
+            tenant_id, [{"Update": update}], changes=[UsageChange(QuotaDimension.SITES, net)]
+        )
+        return updated
 
     async def create_asset(
         self, asset: Asset, profile: PondProfile, receipt: IdempotencyReceipt

@@ -11,12 +11,11 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from limnopulse_core.adapters.dynamodb_v2 import (
-    DynamoV2KeyBuilder,
-    DynamoV2RepositoryBase,
-    parse_canonical_timestamp,
-)
+from limnopulse_core.adapters.dynamodb_quota import CountedRepositoryBase
+from limnopulse_core.adapters.dynamodb_usage import UsageChange
+from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, parse_canonical_timestamp
 from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.domain.counted_resources import counts_component, counts_device, net_change
 from limnopulse_core.domain.devices_v2 import (
     ActuatorProfile,
     CapabilityDeclaration,
@@ -32,7 +31,11 @@ from limnopulse_core.domain.legacy_projection import (
     device_status_from_legacy,
     legacy_timestamp_to_utc,
 )
-from limnopulse_core.domain.v2_common import IdempotencyReceipt, format_utc_timestamp
+from limnopulse_core.domain.v2_common import (
+    IdempotencyReceipt,
+    QuotaDimension,
+    format_utc_timestamp,
+)
 
 DEVICE_ENTITY_TYPE = "device"
 DEVICE_LOOKUP_ENTITY_TYPE = "device_lookup"
@@ -268,7 +271,7 @@ def capability_from_item(item: Mapping[str, Any]) -> CapabilityDeclaration:
 # Repository ------------------------------------------------------------------------------------
 
 
-class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
+class DynamoDeviceComponentRepository(CountedRepositoryBase):
     """Implements `DeviceComponentRepository`, `DeviceReader` and `ComponentReader`."""
 
     # Devices ---------------------------------------------------------------------------------
@@ -301,12 +304,13 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
         return devices
 
     async def create_device(self, device: DeviceV2, receipt: IdempotencyReceipt) -> DeviceV2:
-        await self.transact_write(
+        await self.counted_write(
+            device.tenant_id,
             [
                 {"Put": self.put_new_request(device_v2_to_item(device))},
                 {"Put": self.put_new_request(device_lookup_to_item(device))},
                 {"Put": self.receipt_put_request(receipt)},
-            ]
+            ],
         )
         return device
 
@@ -354,7 +358,11 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
             )
         )
         updated = device_v2_from_item({**item, **row_changes})
-        await self.transact_write(
+        net = net_change(
+            before=counts_device(current.status), after=counts_device(updated.status)
+        )
+        await self.counted_write(
+            tenant_id,
             [
                 {
                     "Update": self._fenced_set_request(
@@ -372,7 +380,8 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
                         tenant_id=tenant_id,
                     )
                 },
-            ]
+            ],
+            changes=[] if status is None else [UsageChange(QuotaDimension.DEVICES, net)],
         )
         return updated
 
@@ -404,14 +413,15 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
         device = device_v2_from_item(device_item)
         if device.status is DeviceStatus.DECOMMISSIONED:
             raise ConflictError("device is decommissioned")
-        await self.transact_write(
+        await self.counted_write(
+            component.tenant_id,
             [
                 {"Put": self.put_new_request(component_to_item(component, canonical=False))},
                 {"Put": self.put_new_request(component_to_item(component, canonical=True))},
                 # Fence the parent Device on the observed version (decommission race).
                 {"ConditionCheck": self.version_check_request(device_key, device.version)},
                 {"Put": self.receipt_put_request(receipt)},
-            ]
+            ],
         )
         return component
 
@@ -448,7 +458,11 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
                 "version": updated.version,
             }
         )
-        await self.transact_write(
+        net = net_change(
+            before=counts_component(current.status), after=counts_component(updated.status)
+        )
+        await self.counted_write(
+            tenant_id,
             [
                 {
                     "Update": self._fenced_set_request(
@@ -466,7 +480,8 @@ class DynamoDeviceComponentRepository(DynamoV2RepositoryBase):
                         tenant_id=tenant_id,
                     )
                 },
-            ]
+            ],
+            changes=[] if status is None else [UsageChange(QuotaDimension.COMPONENTS, net)],
         )
         return updated
 

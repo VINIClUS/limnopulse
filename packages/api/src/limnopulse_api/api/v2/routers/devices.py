@@ -11,7 +11,11 @@ from fastapi.routing import APIRoute
 from limnopulse_api.api.dependencies import require_tenant_role
 from limnopulse_api.api.v1.schemas.common import ErrorResponse
 from limnopulse_api.api.v2.dependencies import DeviceComponentRepositoryDep
-from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, IdempotencyKeyHeader
+from limnopulse_api.api.v2.schemas.common import (
+    V2_ERROR_RESPONSES,
+    V2_QUOTA_RESPONSES,
+    IdempotencyKeyHeader,
+)
 from limnopulse_api.api.v2.schemas.devices import (
     V2DeviceCreateRequest,
     V2DeviceListResponse,
@@ -76,7 +80,7 @@ async def list_devices(
     "",
     response_model=V2DeviceResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=_RESPONSES,
+    responses={**V2_QUOTA_RESPONSES, **_RESPONSES},
 )
 async def create_device(
     tenant_id: str,

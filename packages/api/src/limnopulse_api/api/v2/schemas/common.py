@@ -25,6 +25,7 @@ IdempotencyKeyHeader = Annotated[
     ),
 ]
 
+V2_QUOTA_RESPONSES: dict[int | str, dict[str, object]] = {402: {"model": ErrorResponse}}
 V2_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     404: {"model": ErrorResponse},
     409: {"model": ErrorResponse},

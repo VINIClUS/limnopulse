@@ -139,6 +139,15 @@
         "standalone": false
       },
       {
+        "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository._update_site_status",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
         "site": "packages/api/src/limnopulse_api/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.create_asset",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",
@@ -1060,6 +1069,15 @@
       }
     ],
     "telemetry_stream": [
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_usage.py::UsageCounterActions._counter_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
       {
         "site": "packages/workers/src/limnopulse_workers/adapters/dynamodb_ingest_state.py::DynamoIngestStateRepository._acceptance_actions",
         "operation": "ConditionCheck",

@@ -77,6 +77,7 @@ async def list_alert_rules(
     response_model=AlertRuleResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
@@ -107,6 +108,7 @@ async def create_alert_rule(
     "/{rule_id}",
     response_model=AlertRuleResponse,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
@@ -141,6 +143,7 @@ async def update_alert_rule(
     response_model=AlertRuleReplacementResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
+        402: {"model": ErrorResponse},
         403: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},

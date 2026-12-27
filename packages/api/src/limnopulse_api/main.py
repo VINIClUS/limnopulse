@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from typing import Any
 
 import boto3
 import redis.asyncio as redis
@@ -17,6 +18,7 @@ from limnopulse_api.adapters.alert_events import DynamoAlertEventRepository
 from limnopulse_api.adapters.alert_rules import DynamoAlertRuleRepository
 from limnopulse_api.adapters.dynamodb import DynamoDomainRepository
 from limnopulse_api.adapters.dynamodb_sites_assets import DynamoSiteAssetRepository
+from limnopulse_api.adapters.entitlement_history import EntitlementHistoryGate
 from limnopulse_api.adapters.influxdb_v2_reader import InfluxObservationReader
 from limnopulse_api.adapters.leads import DynamoLeadRepository
 from limnopulse_api.adapters.novu import NovuSubscriberDirectory, novu_http_client
@@ -35,6 +37,7 @@ from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, De
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
+from limnopulse_core.adapters.dynamodb_billing import DynamoBillingRepository
 from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_device_provisioning import (
@@ -43,8 +46,13 @@ from limnopulse_core.adapters.dynamodb_device_provisioning import (
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
 from limnopulse_core.adapters.dynamodb_health_evidence import DynamoHealthEvidenceReader
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
+from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
-from limnopulse_core.core.errors import TelemetryQueryError
+from limnopulse_core.core.errors import (
+    EntitlementsUnavailableError,
+    QuotaDeniedError,
+    TelemetryQueryError,
+)
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
 
 __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
@@ -52,6 +60,9 @@ __all__ = ["app", "create_app", "dynamodb_client_kwargs"]
 _LOGGER = logging.getLogger(__name__)
 _PROVISIONING_SQS_CONFIG = Config(
     connect_timeout=3, read_timeout=5, retries={"mode": "standard", "total_max_attempts": 2}
+)
+_DYNAMODB_CONFIG = Config(
+    connect_timeout=1, read_timeout=5, retries={"mode": "standard", "total_max_attempts": 4}
 )
 _COGNITO_CONFIG = Config(
     connect_timeout=0.5, read_timeout=1, retries={"mode": "standard", "total_max_attempts": 2}
@@ -74,6 +85,12 @@ def _notification_credentials(settings: Settings) -> tuple[str, str] | None:
     return None
 
 
+def _billing_repository(settings: Settings, client: Any) -> DynamoBillingRepository:
+    return DynamoBillingRepository(
+        settings.dynamodb_domain_table, client, audit_table_name=settings.dynamodb_audit_table
+    )
+
+
 def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
     kwargs: AwsClientKwargs = {"region_name": settings.aws_region}
     if settings.app_env in {"local", "test"}:
@@ -84,6 +101,10 @@ def _cognito_client_kwargs(settings: Settings) -> AwsClientKwargs:
 
 async def _handle_infrastructure_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": "service unavailable"})
+
+
+async def _handle_quota_denied(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(status_code=402, content={"detail": str(exc)})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -118,6 +139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "provider_identity_naming",
                 "provisioning_command_publisher",
                 "subscriber_directory",
+                "history_gate",
             )
         ):
             yield
@@ -129,10 +151,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dynamodb_client = boto3.client(
             "dynamodb",
             **dynamodb_client_kwargs(resolved_settings),
+            config=_DYNAMODB_CONFIG,
+        )
+        billing = _billing_repository(resolved_settings, dynamodb_client)
+        quotas = QuotaWriter(
+            resolved_settings.dynamodb_domain_table,
+            store=billing,
+            mode=resolved_settings.billing_enforcement,
+        )
+        app.state.history_gate = EntitlementHistoryGate(
+            billing, resolved_settings.billing_enforcement
         )
         app.state.domain_repository = DynamoDomainRepository(
             table_name=resolved_settings.dynamodb_domain_table,
             client=dynamodb_client,
+            quotas=quotas,
         )
         app.state.lead_repository = DynamoLeadRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client
@@ -141,6 +174,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             domain_table_name=resolved_settings.dynamodb_domain_table,
             audit_table_name=resolved_settings.dynamodb_audit_table,
             client=dynamodb_client,
+            quotas=quotas,
         )
         app.state.alert_event_repository = DynamoAlertEventRepository(
             domain_table_name=resolved_settings.dynamodb_domain_table,
@@ -148,10 +182,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             client=dynamodb_client,
         )
         app.state.site_asset_repository = DynamoSiteAssetRepository(
-            resolved_settings.dynamodb_domain_table, dynamodb_client
+            resolved_settings.dynamodb_domain_table, dynamodb_client, quotas=quotas
         )
         app.state.device_component_repository = DynamoDeviceComponentRepository(
-            resolved_settings.dynamodb_domain_table, dynamodb_client
+            resolved_settings.dynamodb_domain_table, dynamodb_client, quotas=quotas
         )
         app.state.calibration_repository = DynamoCalibrationRepository(
             resolved_settings.dynamodb_domain_table,
@@ -159,7 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             audit_table_name=resolved_settings.dynamodb_audit_table,
         )
         app.state.integration_repository = DynamoIntegrationRepository(
-            resolved_settings.dynamodb_domain_table, dynamodb_client
+            resolved_settings.dynamodb_domain_table, dynamodb_client, quotas=quotas
         )
         app.state.deployment_repository = DynamoDeploymentRepository(
             resolved_settings.dynamodb_domain_table, dynamodb_client
@@ -171,6 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resolved_settings.dynamodb_domain_table,
             dynamodb_client,
             audit_table_name=resolved_settings.dynamodb_audit_table,
+            quotas=quotas,
         )
         app.state.device_provisioning_repository = DynamoDeviceProvisioningRepository(
             resolved_settings.dynamodb_domain_table,
@@ -246,6 +281,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved_settings
     app.add_exception_handler(BotoCoreError, _handle_infrastructure_error)
     app.add_exception_handler(ClientError, _handle_infrastructure_error)
+    app.add_exception_handler(QuotaDeniedError, _handle_quota_denied)
+    app.add_exception_handler(EntitlementsUnavailableError, _handle_infrastructure_error)
     app.add_exception_handler(TelemetryQueryError, _handle_infrastructure_error)
     app.exception_handler(RequestValidationError)(v2_safe_request_validation_exception_handler)
     app.include_router(build_api_router())
