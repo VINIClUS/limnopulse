@@ -553,6 +553,12 @@ class FakeBillingProvider:
     def start_next_period(self, provider_customer_id: str, provider_subscription_id: str) -> None:
         current = self._held(provider_customer_id, provider_subscription_id)
         start = _period_end(current)
+        self.now = max(self.now, start)
+        listed = self.subscriptions[provider_customer_id]
+        if provider_subscription_id in self.ending:
+            ended = {"ended_at": start, "end_reason": SubscriptionEnd.CUSTOMER}
+            listed[listed.index(current)] = current.model_copy(update=ended)
+            return
         change = self.scheduled.pop(provider_subscription_id, None)
         renewal = InvoiceFacts(
             invoice_id=f"in_{provider_subscription_id}_{len(current.invoices)}",
@@ -566,10 +572,8 @@ class FakeBillingProvider:
         )
         plan = current.plan_version_id if change is None else change.target_plan_version_id
         renewed = {"plan_version_id": plan, "invoices": (*current.invoices, renewal)}
-        listed = self.subscriptions[provider_customer_id]
         listed[listed.index(current)] = current.model_copy(update=renewed)
         self.period_starts[provider_subscription_id] = start
-        self.now = max(self.now, start)
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
         self._raise_planned_failure()

@@ -2402,6 +2402,13 @@ async def plan_state_follows_a_change_into_effect(subject: ProviderSubject) -> N
     await subject.provider.schedule_plan_change(later, idempotency_key="c2")
     scheduled = ScheduledPlan("pro@1", state.period_end)
     assert await _plan_state(subject, change) == replace(state, scheduled=scheduled)
+    ends = [state.period_end]
+    for _ in range(3):
+        await subject.start_next_period(change.provider_subscription_id)
+        renewed = await _plan_state(subject, change)
+        assert (renewed.plan_version_id, renewed.scheduled) == ("pro@1", None)
+        ends.append(renewed.period_end)
+    assert ends == sorted(set(ends))
 
 
 async def plan_state_reports_a_cancellation(subject: ProviderSubject) -> None:
@@ -2410,6 +2417,11 @@ async def plan_state_reports_a_cancellation(subject: ProviderSubject) -> None:
     await subject.cancel_at_period_end(change.provider_subscription_id)
     assert await _plan_state(subject, change) == replace(before, ends_at=before.period_end)
     await _refuses(subject, change, ConflictError, "c1")
+    await subject.start_next_period(change.provider_subscription_id)
+    with pytest.raises(NotFoundError):
+        await _plan_state(subject, change)
+    seen = await subject.provider.retrieve_evidence(change.provider_customer_id)
+    assert [item.ended_at for item in seen.subscriptions] == [before.period_end]
 
 
 async def plan_state_belongs_to_the_customer(subject: ProviderSubject) -> None:

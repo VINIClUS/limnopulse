@@ -1466,6 +1466,7 @@ async def test_a_new_choice_replaces_or_removes_the_scheduled_one(world: StripeW
         {"cancel_at": seconds(day(20))},
         {"cancel_at": seconds(day(30)), "cancel_at_period_end": True},
         {"cancel_at_period_end": True},
+        {"cancel_at": seconds(day(20)), "cancel_at_period_end": True},
     ],
 )
 @pytest.mark.asyncio
@@ -1494,6 +1495,22 @@ async def test_the_plan_state_reports_a_schedule_that_ends_in_a_cancellation(
 
 
 @pytest.mark.asyncio
+async def test_the_plan_state_of_three_phases_has_the_next_plan_and_the_last_end(
+    world: StripeWorld,
+) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    schedule = world.stub.objects[stored["schedule"]]
+    third = deepcopy(schedule["phases"][1])
+    third.update(start_date=seconds(day(60)), end_date=seconds(day(90)))
+    third["items"][0]["price"] = "price_pro_month"
+    schedule["phases"].append(third)
+    schedule["end_behavior"] = "cancel"
+    state = await world.provider.read_plan_state(customer, "sub_a")
+    assert (state.ends_at, state.scheduled) == (day(90), ScheduledPlan("starter@1", day(30)))
+
+
+@pytest.mark.asyncio
 async def test_the_plan_state_is_one_read(world: StripeWorld) -> None:
     customer, _ = await _subscribed(world)
     await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
@@ -1517,6 +1534,10 @@ async def test_a_next_phase_with_the_same_price_is_no_scheduled_plan(world: Stri
     ("break_it", "code"),
     [
         (lambda schedule: schedule.update(current_phase=None), "invalid_facts"),
+        (
+            lambda schedule: schedule.update(current_phase={"start_date": 1, "end_date": 2}),
+            "invalid_facts",
+        ),
         (
             lambda schedule: schedule["phases"][1]["items"][0].update(price="price_other"),
             "unknown_price",

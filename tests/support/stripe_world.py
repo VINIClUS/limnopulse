@@ -23,7 +23,7 @@ from limnopulse_core.domain.billing import (
 )
 from limnopulse_core.repositories.billing import PlanChangeRequest, ProviderEvent
 from tests.support.billing_contract_kits import PlacedSubscription
-from tests.support.billing_fakes import never_started
+from tests.support.billing_fakes import PERIODS, never_started
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
 from tests.support.stripe_stub import API_VERSION, Document, StripeStub, StubTransport
 
@@ -223,18 +223,31 @@ class StripeWorld:
         stored = self.stub.objects[name]
         item = stored["items"]["data"][0]
         start = item["current_period_end"]
-        window = {"start_date": start, "end_date": start + 30 * 86_400}
-        schedule = self.stub.objects.get(stored["schedule"] or "")
-        if schedule is not None and len(schedule["phases"]) > 1:
-            entered = schedule["phases"][1]
-            window = {key: entered[key] for key in window}
-            schedule["current_phase"] = window
-            item["price"] = self.stub.prices[entered["items"][0]["price"]]
-        item.update(current_period_start=start, current_period_end=window["end_date"])
         self.at = datetime.fromtimestamp(start, UTC)
-        days = [(at - seconds(DAY_ZERO)) / 86_400 for at in window.values()]
+        if stored["cancel_at_period_end"]:
+            stored.update(
+                status="canceled",
+                ended_at=start,
+                canceled_at=start,
+                cancellation_details={"reason": "cancellation_requested"},
+            )
+            return
+        end = start + int(PERIODS[CATALOG.known(item["price"]["id"]).interval].total_seconds())
+        schedule = self.stub.objects.get(stored["schedule"] or "")
+        if schedule is not None:
+            entered = next(
+                (phase for phase in schedule["phases"] if phase["start_date"] == start), None
+            )
+            if entered is None:
+                self.stub.release_schedule({}, schedule["id"])
+            else:
+                end = entered["end_date"]
+                schedule["current_phase"] = {"start_date": start, "end_date": end}
+                item["price"] = self.stub.prices[entered["items"][0]["price"]]
+        item.update(current_period_start=start, current_period_end=end)
+        settled, period_end = ((at - seconds(DAY_ZERO)) / 86_400 for at in (start, end))
         renewal = invoice(
-            9, InvoiceState.PAID, period_end=days[1], settled=days[0], subscription=name
+            start, InvoiceState.PAID, period_end=period_end, settled=settled, subscription=name
         )
         self.seed_invoice(stored["customer"], name, renewal, created=start)
 

@@ -699,9 +699,10 @@ class StripeBillingProvider:
     def _scheduled_plan(
         self, schedule: stripe.SubscriptionSchedule, current: CatalogPrice
     ) -> ScheduledPlan | None:
-        if schedule.current_phase is None:
-            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS)
-        upcoming = _next_phase(schedule)
+        try:
+            upcoming = _next_phase(schedule)
+        except ConflictError:
+            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS) from None
         if upcoming is None:
             return None
         price_id = _phase_price(upcoming)
