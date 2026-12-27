@@ -110,6 +110,21 @@ def test_the_relay_principal_contract_has_metrics_and_no_queue() -> None:
     assert not (COMMITTED / "ses_feedback_templates.json").exists()
 
 
+def test_the_metrics_vector_names_what_the_billing_worker_publishes() -> None:
+    published = _vector("metrics.json")["billing_worker"]
+    role = {"Role": "billing-worker"}
+
+    assert published["namespace"] == "Limnopulse/Workers"
+    assert [(entry["name"], entry["dimensions"]) for entry in published["metrics"]] == [
+        ("BillingProviderErrors", role | {"Retryable": "true"}),
+        ("BillingProviderErrors", role | {"Retryable": "false"}),
+        ("BillingPassesFailed", role),
+        ("BillingUnreadAccounts", role),
+        ("BillingNoticesUndelivered", role),
+        ("BillingOldestReconciliationAgeSeconds", role),
+    ]
+
+
 def test_the_telemetry_stream_vector_reads_the_code_constants() -> None:
     telemetry = _vector("streams.json")["telemetry"]
 

@@ -119,6 +119,12 @@ def sqs_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     )
 
 
+def cloudwatch_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
+    return aws_client_kwargs(
+        region_name=settings.aws_region, app_env=settings.app_env, endpoint_url=None
+    )
+
+
 def kinesis_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:
     return aws_client_kwargs(
         region_name=settings.aws_region,

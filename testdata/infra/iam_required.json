@@ -1417,6 +1417,17 @@
   ],
   "billing_worker": [
     [
+      "cloudwatch:PutMetricData",
+      "*",
+      [
+        "StringEquals",
+        "cloudwatch:namespace",
+        [
+          "Limnopulse/Workers"
+        ]
+      ]
+    ],
+    [
       "dynamodb:ConditionCheckItem",
       "table",
       []

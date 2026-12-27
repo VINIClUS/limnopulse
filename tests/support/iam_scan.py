@@ -11,6 +11,7 @@ from pathlib import Path
 
 import botocore.session
 
+from limnopulse_workers.billing_cloudwatch import MetricsNamespace
 from tests.support import go_sources
 from tests.support.worker_roles import load_roles, roles_by_name
 
@@ -1453,7 +1454,7 @@ def _go_role(name: str) -> _GoRole:
 
 AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
 BILLING_WORKER_ENTRY = "limnopulse_workers.billing"
-AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs", "s3", "kinesis")
+AWS_CLIENT_SERVICES = ("cloudwatch", "dynamodb", "iot", "sqs", "s3", "kinesis")
 KINESIS_RESOURCE = "kinesis/stream"
 KINESIS_CONSUMER_ACTIONS = (
     "kinesis:DescribeStreamSummary",
@@ -1469,6 +1470,17 @@ KINESIS_CONSUMER_JAVA_CALLS = {
 }
 S3_ACTION_RESOURCES = {"s3:PutObject": ("s3/dead_letter_objects", ())}
 DEAD_LETTER_KEY_CALL = "self._dead_letter_key(letter)"
+METRICS_NAMESPACE_VALUE = "self._namespace.value"
+CLOUDWATCH_ACTION_RESOURCES = {
+    "cloudwatch:PutMetricData": (
+        "*",
+        (
+            "StringEquals",
+            "cloudwatch:namespace",
+            tuple(namespace.value for namespace in MetricsNamespace),
+        ),
+    )
+}
 CLIENT_RECEIVERS = frozenset({"client", "_client", "self.client", "self._client"})
 CLIENT_ATTRIBUTES = frozenset({"meta", "close"})
 DYNAMODB_TABLE_KINDS = {"domain": "table", "audit": "audit"}
@@ -1661,6 +1673,13 @@ def _python_principal_required(
         if action.startswith("iot:"):
             assert action in IOT_ACTION_RESOURCES, f"{where}: no resource model"
             required.add((action, *IOT_ACTION_RESOURCES[action]))
+        elif action.startswith("cloudwatch:"):
+            assert action in CLOUDWATCH_ACTION_RESOURCES, f"{where}: no resource model"
+            named = [keyword.value for keyword in call.keywords if keyword.arg == "Namespace"]
+            assert len(named) == 1 and ast.unparse(named[0]) == METRICS_NAMESPACE_VALUE, (
+                f"{where}: the namespace is not the one of the setting"
+            )
+            required.add((action, *CLOUDWATCH_ACTION_RESOURCES[action]))
         elif action.startswith("s3:"):
             assert action in S3_ACTION_RESOURCES, f"{where}: no resource model"
             keys = [keyword.value for keyword in call.keywords if keyword.arg == "Key"]

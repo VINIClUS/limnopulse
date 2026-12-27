@@ -525,6 +525,7 @@ AWS_IOT_PROVISIONING_MODULES = frozenset(
 BILLING_WORKER_MODULES = frozenset(
     {
         "packages/workers/src/limnopulse_workers/billing.py",
+        "packages/workers/src/limnopulse_workers/billing_cloudwatch.py",
         "packages/workers/src/limnopulse_workers/billing_liveness.py",
         "packages/workers/src/limnopulse_workers/billing_loop.py",
         "packages/workers/src/limnopulse_workers/billing_metrics.py",
@@ -534,6 +535,7 @@ BILLING_WORKER_MODULES = frozenset(
         "packages/workers/src/limnopulse_workers/services/billing_notices.py",
         "packages/workers/src/limnopulse_workers/services/billing_outcomes.py",
         "packages/workers/src/limnopulse_workers/services/billing_pass.py",
+        "packages/workers/src/limnopulse_workers/services/billing_pass_values.py",
         "packages/workers/src/limnopulse_workers/services/billing_reconciler.py",
         "packages/workers/src/limnopulse_workers/services/billing_recount.py",
     }
@@ -1430,6 +1432,11 @@ def test_a_new_provisioning_call_is_derived_or_fails_the_scan(
 
 BILLING_QUEUE = f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL"
 BILLING_WORKER_GRANTS = {
+    (
+        "cloudwatch:PutMetricData",
+        "*",
+        ("StringEquals", "cloudwatch:namespace", ("Limnopulse/Workers",)),
+    ),
     ("dynamodb:ConditionCheckItem", "table", ()),
     ("dynamodb:GetItem", "table", ()),
     ("dynamodb:PutItem", "audit", ()),
@@ -1440,10 +1447,12 @@ BILLING_WORKER_GRANTS = {
 }
 _BILLING_REPOSITORY = "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py"
 _BILLING_WORKER = "packages/workers/src/limnopulse_workers/billing.py"
+_BILLING_CLOUDWATCH = "packages/workers/src/limnopulse_workers/billing_cloudwatch.py"
 _BILLING_NOTICES = "packages/workers/src/limnopulse_workers/billing_notice_outbox.py"
 BILLING_WORKER_REACHED = {
     (_BILLING_WORKER, "main"),
     (_BILLING_WORKER, "build_worker"),
+    (_BILLING_CLOUDWATCH, "PassMetricsPublisher._put"),
     (_SQS_ADAPTER, "SqsWorkQueue.receive"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.list_billed_tenants"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.measure_usage"),
@@ -1503,6 +1512,20 @@ def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
             'queue_url="https://sqs.example.test/queue"',
             "cannot resolve the queue",
             id="queue-not-from-a-setting",
+        ),
+        pytest.param(
+            _BILLING_CLOUDWATCH,
+            "Namespace=self._namespace.value",
+            'Namespace="Limnopulse/Other"',
+            "the namespace is not the one of the setting",
+            id="namespace-not-from-the-setting",
+        ),
+        pytest.param(
+            _BILLING_CLOUDWATCH,
+            "self._client.put_metric_data(",
+            "self._client.put_dashboard(",
+            "cloudwatch:PutDashboard: no resource model",
+            id="another-cloudwatch-call",
         ),
         pytest.param(
             _BILLING_WORKER,
