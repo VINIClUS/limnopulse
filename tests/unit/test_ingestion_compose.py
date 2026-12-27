@@ -201,7 +201,12 @@ def test_the_local_billing_worker_starts_only_with_its_profile_and_reads_its_own
     assert service["entrypoint"] == ["python", "-m", "limnopulse_workers.billing"]
     assert set(environment) - AWS_SDK_VARIABLES <= known
     assert environment["BILLING_EVENTS_QUEUE_URL"].endswith("/limnopulse-billing-events")
-    for name in ("STRIPE_SECRET_KEY", "STRIPE_MODE", "BILLING_PRICE_CATALOG"):
+    for name in (
+        "STRIPE_SECRET_KEY",
+        "STRIPE_MODE",
+        "BILLING_PRICE_CATALOG",
+        "BILLING_ENFORCEMENT",
+    ):
         assert environment[name] == f"${{{name}:-}}"
 
 

@@ -43,7 +43,8 @@ INFLUX_BACKED_JOBS = ("influx", "ingestion")
 NOTIFICATIONS_RECIPE = [
     "uv sync --locked --extra dev",
     "RUN_NOTIFICATION_INTEGRATION=1 uv run --locked --no-sync python -m pytest -q "
-    "tests/integration/test_notifications_local.py",
+    "tests/integration/test_notifications_local.py "
+    "tests/integration/test_billing_notices_local.py",
 ]
 QUALITY_TARGETS = ("lint", "typecheck", "go-lint", "tla", "formal", "deadcode", "deps")
 AGGREGATED_QUALITY_RECIPES = {

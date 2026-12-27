@@ -4,35 +4,29 @@ import subprocess
 import time
 import urllib.request
 import uuid
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import boto3
 import pytest
-from botocore.config import Config
-from botocore.exceptions import EndpointConnectionError
 
 from limnopulse_core.domain.notification_handoff import notification_subscriber_id
-from scripts.dev.init_dynamodb import ensure_table
+from tests.integration.conftest import DYNAMODB_URL
 from tests.support.notification_relay import (
     RELAY_SCHEMA_VERSION,
     ROLES,
     ROOT,
     WEB_URL,
     RelayWorld,
-    build_roles,
     clean_environment,
     delivery_id,
     fixed,
     outbox_id,
     relay_index,
 )
-from tests.support.novu_fake import NovuFake, Reply, running_novu_fake
+from tests.support.novu_fake import NovuFake, Reply
 
-DYNAMODB_URL = "http://127.0.0.1:8001"
 WIREMOCK_URL = "http://127.0.0.1:8089"
 TENANT = "tnt_integration"
 RECIPIENT = "user_integration"
@@ -50,46 +44,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(scope="session")
-def binaries(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return build_roles(tmp_path_factory.mktemp("notification-bin"))
-
-
 @pytest.fixture
-def table() -> Iterator[Any]:
-    options: dict[str, Any] = {
-        "region_name": "us-east-1",
-        "endpoint_url": DYNAMODB_URL,
-        "aws_access_key_id": "local",
-        "aws_secret_access_key": "local",
-        "config": Config(connect_timeout=2, read_timeout=5, retries={"max_attempts": 1}),
-    }
-    client = boto3.client("dynamodb", **options)
-    name = f"LimnopulseNotificationsIntegration-{uuid.uuid4().hex[:12]}"
-    try:
-        ensure_table(client, name, include_alert_indexes=True)
-    except EndpointConnectionError as error:
-        pytest.fail(f"start DynamoDB Local (docker compose up -d dynamodb-local): {error}")
-    try:
-        yield boto3.resource("dynamodb", **options).Table(name)
-    finally:
-        client.delete_table(TableName=name)
-
-
-@pytest.fixture
-def novu() -> Iterator[NovuFake]:
-    with running_novu_fake() as fake:
-        yield fake
-        assert fake.peak_concurrency <= 1
-        assert all(len(runs) <= 1 for runs in fake.runs.values())
-        assert fake.unauthorized == 0
-
-
-@pytest.fixture
-def world(binaries: Path, table: Any, novu: NovuFake) -> RelayWorld:
-    current = RelayWorld(binaries, table, DYNAMODB_URL, novu.url)
-    current.add_member(TENANT, RECIPIENT)
-    return current
+def world(relay_world: RelayWorld) -> RelayWorld:
+    relay_world.add_member(TENANT, RECIPIENT)
+    return relay_world
 
 
 def seed_incident(
