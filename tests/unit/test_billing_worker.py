@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from limnopulse_core.core.errors import WorkQueueError
 from limnopulse_core.domain.billing import InvoiceState, ProviderEvidence
 from limnopulse_core.domain.work_queue import WorkQueueMessage
+from limnopulse_core.repositories.billing import TenantPage
 from limnopulse_workers import billing as entrypoint
 from limnopulse_workers import billing_liveness
 from limnopulse_workers.aws_iot_provisioning_liveness import EXIT_UNHEALTHY, LivenessStamp
@@ -38,7 +39,13 @@ from limnopulse_workers.services.billing_reconciler import (
     SAVE_TIMEOUT_SECONDS,
 )
 from limnopulse_workers.settings import WorkerSettings
-from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
+from tests.support.billing_strategies import (
+    DAY_ZERO,
+    TENANT,
+    invoice,
+    subscription,
+    trial_account,
+)
 from tests.support.billing_worker_world import BillingWorkerWorld, billing_event, queue_message
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -733,3 +740,49 @@ async def test_a_stop_during_the_catch_up_receives_nothing_more() -> None:
     await asyncio.wait_for(worker.run(stop), 5)
 
     assert (queue.deleted, len(receives)) == (["first"], 1)
+
+
+@pytest.mark.parametrize(("interval", "resumed_after"), [(43_200.0, 3_600.0), (600.0, 600.0)])
+@pytest.mark.asyncio
+async def test_a_failed_listing_resumes_from_its_cursor_before_the_next_round(
+    interval: float, resumed_after: float
+) -> None:
+    clock, step = [0.0], 10.0
+    started: list[float] = []
+    visited: list[str] = []
+    world = BillingWorkerWorld(account=trial_account(None), with_provider=False)
+    for name in ("tenant-2", "tenant-3"):
+        world.store.add_account(trial_account(None).model_copy(update={"tenant_id": name}))
+    listed, failures = world.store.list_billed_tenants, [RuntimeError("the listing failed")]
+
+    async def listing(*, cursor: str | None, limit: int) -> TenantPage:
+        if cursor is not None and failures:
+            raise failures.pop()
+        page = await listed(cursor=cursor, limit=limit)
+        visited.extend(page.tenant_ids)
+        return page
+
+    world.store.list_billed_tenants = listing  # type: ignore[method-assign]
+    billing_pass = world.billing_pass(page_size=2)
+
+    def tick() -> float:
+        clock[0] += step
+        return clock[0]
+
+    async def run_pass() -> PassResult:
+        started.append(clock[0])
+        return await billing_pass.run()
+
+    worker = loop(run_pass=run_pass, monotonic=tick, config=config(pass_interval_seconds=interval))
+    worker._idle_wait_seconds = 0.0
+    await run_until(worker, lambda: len(world.metrics.values("billing_passes_total")) >= 3)
+
+    names = [TENANT, "tenant-2", "tenant-3"]
+    assert visited[:6] == names * 2
+    assert world.metrics.labelled("billing_passes_total", "result")[:3] == [
+        "failed",
+        "completed",
+        "completed",
+    ]
+    assert started[1] - started[0] == pytest.approx(resumed_after, abs=3 * step)
+    assert started[2] - started[1] == pytest.approx(interval, abs=3 * step)

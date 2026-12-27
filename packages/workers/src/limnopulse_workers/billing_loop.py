@@ -17,6 +17,7 @@ logger = logging.getLogger("limnopulse.billing")
 POLL_GRACE_SECONDS = 5.0
 RECEIVE_ERROR_PAUSE_SECONDS = 0.5
 IDLE_WAIT_SECONDS = 20.0
+FAILED_PASS_WAIT_SECONDS = 3_600.0
 
 
 def no_liveness() -> None:
@@ -98,7 +99,7 @@ class BillingWorkerLoop:
                 if self._monotonic() >= next_pass:
                     result = await self._pass(stopped)
                     if result is not PassResult.PARTIAL:
-                        next_pass = self._monotonic() + self.config.pass_interval_seconds
+                        next_pass = self._monotonic() + self._wait_after(result)
                     elif self.lane is not None:
                         await self._catch_up(self.lane, stopped)
                         self.mark_alive()
@@ -113,6 +114,12 @@ class BillingWorkerLoop:
         finally:
             stopped.cancel()
             await asyncio.wait({stopped})
+
+    def _wait_after(self, result: PassResult) -> float:
+        interval = self.config.pass_interval_seconds
+        if result is PassResult.FAILED:
+            return min(FAILED_PASS_WAIT_SECONDS, interval)
+        return interval
 
     def mark_alive(self) -> None:
         try:
