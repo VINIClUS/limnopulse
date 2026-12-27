@@ -631,6 +631,7 @@ def _settled_late(candidates: Sequence[_PaidSubscription]) -> bool:
     end = max(
         paid.subscription.ended_at for paid in candidates if paid.subscription.ended_at is not None
     )
+    newest = max(paid.first_paid_at for paid in candidates)
     return any(
         invoice.settled_at is not None
         and invoice.settled_at > end
@@ -639,6 +640,7 @@ def _settled_late(candidates: Sequence[_PaidSubscription]) -> bool:
             or (invoice.due_at is not None and invoice.settled_at > invoice.due_at)
         )
         for paid in candidates
+        if not (paid.first_paid_at < newest and _replaced_by(paid, newest))
         for invoice in paid.subscription.invoices
     )
 
@@ -679,7 +681,6 @@ def _fold(
             retrieved_at=evidence.retrieved_at,
             at=at,
             settled_late=_settled_late(candidates),
-            first_sight=replaced,
             periods=periods,
         )
     if stop_schedule(folded, periods) != stop_schedule(before, periods):
@@ -742,7 +743,6 @@ def _fold_end(
     retrieved_at: datetime,
     at: datetime,
     settled_late: bool,
-    first_sight: bool,
     periods: BillingPeriods,
 ) -> BillingFacts:
     paid_again = _paid_again(before, observed)
@@ -756,7 +756,7 @@ def _fold_end(
     )
     if before.stopped_at is not None and not paid_again:
         return still_stopped
-    is_news = first_sight or before.ended_at is None or before.unpaid_at is not None or paid_again
+    is_news = before.ended_at is None or before.unpaid_at is not None or paid_again
     restored = _replace_facts(
         observed,
         settled_at=at if settled_late and is_news else before.settled_at,

@@ -1758,3 +1758,240 @@ def test_a_recorded_stop_ignores_the_clock_of_the_reader(kind: StopKind) -> None
     )
 
     assert effective_status(facts, day(28) - timedelta(seconds=5)).value == kind.value
+
+
+def see_and_notify(
+    account: BillingAccount, at: float, *subscriptions: SubscriptionFacts
+) -> BillingAccount:
+    account = see(account, at, *subscriptions)
+    return notify(account, at) if notice_is_due(account.facts, day(at)) else account
+
+
+def old_debt(state: InvoiceState = OPEN, settled: float | None = None) -> InvoiceFacts:
+    return invoice(1, state, failed=True, period_end=60, due=30, settled=settled)
+
+
+def newer_subscription(*, ended: bool, reason: SubscriptionEnd) -> SubscriptionFacts:
+    first = invoice(0, PAID, first=True, period_end=80, settled=50, subscription="sub_b")
+    if ended:
+        return subscription(first, name="sub_b", created=50, ended=70, reason=reason)
+    return subscription(first, name="sub_b", created=50)
+
+
+def replaced_debt_history() -> BillingAccount:
+    account = see_and_notify(subscribed(), 31, subscription(FIRST, old_debt()))
+    account = see_and_notify(account, 38, subscription(FIRST, old_debt()))
+    account = see_and_notify(account, 40, unpaid_end(40, old_debt()))
+    live = newer_subscription(ended=False, reason=SubscriptionEnd.CUSTOMER)
+    return see_and_notify(account, 51, unpaid_end(40, old_debt()), live)
+
+
+@pytest.mark.parametrize(
+    ("passes", "settlement"),
+    [
+        pytest.param((70, 75, 81, 90), old_debt(PAID, 90), id="paid-after-the-stop"),
+        pytest.param((60, 75, 81), old_debt(VOID, 72), id="voided-before-the-end-was-seen"),
+        pytest.param((70, 75, 81), old_debt(), id="left-open"),
+        pytest.param((70, 75, 81, 85), old_debt(VOID, 85), id="voided-after-the-end-was-seen"),
+    ],
+)
+def test_the_old_debt_of_a_replaced_subscription_never_reopens_a_later_cancellation(
+    passes: tuple[float, ...], settlement: InvoiceFacts
+) -> None:
+    account = replaced_debt_history()
+
+    for at in (*passes, 101, 104, 110):
+        settled = settlement.settled_at is not None and day(at) >= settlement.settled_at
+        newer = newer_subscription(ended=at >= 70, reason=SubscriptionEnd.CUSTOMER)
+        old = unpaid_end(40, settlement if settled else old_debt())
+        account = see_and_notify(account, at, old, newer)
+
+    assert account.facts.settled_at is None
+    assert account.facts.stop_kind is StopKind.CANCELED
+    assert account.facts.stopped_at == day(81)
+    assert status(account, 110) is Status.CANCELED
+
+
+def test_paying_a_replaced_debt_clears_a_later_stop_which_is_recorded_again() -> None:
+    account = replaced_debt_history()
+    newer = newer_subscription(ended=True, reason=SubscriptionEnd.OTHER)
+    owing = unpaid_end(40, old_debt())
+    for at in (75, 80, 81, 92, 95):
+        account = see_and_notify(account, at, owing, newer)
+    assert status(account, 95) is Status.SUSPENDED
+    paid = unpaid_end(40, old_debt(PAID, 96))
+
+    account = see(account, 96, paid, newer)
+
+    assert account.facts.stopped_at is None
+    assert account.facts.settled_at is None
+    assert status(account, 96) is Status.RESTRICTED
+    account = see(notify(account, 96), 100, paid, newer)
+    assert account.facts.stopped_at == day(100)
+    assert status(account, 100) is Status.SUSPENDED
+
+
+def test_a_debt_of_a_subscription_that_ended_after_the_newer_first_payment_counts() -> None:
+    live = newer_subscription(ended=False, reason=SubscriptionEnd.CUSTOMER)
+    newer = newer_subscription(ended=True, reason=SubscriptionEnd.CUSTOMER)
+    owing = subscription(FIRST, old_debt())
+    account = see_and_notify(subscribed(), 31, owing)
+    account = see_and_notify(account, 38, owing)
+    account = see_and_notify(account, 51, owing, live)
+    account = see_and_notify(account, 70, owing, newer)
+    account = see_and_notify(account, 72, unpaid_end(72, old_debt()), newer)
+
+    account = see(account, 85, unpaid_end(72, old_debt(PAID, 85)), newer)
+
+    assert account.facts.settled_at == day(85)
+    assert status(account, 85) is Status.RESTRICTED
+
+
+def test_an_ended_subscription_without_debt_keeps_its_paid_period_after_a_newer_one() -> None:
+    longer = subscription(
+        invoice(0, PAID, first=True, period_end=60, settled=0),
+        ended=5,
+        reason=SubscriptionEnd.CUSTOMER,
+    )
+    newer = subscription(
+        invoice(0, PAID, first=True, period_end=40, settled=10, subscription="sub_b"),
+        name="sub_b",
+        created=10,
+        ended=12,
+        reason=SubscriptionEnd.OTHER,
+    )
+
+    account = see(trial_account(), 45, longer, newer)
+
+    assert status(account, 45) is Status.ACTIVE
+    assert account.facts.paid_through == day(60)
+
+
+def test_a_new_payment_is_not_swallowed_by_a_canceled_stop_that_would_not_repeat() -> None:
+    first = invoice(0, PAID, first=True, period_end=25, settled=0, subscription="sub_b")
+    pending = invoice(1, OPEN, period_end=45, subscription="sub_b")
+    paid = invoice(1, PAID, period_end=45, settled=40, subscription="sub_b")
+    other = {"name": "sub_b", "created": 1, "ended": 10, "reason": SubscriptionEnd.OTHER}
+    canceled = subscription(FIRST, ended=30, reason=SubscriptionEnd.CUSTOMER)
+    account = see(
+        trial_account(), 1, subscription(FIRST), subscription(first, name="sub_b", created=1)
+    )
+    account = see(account, 31, canceled, subscription(first, pending, **other))
+    assert status(account, 31) is Status.CANCELED
+
+    account = see(account, 60, canceled, subscription(first, paid, **other))
+
+    assert account.facts.stopped_at is None
+    assert status(account, 60) is Status.RESTRICTED
+
+
+def canceled_at_day_31() -> BillingAccount:
+    account = see(subscribed(), 31, canceled_with())
+    assert account.facts.stopped_at == day(31)
+    assert status(account, 31) is Status.CANCELED
+    return account
+
+
+def canceled_with(*invoices: InvoiceFacts) -> SubscriptionFacts:
+    return subscription(FIRST, *invoices, ended=30, reason=SubscriptionEnd.CUSTOMER)
+
+
+OTHER_FAILED = invoice(2, OPEN, failed=True, period_end=50)
+OTHER_VOIDED = invoice(2, VOID, failed=True, period_end=50, settled=42)
+ONE_PAID = invoice(1, PAID, period_end=45, settled=40)
+
+
+@pytest.mark.parametrize(
+    "passes",
+    [
+        pytest.param(
+            [(41, (ONE_PAID, OTHER_FAILED)), (42, (ONE_PAID, OTHER_VOIDED))], id="paid-then-voided"
+        ),
+        pytest.param([(42, (ONE_PAID, OTHER_VOIDED))], id="one-pass"),
+    ],
+)
+def test_a_payment_and_a_void_after_a_cancellation_restore_the_tenant(
+    passes: list[tuple[float, tuple[InvoiceFacts, ...]]],
+) -> None:
+    account = canceled_at_day_31()
+
+    for at, invoices in passes:
+        account = see(account, at, canceled_with(*invoices))
+
+    assert account.facts.stopped_at is None
+    assert status(account, 42) is Status.ACTIVE
+
+
+def test_a_void_without_a_payment_keeps_the_cancellation() -> None:
+    account = see(canceled_at_day_31(), 41, canceled_with(OTHER_FAILED))
+
+    account = see(account, 42, canceled_with(OTHER_VOIDED))
+
+    assert account.facts.stopped_at == day(31)
+    assert status(account, 42) is Status.CANCELED
+
+
+LATE_PAID = invoice(1, PAID, period_end=60, settled=50)
+LATE_FAILED = invoice(2, OPEN, failed=True, period_end=60)
+LATE_VOIDED = invoice(2, VOID, failed=True, period_end=60, settled=52)
+
+
+@pytest.mark.parametrize(
+    "passes",
+    [
+        pytest.param(
+            [(51, (LATE_PAID, LATE_FAILED)), (53, (LATE_PAID, LATE_VOIDED))], id="paid-then-voided"
+        ),
+        pytest.param([(53, (LATE_PAID, LATE_VOIDED))], id="one-pass"),
+        pytest.param(
+            [
+                (52, (invoice(1, OPEN, failed=True, period_end=60), LATE_VOIDED)),
+                (53, (LATE_PAID, LATE_VOIDED)),
+            ],
+            id="voided-then-paid",
+        ),
+    ],
+)
+def test_a_stop_without_an_unpaid_date_is_cleared_in_any_order_of_payment_and_void(
+    passes: list[tuple[float, tuple[InvoiceFacts, ...]]],
+) -> None:
+    def ended(*invoices: InvoiceFacts) -> SubscriptionFacts:
+        return subscription(FIRST, *invoices, ended=20, reason=SubscriptionEnd.OTHER)
+
+    account = see(subscribed(), 21, ended())
+    account = see(notify(see(account, 41, ended()), 41), 45, ended())
+    assert status(account, 45) is Status.SUSPENDED
+    assert account.facts.unpaid_at is None
+
+    for at, invoices in passes:
+        account = see(account, at, ended(*invoices))
+
+    assert account.facts.stopped_at is None
+    assert status(account, 53) is Status.ACTIVE
+
+
+@pytest.mark.parametrize(
+    "beside_it",
+    [
+        pytest.param((), id="alone"),
+        pytest.param((left(30),), id="beside-an-older-one-without-debt"),
+    ],
+)
+def test_the_newest_subscription_is_never_replaced_by_its_own_first_payment(
+    beside_it: tuple[SubscriptionFacts, ...],
+) -> None:
+    first = invoice(0, PAID, first=True, failed=True, period_end=40, settled=20)
+    late = subscription(first, ended=10, reason=SubscriptionEnd.CUSTOMER)
+    account = trial_account()
+
+    for at in (21, 30, 39, 41):
+        account = see_and_notify(account, at, late, *beside_it)
+
+    assert account.facts.settled_at == day(21)
+    assert account.facts.stopped_at is None
+    assert status(account, 41) is Status.RESTRICTED
+    for at in (45, 50, 55, 60):
+        account = see_and_notify(account, at, late, *beside_it)
+    assert account.facts.notice_at is not None
+    assert account.facts.stopped_at == day(60)
+    assert status(account, 60) is Status.SUSPENDED
