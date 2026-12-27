@@ -8,6 +8,7 @@ from limnopulse_core.domain.billing import (
     BillingCurrency,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
+    ProviderEventStatus,
     ProviderEvidence,
     SubscriptionFacts,
     UsageCounter,
@@ -124,8 +125,11 @@ class InMemoryBillingStore:
 
     async def settle_event_receipt(self, receipt: ExternalProviderEventReceipt) -> None:
         key = (receipt.provider, receipt.event_id)
-        if key not in self.receipts:
+        stored = self.receipts.get(key)
+        if stored is None:
             raise NotFoundError("the provider event has no receipt")
+        if stored.status is ProviderEventStatus.PROCESSED and receipt != stored:
+            raise ConflictError("a processed receipt is final")
         self.receipts[key] = receipt
 
     async def get_event_receipt(

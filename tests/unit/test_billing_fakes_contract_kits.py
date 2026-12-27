@@ -1,11 +1,11 @@
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, fields, replace
-from datetime import datetime
+from dataclasses import dataclass, field, fields, replace
+from datetime import datetime, timedelta
 
 import pytest
 
-from limnopulse_core.core.errors import ConflictError
+from limnopulse_core.core.errors import ConflictError, NotFoundError
 from limnopulse_core.domain import billing
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.sms_budget import (
@@ -24,8 +24,13 @@ from tests.support.billing_contract_kits import (
     BILLING_PROVIDER_CONTRACT,
     BILLING_STORE_CONTRACT,
     BillingStore,
+    PlacedSubscription,
     ProviderSubject,
+    a_live_event_is_reported_as_live,
     a_recount_does_not_lose_a_concurrent_change,
+    account_save_requires_an_existing_account,
+    changes_keep_a_counter_initialized_and_versioned,
+    checkout_reports_what_was_requested,
     checkout_retry_returns_the_same_session,
     concurrent_account_creations_keep_one,
     concurrent_account_writes_keep_one,
@@ -37,24 +42,40 @@ from tests.support.billing_contract_kits import (
     concurrent_links_give_a_customer_to_one_tenant,
     concurrent_links_give_a_tenant_one_customer,
     concurrent_recounts_keep_one,
+    event_receipt_belongs_to_one_provider,
+    evidence_follows_a_change_at_the_provider,
+    evidence_lists_only_the_subscriptions_of_the_customer,
+    evidence_reports_every_invoice_state_and_ending,
     evidence_reports_the_paid_subscription_and_its_invoices,
+    expiring_a_checkout_leaves_another_open,
+    failed_event_receipt_can_be_processed_and_is_then_final,
     open_checkout_belongs_to_one_tenant,
+    plan_change_date_matters_under_one_key,
     plan_change_is_previewed_and_then_scheduled,
+    portal_belongs_to_the_requested_customer,
+    provider_customer_belongs_to_one_provider,
     sms_budget_belongs_to_one_month,
     sms_budget_belongs_to_one_tenant,
     sms_concurrent_reservations_of_one_identity_charge_once,
     sms_concurrent_reservations_stay_within_the_limit,
+    sms_concurrent_settlement_and_reservation_keep_the_totals,
+    sms_concurrent_start_and_reservation_keep_the_totals,
     sms_concurrent_starts_call_once,
     sms_general_save_cannot_start_a_call,
     sms_general_save_follows_the_transition_table,
     sms_plan_change_applies_inside_a_period,
+    sms_realigning_denial_and_start_keep_the_totals,
     sms_release_and_start_do_not_both_apply,
     sms_released_identity_is_not_reserved_again,
+    sms_reservation_identity_belongs_to_one_month,
+    sms_reservation_refuses_a_country_that_is_not_ready,
+    sms_reservation_refuses_a_price_above_the_cap,
     sms_reservation_refuses_the_entitlements_of_another_tenant,
     sms_stale_plan_is_a_conflict,
     sms_start_refuses_the_entitlements_of_another_tenant,
     sms_suspension_stops_the_start_of_a_reserved_call,
     sms_unchanged_state_cannot_change_the_amounts,
+    usage_counters_belong_to_one_dimension,
     usage_counters_belong_to_one_tenant,
 )
 from tests.support.billing_fakes import FakeBillingProvider, InMemoryBillingStore
@@ -81,12 +102,68 @@ STORE_PORTS = (
 )
 
 
+def _held(
+    wanted: billing.SubscriptionFacts, placed: PlacedSubscription
+) -> billing.SubscriptionFacts:
+    invoices = tuple(
+        invoice.model_copy(update={"invoice_id": identity})
+        for invoice, identity in zip(wanted.invoices, placed.invoice_ids, strict=True)
+    )
+    identifiers = {"subscription_id": placed.subscription_id, "price_id": placed.price_id}
+    return wanted.model_copy(update={**identifiers, "invoices": invoices})
+
+
 @dataclass
 class _Subject:
     provider: FakeBillingProvider
     signed_payload: bytes = b"{}"
     signature: str = "signed"
     event: ports.ProviderEvent = EVENT
+    placements: int = 0
+
+    def now(self) -> datetime:
+        return self.provider.now
+
+    async def pass_time(self) -> None:
+        self.provider.now += timedelta(minutes=1)
+
+    async def put_subscription(
+        self, provider_customer_id: str, wanted: billing.SubscriptionFacts
+    ) -> PlacedSubscription:
+        self.placements += 1
+        number = self.placements
+        placed = PlacedSubscription(
+            subscription_id=f"sub_p{number}",
+            price_id=f"price_p{number}",
+            invoice_ids=tuple(f"in_p{number}_{index}" for index in range(len(wanted.invoices))),
+        )
+        held = self.provider.subscriptions.setdefault(provider_customer_id, [])
+        held.append(_held(wanted, placed))
+        return placed
+
+    async def change_subscription(
+        self, placed: PlacedSubscription, wanted: billing.SubscriptionFacts
+    ) -> PlacedSubscription:
+        added = range(len(placed.invoice_ids), len(wanted.invoices))
+        invoice_ids = (
+            *placed.invoice_ids,
+            *(f"{placed.subscription_id}_in_{index}" for index in added),
+        )
+        placed = replace(placed, invoice_ids=invoice_ids)
+        for held in self.provider.subscriptions.values():
+            held[:] = [
+                _held(wanted, placed) if item.subscription_id == placed.subscription_id else item
+                for item in held
+            ]
+        return placed
+
+    async def portal_customer(self, portal_url: str) -> str:
+        return portal_url.removeprefix("https://portal.example/")
+
+    def sign_event(self, event: ports.ProviderEvent) -> tuple[bytes, str]:
+        payload = event.event_id.encode()
+        self.provider.events[(payload, "signed")] = event
+        return payload, "signed"
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> billing.SubscriptionFacts:
         paid = billing.InvoiceState.PAID
@@ -467,6 +544,301 @@ class IgnoresTheSnapshotVersion(InMemoryBillingStore):
         return None
 
 
+def _copied(store: InMemoryBillingStore) -> InMemoryBillingStore:
+    return InMemoryBillingStore(
+        **{item.name: dict(getattr(store, item.name)) for item in fields(InMemoryBillingStore)}
+    )
+
+
+class StalePeriodPut(InMemoryBillingStore):
+    yields_again = True
+
+    async def _before_writing(self) -> None:
+        if self.yields_again:
+            await asyncio.sleep(0)
+
+    async def start_sms_call(
+        self, expected: SmsLedger, entitlements: TenantEntitlements, *, at: datetime
+    ) -> SmsLedger | SmsDenial:
+        read = _copied(self)
+        result = await read.start_sms_call(expected, entitlements, at=at)
+        await self._before_writing()
+        self._require_row(expected)
+        self._require_snapshot(expected.reservation.tenant_id, entitlements)
+        if isinstance(result, SmsLedger):
+            self._store_sms(result)
+        return result
+
+    async def save_sms_ledger(self, ledger: SmsLedger, *, expected: SmsLedger) -> None:
+        read = _copied(self)
+        await read.save_sms_ledger(ledger, expected=expected)
+        await self._before_writing()
+        self._require_row(expected)
+        self._store_sms(ledger)
+
+    def _require_row(self, expected: SmsLedger) -> None:
+        row = expected.reservation
+        key = (row.tenant_id, row.period, row.reservation_id)
+        if self.sms_reservations.get(key) != row:
+            raise ConflictError("the reservation changed")
+
+
+class StalePeriodPutAtOnce(StalePeriodPut):
+    yields_again = False
+
+
+class UnfencedDenial(InMemoryBillingStore):
+    always = False
+    yields_again = True
+
+    async def reserve_sms_budget(
+        self,
+        tenant_id: str,
+        period: str,
+        reservation_id: str,
+        entitlements: TenantEntitlements,
+        request: SmsRequest,
+        *,
+        at: datetime,
+    ) -> SmsLedger | SmsDenial:
+        key = (tenant_id, period)
+        before = self.sms_periods.get(key)
+        read = _copied(self)
+        result = await read.reserve_sms_budget(
+            tenant_id, period, reservation_id, entitlements, request, at=at
+        )
+        if not isinstance(result, SmsDenial):
+            return await super().reserve_sms_budget(
+                tenant_id, period, reservation_id, entitlements, request, at=at
+            )
+        if self.yields_again:
+            await asyncio.sleep(0)
+        if before is not None and (self.always or read.sms_periods[key] != before):
+            self.sms_periods[key] = read.sms_periods[key]
+        return result
+
+
+class UnfencedDenialAlways(UnfencedDenial):
+    always = True
+
+
+class UnfencedDenialAtOnce(UnfencedDenial):
+    yields_again = False
+
+
+class OneCounterForAllDimensions(InMemoryBillingStore):
+    async def get_usage_counter(
+        self, tenant_id: str, dimension: QuotaDimension
+    ) -> billing.UsageCounter | None:
+        counter = await super().get_usage_counter(tenant_id, QuotaDimension.SITES)
+        return None if counter is None else counter.model_copy(update={"dimension": dimension})
+
+    async def save_recount(
+        self,
+        tenant_id: str,
+        dimension: QuotaDimension,
+        *,
+        read_version: int | None,
+        counted: int,
+    ) -> billing.UsageCounter:
+        saved = await super().save_recount(
+            tenant_id, QuotaDimension.SITES, read_version=read_version, counted=counted
+        )
+        return saved.model_copy(update={"dimension": dimension})
+
+    async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        await super().change(tenant_id, QuotaDimension.SITES, net)
+
+
+class ChangeClearsInitialized(InMemoryBillingStore):
+    async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        await super().change(tenant_id, dimension, net)
+        key = (tenant_id, dimension)
+        self.counters[key] = self.counters[key].model_copy(update={"initialized": False})
+
+
+class ZeroNetDoesNotAdvanceVersion(InMemoryBillingStore):
+    async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        counter = self.counters.get((tenant_id, dimension))
+        if net == 0 and counter is not None and counter.initialized:
+            return
+        await super().change(tenant_id, dimension, net)
+
+
+class ReservationKeyWithoutMonth(InMemoryBillingStore):
+    async def get_sms_ledger(
+        self, tenant_id: str, period: str, reservation_id: str
+    ) -> SmsLedger | None:
+        budget = self.sms_periods.get((tenant_id, period))
+        held = self.sms_reservations.get((tenant_id, EVERY_PERIOD, reservation_id))
+        return None if budget is None or held is None else SmsLedger(budget, held)
+
+    def _store_sms(self, ledger: SmsLedger) -> None:
+        tenant_id, period = ledger.period.tenant_id, ledger.period.period
+        self.sms_periods[(tenant_id, period)] = ledger.period
+        key = (tenant_id, EVERY_PERIOD, ledger.reservation.reservation_id)
+        self.sms_reservations[key] = ledger.reservation
+
+
+class ReservationIdGlobalAcrossMonths(InMemoryBillingStore):
+    async def get_sms_ledger(
+        self, tenant_id: str, period: str, reservation_id: str
+    ) -> SmsLedger | None:
+        budget = self.sms_periods.get((tenant_id, period))
+        held = next(
+            (
+                row
+                for (owner, _, identity), row in self.sms_reservations.items()
+                if (owner, identity) == (tenant_id, reservation_id)
+            ),
+            None,
+        )
+        return None if budget is None or held is None else SmsLedger(budget, held)
+
+
+def _rewrites_the_request(
+    name: str, rewrite: Callable[[SmsRequest], SmsRequest]
+) -> type[InMemoryBillingStore]:
+    async def reserve(
+        self: InMemoryBillingStore,
+        tenant_id: str,
+        period: str,
+        reservation_id: str,
+        entitlements: TenantEntitlements,
+        request: SmsRequest,
+        *,
+        at: datetime,
+    ) -> SmsLedger | SmsDenial:
+        return await InMemoryBillingStore.reserve_sms_budget(
+            self, tenant_id, period, reservation_id, entitlements, rewrite(request), at=at
+        )
+
+    return type(name, (InMemoryBillingStore,), {"reserve_sms_budget": reserve})
+
+
+IgnoresTheCountryRule = _rewrites_the_request(
+    "IgnoresTheCountryRule", lambda request: replace(request, destination_country="BR")
+)
+IgnoresThePriceCap = _rewrites_the_request(
+    "IgnoresThePriceCap",
+    lambda request: replace(request, price_minor=min(request.price_minor, 5)),
+)
+
+
+class SaveUpsertsMissingAccount(InMemoryBillingStore):
+    async def save_billing_account(
+        self,
+        account: billing.BillingAccount,
+        snapshot: billing.EntitlementSnapshot,
+        *,
+        expected_version: int,
+    ) -> billing.BillingAccount:
+        self.accounts.setdefault(
+            account.tenant_id, account.model_copy(update={"version": expected_version})
+        )
+        return await super().save_billing_account(
+            account, snapshot, expected_version=expected_version
+        )
+
+
+class ReceiptKeyedWithoutProvider(InMemoryBillingStore):
+    def _key_of(self, event_id: str) -> tuple[str, str] | None:
+        return next((key for key in self.receipts if key[1] == event_id), None)
+
+    async def record_event_receipt(self, receipt: billing.ExternalProviderEventReceipt) -> bool:
+        await asyncio.sleep(0)
+        if self._key_of(receipt.event_id) is not None:
+            return False
+        self.receipts[(receipt.provider, receipt.event_id)] = receipt
+        return True
+
+    async def settle_event_receipt(self, receipt: billing.ExternalProviderEventReceipt) -> None:
+        key = self._key_of(receipt.event_id)
+        if key is None:
+            raise NotFoundError("the provider event has no receipt")
+        self.receipts[key] = receipt
+
+    async def get_event_receipt(
+        self, provider: str, event_id: str
+    ) -> billing.ExternalProviderEventReceipt | None:
+        key = self._key_of(event_id)
+        return None if key is None else self.receipts[key]
+
+
+class CustomerKeyedWithoutProvider(InMemoryBillingStore):
+    async def link_provider_customer(
+        self, tenant_id: str, provider: str, provider_customer_id: str, *, expected_version: int
+    ) -> billing.BillingAccount:
+        return await super().link_provider_customer(
+            tenant_id, EVERY, provider_customer_id, expected_version=expected_version
+        )
+
+    async def find_customer_tenant(self, provider: str, provider_customer_id: str) -> str | None:
+        return await super().find_customer_tenant(EVERY, provider_customer_id)
+
+
+class SettlesAReceiptOnlyOnce(InMemoryBillingStore):
+    async def settle_event_receipt(self, receipt: billing.ExternalProviderEventReceipt) -> None:
+        stored = self.receipts.get((receipt.provider, receipt.event_id))
+        if stored is not None and stored.status is not billing.ProviderEventStatus.RECEIVED:
+            return
+        await super().settle_event_receipt(receipt)
+
+
+class ReopensAProcessedReceipt(InMemoryBillingStore):
+    async def settle_event_receipt(self, receipt: billing.ExternalProviderEventReceipt) -> None:
+        key = (receipt.provider, receipt.event_id)
+        if key not in self.receipts:
+            raise NotFoundError("the provider event has no receipt")
+        self.receipts[key] = receipt
+
+
+class DenialKeepsThePeriodVersion(InMemoryBillingStore):
+    async def reserve_sms_budget(
+        self,
+        tenant_id: str,
+        period: str,
+        reservation_id: str,
+        entitlements: TenantEntitlements,
+        request: SmsRequest,
+        *,
+        at: datetime,
+    ) -> SmsLedger | SmsDenial:
+        key = (tenant_id, period)
+        before = self.sms_periods.get(key)
+        read = _copied(self)
+        result = await read.reserve_sms_budget(
+            tenant_id, period, reservation_id, entitlements, request, at=at
+        )
+        if not isinstance(result, SmsDenial):
+            return await super().reserve_sms_budget(
+                tenant_id, period, reservation_id, entitlements, request, at=at
+            )
+        await asyncio.sleep(0)
+        if before is not None:
+            if self.sms_periods[key].version != before.version:
+                raise ConflictError("the period changed")
+            unversioned = {"version": before.version}
+            self.sms_periods[key] = read.sms_periods[key].model_copy(update=unversioned)
+        return result
+
+    async def start_sms_call(
+        self, expected: SmsLedger, entitlements: TenantEntitlements, *, at: datetime
+    ) -> SmsLedger | SmsDenial:
+        read = _copied(self)
+        result = await read.start_sms_call(expected, entitlements, at=at)
+        await asyncio.sleep(0)
+        row = expected.reservation
+        stored = self.sms_periods[(row.tenant_id, row.period)]
+        held = self.sms_reservations.get((row.tenant_id, row.period, row.reservation_id))
+        if held != row or stored.version != expected.period.version:
+            raise ConflictError("the SMS budget changed")
+        self._require_snapshot(row.tenant_id, entitlements)
+        if isinstance(result, SmsLedger):
+            self._store_sms(result)
+        return result
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("store", "scenario"),
@@ -514,6 +886,26 @@ class IgnoresTheSnapshotVersion(InMemoryBillingStore):
         (SharedAcrossTenantsAndMonths, sms_budget_belongs_to_one_month),
         (IgnoresTheSnapshotVersion, sms_stale_plan_is_a_conflict),
         (IgnoresTheSnapshotVersion, sms_suspension_stops_the_start_of_a_reserved_call),
+        (StalePeriodPut, sms_concurrent_start_and_reservation_keep_the_totals),
+        (StalePeriodPut, sms_concurrent_settlement_and_reservation_keep_the_totals),
+        (UnfencedDenial, sms_realigning_denial_and_start_keep_the_totals),
+        (UnfencedDenialAlways, sms_realigning_denial_and_start_keep_the_totals),
+        (StalePeriodPutAtOnce, sms_concurrent_start_and_reservation_keep_the_totals),
+        (StalePeriodPutAtOnce, sms_concurrent_settlement_and_reservation_keep_the_totals),
+        (UnfencedDenialAtOnce, sms_realigning_denial_and_start_keep_the_totals),
+        (DenialKeepsThePeriodVersion, sms_realigning_denial_and_start_keep_the_totals),
+        (OneCounterForAllDimensions, usage_counters_belong_to_one_dimension),
+        (ChangeClearsInitialized, changes_keep_a_counter_initialized_and_versioned),
+        (ZeroNetDoesNotAdvanceVersion, changes_keep_a_counter_initialized_and_versioned),
+        (ReservationKeyWithoutMonth, sms_reservation_identity_belongs_to_one_month),
+        (ReservationIdGlobalAcrossMonths, sms_reservation_identity_belongs_to_one_month),
+        (IgnoresTheCountryRule, sms_reservation_refuses_a_country_that_is_not_ready),
+        (IgnoresThePriceCap, sms_reservation_refuses_a_price_above_the_cap),
+        (SaveUpsertsMissingAccount, account_save_requires_an_existing_account),
+        (ReceiptKeyedWithoutProvider, event_receipt_belongs_to_one_provider),
+        (CustomerKeyedWithoutProvider, provider_customer_belongs_to_one_provider),
+        (SettlesAReceiptOnlyOnce, failed_event_receipt_can_be_processed_and_is_then_final),
+        (ReopensAProcessedReceipt, failed_event_receipt_can_be_processed_and_is_then_final),
     ],
 )
 async def test_the_store_contract_rejects_a_wrong_store(
@@ -550,6 +942,209 @@ class ReusedKeyOverwrites(FakeBillingProvider):
         self.plan_changes[idempotency_key] = request
 
 
+Reported = Callable[[billing.SubscriptionFacts], billing.SubscriptionFacts | None]
+
+
+def _reports(name: str, change: Reported) -> type[FakeBillingProvider]:
+    async def retrieve_evidence(
+        self: FakeBillingProvider, provider_customer_id: str
+    ) -> billing.ProviderEvidence:
+        seen = await FakeBillingProvider.retrieve_evidence(self, provider_customer_id)
+        changed = (change(item) for item in seen.subscriptions)
+        kept = tuple(item for item in changed if item is not None)
+        return seen.model_copy(update={"subscriptions": kept})
+
+    return type(name, (FakeBillingProvider,), {"retrieve_evidence": retrieve_evidence})
+
+
+def _reports_invoices(
+    name: str, change: Callable[[billing.InvoiceFacts], billing.InvoiceFacts | None]
+) -> type[FakeBillingProvider]:
+    def rewritten(seen: billing.SubscriptionFacts) -> billing.SubscriptionFacts:
+        changed = (change(item) for item in seen.invoices)
+        kept = tuple(item for item in changed if item is not None)
+        return seen.model_copy(update={"invoices": kept})
+
+    return _reports(name, rewritten)
+
+
+def _uncollectible_as_void(seen: billing.InvoiceFacts) -> billing.InvoiceFacts:
+    if seen.state is not billing.InvoiceState.UNCOLLECTIBLE:
+        return seen
+    return seen.model_copy(
+        update={"state": billing.InvoiceState.VOID, "settled_at": seen.period_end}
+    )
+
+
+def _ended_by_the_customer(seen: billing.SubscriptionFacts) -> billing.SubscriptionFacts:
+    if seen.live:
+        return seen
+    return seen.model_copy(update={"end_reason": billing.SubscriptionEnd.CUSTOMER})
+
+
+CLOSED_UNPAID = (billing.InvoiceState.VOID, billing.InvoiceState.UNCOLLECTIBLE)
+DropsSettling = _reports_invoices(
+    "DropsSettling", lambda seen: seen.model_copy(update={"settling": False})
+)
+DropsAttemptFailed = _reports_invoices(
+    "DropsAttemptFailed", lambda seen: seen.model_copy(update={"attempt_failed": False})
+)
+DropsDueAt = _reports_invoices("DropsDueAt", lambda seen: seen.model_copy(update={"due_at": None}))
+OnlyPaidInvoices = _reports_invoices(
+    "OnlyPaidInvoices",
+    lambda seen: seen if seen.state is billing.InvoiceState.PAID else None,
+)
+DropsVoidAndUncollectible = _reports_invoices(
+    "DropsVoidAndUncollectible",
+    lambda seen: None if seen.state in CLOSED_UNPAID else seen,
+)
+UncollectibleAsVoid = _reports_invoices("UncollectibleAsVoid", _uncollectible_as_void)
+OnlyLiveSubscriptions = _reports("OnlyLiveSubscriptions", lambda seen: seen if seen.live else None)
+EndedLooksLive = _reports(
+    "EndedLooksLive",
+    lambda seen: seen.model_copy(update={"ended_at": None, "end_reason": None}),
+)
+EndReasonAlwaysCustomer = _reports("EndReasonAlwaysCustomer", _ended_by_the_customer)
+OnlyLatestTwoInvoices = _reports(
+    "OnlyLatestTwoInvoices",
+    lambda seen: seen.model_copy(update={"invoices": seen.invoices[-2:]}),
+)
+
+
+@dataclass
+class CachedSubscriptionsForever(FakeBillingProvider):
+    cached: dict[str, tuple[billing.SubscriptionFacts, ...]] = field(default_factory=dict)
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        if seen.subscriptions:
+            self.cached.setdefault(provider_customer_id, seen.subscriptions)
+        return seen.model_copy(update={"subscriptions": self.cached.get(provider_customer_id, ())})
+
+
+class RetrievedAtFrozen(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        return seen.model_copy(update={"retrieved_at": day(0)})
+
+
+class RetrievedAtOneYearAhead(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        return seen.model_copy(update={"retrieved_at": seen.retrieved_at + timedelta(days=365)})
+
+
+class EvidenceOfEveryCustomer(FakeBillingProvider):
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        every = tuple(item for held in self.subscriptions.values() for item in held)
+        return seen.model_copy(update={"subscriptions": every})
+
+
+class CheckoutTenantConstant(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        return replace(await super().open_checkout(request), tenant_id="tenant-1")
+
+
+class CheckoutIntervalConstant(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        return replace(
+            await super().open_checkout(request),
+            interval=billing.BillingInterval.MONTH,
+            currency=billing.BillingCurrency.BRL,
+        )
+
+
+class CheckoutReturnsExpired(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        return replace(await super().open_checkout(request), expires_at=self.now)
+
+
+class ExpireExpiresAll(FakeBillingProvider):
+    async def expire_checkout(self, session_id: str) -> None:
+        await super().expire_checkout(session_id)
+        for other in tuple(self.checkouts):
+            await super().expire_checkout(other)
+
+
+class PortalIgnoresCustomer(FakeBillingProvider):
+    async def open_portal(self, provider_customer_id: str, *, return_url: str) -> str:
+        await super().open_portal(provider_customer_id, return_url=return_url)
+        first = next(iter(self.customers.values()))
+        return await super().open_portal(first, return_url=return_url)
+
+
+class ScheduleIgnoresDateUnderKey(FakeBillingProvider):
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        held = self.plan_changes.get(idempotency_key)
+        if held is not None and replace(request, effective_at=held.effective_at) == held:
+            return
+        await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+
+
+class EventAlwaysTestMode(FakeBillingProvider):
+    def verify_event(self, payload: bytes, signature: str) -> ports.ProviderEvent:
+        return replace(super().verify_event(payload, signature), livemode=False)
+
+
+ConstantPlanVersion = _reports(
+    "ConstantPlanVersion", lambda seen: seen.model_copy(update={"plan_version_id": "farm@1"})
+)
+ConstantInterval = _reports(
+    "ConstantInterval",
+    lambda seen: seen.model_copy(update={"interval": billing.BillingInterval.MONTH}),
+)
+DropsAttemptFailedOnClosedInvoices = _reports_invoices(
+    "DropsAttemptFailedOnClosedInvoices",
+    lambda seen: (
+        seen.model_copy(update={"attempt_failed": False}) if seen.state in CLOSED_UNPAID else seen
+    ),
+)
+
+
+@dataclass
+class CachedSubscriptionIds(FakeBillingProvider):
+    known: dict[str, set[str]] = field(default_factory=dict)
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        listed = {item.subscription_id for item in seen.subscriptions}
+        known = self.known.setdefault(provider_customer_id, listed)
+        kept = tuple(item for item in seen.subscriptions if item.subscription_id in known)
+        return seen.model_copy(update={"subscriptions": kept})
+
+
+@dataclass
+class CachedInvoiceIds(FakeBillingProvider):
+    known: dict[str, set[str]] = field(default_factory=dict)
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        kept = tuple(self._first_listed(item) for item in seen.subscriptions)
+        return seen.model_copy(update={"subscriptions": kept})
+
+    def _first_listed(self, seen: billing.SubscriptionFacts) -> billing.SubscriptionFacts:
+        listed = {item.invoice_id for item in seen.invoices}
+        known = self.known.setdefault(seen.subscription_id, listed)
+        invoices = tuple(item for item in seen.invoices if item.invoice_id in known)
+        return seen.model_copy(update={"invoices": invoices})
+
+
+@dataclass
+class CachedEndedSubscriptions(FakeBillingProvider):
+    ended: dict[str, billing.SubscriptionFacts] = field(default_factory=dict)
+
+    async def retrieve_evidence(self, provider_customer_id: str) -> billing.ProviderEvidence:
+        seen = await super().retrieve_evidence(provider_customer_id)
+        kept = tuple(
+            item if item.live else self.ended.setdefault(item.subscription_id, item)
+            for item in seen.subscriptions
+        )
+        return seen.model_copy(update={"subscriptions": kept})
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "scenario"),
@@ -558,6 +1153,33 @@ class ReusedKeyOverwrites(FakeBillingProvider):
         (NeverExpires, checkout_retry_returns_the_same_session),
         (NeverSchedules, plan_change_is_previewed_and_then_scheduled),
         (ReusedKeyOverwrites, plan_change_is_previewed_and_then_scheduled),
+        (DropsSettling, evidence_reports_every_invoice_state_and_ending),
+        (DropsAttemptFailed, evidence_reports_every_invoice_state_and_ending),
+        (DropsDueAt, evidence_reports_every_invoice_state_and_ending),
+        (OnlyPaidInvoices, evidence_reports_every_invoice_state_and_ending),
+        (DropsVoidAndUncollectible, evidence_reports_every_invoice_state_and_ending),
+        (UncollectibleAsVoid, evidence_reports_every_invoice_state_and_ending),
+        (OnlyLiveSubscriptions, evidence_reports_every_invoice_state_and_ending),
+        (EndedLooksLive, evidence_reports_every_invoice_state_and_ending),
+        (EndReasonAlwaysCustomer, evidence_reports_every_invoice_state_and_ending),
+        (OnlyLatestTwoInvoices, evidence_reports_every_invoice_state_and_ending),
+        (CachedSubscriptionsForever, evidence_follows_a_change_at_the_provider),
+        (RetrievedAtFrozen, evidence_follows_a_change_at_the_provider),
+        (RetrievedAtOneYearAhead, evidence_reports_every_invoice_state_and_ending),
+        (EvidenceOfEveryCustomer, evidence_lists_only_the_subscriptions_of_the_customer),
+        (CheckoutTenantConstant, checkout_reports_what_was_requested),
+        (CheckoutIntervalConstant, checkout_reports_what_was_requested),
+        (CheckoutReturnsExpired, checkout_reports_what_was_requested),
+        (ExpireExpiresAll, expiring_a_checkout_leaves_another_open),
+        (PortalIgnoresCustomer, portal_belongs_to_the_requested_customer),
+        (ScheduleIgnoresDateUnderKey, plan_change_date_matters_under_one_key),
+        (EventAlwaysTestMode, a_live_event_is_reported_as_live),
+        (ConstantPlanVersion, evidence_reports_every_invoice_state_and_ending),
+        (ConstantInterval, evidence_reports_every_invoice_state_and_ending),
+        (DropsAttemptFailedOnClosedInvoices, evidence_reports_every_invoice_state_and_ending),
+        (CachedSubscriptionIds, evidence_follows_a_change_at_the_provider),
+        (CachedInvoiceIds, evidence_follows_a_change_at_the_provider),
+        (CachedEndedSubscriptions, evidence_follows_a_change_at_the_provider),
     ],
 )
 async def test_the_provider_contract_rejects_a_wrong_provider(

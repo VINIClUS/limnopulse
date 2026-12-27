@@ -1,7 +1,7 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import replace
-from datetime import timedelta
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Protocol
 
@@ -17,8 +17,12 @@ from limnopulse_core.domain.billing import (
     BillingInterval,
     EnforcementMode,
     ExternalProviderEventReceipt,
+    InvoiceFacts,
+    InvoiceState,
     ProviderEventStatus,
+    ProviderEvidence,
     StopKind,
+    SubscriptionEnd,
     SubscriptionFacts,
     assign_plan,
     open_account,
@@ -59,6 +63,7 @@ from limnopulse_core.repositories.billing import (
 from tests.support.billing_strategies import day
 
 PROVIDER = "provider"
+OTHER_PROVIDER = "other"
 PERIOD = "2027-01"
 NEXT_PERIOD = "2027-02"
 AT = day(2)
@@ -315,9 +320,10 @@ async def _attempt(
     entitlements: TenantEntitlements,
     reservation_id: str,
     period: str = PERIOD,
+    request: SmsRequest = SMS,
 ) -> SmsLedger | SmsDenial:
     return await store.reserve_sms_budget(
-        entitlements.snapshot.tenant_id, period, reservation_id, entitlements, SMS, at=AT
+        entitlements.snapshot.tenant_id, period, reservation_id, entitlements, request, at=AT
     )
 
 
@@ -888,6 +894,234 @@ async def sms_start_refuses_the_entitlements_of_another_tenant(store: BillingSto
     assert await store.get_sms_budget_period("tenant-2", PERIOD) is None
 
 
+HOLDING_MONEY = frozenset(
+    {STATES.RESERVED, STATES.PROVIDER_CALL_STARTED, STATES.ACCEPTED, STATES.AMBIGUOUS}
+)
+NEVER_CALLED = frozenset({STATES.RESERVED, STATES.RELEASED})
+UNCHARGED = frozenset({STATES.RELEASED, STATES.NOT_CHARGED})
+
+
+async def _assert_totals_match_the_ledgers(store: BillingStore, identities: Sequence[str]) -> None:
+    ledgers = [await store.get_sms_ledger("tenant-1", PERIOD, item) for item in identities]
+    rows = [ledger.reservation for ledger in ledgers if ledger is not None]
+    settled = [
+        (row.amount_minor, row.settled_minor) for row in rows if row.settled_minor is not None
+    ]
+    period = await store.get_sms_budget_period("tenant-1", PERIOD)
+    assert period is not None
+    assert (
+        period.calls_reserved,
+        period.calls_started,
+        period.monetary_reserved_minor,
+        period.monetary_settled_minor,
+        period.monetary_released_minor,
+    ) == (
+        sum(row.state is STATES.RESERVED for row in rows),
+        sum(row.state not in NEVER_CALLED for row in rows),
+        sum(row.amount_minor for row in rows if row.state in HOLDING_MONEY),
+        sum(cost for _, cost in settled),
+        sum(row.amount_minor for row in rows if row.state in UNCHARGED)
+        + sum(max(amount - cost, 0) for amount, cost in settled),
+    )
+
+
+async def _race_on_one_period(
+    store: BillingStore, writes: Sequence[Write[object]]
+) -> dict[int, object]:
+    read = partial(store.get_sms_budget_period, "tenant-1", PERIOD)
+    return await _race(writes, read, exclusive=False)
+
+
+async def sms_concurrent_start_and_reservation_keep_the_totals(store: BillingStore) -> None:
+    farm = await _subscribed(store)
+    held = await _reserved(store, farm, "r1")
+    await _race_on_one_period(
+        store,
+        [partial(store.start_sms_call, held, farm, at=AT), partial(_attempt, store, farm, "r2")],
+    )
+    await _assert_totals_match_the_ledgers(store, ("r1", "r2"))
+    held = await _reserved(store, farm, "r3")
+    await _race_on_one_period(
+        store,
+        [partial(_attempt, store, farm, "r4"), partial(store.start_sms_call, held, farm, at=AT)],
+    )
+
+    await _assert_totals_match_the_ledgers(store, ("r1", "r2", "r3", "r4"))
+
+
+async def sms_concurrent_settlement_and_reservation_keep_the_totals(
+    store: BillingStore,
+) -> None:
+    farm = await _subscribed(store)
+    await _reserved(store, farm, "r1")
+    started = await _started(store, farm, "r1")
+    settle = partial(store.save_sms_ledger, settle_cost(started, 2), expected=started)
+    await _race_on_one_period(store, [settle, partial(_attempt, store, farm, "r2")])
+    await _assert_totals_match_the_ledgers(store, ("r1", "r2"))
+    await _reserved(store, farm, "r3")
+    started = await _started(store, farm, "r3")
+    settle = partial(store.save_sms_ledger, settle_cost(started, 2), expected=started)
+    await _race_on_one_period(store, [partial(_attempt, store, farm, "r4"), settle])
+
+    await _assert_totals_match_the_ledgers(store, ("r1", "r2", "r3", "r4"))
+
+
+async def sms_realigning_denial_and_start_keep_the_totals(store: BillingStore) -> None:
+    pro = await _subscribed(store, "pro@1")
+    identities = [f"r{number}" for number in range(12)]
+    for identity in identities[:10]:
+        await _reserved(store, pro, identity)
+    farm = await _on_plan(store, "farm@1")
+    held = await _ledger(store, "r0")
+    winners = await _race_on_one_period(
+        store,
+        [partial(_attempt, store, farm, "r10"), partial(store.start_sms_call, held, farm, at=AT)],
+    )
+    await _assert_totals_match_the_ledgers(store, identities)
+    if 0 in winners:
+        assert (await _limits(store))[:3] == ("farm@1", 10, 50)
+    await _on_plan(store, "pro@1")
+    farm = await _on_plan(store, "farm@1")
+    held = await _ledger(store, "r1")
+    winners = await _race_on_one_period(
+        store,
+        [partial(store.start_sms_call, held, farm, at=AT), partial(_attempt, store, farm, "r11")],
+    )
+
+    await _assert_totals_match_the_ledgers(store, identities)
+    if 1 in winners:
+        assert (await _limits(store))[:3] == ("farm@1", 10, 50)
+
+
+async def sms_reservation_identity_belongs_to_one_month(store: BillingStore) -> None:
+    farm = await _subscribed(store)
+    await _reserved(store, farm, "r0")
+    await _reserved(store, farm, "r1")
+    january = await _ledger(store, "r0")
+    await _reserved(store, farm, "r0", NEXT_PERIOD)
+    assert await store.get_sms_ledger("tenant-1", PERIOD, "r0") == january
+    second = await _reserved(store, farm, "r1", NEXT_PERIOD)
+
+    assert (second.reservation.period, second.period.period) == (NEXT_PERIOD, NEXT_PERIOD)
+    assert second.period.calls_reserved == 2
+    assert await store.get_sms_ledger("tenant-1", NEXT_PERIOD, "r1") == second
+    assert (await _limits(store))[3] == 2
+
+
+async def _assert_request_is_denied(
+    store: BillingStore, request: SmsRequest, denial: SmsDenial
+) -> None:
+    farm = await _subscribed(store)
+    await _reserved(store, farm, "r0")
+
+    assert await _attempt(store, farm, "r1", request=request) is denial
+    assert await store.get_sms_ledger("tenant-1", PERIOD, "r1") is None
+    assert (await _limits(store))[3] == 1
+
+
+async def sms_reservation_refuses_a_country_that_is_not_ready(store: BillingStore) -> None:
+    request = SmsRequest("US", frozenset({SmsCountry.BR}), 5)
+    await _assert_request_is_denied(store, request, SmsDenial.COUNTRY_NOT_READY)
+
+
+async def sms_reservation_refuses_a_price_above_the_cap(store: BillingStore) -> None:
+    request = SmsRequest("BR", frozenset(SmsCountry), 6)
+    await _assert_request_is_denied(store, request, SmsDenial.PRICE_ABOVE_CAP)
+
+
+async def _counted(store: BillingStore, dimension: QuotaDimension) -> tuple[str, int, bool, int]:
+    counter = await store.get_usage_counter("tenant-1", dimension)
+    assert counter is not None
+    return counter.dimension, counter.used, counter.initialized, counter.version
+
+
+async def usage_counters_belong_to_one_dimension(store: BillingStore) -> None:
+    sites, devices = QuotaDimension.SITES, QuotaDimension.DEVICES
+    await store.change("tenant-1", sites, 3)
+    await store.change("tenant-1", devices, 5)
+    assert await _counted(store, sites) == (sites, 3, False, 1)
+    assert await _counted(store, devices) == (devices, 5, False, 1)
+    await store.save_recount("tenant-1", devices, read_version=1, counted=2)
+
+    assert await _counted(store, sites) == (sites, 3, False, 1)
+    assert await _counted(store, devices) == (devices, 2, True, 2)
+
+
+async def changes_keep_a_counter_initialized_and_versioned(store: BillingStore) -> None:
+    sites = QuotaDimension.SITES
+    store.seed_new_tenant("tenant-1")
+    await store.change("tenant-1", sites, 1)
+    await store.change("tenant-1", sites, 0)
+
+    assert await _counted(store, sites) == (sites, 1, True, 3)
+    with pytest.raises(ConflictError):
+        await store.save_recount("tenant-1", sites, read_version=2, counted=0)
+
+
+async def account_save_requires_an_existing_account(store: BillingStore) -> None:
+    account = open_account("tenant-1", EnforcementMode.ENFORCE, day(0))
+    snapshot = project_snapshot(account, None, day(0))
+
+    with pytest.raises(ConflictError):
+        await store.save_billing_account(account, snapshot, expected_version=account.version)
+    assert await store.get_billing_account("tenant-1") is None
+    assert await store.get_entitlement_snapshot("tenant-1", consistent=True) is None
+
+
+def _receipt(provider: str) -> ExternalProviderEventReceipt:
+    return ExternalProviderEventReceipt(
+        provider=provider,
+        event_id="evt_1",
+        event_type="invoice.paid",
+        status=ProviderEventStatus.RECEIVED,
+        received_at=day(0),
+        expires_at=day(30),
+    )
+
+
+async def event_receipt_belongs_to_one_provider(store: BillingStore) -> None:
+    first, second = _receipt(PROVIDER), _receipt(OTHER_PROVIDER)
+    assert await store.record_event_receipt(first)
+    assert await store.record_event_receipt(second)
+    assert await store.get_event_receipt(PROVIDER, "evt_1") == first
+    assert await store.get_event_receipt(OTHER_PROVIDER, "evt_1") == second
+    processed = second.model_copy(update={"status": ProviderEventStatus.PROCESSED})
+    await store.settle_event_receipt(processed)
+
+    assert await store.get_event_receipt(PROVIDER, "evt_1") == first
+    assert await store.get_event_receipt(OTHER_PROVIDER, "evt_1") == processed
+
+
+async def failed_event_receipt_can_be_processed_and_is_then_final(store: BillingStore) -> None:
+    received = _receipt(PROVIDER)
+    failed = received.model_copy(
+        update={"status": ProviderEventStatus.FAILED, "error_code": "retrieval_failed"}
+    )
+    processed = received.model_copy(update={"status": ProviderEventStatus.PROCESSED})
+    assert await store.record_event_receipt(received)
+    await store.settle_event_receipt(failed)
+    assert await store.get_event_receipt(PROVIDER, "evt_1") == failed
+    await store.settle_event_receipt(processed)
+    assert await store.get_event_receipt(PROVIDER, "evt_1") == processed
+
+    for late in (failed, received):
+        await _outcome(partial(store.settle_event_receipt, late))
+        assert await store.get_event_receipt(PROVIDER, "evt_1") == processed
+
+
+async def provider_customer_belongs_to_one_provider(store: BillingStore) -> None:
+    owners = {PROVIDER: "tenant-1", OTHER_PROVIDER: "tenant-2"}
+    for provider, tenant_id in owners.items():
+        await _opened(store, tenant_id)
+        link = partial(
+            store.link_provider_customer, tenant_id, provider, "cus_1", expected_version=1
+        )
+        assert isinstance(await _outcome(link), BillingAccount)
+
+    for provider, tenant_id in owners.items():
+        assert await store.find_customer_tenant(provider, "cus_1") == tenant_id
+
+
 BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = (
     account_is_created_once_with_its_snapshot,
     account_write_requires_the_version_it_read,
@@ -930,7 +1164,26 @@ BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = 
     sms_unchanged_state_cannot_change_the_amounts,
     sms_reservation_refuses_the_entitlements_of_another_tenant,
     sms_start_refuses_the_entitlements_of_another_tenant,
+    sms_concurrent_start_and_reservation_keep_the_totals,
+    sms_concurrent_settlement_and_reservation_keep_the_totals,
+    sms_realigning_denial_and_start_keep_the_totals,
+    sms_reservation_identity_belongs_to_one_month,
+    sms_reservation_refuses_a_country_that_is_not_ready,
+    sms_reservation_refuses_a_price_above_the_cap,
+    usage_counters_belong_to_one_dimension,
+    changes_keep_a_counter_initialized_and_versioned,
+    account_save_requires_an_existing_account,
+    event_receipt_belongs_to_one_provider,
+    failed_event_receipt_can_be_processed_and_is_then_final,
+    provider_customer_belongs_to_one_provider,
 )
+
+
+@dataclass(frozen=True)
+class PlacedSubscription:
+    subscription_id: str
+    price_id: str
+    invoice_ids: tuple[str, ...]
 
 
 class ProviderSubject(Protocol):
@@ -946,6 +1199,22 @@ class ProviderSubject(Protocol):
     async def scheduled_plan_change(
         self, provider_subscription_id: str
     ) -> PlanChangeRequest | None: ...
+
+    def now(self) -> datetime: ...
+
+    async def pass_time(self) -> None: ...
+
+    async def put_subscription(
+        self, provider_customer_id: str, wanted: SubscriptionFacts
+    ) -> PlacedSubscription: ...
+
+    async def change_subscription(
+        self, placed: PlacedSubscription, wanted: SubscriptionFacts
+    ) -> PlacedSubscription: ...
+
+    async def portal_customer(self, portal_url: str) -> str: ...
+
+    def sign_event(self, event: ProviderEvent) -> tuple[bytes, str]: ...
 
 
 def _request(customer: str, plan: str = "farm@1") -> CheckoutRequest:
@@ -1057,6 +1326,288 @@ async def only_a_signed_event_is_accepted(subject: ProviderSubject) -> None:
             subject.provider.verify_event(payload, signature)
 
 
+def _wanted_invoice(
+    name: str,
+    number: int,
+    state: InvoiceState,
+    starts: datetime,
+    *,
+    failed: bool = False,
+    settling: bool = False,
+    due_at: datetime | None = None,
+    settled_at: datetime | None = None,
+) -> InvoiceFacts:
+    return InvoiceFacts(
+        invoice_id=f"wanted_{name}_{number}",
+        state=state,
+        is_first=number == 0,
+        attempt_failed=failed,
+        settling=settling,
+        period_end=starts + timedelta(days=30),
+        due_at=due_at,
+        settled_at=settled_at,
+    )
+
+
+def _wanted_paid(
+    name: str, number: int, starts: datetime, *, due_at: datetime | None = None
+) -> InvoiceFacts:
+    return _wanted_invoice(
+        name, number, InvoiceState.PAID, starts, due_at=due_at, settled_at=starts
+    )
+
+
+def _wanted(
+    name: str,
+    *invoices: InvoiceFacts,
+    created_at: datetime,
+    ended_at: datetime | None = None,
+    end_reason: SubscriptionEnd | None = None,
+) -> SubscriptionFacts:
+    return SubscriptionFacts(
+        subscription_id=f"wanted_{name}",
+        price_id="wanted_price",
+        plan_version_id="farm@1",
+        interval=BillingInterval.MONTH,
+        currency=BillingCurrency.BRL,
+        created_at=created_at,
+        ended_at=ended_at,
+        end_reason=end_reason,
+        invoices=invoices,
+    )
+
+
+def _retrying(now: datetime) -> SubscriptionFacts:
+    ago = partial(_ago, now)
+    return _wanted(
+        "retrying",
+        _wanted_paid("retrying", 0, ago(70)),
+        _wanted_paid("retrying", 1, ago(40)),
+        _wanted_invoice("retrying", 2, InvoiceState.OPEN, ago(10), failed=True),
+        created_at=ago(70),
+    )
+
+
+def _ago(now: datetime, days: int) -> datetime:
+    return now.replace(microsecond=0) - timedelta(days=days)
+
+
+def _ended(now: datetime, reason: SubscriptionEnd) -> SubscriptionFacts:
+    ago = partial(_ago, now)
+    name = f"ended_{reason.value}"
+    invoices = [_wanted_paid(name, 0, ago(90)), _wanted_paid(name, 1, ago(60))]
+    ended_at = ago(30)
+    if reason is SubscriptionEnd.NON_PAYMENT:
+        invoices.append(_wanted_invoice(name, 2, InvoiceState.OPEN, ago(30), failed=True))
+        ended_at = ago(20)
+    return _wanted(name, *invoices, created_at=ago(90), ended_at=ended_at, end_reason=reason)
+
+
+def _every_history(now: datetime) -> tuple[SubscriptionFacts, ...]:
+    ago = partial(_ago, now)
+    settling = _wanted(
+        "settling",
+        _wanted_paid("settling", 0, ago(35)),
+        _wanted_invoice("settling", 1, InvoiceState.OPEN, ago(5), settling=True),
+        created_at=ago(35),
+    )
+    overdue = _wanted(
+        "overdue",
+        _wanted_paid("overdue", 0, ago(40), due_at=ago(33)),
+        _wanted_invoice("overdue", 1, InvoiceState.OPEN, ago(10), due_at=ago(3)),
+        created_at=ago(40),
+    )
+    closed = _wanted(
+        "closed",
+        _wanted_paid("closed", 0, ago(85)),
+        _wanted_invoice("closed", 1, InvoiceState.VOID, ago(55), failed=True, settled_at=ago(45)),
+        _wanted_invoice("closed", 2, InvoiceState.UNCOLLECTIBLE, ago(25), failed=True),
+        created_at=ago(85),
+    )
+    ended = tuple(_ended(now, reason) for reason in SubscriptionEnd)
+    first_year = InvoiceFacts.model_validate(
+        {
+            **dict(_wanted_paid("yearly", 0, ago(15))),
+            "period_end": ago(15) + timedelta(days=365),
+        }
+    )
+    yearly = SubscriptionFacts.model_validate(
+        {
+            **dict(_wanted("yearly", first_year, created_at=ago(15))),
+            "plan_version_id": "pro@1",
+            "interval": BillingInterval.YEAR,
+        }
+    )
+    return (_retrying(now), settling, overdue, closed, yearly, *ended)
+
+
+def _assigned(wanted: SubscriptionFacts, placed: PlacedSubscription) -> SubscriptionFacts:
+    invoices = tuple(
+        InvoiceFacts.model_validate({**dict(invoice), "invoice_id": identity})
+        for invoice, identity in zip(wanted.invoices, placed.invoice_ids, strict=True)
+    )
+    identifiers = {"subscription_id": placed.subscription_id, "price_id": placed.price_id}
+    return SubscriptionFacts.model_validate({**dict(wanted), **identifiers, "invoices": invoices})
+
+
+def _ordered(subscriptions: Iterable[SubscriptionFacts]) -> list[SubscriptionFacts]:
+    listed = (
+        item.model_copy(
+            update={"invoices": tuple(sorted(item.invoices, key=lambda held: held.invoice_id))}
+        )
+        for item in subscriptions
+    )
+    return sorted(listed, key=lambda item: item.subscription_id)
+
+
+async def _retrieved(subject: ProviderSubject, customer: str) -> ProviderEvidence:
+    before = subject.now()
+    seen = await subject.provider.retrieve_evidence(customer)
+
+    assert before <= seen.retrieved_at <= subject.now()
+    assert seen.provider_customer_id == customer
+    return seen
+
+
+async def _customers(subject: ProviderSubject) -> tuple[str, str]:
+    first = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    second = await subject.provider.create_customer("tenant-2", idempotency_key="k2")
+    return first, second
+
+
+async def evidence_reports_every_invoice_state_and_ending(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    expected = [
+        _assigned(wanted, await subject.put_subscription(customer, wanted))
+        for wanted in _every_history(subject.now())
+    ]
+    seen = await _retrieved(subject, customer)
+
+    assert _ordered(seen.subscriptions) == _ordered(expected)
+
+
+async def evidence_follows_a_change_at_the_provider(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    wanted = _retrying(subject.now())
+    placed = await subject.put_subscription(customer, wanted)
+    first = await _retrieved(subject, customer)
+    assert _ordered(first.subscriptions) == [_assigned(wanted, placed)]
+    await subject.pass_time()
+    changed_at = subject.now().replace(microsecond=0)
+    assert changed_at > first.retrieved_at
+
+    paid = InvoiceFacts.model_validate(
+        {**dict(wanted.invoices[-1]), "state": InvoiceState.PAID, "settled_at": changed_at}
+    )
+    changed = SubscriptionFacts.model_validate(
+        {
+            **dict(wanted),
+            "ended_at": changed_at,
+            "end_reason": SubscriptionEnd.CUSTOMER,
+            "invoices": (*wanted.invoices[:-1], paid),
+        }
+    )
+    await subject.change_subscription(placed, changed)
+    second = await _retrieved(subject, customer)
+
+    assert _ordered(second.subscriptions) == [_assigned(changed, placed)]
+    await subject.pass_time()
+    added_at = subject.now().replace(microsecond=0)
+    assert added_at > second.retrieved_at
+
+    last = _wanted_invoice(
+        "retrying", 3, InvoiceState.OPEN, changed_at - timedelta(days=30), failed=True
+    )
+    grown = SubscriptionFacts.model_validate(
+        {**dict(changed), "invoices": (*changed.invoices, last)}
+    )
+    replaced = await subject.change_subscription(placed, grown)
+    newer = _wanted("newer", _wanted_paid("newer", 0, added_at), created_at=added_at)
+    added = await subject.put_subscription(customer, newer)
+    third = await _retrieved(subject, customer)
+
+    assert _ordered(third.subscriptions) == _ordered(
+        [_assigned(grown, replaced), _assigned(newer, added)]
+    )
+
+
+async def evidence_lists_only_the_subscriptions_of_the_customer(
+    subject: ProviderSubject,
+) -> None:
+    customers = await _customers(subject)
+    now = subject.now()
+    histories = (_retrying(now), _ended(now, SubscriptionEnd.OTHER))
+    expected = [
+        _assigned(wanted, await subject.put_subscription(customer, wanted))
+        for customer, wanted in zip(customers, histories, strict=True)
+    ]
+
+    for customer, own in zip(customers, expected, strict=True):
+        seen = await _retrieved(subject, customer)
+        assert _ordered(seen.subscriptions) == [own]
+
+
+async def checkout_reports_what_was_requested(subject: ProviderSubject) -> None:
+    first_customer, second_customer = await _customers(subject)
+    first = await subject.provider.open_checkout(_request(first_customer))
+    yearly = replace(
+        _request(second_customer, "pro@1"),
+        tenant_id="tenant-2",
+        interval=BillingInterval.YEAR,
+        idempotency_key="tenant-2-request-1",
+    )
+    opened = await subject.provider.open_checkout(yearly)
+
+    assert (opened.tenant_id, opened.plan_version_id) == ("tenant-2", "pro@1")
+    assert (opened.interval, opened.currency) == (BillingInterval.YEAR, BillingCurrency.BRL)
+    assert opened.session_id and opened.session_id != first.session_id
+    assert opened.url.startswith("https://")
+    assert opened.expires_at > subject.now()
+
+
+async def expiring_a_checkout_leaves_another_open(subject: ProviderSubject) -> None:
+    first_customer, second_customer = await _customers(subject)
+    first = await subject.provider.open_checkout(_request(first_customer))
+    second = await subject.provider.open_checkout(
+        replace(
+            _request(second_customer),
+            tenant_id="tenant-2",
+            idempotency_key="tenant-2-request-1",
+        )
+    )
+    await subject.provider.expire_checkout(first.session_id)
+
+    assert await subject.checkout_is_expired(first.session_id)
+    assert not await subject.checkout_is_expired(second.session_id)
+
+
+async def portal_belongs_to_the_requested_customer(subject: ProviderSubject) -> None:
+    for customer in await _customers(subject):
+        url = await subject.provider.open_portal(customer, return_url="https://app.example")
+        assert await subject.portal_customer(url) == customer
+
+
+async def plan_change_date_matters_under_one_key(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    seeded = await subject.seed_paid_subscription(customer)
+    effective_at = _ago(subject.now(), -30)
+    change = PlanChangeRequest(customer, seeded.subscription_id, "starter@1", effective_at)
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+
+    with pytest.raises(ConflictError):
+        await subject.provider.schedule_plan_change(
+            replace(change, effective_at=effective_at + timedelta(days=1)), idempotency_key="c1"
+        )
+    assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+
+
+async def a_live_event_is_reported_as_live(subject: ProviderSubject) -> None:
+    live = replace(subject.event, event_id="evt_live", livemode=True)
+    payload, signature = subject.sign_event(live)
+
+    assert subject.provider.verify_event(payload, signature) == live
+
+
 BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], ...] = (
     customer_creation_is_idempotent,
     checkout_retry_returns_the_same_session,
@@ -1065,4 +1616,12 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     evidence_reports_the_paid_subscription_and_its_invoices,
     plan_change_is_previewed_and_then_scheduled,
     only_a_signed_event_is_accepted,
+    evidence_reports_every_invoice_state_and_ending,
+    evidence_follows_a_change_at_the_provider,
+    evidence_lists_only_the_subscriptions_of_the_customer,
+    checkout_reports_what_was_requested,
+    expiring_a_checkout_leaves_another_open,
+    portal_belongs_to_the_requested_customer,
+    plan_change_date_matters_under_one_key,
+    a_live_event_is_reported_as_live,
 )
