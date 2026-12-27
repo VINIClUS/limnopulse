@@ -197,8 +197,6 @@ class DynamoSmsBudgetRepository(DynamoV2RepositoryBase):
             raise ConflictError("the SMS budget changed")
 
     async def _require_snapshot(self, tenant_id: str, entitlements: TenantEntitlements) -> None:
-        if entitlements.snapshot.tenant_id != tenant_id:
-            raise ConflictError("the entitlements belong to another tenant")
         item = await self.get_item(_KEYS.entitlements(tenant_id), consistent=True)
         if item is None or entitlement_snapshot_from_item(item) != entitlements.snapshot:
             raise ConflictError("the entitlement snapshot changed")

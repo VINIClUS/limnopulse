@@ -290,12 +290,12 @@ async def a_stale_snapshot_version_is_not_reused(world: DynamoWorld) -> None:
     await downgrade(store)
     account = await store.get_billing_account(TENANT)
     assert account is not None
-    moved = assign_plan(account, "pro@1", day(2))
-    projected = project_snapshot(moved, farm.snapshot, day(2))
-
-    assert projected.snapshot_version == 2
-    with pytest.raises(ConflictError):
-        await store.save_billing_account(moved, projected, expected_version=account.version)
+    for plan, at in (("pro@1", day(2)), ("pro@1", day(1)), ("starter@1", day(2))):
+        moved = assign_plan(account, plan, at)
+        projected = project_snapshot(moved, farm.snapshot, day(2))
+        assert projected.snapshot_version == 2
+        with pytest.raises(ConflictError):
+            await store.save_billing_account(moved, projected, expected_version=account.version)
     assert await store.get_billing_account(TENANT) == account
     stored = (await entitlements(store)).snapshot
     touched = account.model_copy(update={"updated_at": day(3)})
