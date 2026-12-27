@@ -578,7 +578,7 @@ STOPPED = (Status.SUSPENDED, Status.CANCELED)
 def test_a_reading_received_now_is_denied_only_to_a_stopped_tenant(
     status: BillingStatus, mode: EnforcementMode
 ) -> None:
-    decision = decide_ingestion(_with(status).snapshot, mode, NOW, NOW)
+    decision = decide_ingestion(_with(status).snapshot.facts, mode, NOW, NOW)
 
     assert decision.verdict is (Verdict.DENY if status in STOPPED else Verdict.ALLOW)
     assert decision.reason is (
@@ -606,7 +606,7 @@ def test_the_stop_instant_separates_the_readings_of_a_stopped_tenant(
     assert snapshot.facts.stopped_at is not None
     received_at = None if offset is None else snapshot.facts.stopped_at + offset
 
-    assert decide_ingestion(snapshot, ENFORCE, received_at, NOW).verdict is verdict
+    assert decide_ingestion(snapshot.facts, ENFORCE, received_at, NOW).verdict is verdict
 
 
 @given(st.sampled_from(SnapshotGap), st.sampled_from(EnforcementMode), st.none() | days())
@@ -633,7 +633,7 @@ def test_ingestion_agrees_with_the_action_table_from_the_stop_on_and_allows_befo
     found = _found(facts, plan)
     received_at = (facts.stopped_at or at) + offset
 
-    decision = decide_ingestion(found.snapshot, mode, received_at, at)
+    decision = decide_ingestion(found.snapshot.facts, mode, received_at, at)
 
     if facts.stopped_at is not None and received_at < facts.stopped_at:
         assert decision.verdict is Verdict.ALLOW

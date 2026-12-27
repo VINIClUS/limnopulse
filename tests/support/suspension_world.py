@@ -54,15 +54,15 @@ class FakeEntitlements:
     hangs: bool = False
     reads: list[tuple[str, bool]] = field(default_factory=list)
 
-    async def get_entitlement_snapshot(
+    async def get_billing_facts(
         self, tenant_id: str, *, consistent: bool = False
-    ) -> EntitlementSnapshot | None:
+    ) -> BillingFacts | None:
         self.reads.append((tenant_id, consistent))
         if self.hangs:
             await asyncio.Event().wait()
         if self.error is not None:
             raise self.error
-        return self.snapshot
+        return None if self.snapshot is None else self.snapshot.facts
 
 
 def open_gate() -> SuspensionGate:

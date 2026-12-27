@@ -4,13 +4,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from limnopulse_core.domain.billing import EnforcementMode, EntitlementSnapshot
+from limnopulse_core.domain.billing import BillingFacts, EnforcementMode
 from limnopulse_core.domain.entitlement_decisions import (
     SnapshotGap,
     Verdict,
     decide_ingestion,
 )
-from limnopulse_core.repositories.billing import EntitlementReader
+from limnopulse_core.repositories.billing import BillingFactsReader
 
 logger = logging.getLogger("limnopulse.telemetry.ingest")
 
@@ -26,7 +26,7 @@ class Admission(StrEnum):
 
 @dataclass(frozen=True)
 class SuspensionGate:
-    entitlements: EntitlementReader
+    entitlements: BillingFactsReader
     mode: EnforcementMode
     read_seconds: float = SNAPSHOT_READ_SECONDS
 
@@ -40,13 +40,11 @@ class SuspensionGate:
             return Admission.RETRY
         return Admission.ADMIT
 
-    async def _standing(self, tenant_id: str) -> EntitlementSnapshot | SnapshotGap:
+    async def _standing(self, tenant_id: str) -> BillingFacts | SnapshotGap:
         try:
             async with asyncio.timeout(self.read_seconds):
-                snapshot = await self.entitlements.get_entitlement_snapshot(
-                    tenant_id, consistent=True
-                )
+                facts = await self.entitlements.get_billing_facts(tenant_id, consistent=True)
         except Exception as error:
             logger.warning("entitlement snapshot unreadable (%s)", type(error).__name__)
             return SnapshotGap.UNAVAILABLE
-        return SnapshotGap.MISSING if snapshot is None else snapshot
+        return SnapshotGap.MISSING if facts is None else facts

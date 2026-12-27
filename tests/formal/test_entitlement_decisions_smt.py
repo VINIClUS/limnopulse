@@ -582,8 +582,8 @@ def test_the_encoding_agrees_with_the_ingestion_decision(
 ) -> None:
     encoding = Encoding(POLICY)
     lookup = _lookup(found, True)
-    standing = lookup if isinstance(lookup, SnapshotGap) else lookup.snapshot
-    stop = None if isinstance(standing, SnapshotGap) else standing.facts.stopped_at
+    standing = lookup if isinstance(lookup, SnapshotGap) else lookup.snapshot.facts
+    stop = None if isinstance(standing, SnapshotGap) else standing.stopped_at
     assert (stop is not None) == (found in STOPPED)
     tick = timedelta(microseconds=1)
     receipts = (None, day(0), day(99) - tick, day(99), day(99) + tick, NOW)

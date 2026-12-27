@@ -2,10 +2,15 @@ import ast
 import asyncio
 import inspect
 import json
-from collections.abc import Sequence
+import socket
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from typing import Any
 
+import boto3
 import pytest
+from botocore.exceptions import ReadTimeoutError
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
@@ -21,7 +26,7 @@ from limnopulse_core.domain.ingestion import (
     IngressFailureCategory,
     IngressRecordAction,
 )
-from limnopulse_core.repositories.billing import EntitlementReader
+from limnopulse_core.repositories.billing import BillingFactsReader
 from limnopulse_workers.services import suspension_gate
 from limnopulse_workers.services.ingest_processor import IngestMessageProcessor
 from limnopulse_workers.services.keyed_retry import KeyedRetryQueue, PendingRecord
@@ -133,7 +138,7 @@ async def test_an_unknown_receipt_instant_admits_a_stopped_tenant() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_read_is_not_taken_for_an_unreadable_snapshot() -> None:
+async def test_a_cancelled_read_is_not_taken_for_unreadable_facts() -> None:
     gate = SuspensionGate(FakeEntitlements(hangs=True), ENFORCE)
     task = asyncio.create_task(gate.admission(TENANT, received_at=NOW, at=NOW))
     await asyncio.sleep(0)
@@ -329,7 +334,7 @@ async def categories(world: ProviderWorld, bodies: Sequence[str]) -> list[Ingres
     | st.sampled_from(UNREADABLE)
     | st.sampled_from([standing(status, RECEIVED - timedelta(days=1)) for status in SERVED]),
 )
-def test_no_reading_is_dropped_unless_a_snapshot_records_a_stop(
+def test_no_reading_is_dropped_unless_the_facts_record_a_stop(
     config: SimulationConfig,
     mode: EnforcementMode,
     entitlements: EntitlementSnapshot | Exception | None,
@@ -391,7 +396,7 @@ def test_a_stop_drops_exactly_what_it_received_and_a_replay_after_the_return_res
 
 
 @pytest.mark.asyncio
-async def test_the_reader_returns_the_stored_snapshot_from_a_consistent_read() -> None:
+async def test_the_reader_returns_the_stored_facts_from_a_consistent_read() -> None:
     client = IngestionDynamoClient()
     reader = DynamoEntitlementReader("LimnopulseDomain", client)
     writes = DynamoV2RepositoryBase("LimnopulseDomain", client)
@@ -405,10 +410,10 @@ async def test_the_reader_returns_the_stored_snapshot_from_a_consistent_read() -
 
     client.get_item = recorded  # type: ignore[method-assign]
 
-    assert await reader.get_entitlement_snapshot(TENANT, consistent=True) is None
+    assert await reader.get_billing_facts(TENANT, consistent=True) is None
     writes.put_item_sync(writes.put_request(entitlement_snapshot_to_item(stored)))
-    assert await reader.get_entitlement_snapshot(TENANT, consistent=True) == stored
-    assert isinstance(reader, EntitlementReader)
+    assert await reader.get_billing_facts(TENANT, consistent=True) == stored.facts
+    assert isinstance(reader, BillingFactsReader)
     assert asked == [True, True]
 
 
@@ -466,3 +471,163 @@ def test_the_gate_reads_no_plan() -> None:
     assert plan_reads(source) == []
     assert plan_reads(source + "\nstore.get_plan_version('farm@1')\n") == ["get_plan_version"]
     assert plan_reads(source + "\nadmitted = decision.permits\n") == ["permits"]
+
+
+Item = dict[str, Any]
+
+
+def unknown_plan(item: Item) -> None:
+    item["plan_version_id"] = "aquapro@1"
+
+
+def without_facts(item: Item) -> None:
+    del item["facts"]
+
+
+def malformed_facts(item: Item) -> None:
+    item["facts"] = {"basis": "unheard_of"}
+
+
+def unknown_schema(item: Item) -> None:
+    item["schema_version"] = 2
+
+
+UNREADABLE_ITEMS = [without_facts, malformed_facts, unknown_schema]
+
+
+async def world_reading(
+    mode: EnforcementMode,
+    status: BillingStatus,
+    since: datetime,
+    change: Callable[[Item], None],
+) -> ProviderWorld:
+    world = await make_provider_world(enforcement=mode)
+    client = IngestionDynamoClient()
+    writes = DynamoV2RepositoryBase("LimnopulseDomain", client)
+    item = entitlement_snapshot_to_item(standing(status, since))
+    change(item)
+    writes.put_item_sync(writes.put_request(item))
+    world.processor.suspension = SuspensionGate(
+        DynamoEntitlementReader("LimnopulseDomain", client), mode
+    )
+    return world
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", SERVED)
+async def test_an_unknown_plan_key_admits_a_tenant_with_a_live_status(
+    status: BillingStatus,
+) -> None:
+    world = await world_reading(ENFORCE, status, RECEIVED, unknown_plan)
+
+    decision = await world.processor.process(ingress_record(body()))
+
+    assert decision.category is IngressFailureCategory.PROCESSED
+    assert len(world.writer.points) == 1
+    assert counters(world) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", STOPPED)
+@pytest.mark.parametrize("before_receipt", [timedelta(0), SECOND], ids=["at", "after"])
+async def test_an_unknown_plan_key_does_not_hide_a_recorded_stop(
+    status: BillingStatus, before_receipt: timedelta
+) -> None:
+    world = await world_reading(ENFORCE, status, RECEIVED - before_receipt, unknown_plan)
+
+    decision = await world.processor.process(ingress_record(body()))
+
+    assert decision.category is IngressFailureCategory.REJECTED
+    assert_no_trace(world)
+    assert counters(world) == (1, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", UNREADABLE_ITEMS)
+async def test_unreadable_facts_retry_under_enforcement_and_admit_in_audit(
+    change: Callable[[Item], None],
+) -> None:
+    enforced = await world_reading(ENFORCE, BillingStatus.ACTIVE, RECEIVED, change)
+    audited = await world_reading(AUDIT, BillingStatus.ACTIVE, RECEIVED, change)
+
+    retried = await enforced.processor.process(ingress_record(body()))
+    admitted = await audited.processor.process(ingress_record(body()))
+
+    assert retried.category is IngressFailureCategory.STORE_UNAVAILABLE
+    assert_no_trace(enforced)
+    assert admitted.category is IngressFailureCategory.PROCESSED
+    assert counters(enforced) == counters(audited) == (0, 0)
+
+
+class SilentInflux:
+    def __init__(self, **kwargs: object) -> None: ...
+
+    def write_api(self, **options: object) -> object:
+        return object()
+
+
+def composed_queue(client_factory: Callable[..., object], **overrides: Any) -> KeyedRetryQueue:
+    return build_ingest_queue(
+        WorkerSettings(
+            _env_file=None, app_env="test", telemetry_archive_bucket="lp-archive", **overrides
+        ),
+        client_factory=client_factory,
+        influx_client_factory=SilentInflux,
+    )
+
+
+def test_only_the_entitlement_reader_gets_the_short_timeouts() -> None:
+    class Client:
+        def __init__(self, service_name: str, **kwargs: Any) -> None:
+            self.config = kwargs["config"]
+
+    queue = composed_queue(Client)
+
+    processor = queue.processor
+    assert isinstance(processor, IngestMessageProcessor)
+    reader = processor.suspension.entitlements
+    assert isinstance(reader, DynamoEntitlementReader)
+    normalizer = processor.pipeline.normalizer  # type: ignore[attr-defined]
+    trusted, provider = processor.mapping, processor.provider.mapping
+    repositories: list[Any] = [
+        normalizer.components,
+        normalizer.deployments,
+        trusted.resolver,  # type: ignore[attr-defined]
+        trusted.integrations,  # type: ignore[attr-defined]
+        trusted.devices,  # type: ignore[attr-defined]
+        provider.resolver,
+        provider.integrations,
+        provider.devices,
+        provider.components,
+        provider.bindings,
+        processor.quarantine,
+        processor.state.repository,  # type: ignore[attr-defined]
+    ]
+    shared = repositories[0].client
+    assert all(repository.client is shared for repository in repositories)
+    assert shared is not reader.client
+    assert (reader.client.config.connect_timeout, reader.client.config.read_timeout) == (1, 1)
+    assert (shared.config.connect_timeout, shared.config.read_timeout) == (3, 10)
+    assert reader.client.config.retries == shared.config.retries
+
+
+@pytest.mark.asyncio
+async def test_a_hung_read_holds_its_thread_for_about_two_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(8)
+        queue = composed_queue(
+            lambda service_name, **kwargs: boto3.client(service_name, **kwargs),
+            dynamodb_endpoint_url=f"http://127.0.0.1:{silent.getsockname()[1]}",
+        )
+        processor = queue.processor
+        assert isinstance(processor, IngestMessageProcessor)
+        started = time.monotonic()
+
+        with pytest.raises(ReadTimeoutError):
+            await processor.suspension.entitlements.get_billing_facts(TENANT, consistent=True)
+
+        assert time.monotonic() - started < 5
