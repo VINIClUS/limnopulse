@@ -287,6 +287,8 @@ class BillingPlanChangeService:
         )
 
     def _require_admissible(self, proposal: PlanProposal) -> None:
+        if self._clock().replace(microsecond=0) >= proposal.state.period_end:
+            raise BillingRefused(BillingDetail.PLAN_CHANGE_OUTDATED)
         if proposal.state.ends_at is not None:
             raise BillingRefused(BillingDetail.SUBSCRIPTION_ENDING)
         if proposal.timing is not PlanChangeTiming.NOW:

@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import timedelta
 from typing import Any
@@ -830,6 +831,83 @@ def test_an_upgrade_at_the_end_of_an_unrenewed_period_is_not_stored(
     world.wait(seconds=2)
     assert world.change("pro", KEY)[0] == 200
     assert world.plan() == "pro@1"
+
+
+PAST_THE_PERIOD = [timedelta(0), timedelta(seconds=5)]
+
+
+def _stored_answers(world: BillingWorld) -> int:
+    return sum(
+        str(item.get("entity_type", "")).endswith("plan_change_answer")
+        for item in world.farm.dynamo.items.values()
+    )
+
+
+@pytest.mark.parametrize("late", PAST_THE_PERIOD)
+def test_a_downgrade_at_the_end_of_an_unrenewed_period_is_not_stored(
+    late: timedelta, world: BillingWorld
+) -> None:
+    world.provider.now = day(30) + late
+
+    assert world.preview("starter") == OUTDATED
+    assert world.change("starter", KEY) == OUTDATED
+
+    assert (world.plan(), world.scheduled()) == ("farm@1", None)
+    assert not world.provider.sent
+    assert world.held() is None
+    assert _stored_answers(world) == 0
+    assert sorted(world.actions()) == [
+        ("billing.plan_change.allowed", OWNER),
+        ("billing.plan_change_preview.allowed", OWNER),
+    ]
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.wait(seconds=2)
+    status, answer = world.change("starter", KEY)
+    assert (status, answer["timing"]) == (200, "period_end")
+    assert answer["effective_at"] > "2027-02"
+    assert (world.plan(), world.scheduled()) == ("farm@1", "starter@1")
+
+
+@pytest.mark.parametrize("late", PAST_THE_PERIOD)
+def test_a_keep_at_the_end_of_an_unrenewed_period_is_not_stored(
+    late: timedelta, world: BillingWorld
+) -> None:
+    assert world.change("starter")[0] == 200
+    world.provider.now = day(30) + late
+    held, answers, actions = world.held(), _stored_answers(world), Counter(world.actions())
+
+    assert world.preview("farm") == OUTDATED
+    assert world.change("farm", KEY, timing=KEEP) == OUTDATED
+
+    assert (world.plan(), world.scheduled()) == ("farm@1", "starter@1")
+    assert len(world.provider.sent) == 1
+    assert world.held() == held
+    assert _stored_answers(world) == answers
+    assert Counter(world.actions()) - actions == Counter(
+        [
+            ("billing.plan_change_preview.allowed", OWNER),
+            ("billing.plan_change.allowed", OWNER),
+        ]
+    )
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.wait(seconds=2)
+    assert world.change("farm", KEY, timing=KEEP) == OUTDATED
+    assert (world.plan(), world.scheduled()) == ("starter@1", None)
+    assert len(world.provider.sent) == 1
+
+
+@pytest.mark.parametrize("late", PAST_THE_PERIOD)
+def test_a_scheduled_plan_is_asked_for_again_at_the_end_of_an_unrenewed_period(
+    late: timedelta, world: BillingWorld
+) -> None:
+    assert world.change("starter")[0] == 200
+    world.provider.now = day(30) + late
+
+    status, answer = world.change("starter", KEY, timing=PERIOD_END)
+
+    assert (status, answer["timing"]) == (200, "period_end")
+    assert (world.plan(), world.scheduled()) == ("farm@1", "starter@1")
+    assert len(world.provider.sent) == 1
 
 
 def test_an_upgrade_that_became_a_keep_removes_nothing(world: BillingWorld) -> None:
