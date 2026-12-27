@@ -363,3 +363,21 @@ async def test_the_request_is_valid_for_the_service_model() -> None:
         metrics.publish()
         await settled(metrics)
         stub.assert_no_pending_responses()
+
+
+@pytest.mark.asyncio
+async def test_a_published_count_is_not_sent_again() -> None:
+    cloudwatch = CloudWatch()
+    metrics = publisher(cloudwatch)
+    metrics.record("billing_provider_errors_total", code="object_missing", retryable="true")
+    metrics.record("billing_provider_errors_total", code="object_missing", retryable="false")
+    metrics.record("billing_passes_total", result="failed")
+    metrics.record("billing_notices_total", step="trial_ending", result="undelivered")
+    metrics.record("billing_unread_accounts", 2)
+    metrics.record("billing_oldest_reconciliation_age_seconds", 7)
+    for count in (1, 2):
+        metrics.publish()
+        await sent_calls(cloudwatch, count)
+        await settled(metrics)
+    assert all(cloudwatch.sent(0).values())
+    assert set(cloudwatch.sent(1).values()) == {0}
