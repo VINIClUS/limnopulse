@@ -39,7 +39,7 @@ SECOND_OPEN = invoice(1, failed=True, period_end=35, due=5)
 
 def _put(store: DynamoBillingStore, tenant_id: str, sort_key: str, **fields: Any) -> None:
     row = {"PK": f"TENANT#{tenant_id}", "SK": sort_key, "tenant_id": tenant_id, **fields}
-    store.transact_write_sync([{"Put": store.put_new_request(row)}])
+    store.client.put_item(**store.put_new_request(row))
 
 
 async def _linked_trial(store: DynamoBillingStore) -> None:
