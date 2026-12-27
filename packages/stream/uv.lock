@@ -498,6 +498,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "influxdb-client" },
     { name = "pydantic" },
+    { name = "stripe" },
     { name = "urllib3" },
 ]
 
@@ -509,6 +510,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=42" },
     { name = "influxdb-client", specifier = ">=1.49" },
     { name = "pydantic", specifier = ">=2.8" },
+    { name = "stripe", specifier = ">=17.2.0" },
     { name = "urllib3", specifier = ">=2" },
 ]
 
@@ -1078,6 +1080,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e8/c4/ba2f8066cceb6f23394729afe52f3bf7adec04bf9ed2c820b39e19299111/sortedcontainers-2.4.0.tar.gz", hash = "sha256:25caa5a06cc30b6b83d11423433f65d1f9d76c4c6a0c90e3379eaa43b9bfdb88", size = 30594, upload-time = "2021-05-16T22:03:42.897Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/32/46/9cb0e58b2deb7f82b84065f37f3bffeb12413f947f9388e4cac22c4621ce/sortedcontainers-2.4.0-py2.py3-none-any.whl", hash = "sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0", size = 29575, upload-time = "2021-05-16T22:03:41.177Z" },
+]
+
+[[package]]
+name = "stripe"
+version = "17.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/49/3e/fc0c249fc117758f511d7e2d2b185e8fa9eb56a9327e8710fa707dd1de46/stripe-17.2.0.tar.gz", hash = "sha256:6ff18e0ddffdefae2f85171fee0c265c0d572efad3c6462bd3c8afda56efc1ff", size = 1747779, upload-time = "2026-12-17T20:47:59.555Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/fa/ee61b38d7c7b9afa1ca83e9e0564d37c3daed375e67f6516169a002f7bff/stripe-17.2.0-py3-none-any.whl", hash = "sha256:75c8dff060b32b50fda9d077d02cbc8392828fd462c51b671237521a82ff0919", size = 2923605, upload-time = "2026-12-17T20:47:57.119Z" },
 ]
 
 [[package]]
