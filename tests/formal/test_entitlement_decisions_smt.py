@@ -31,6 +31,7 @@ from limnopulse_core.domain.entitlement_decisions import (
     Verdict,
     decide_action,
     decide_history_read,
+    decide_ingestion,
     decide_resource_change,
 )
 from limnopulse_core.domain.plans import PlanVersion, catalog_plan_version
@@ -67,6 +68,10 @@ class Policy:
     trusts_uninitialized: bool = False
     counts_the_net_change: bool = True
     horizon_from_the_stop: bool = True
+    needs_a_recorded_stop: bool = True
+    spares_what_came_before: bool = True
+    drops_at_the_stop: bool = True
+    spares_an_unknown_receipt: bool = True
 
 
 POLICY = Policy(ACTION_TABLE, GAP_VERDICTS, ALWAYS_APPLIED)
@@ -85,6 +90,8 @@ class Encoding:
         self.age, self.since_stop, self.horizon, self.window = z3.Ints(
             "age since_stop horizon window"
         )
+        self.stop_recorded, self.receipt_known = z3.Bools("stop_recorded receipt_known")
+        self.stopped_at, self.received_at = z3.Ints("stopped_at received_at")
         self.shape = z3.And(
             self.limit >= 0, self.since_stop >= 0, self.horizon >= 0, self.window >= 0
         )
@@ -134,9 +141,36 @@ class Encoding:
             result = z3.If(unchanged, ALLOW, result)
         return result
 
+    def _applied(self) -> z3.BoolRef:
+        return z3.Or(self.enforce, self.is_action(*self.policy.always_applied))
+
     def permits(self) -> z3.BoolRef:
-        applied = z3.Or(self.enforce, self.is_action(*self.policy.always_applied))
-        return z3.Or(self.verdict() == ALLOW, z3.Not(applied))
+        return z3.Or(self.verdict() == ALLOW, z3.Not(self._applied()))
+
+    def _received_since_the_stop(self) -> z3.BoolRef:
+        conditions = []
+        if self.policy.needs_a_recorded_stop:
+            conditions.append(self.stop_recorded)
+        if self.policy.spares_an_unknown_receipt:
+            conditions.append(self.receipt_known)
+        if self.policy.spares_what_came_before:
+            conditions.append(
+                self.received_at >= self.stopped_at
+                if self.policy.drops_at_the_stop
+                else self.received_at > self.stopped_at
+            )
+        return z3.And(*conditions)
+
+    def ingestion_verdict(self) -> z3.ExprRef:
+        spared = z3.And(self.lookup == FOUND, z3.Not(self._received_since_the_stop()))
+        return z3.If(spared, ALLOW, self.verdict())
+
+    def ingestion_permits(self) -> z3.BoolRef:
+        return z3.Or(self.ingestion_verdict() == ALLOW, z3.Not(self._applied()))
+
+    def _drops_a_reading(self) -> z3.BoolRef:
+        denied = self.ingestion_verdict() == DENY
+        return z3.And(self.is_action(Action.INGEST_TELEMETRY), self._applied(), denied)
 
     def stopped_sms_or_command(self) -> z3.BoolRef:
         reached = z3.And(self.lookup == FOUND, self.is_status(*STOPPED), self.is_action(*COSTLY))
@@ -156,6 +190,28 @@ class Encoding:
     def telemetry_dropped_without_a_recorded_stop(self) -> z3.BoolRef:
         read = z3.And(self.lookup == FOUND, self.is_status(*STOPPED))
         return z3.And(self.is_action(Action.INGEST_TELEMETRY), z3.Not(read), self.verdict() == DENY)
+
+    def reading_dropped_unless_stopped_and_enforced(self) -> z3.BoolRef:
+        stopped = z3.And(self.lookup == FOUND, self.is_status(*STOPPED), self.stop_recorded)
+        return z3.And(self._drops_a_reading(), z3.Not(z3.And(self.enforce, stopped)))
+
+    def reading_received_before_the_stop_dropped(self) -> z3.BoolRef:
+        return z3.And(self._drops_a_reading(), self.received_at < self.stopped_at)
+
+    def reading_of_unknown_receipt_dropped(self) -> z3.BoolRef:
+        return z3.And(self._drops_a_reading(), z3.Not(self.receipt_known))
+
+    def reading_received_since_the_stop_admitted(self) -> z3.BoolRef:
+        return z3.And(
+            self.is_action(Action.INGEST_TELEMETRY),
+            self.enforce,
+            self.lookup == FOUND,
+            self.is_status(*STOPPED),
+            self.stop_recorded,
+            self.receipt_known,
+            self.received_at >= self.stopped_at,
+            self.ingestion_permits(),
+        )
 
     def notification_denied(self) -> z3.BoolRef:
         return z3.And(self.is_action(Action.CRITICAL_NOTIFICATION), z3.Not(self.permits()))
@@ -220,6 +276,10 @@ PROOFS = {
         Encoding.uninitialized_counter_denies,
         Encoding.command_beyond_its_status,
         Encoding.stopped_history_denied_inside_its_bounds,
+        Encoding.reading_dropped_unless_stopped_and_enforced,
+        Encoding.reading_received_before_the_stop_dropped,
+        Encoding.reading_of_unknown_receipt_dropped,
+        Encoding.reading_received_since_the_stop_admitted,
     )
 }
 
@@ -324,6 +384,38 @@ MUTANTS: dict[str, tuple[Callable[[Policy], Policy], str]] = {
         _flag(horizon_from_the_stop=False),
         "stopped_history_denied_inside_its_bounds",
     ),
+    "reading-dropped-in-audit": (
+        _flag(always_applied=ALWAYS_APPLIED | {Action.INGEST_TELEMETRY}),
+        "reading_dropped_unless_stopped_and_enforced",
+    ),
+    "reading-dropped-while-restricted": (
+        _cell(Action.INGEST_TELEMETRY, Status.RESTRICTED, Rule.DENY),
+        "reading_dropped_unless_stopped_and_enforced",
+    ),
+    "reading-dropped-without-a-snapshot": (
+        _gap(Action.INGEST_TELEMETRY, SnapshotGap.MISSING, Verdict.DENY),
+        "reading_dropped_unless_stopped_and_enforced",
+    ),
+    "reading-dropped-without-a-recorded-stop": (
+        _flag(needs_a_recorded_stop=False),
+        "reading_dropped_unless_stopped_and_enforced",
+    ),
+    "reading-dropped-whenever-it-was-received": (
+        _flag(spares_what_came_before=False),
+        "reading_received_before_the_stop_dropped",
+    ),
+    "reading-of-unknown-receipt-compared": (
+        _flag(spares_an_unknown_receipt=False),
+        "reading_of_unknown_receipt_dropped",
+    ),
+    "reading-received-at-the-stop-admitted": (
+        _flag(drops_at_the_stop=False),
+        "reading_received_since_the_stop_admitted",
+    ),
+    "reading-admitted-while-canceled": (
+        _cell(Action.INGEST_TELEMETRY, Status.CANCELED, Rule.ALLOW),
+        "reading_received_since_the_stop_admitted",
+    ),
     "sms-outside-the-plan": (
         _cell(Action.CRITICAL_SMS, Status.ACTIVE, Rule.ALLOW),
         "command_beyond_its_status",
@@ -394,6 +486,8 @@ def _assert_same(
     found: BillingStatus | SnapshotGap,
     enforce: bool,
     values: list[tuple[z3.ExprRef, z3.ExprRef]],
+    *,
+    ingestion: bool = False,
 ) -> None:
     gap = isinstance(found, SnapshotGap)
     bound = [
@@ -403,8 +497,10 @@ def _assert_same(
         (encoding.enforce, z3.BoolVal(enforce)),
         *values,
     ]
-    verdict = z3.simplify(z3.substitute(encoding.verdict(), *bound))
-    permits = z3.simplify(z3.substitute(encoding.permits(), *bound))
+    encoded = encoding.ingestion_verdict() if ingestion else encoding.verdict()
+    permitted = encoding.ingestion_permits() if ingestion else encoding.permits()
+    verdict = z3.simplify(z3.substitute(encoded, *bound))
+    permits = z3.simplify(z3.substitute(permitted, *bound))
     assert verdict.eq(Z_VERDICT[decision.verdict]), decision
     assert z3.is_true(permits) == decision.permits, decision
 
@@ -477,3 +573,27 @@ def test_the_encoding_agrees_with_the_history_decision(
             )
             values = [(symbol, z3.IntVal(_quarters(span))) for symbol, span in spans]
             _assert_same(encoding, decision, found, enforce, values)
+
+
+@pytest.mark.parametrize("mode", EnforcementMode)
+@pytest.mark.parametrize("found", [*Status, *SnapshotGap])
+def test_the_encoding_agrees_with_the_ingestion_decision(
+    found: BillingStatus | SnapshotGap, mode: EnforcementMode
+) -> None:
+    encoding = Encoding(POLICY)
+    lookup = _lookup(found, True)
+    standing = lookup if isinstance(lookup, SnapshotGap) else lookup.snapshot
+    stop = None if isinstance(standing, SnapshotGap) else standing.facts.stopped_at
+    assert (stop is not None) == (found in STOPPED)
+    tick = timedelta(microseconds=1)
+    receipts = (None, day(0), day(99) - tick, day(99), day(99) + tick, NOW)
+    for received_at in receipts:
+        decision = decide_ingestion(standing, mode, received_at, NOW)
+        values = [
+            (encoding.stop_recorded, z3.BoolVal(stop is not None)),
+            (encoding.receipt_known, z3.BoolVal(received_at is not None)),
+            (encoding.stopped_at, z3.IntVal(((stop or day(0)) - day(0)) // tick)),
+            (encoding.received_at, z3.IntVal(((received_at or day(0)) - day(0)) // tick)),
+        ]
+        enforce = mode is EnforcementMode.ENFORCE
+        _assert_same(encoding, decision, found, enforce, values, ingestion=True)
