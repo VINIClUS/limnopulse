@@ -297,17 +297,30 @@ async def test_a_lost_response_creates_one_checkout_session(world: StripeWorld) 
     assert len(sessions) == 1
 
 
+def _fail_the_read_back(world: StripeWorld, failure: stripe.StripeError) -> None:
+    def fail(call: Call) -> None:
+        if call.method == "get" and call.path.startswith("/v1/checkout/sessions/"):
+            raise failure
+
+    world.stub.before = fail
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        *(
+            pytest.param(stripe.APIError("down", http_status=status), id=str(status))
+            for status in (200, 424, 500, 503)
+        ),
+    ],
+)
 @pytest.mark.asyncio
 async def test_a_session_that_cannot_be_read_back_is_found_again_with_its_key(
-    world: StripeWorld,
+    world: StripeWorld, failure: stripe.StripeError
 ) -> None:
     customer = await _customer(world)
 
-    def down(call: Call) -> None:
-        if call.method == "get" and call.path.startswith("/v1/checkout/sessions/"):
-            raise stripe.APIError("down", http_status=503)
-
-    world.stub.before = down
+    _fail_the_read_back(world, failure)
     with pytest.raises(BillingProviderError) as lost:
         await world.provider.open_checkout(_checkout(customer))
     world.stub.before = None
@@ -319,6 +332,22 @@ async def test_a_session_that_cannot_be_read_back_is_found_again_with_its_key(
     )
     sessions = [name for name in world.stub.objects if name.startswith("cs_")]
     assert sessions == [again.session_id]
+
+
+@pytest.mark.asyncio
+async def test_refused_credentials_on_the_read_back_are_not_a_lost_connection(
+    world: StripeWorld,
+) -> None:
+    customer = await _customer(world)
+
+    _fail_the_read_back(world, stripe.AuthenticationError("no", http_status=401))
+    with pytest.raises(BillingProviderError) as refused:
+        await world.provider.open_checkout(_checkout(customer))
+
+    assert (refused.value.code, refused.value.retryable) == (
+        BillingProviderErrorCode.CREDENTIALS_REFUSED,
+        False,
+    )
 
 
 @pytest.mark.asyncio
