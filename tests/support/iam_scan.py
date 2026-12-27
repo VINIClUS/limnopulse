@@ -1453,7 +1453,6 @@ def _go_role(name: str) -> _GoRole:
 
 AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
 BILLING_WORKER_ENTRY = "limnopulse_workers.billing"
-BILLING_PROVIDER_ADAPTER = "packages/core/src/limnopulse_core/adapters/stripe_billing.py"
 AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs", "s3", "kinesis")
 KINESIS_RESOURCE = "kinesis/stream"
 KINESIS_CONSUMER_ACTIONS = (
@@ -1700,17 +1699,9 @@ def _aws_iot_provisioning_required() -> frozenset[Grant]:
     return frozenset(_python_principal_required(_closure_modules(AWS_IOT_PROVISIONING_ENTRY)))
 
 
-def _billing_worker_modules() -> tuple[tuple[str, str], ...]:
-    return tuple(
-        (module, text)
-        for module, text in _closure_modules(BILLING_WORKER_ENTRY)
-        if module != BILLING_PROVIDER_ADAPTER
-    )
-
-
 @functools.cache
 def _billing_worker_required() -> frozenset[Grant]:
-    return frozenset(_python_principal_required(_billing_worker_modules()))
+    return frozenset(_python_principal_required(_closure_modules(BILLING_WORKER_ENTRY)))
 
 
 def _write_entries(writes: Iterable[_Write]) -> list[dict[str, object]]:

@@ -55,7 +55,6 @@ from tests.support.iam_scan import (
     _GO_TABLE_SOURCES,
     API_SETTINGS,
     AWS_IOT_PROVISIONING_ENTRY,
-    BILLING_PROVIDER_ADAPTER,
     BILLING_WORKER_ENTRY,
     GO_ROLE_NAMES,
     GO_ROLE_UNRUN_FILES,
@@ -70,7 +69,6 @@ from tests.support.iam_scan import (
     _api_writes,
     _assert_never_run,
     _aws_iot_provisioning_required,
-    _billing_worker_modules,
     _billing_worker_required,
     _closure_modules,
     _derive_go_role,
@@ -1456,7 +1454,7 @@ BILLING_OPERATOR_WRITES = {
 
 
 def test_the_billing_worker_needs_exactly_these_grants() -> None:
-    modules = _billing_worker_modules()
+    modules = _closure_modules(BILLING_WORKER_ENTRY)
     reached = {
         (function.module, function.qualname)
         for function in _reached(_PythonSources(list(modules)), modules)
@@ -1467,32 +1465,8 @@ def test_the_billing_worker_needs_exactly_these_grants() -> None:
     assert _billing_worker_required() == BILLING_WORKER_GRANTS
 
 
-def _imported(text: str) -> set[str]:
-    found: set[str] = set()
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Import):
-            found |= {alias.name for alias in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            found.add(node.module or "")
-    return found
-
-
-def _aws_reach(imported: set[str]) -> set[str]:
-    prefixes = ("boto", "limnopulse_core.adapters", "importlib")
-    return {name for name in imported if name.startswith(prefixes)}
-
-
-def test_the_provider_adapter_left_out_of_the_scan_reaches_no_aws_client() -> None:
-    left_out = dict(_closure_modules(BILLING_WORKER_ENTRY)).keys() - dict(_billing_worker_modules())
-    text = (ROOT / BILLING_PROVIDER_ADAPTER).read_text(encoding="utf-8")
-
-    assert left_out == {BILLING_PROVIDER_ADAPTER}
-    assert _aws_reach(_imported(text)) == set()
-    assert _aws_reach(_imported(f"{text}\nimport boto3\n")) == {"boto3"}
-
-
 def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
-    modules = dict(_billing_worker_modules())
+    modules = dict(_closure_modules(BILLING_WORKER_ENTRY))
     sources = _PythonSources(list(modules.items()))
     workers = {module for module in modules if module.startswith("packages/workers/")}
 
@@ -1532,7 +1506,7 @@ def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
 def test_a_new_billing_call_is_derived_or_fails_the_scan(
     module: str, old: str, new: str, expected: Grant | str
 ) -> None:
-    modules = dict(_billing_worker_modules())
+    modules = dict(_closure_modules(BILLING_WORKER_ENTRY))
     assert modules[module].count(old) == 1
     modules[module] = modules[module].replace(old, new)
 
