@@ -22,6 +22,7 @@ from stripe.params import (
 from limnopulse_core.core.errors import (
     AuthError,
     BillingProviderError,
+    BillingProviderErrorCode,
     ConflictError,
     LimnopulseError,
     NotFoundError,
@@ -29,7 +30,6 @@ from limnopulse_core.core.errors import (
     ProviderEventRejection,
 )
 from limnopulse_core.domain.billing import (
-    ERROR_CODE_PATTERN,
     EVENT_TYPE_PATTERN,
     SETTLED_INVOICE_STATES,
     BillingCurrency,
@@ -65,6 +65,13 @@ _KEY_PATTERN = re.compile(r"(?:sk|rk|rkcs)_(test|live)_[A-Za-z0-9_]+")
 _LIVE_STATUSES = frozenset({"incomplete", "trialing", "active", "past_due", "unpaid", "paused"})
 _IN_FLIGHT = frozenset({"processing", "succeeded"})
 _VOUCHERS = frozenset({"boleto_display_details", "pix_display_qr_code"})
+_NEEDS_CUSTOMER = frozenset(
+    {
+        "authentication_not_handled",
+        "authentication_required",
+        "invoice_payment_intent_requires_action",
+    }
+)
 _INVOICE_STATES: Mapping[str | None, InvoiceState] = {
     "open": InvoiceState.OPEN,
     "paid": InvoiceState.PAID,
@@ -132,7 +139,7 @@ class PriceCatalog:
         for price in self.prices:
             if price.price_id == price_id:
                 return price
-        raise _unexpected("unknown_price")
+        raise _unexpected(BillingProviderErrorCode.UNKNOWN_PRICE)
 
 
 _PRICES = TypeAdapter(tuple[CatalogPrice, ...])
@@ -260,7 +267,7 @@ class StripeBillingProvider:
             )
             self._require_mode(session.livemode)
             if session.url is None:
-                raise _unexpected("missing_checkout_url")
+                raise _unexpected(BillingProviderErrorCode.MISSING_CHECKOUT_URL)
             return OpenCheckout(
                 session_id=session.id,
                 tenant_id=request.tenant_id,
@@ -274,7 +281,11 @@ class StripeBillingProvider:
         return await _run("open_checkout", call)
 
     async def read_checkout(self, session_id: str) -> CheckoutState:
-        return await _run("read_checkout", lambda: self._checkout_state(session_id))
+        try:
+            return await _run("read_checkout", lambda: self._checkout_state(session_id))
+        except NotFoundError:
+            missing = _unexpected(BillingProviderErrorCode.OBJECT_MISSING)
+        raise missing
 
     async def expire_checkout(self, session_id: str) -> None:
         def call() -> None:
@@ -298,7 +309,7 @@ class StripeBillingProvider:
         _require_https(return_url)
         configuration_id = self._config.portal_configuration_id
         if configuration_id is None:
-            raise _unexpected("portal_not_configured")
+            raise _unexpected(BillingProviderErrorCode.PORTAL_NOT_CONFIGURED)
 
         def call() -> str:
             configuration = self._stripe.v1.billing_portal.configurations.retrieve(configuration_id)
@@ -307,7 +318,7 @@ class StripeBillingProvider:
                 raise BillingProviderError(
                     f"the portal configuration is refused: {', '.join(violations)}",
                     retryable=False,
-                    code="portal_configuration_refused",
+                    code=BillingProviderErrorCode.PORTAL_CONFIGURATION_REFUSED,
                 )
             session = self._stripe.v1.billing_portal.sessions.create(
                 {
@@ -346,7 +357,7 @@ class StripeBillingProvider:
             )
             self._require_mode(invoice.livemode)
             if invoice.currency.upper() != change.current.currency.value:
-                raise _unexpected("currency_mismatch")
+                raise _unexpected(BillingProviderErrorCode.CURRENCY_MISMATCH)
             return PlanChangePreview(
                 currency=change.current.currency,
                 amount_due_minor=max(invoice.amount_due, 0),
@@ -403,13 +414,13 @@ class StripeBillingProvider:
 
     def _require_mode(self, livemode: bool) -> None:
         if livemode is not self._livemode:
-            raise _unexpected("mode_mismatch")
+            raise _unexpected(BillingProviderErrorCode.MODE_MISMATCH)
 
     def _checkout_state(self, session_id: str) -> CheckoutState:
         session = self._stripe.v1.checkout.sessions.retrieve(session_id)
         self._require_mode(session.livemode)
         if session.status not in tuple(CheckoutState):
-            raise _unexpected("unknown_checkout_status")
+            raise _unexpected(BillingProviderErrorCode.UNKNOWN_CHECKOUT_STATUS)
         return CheckoutState(session.status)
 
     def _evidence(self, customer_id: str) -> ProviderEvidence:
@@ -486,7 +497,7 @@ class StripeBillingProvider:
     ) -> tuple[stripe.SubscriptionItem, CatalogPrice]:
         items = subscription["items"]
         if items.has_more or len(items.data) != 1:
-            raise _unexpected("unexpected_subscription_items")
+            raise _unexpected(BillingProviderErrorCode.UNEXPECTED_SUBSCRIPTION_ITEMS)
         item: stripe.SubscriptionItem = items.data[0]
         price = self._config.prices.known(item.price.id)
         _require_catalog_price(item.price, price, subscription.currency)
@@ -497,20 +508,20 @@ class StripeBillingProvider:
         self._require_mode(stored.livemode)
         _require_catalog_price(stored, target, stored.currency)
         if stored.unit_amount is None or item.price.unit_amount is None:
-            raise _unexpected("price_without_amount")
+            raise _unexpected(BillingProviderErrorCode.PRICE_WITHOUT_AMOUNT)
         if stored.unit_amount < item.price.unit_amount:
             raise ConflictError("a cheaper plan starts at the end of the period")
 
     def _invoice_facts(self, invoice: stripe.Invoice, payments: _Payments) -> InvoiceFacts:
         state = _INVOICE_STATES.get(invoice.status)
         if state is None:
-            raise _unexpected("unknown_invoice_status")
+            raise _unexpected(BillingProviderErrorCode.UNKNOWN_INVOICE_STATUS)
         settled_at = {
             InvoiceState.PAID: invoice.status_transitions.paid_at,
             InvoiceState.VOID: invoice.status_transitions.voided_at,
         }.get(state)
         if state in SETTLED_INVOICE_STATES and settled_at is None:
-            raise _unexpected("missing_settlement_instant")
+            raise _unexpected(BillingProviderErrorCode.MISSING_SETTLEMENT_INSTANT)
         active, names = self._invoice_payments(invoice)
         intents = [self._intent(name, payments) for name in active]
         in_flight = any(intent.status in _IN_FLIGHT for intent in intents)
@@ -548,7 +559,7 @@ class StripeBillingProvider:
     def _invoice_payments(self, invoice: stripe.Invoice) -> tuple[list[str], set[str]]:
         listed = invoice.payments
         if listed is None:
-            raise _unexpected("missing_invoice_payments")
+            raise _unexpected(BillingProviderErrorCode.MISSING_INVOICE_PAYMENTS)
         found: Iterable[stripe.InvoicePayment] = listed.data
         if listed.has_more:
             found = self._stripe.v1.invoice_payments.list(
@@ -685,43 +696,56 @@ def _guarded[T](operation: str, call: Callable[[], T]) -> T:
         failure = BillingProviderError(
             f"{operation} returned facts outside the contract",
             retryable=False,
-            code="invalid_facts",
+            code=BillingProviderErrorCode.INVALID_FACTS,
         )
     raise failure
 
 
 def _classified(operation: str, error: stripe.StripeError) -> LimnopulseError:
     status = error.http_status or 0
-    code = _safe_code(error)
-    if (
-        isinstance(error, (stripe.APIConnectionError, stripe.RateLimitError))
-        or status == _CONFLICT
-        or status >= _SERVER_ERROR
-    ):
-        return BillingProviderError(f"{operation} failed with {code}", retryable=True, code=code)
-    if isinstance(error, stripe.IdempotencyError):
+    if isinstance(error, stripe.IdempotencyError) and status != _CONFLICT:
         return ConflictError("the idempotency key belongs to another request")
-    if isinstance(error, stripe.InvalidRequestError) and code == "resource_missing":
-        param = str(error.param or "")
-        if "price" not in param and param != "configuration":
-            return NotFoundError(f"{operation} found no such provider object")
-    return BillingProviderError(f"{operation} failed with {code}", retryable=False, code=code)
+    code, retryable = _failure(error, status)
+    param = str(getattr(error, "param", None) or "")
+    if (
+        code is BillingProviderErrorCode.OBJECT_MISSING
+        and "price" not in param
+        and param != "configuration"
+    ):
+        return NotFoundError(f"{operation} found no such provider object")
+    return BillingProviderError(
+        f"{operation} failed with {code.value} and HTTP status {status}",
+        retryable=retryable,
+        code=code,
+    )
 
 
-def _safe_code(error: stripe.StripeError) -> str:
+def _failure(error: stripe.StripeError, status: int) -> tuple[BillingProviderErrorCode, bool]:
     if isinstance(error, stripe.APIConnectionError):
-        return "connection_failed"
+        return BillingProviderErrorCode.CONNECTION_FAILED, True
+    if isinstance(error, stripe.RateLimitError):
+        return BillingProviderErrorCode.RATE_LIMITED, True
+    if status == _CONFLICT:
+        return BillingProviderErrorCode.REQUEST_IN_PROGRESS, True
+    if status >= _SERVER_ERROR:
+        return BillingProviderErrorCode.PROVIDER_UNAVAILABLE, True
+    if isinstance(error, (stripe.AuthenticationError, stripe.PermissionError)):
+        return BillingProviderErrorCode.CREDENTIALS_REFUSED, False
     body = error.json_body if isinstance(error.json_body, Mapping) else {}
     detail = body.get("error")
-    code = detail.get("code") if isinstance(detail, Mapping) else None
-    if isinstance(code, str) and re.fullmatch(ERROR_CODE_PATTERN, code):
-        return code
-    return f"http_{error.http_status or 0}"
+    named = detail if isinstance(detail, Mapping) else {}
+    if named.get("code") in _NEEDS_CUSTOMER or named.get("decline_code") in _NEEDS_CUSTOMER:
+        return BillingProviderErrorCode.PAYMENT_NEEDS_CUSTOMER, False
+    if isinstance(error, stripe.CardError):
+        return BillingProviderErrorCode.PAYMENT_FAILED, False
+    if named.get("code") == "resource_missing":
+        return BillingProviderErrorCode.OBJECT_MISSING, False
+    return BillingProviderErrorCode.REQUEST_REFUSED, False
 
 
-def _unexpected(code: str) -> BillingProviderError:
+def _unexpected(code: BillingProviderErrorCode) -> BillingProviderError:
     return BillingProviderError(
-        f"the provider answer was refused: {code}", retryable=False, code=code
+        f"the provider answer was refused: {code.value}", retryable=False, code=code
     )
 
 
@@ -757,7 +781,7 @@ def _require_catalog_price(stored: stripe.Price, price: CatalogPrice, currency: 
         or (recurring.interval, recurring.interval_count) != (price.interval.value, 1)
         or currency.upper() != price.currency.value
     ):
-        raise _unexpected("price_catalog_mismatch")
+        raise _unexpected(BillingProviderErrorCode.PRICE_CATALOG_MISMATCH)
 
 
 def _invoice_subscription(invoice: stripe.Invoice) -> str | None:
@@ -771,16 +795,16 @@ def _subscription_end(
     if subscription.status in _LIVE_STATUSES:
         return None, None
     if subscription.status not in ("canceled", "incomplete_expired"):
-        raise _unexpected("unknown_subscription_status")
+        raise _unexpected(BillingProviderErrorCode.UNKNOWN_SUBSCRIPTION_STATUS)
     ended_at = subscription.ended_at or subscription.canceled_at
     if ended_at is None:
-        raise _unexpected("missing_end_instant")
+        raise _unexpected(BillingProviderErrorCode.MISSING_END_INSTANT)
     if subscription.status == "incomplete_expired":
         return _instant(ended_at), SubscriptionEnd.NON_PAYMENT
     details = subscription.cancellation_details
     reason = None if details is None else details.reason
     if reason not in _END_REASONS:
-        raise _unexpected("unknown_end_reason")
+        raise _unexpected(BillingProviderErrorCode.UNKNOWN_END_REASON)
     return _instant(ended_at), _END_REASONS[reason]
 
 

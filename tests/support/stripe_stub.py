@@ -29,11 +29,20 @@ class StubError(Exception):
         *,
         param: str | None = None,
         kind: str = "invalid_request_error",
+        decline_code: str | None = None,
         message: str = "private provider text buyer@example.com",
     ) -> None:
         super().__init__(code)
         self.status = status
-        self.body = {"error": {"type": kind, "code": code, "param": param, "message": message}}
+        self.body = {
+            "error": {
+                "type": kind,
+                "code": code,
+                "decline_code": decline_code,
+                "param": param,
+                "message": message,
+            }
+        }
 
 
 def form(encoded: str | bytes | None) -> Document:
@@ -73,7 +82,7 @@ class StripeStub:
     calls: list[Call] = field(default_factory=list)
     failures: list[Callable[[], tuple[str, int, dict[str, str]]]] = field(default_factory=list)
     lose_responses: int = 0
-    declines_updates: bool = False
+    decline: tuple[str, str | None] | None = None
     before: Callable[[Call], None] | None = None
     _replays: dict[str, tuple[Call, str, int]] = field(default_factory=dict)
     _counter: int = 0
@@ -218,9 +227,10 @@ class StripeStub:
 
     def update_subscription(self, params: Document, name: str) -> Document:
         subscription = self._get("subscription", name)
-        if self.declines_updates:
+        if self.decline is not None:
             assert params["payment_behavior"] == "error_if_incomplete"
-            raise StubError(402, "card_declined", kind="card_error")
+            code, reason = self.decline
+            raise StubError(402, code, kind="card_error", decline_code=reason)
         (change,) = params["items"]
         (item,) = subscription["items"]["data"]
         assert change["id"] == item["id"]

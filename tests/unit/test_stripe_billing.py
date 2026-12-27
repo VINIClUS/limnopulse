@@ -27,6 +27,7 @@ from limnopulse_core.adapters.stripe_billing import (
 from limnopulse_core.core.errors import (
     AuthError,
     BillingProviderError,
+    BillingProviderErrorCode,
     ConflictError,
     NotFoundError,
     ProviderEventRejected,
@@ -319,7 +320,7 @@ async def test_a_price_missing_at_the_provider_is_a_configuration_fault(
     del world.stub.prices["price_farm_month"]
     with pytest.raises(BillingProviderError) as caught:
         await world.provider.open_checkout(_checkout(customer))
-    assert (caught.value.retryable, caught.value.code) == (False, "resource_missing")
+    assert (caught.value.retryable, caught.value.code) == (False, "object_missing")
 
 
 @pytest.mark.parametrize("url", ["https://", "//app.example", "https:app.example", ""])
@@ -342,6 +343,10 @@ async def test_expiring_is_repeatable_and_refuses_a_complete_session(world: Stri
     with pytest.raises(ConflictError):
         await world.provider.expire_checkout(session.session_id)
     assert await world.provider.read_checkout(session.session_id) is CheckoutState.COMPLETE
+
+    with pytest.raises(BillingProviderError) as absent:
+        await world.provider.read_checkout("cs_absent")
+    assert (absent.value.retryable, absent.value.code) == (False, "object_missing")
 
     world.stub.objects[session.session_id]["status"] = "new"
     with pytest.raises(BillingProviderError):
@@ -737,16 +742,28 @@ async def test_a_partly_paid_invoice_is_not_settling(world: StripeWorld) -> None
     assert (seen.settling, seen.attempt_failed) == (False, True)
 
 
+@pytest.mark.parametrize(
+    ("decline", "code"),
+    [
+        (("card_declined", "insufficient_funds"), "payment_failed"),
+        (("card_declined", "authentication_required"), "payment_needs_customer"),
+        (("authentication_required", None), "payment_needs_customer"),
+        (("invoice_payment_intent_requires_action", None), "payment_needs_customer"),
+        (("a_new_code", None), "payment_failed"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_declined_upgrade_changes_nothing(world: StripeWorld) -> None:
+async def test_a_declined_upgrade_changes_nothing(
+    world: StripeWorld, decline: tuple[str, str | None], code: str
+) -> None:
     customer, _ = await _subscribed(world)
     before = await _only(world, customer)
-    world.stub.declines_updates = True
+    world.stub.decline = decline
     with pytest.raises(BillingProviderError) as caught:
         await world.provider.schedule_plan_change(
             _change(customer, "pro@1", DAY_ZERO), idempotency_key="c1"
         )
-    assert (caught.value.retryable, caught.value.code) == (False, "card_declined")
+    assert (caught.value.retryable, caught.value.code) == (False, code)
     assert await _only(world, customer) == before
 
 
@@ -946,24 +963,20 @@ def _broken():
     ("failure", "retryable", "code"),
     [
         (_broken, True, "connection_failed"),
-        (
-            _answer(409, "idempotency_key_in_use", "idempotency_error"),
-            True,
-            "idempotency_key_in_use",
-        ),
-        (_answer(429, "rate_limit"), True, None),
-        (_answer(500), True, "http_500"),
-        (_answer(503), True, "http_503"),
-        (_answer(400, "parameter_invalid_empty"), False, "parameter_invalid_empty"),
-        (_answer(400, "Not A Code buyer@example.com"), False, "http_400"),
-        (_answer(401), False, "http_401"),
-        (_answer(402, "card_declined", "card_error"), False, "card_declined"),
-        (_answer(403), False, "http_403"),
+        (_answer(409, "idempotency_key_in_use", "idempotency_error"), True, "request_in_progress"),
+        (_answer(429, "rate_limit"), True, "rate_limited"),
+        (_answer(500), True, "provider_unavailable"),
+        (_answer(503), True, "provider_unavailable"),
+        (_answer(400, "parameter_invalid_empty"), False, "request_refused"),
+        (_answer(400, "Not A Code buyer@example.com"), False, "request_refused"),
+        (_answer(401), False, "credentials_refused"),
+        (_answer(402, "card_declined", "card_error"), False, "payment_failed"),
+        (_answer(403), False, "credentials_refused"),
     ],
 )
 @pytest.mark.asyncio
 async def test_a_provider_failure_is_classified_without_its_payload(
-    world: StripeWorld, caplog, failure, retryable: bool, code: str | None
+    world: StripeWorld, caplog, failure, retryable: bool, code: str
 ) -> None:
     caplog.set_level(logging.DEBUG)
     world.stub.failures.append(failure)
@@ -971,7 +984,8 @@ async def test_a_provider_failure_is_classified_without_its_payload(
         await world.provider.retrieve_evidence("cus_1")
 
     assert caught.value.retryable is retryable
-    assert code is None or caught.value.code == code
+    assert caught.value.code == code
+    assert isinstance(caught.value.code, BillingProviderErrorCode)
     assert caught.value.__context__ is None
     shown = f"{caught.value!r} {caplog.text}"
     assert not any(secret in shown for secret in PRIVATE)
