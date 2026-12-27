@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, status
 from limnopulse_api.api.billing_dependencies import (
     BillingAuthorDep,
     CheckoutServiceDep,
+    IdempotencyKeyDep,
     OfferedGatewayDep,
     OverviewServiceDep,
     PlanChangeServiceDep,
-    RequestHashDep,
     refused_response,
     require_billing_manager,
 )
@@ -31,6 +31,7 @@ from limnopulse_api.api.v1.schemas.billing import (
     OfferedPlanResponse,
     OpenPlanChangeResponse,
     PlanChangeCreate,
+    PlanChangePreviewCreate,
     PlanChangePreviewResponse,
     PlanChangeResponse,
     PlanFitResponse,
@@ -45,7 +46,12 @@ from limnopulse_api.services.billing_checkout import CheckoutOrder
 from limnopulse_api.services.billing_overview import BillingOverview
 from limnopulse_core.domain.entities import TenantAccess
 from limnopulse_core.domain.entitlement_decisions import Verdict, tenant_limit
-from limnopulse_core.domain.plan_change_requests import SOLD_PLAN_KEYS, PlanFit, sold_plan
+from limnopulse_core.domain.plan_change_requests import (
+    SOLD_PLAN_KEYS,
+    PlanFit,
+    plan_change_request_hash,
+    sold_plan,
+)
 from limnopulse_core.domain.plans import PlanVersion
 
 router = APIRouter(
@@ -248,7 +254,7 @@ async def create_portal_session(
     dependencies=[Depends(require_billing_manager("plan_change_preview"))],
 )
 async def preview_plan_change(
-    payload: PlanChangeCreate, author: BillingAuthorDep, service: PlanChangeServiceDep
+    payload: PlanChangePreviewCreate, author: BillingAuthorDep, service: PlanChangeServiceDep
 ) -> PlanChangePreviewResponse:
     try:
         previewed = await service.preview(payload.plan_key, author)
@@ -273,11 +279,16 @@ async def preview_plan_change(
 async def change_plan(
     payload: PlanChangeCreate,
     author: BillingAuthorDep,
-    request_hash: RequestHashDep,
+    idempotency_key: IdempotencyKeyDep,
     service: PlanChangeServiceDep,
 ) -> PlanChangeResponse:
     try:
-        changed = await service.change(payload.plan_key, request_hash, author)
+        changed = await service.change(
+            payload.plan_key,
+            payload.timing,
+            plan_change_request_hash(idempotency_key, payload.timing),
+            author,
+        )
     except BillingRefused as refused:
         raise refused_response(refused) from None
     return PlanChangeResponse(

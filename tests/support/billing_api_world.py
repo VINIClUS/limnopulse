@@ -19,7 +19,12 @@ from limnopulse_core.domain.billing import (
     InvoiceState,
     SubscriptionFacts,
 )
-from limnopulse_core.domain.plan_change_requests import PlanChange
+from limnopulse_core.domain.plan_change_requests import (
+    PlanChange,
+    PlanChangeTiming,
+    change_timing,
+)
+from limnopulse_core.domain.plans import PlanKey
 from limnopulse_core.domain.roles import TenantRole
 from limnopulse_core.repositories.billing import (
     CheckoutRequest,
@@ -150,6 +155,7 @@ class BillingWorld:
     farm: Farm
     provider: ScriptedProvider
     store: DynamoBillingRequestRepository
+    clicked: dict[tuple[str, str], PlanChangeTiming] = field(default_factory=dict)
 
     @property
     def tenant_id(self) -> str:
@@ -190,8 +196,20 @@ class BillingWorld:
     def checkout(self, **changes: str) -> tuple[int, Any]:
         return self.ask("POST", CHECKOUT, {**ORDER, **changes})
 
-    def change(self, plan: str, key: str | None = None) -> tuple[int, Any]:
-        return self.ask("POST", CHANGES, {"plan_key": plan}, key=key)
+    def shown_timing(self, plan: str) -> PlanChangeTiming:
+        current = [
+            item.plan_version_id for held in self.provider.subscriptions.values() for item in held
+        ]
+        shown = change_timing(current[0], PlanKey(plan)) if current else None
+        return shown or PlanChangeTiming.NOW
+
+    def change(
+        self, plan: str, key: str | None = None, *, timing: PlanChangeTiming | None = None
+    ) -> tuple[int, Any]:
+        chosen = timing or self.shown_timing(plan)
+        if key is not None:
+            chosen = self.clicked.setdefault((key, plan), chosen) if timing is None else timing
+        return self.ask("POST", CHANGES, {"plan_key": plan, "timing": chosen.value}, key=key)
 
     def preview(self, plan: str) -> tuple[int, Any]:
         return self.ask("POST", PREVIEW, {"plan_key": plan})

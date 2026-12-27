@@ -29,8 +29,13 @@ class CheckoutSessionCreate(_BillingRequest):
     cancel_path: BillingReturnPath
 
 
+class PlanChangePreviewCreate(_BillingRequest):
+    plan_key: PlanKey
+
+
 class PlanChangeCreate(_BillingRequest):
     plan_key: PlanKey
+    timing: PlanChangeTiming
 
 
 class CheckoutSessionResponse(BaseModel):

@@ -1724,12 +1724,29 @@
         "properties": {
           "plan_key": {
             "$ref": "#/components/schemas/PlanKey"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/PlanChangeTiming"
+          }
+        },
+        "required": [
+          "plan_key",
+          "timing"
+        ],
+        "title": "PlanChangeCreate",
+        "type": "object"
+      },
+      "PlanChangePreviewCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_key": {
+            "$ref": "#/components/schemas/PlanKey"
           }
         },
         "required": [
           "plan_key"
         ],
-        "title": "PlanChangeCreate",
+        "title": "PlanChangePreviewCreate",
         "type": "object"
       },
       "PlanChangePreviewResponse": {
@@ -3551,7 +3568,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PlanChangeCreate"
+                "$ref": "#/components/schemas/PlanChangePreviewCreate"
               }
             }
           },

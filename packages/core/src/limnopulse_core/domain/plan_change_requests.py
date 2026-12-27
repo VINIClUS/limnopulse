@@ -1,7 +1,9 @@
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +54,10 @@ class PlanChangeFailure(StrEnum):
     CHANGE_SCHEDULED = "plan_change_scheduled"
     PROVIDER_REFUSED = "billing_provider_refused"
     NOT_APPLIED = "plan_change_not_applied"
+
+
+def plan_change_request_hash(idempotency_key: str, timing: PlanChangeTiming) -> str:
+    return sha256(json.dumps([idempotency_key, timing.value]).encode()).hexdigest()
 
 
 def plan_key_of(plan_version_id: str) -> PlanKey:

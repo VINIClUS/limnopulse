@@ -71,6 +71,7 @@ class BillingDetail(StrEnum):
     PLAN_CHANGE_SCHEDULED = "plan_change_scheduled"
     PLAN_CHANGE_UNCONFIRMED = "plan_change_unconfirmed"
     PLAN_CHANGE_NOT_APPLIED = "plan_change_not_applied"
+    PLAN_CHANGE_OUTDATED = "plan_change_outdated"
     SUBSCRIPTION_OWES = "subscription_owes"
     SUBSCRIPTION_ENDING = "subscription_ending"
     IDEMPOTENCY_KEY_REUSED = "idempotency_key_reused"

@@ -133,11 +133,11 @@ class BillingPlanChangeService:
         return await self._read_state(customer, subscription.subscription_id)
 
     async def change(
-        self, target: PlanKey, request_hash: str, author: BillingAuthor
+        self, target: PlanKey, timing: PlanChangeTiming, request_hash: str, author: BillingAuthor
     ) -> AnsweredPlanChange:
         answer = await self._store.get_plan_change_answer(author.tenant_id, request_hash)
         if answer is None:
-            answer = await self._answer(target, request_hash, author)
+            answer = await self._answer(target, timing, request_hash, author)
         if not answer.asks_for(target):
             raise BillingRefused(BillingDetail.IDEMPOTENCY_KEY_REUSED)
         if answer.failure is not None:
@@ -150,7 +150,7 @@ class BillingPlanChangeService:
         )
 
     async def _answer(
-        self, target: PlanKey, request_hash: str, author: BillingAuthor
+        self, target: PlanKey, timing: PlanChangeTiming, request_hash: str, author: BillingAuthor
     ) -> PlanChangeAnswer:
         for _ in range(OPEN_ATTEMPTS):
             held = await self._store.get_plan_change(author.tenant_id)
@@ -161,10 +161,26 @@ class BillingPlanChangeService:
                 raise BillingRefused(BillingDetail.IDEMPOTENCY_KEY_REUSED)
             if held is not None and held.request_hash == request_hash and held.settled_at:
                 return answer_of(held, request_hash)
-            if held is not None and held.state is PlanChangeState.OPEN and held.asks_for(target):
+            if (
+                held is not None
+                and held.state is PlanChangeState.OPEN
+                and held.asks_for(target)
+                and held.timing is timing
+            ):
                 return await self._join(held, request_hash, author)
             held = await self._free_subscription(held, author)
+            if held is not None and (
+                held.state is PlanChangeState.OPEN or held.request_hash == request_hash
+            ):
+                continue
             proposal = await self._proposal(author.tenant_id, target)
+            if proposal.timing is not timing:
+                if await self._store.get_plan_change(author.tenant_id) != held:
+                    continue
+                answered = await self._store.get_plan_change_answer(author.tenant_id, request_hash)
+                if answered is not None:
+                    return answered
+                raise BillingRefused(BillingDetail.PLAN_CHANGE_OUTDATED)
             if proposal.in_effect:
                 return await self._already_in_effect(proposal, request_hash, author.tenant_id)
             self._require_admissible(proposal)
@@ -322,7 +338,7 @@ class BillingPlanChangeService:
             effective_at=change.effective_at,
         )
         try:
-            if change.timing is PlanChangeTiming.KEEP and self._clock() >= change.effective_at:
+            if change.timing is not PlanChangeTiming.NOW and self._clock() >= change.effective_at:
                 raise ConflictError("the billing period of the plan change has passed")
             await self._provider.schedule_plan_change(request, idempotency_key=change.provider_key)
         except (ConflictError, NotFoundError, BillingProviderError) as error:

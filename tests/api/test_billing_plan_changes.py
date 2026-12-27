@@ -4,6 +4,8 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from limnopulse_api.services.billing import (
     BillingAuthor,
@@ -24,13 +26,22 @@ from limnopulse_core.domain.plan_change_requests import (
     start_sending,
 )
 from limnopulse_core.domain.plans import PlanKey
-from tests.support.billing_api_world import OWNER, SUMMARY, BillingWorld, open_world
+from tests.support.billing_api_world import (
+    CHANGES,
+    OWNER,
+    PREVIEW,
+    SUMMARY,
+    BillingWorld,
+    open_world,
+)
 from tests.support.billing_strategies import DAY_ZERO, day, invoice, subscription
 from tests.support.quota_farm import DEVICES
 
 PAID = invoice(0, InvoiceState.PAID, first=True, period_end=30, settled=0)
 UNCONFIRMED = (503, {"detail": "plan_change_unconfirmed"})
 KEY = "one-click-1"
+NOW, PERIOD_END, KEEP = PlanChangeTiming
+OUTDATED = (409, {"detail": "plan_change_outdated"})
 
 
 @pytest.fixture
@@ -104,10 +115,10 @@ def test_an_old_request_is_answered_and_never_sent_again(world: BillingWorld) ->
 def test_a_key_names_one_plan(world: BillingWorld) -> None:
     world.provider.losses = [False]
     assert world.change("pro", KEY) == UNCONFIRMED
-    assert world.change("starter", KEY) == _refused("idempotency_key_reused")
+    assert world.change("starter", KEY, timing=NOW) == _refused("idempotency_key_reused")
     world.provider.late.clear()
     assert world.change("pro", KEY)[0] == 200
-    assert world.change("starter", KEY) == _refused("idempotency_key_reused")
+    assert world.change("starter", KEY, timing=NOW) == _refused("idempotency_key_reused")
 
 
 def test_a_lost_answer_of_an_applied_change_is_read_back(world: BillingWorld) -> None:
@@ -279,16 +290,118 @@ def test_two_clicks_at_once_send_one_change(world: BillingWorld) -> None:
     async def clicks() -> list[Any]:
         return list(
             await asyncio.gather(
-                *(service.change(PlanKey.PRO, name * 64, author) for name in "aab"),
+                *(service.change(PlanKey.PRO, NOW, name * 64, author) for name in "aab"),
                 return_exceptions=True,
             )
         )
 
-    outcomes = asyncio.run(clicks())
+    *twins, other = asyncio.run(clicks())
 
     assert len(set(_keys(world))) == 1
     assert world.plan() == "pro@1"
-    assert {str(out) for out in outcomes if isinstance(out, Exception)} <= {"plan_change_running"}
+    held = world.held()
+    assert held is not None
+    winners, losers = (twins, [other]) if held.request_hash == "a" * 64 else ([other], twins)
+    refused = {str(out) for out in winners if isinstance(out, Exception)}
+    assert refused <= {"plan_change_running"}
+    refused = {str(out) for out in losers if isinstance(out, Exception)}
+    assert refused <= {"plan_change_running", "plan_change_outdated"}
+
+
+@pytest.mark.parametrize("read", ["retrieve_evidence", "read_plan_state"])
+def test_a_duplicate_that_reads_the_new_plan_takes_the_stored_answer(
+    read: str, world: BillingWorld
+) -> None:
+    service, author = _service(world)
+
+    async def original() -> None:
+        await service.change(PlanKey.PRO, NOW, "a" * 64, author)
+
+    world.provider.before[read] = original
+
+    answer = asyncio.run(service.change(PlanKey.PRO, NOW, "a" * 64, author))
+
+    assert (answer.target_plan_version_id, answer.timing) == ("pro@1", NOW)
+    assert len(world.provider.sent) == 1
+
+
+def test_a_duplicate_found_in_effect_before_the_renewal_keeps_its_answer(
+    world: BillingWorld,
+) -> None:
+    assert world.change("starter")[0] == 200
+    service, author = _service(world)
+
+    async def original() -> None:
+        await service.change(PlanKey.STARTER, PERIOD_END, "a" * 64, author)
+        world.provider.start_next_period("cus_1", "sub_a")
+
+    world.provider.before["read_plan_state"] = original
+
+    answer = asyncio.run(service.change(PlanKey.STARTER, PERIOD_END, "a" * 64, author))
+
+    assert (answer.target_plan_version_id, answer.timing) == ("starter@1", PERIOD_END)
+    assert len(world.provider.sent) == 1
+
+
+@pytest.mark.parametrize(("name", "answered"), [("a", True), ("a", False), ("b", False)])
+def test_a_request_that_frees_the_subscription_after_its_twin_opened_waits_for_it(
+    name: str, answered: bool, world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.provider.losses = [False]
+    assert world.change("starter") == UNCONFIRMED
+    world.wait(minutes=6)
+    service, author = _service(world)
+    settled = world.store.settle_plan_change
+
+    async def crash(*_: Any, **__: Any) -> PlanChangeAnswer:
+        raise RuntimeError("crash")
+
+    async def overtaken(*args: Any, **kwargs: Any) -> PlanChangeAnswer:
+        monkeypatch.setattr(world.store, "settle_plan_change", settled)
+        stored = await settled(*args, **kwargs)
+        if answered:
+            await service.change(PlanKey.PRO, NOW, "a" * 64, author)
+            return stored
+        world.provider.before["schedule_plan_change"] = lambda: monkeypatch.setattr(
+            world.store, "settle_plan_change", crash
+        )
+        with pytest.raises(RuntimeError):
+            await service.change(PlanKey.PRO, NOW, "a" * 64, author)
+        monkeypatch.setattr(world.store, "settle_plan_change", settled)
+        return stored
+
+    monkeypatch.setattr(world.store, "settle_plan_change", overtaken)
+
+    outcome = asyncio.run(_outcome(service, PlanKey.PRO, name, author))
+
+    assert outcome == ("pro@1" if answered else "plan_change_running")
+    assert world.plan() == "pro@1"
+    assert len(world.provider.sent) == 2
+
+
+def test_a_duplicate_that_reads_the_new_plan_early_is_told_to_wait(
+    world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, author = _service(world)
+    settled = world.store.settle_plan_change
+
+    async def crash(*_: Any, **__: Any) -> PlanChangeAnswer:
+        raise RuntimeError("crash")
+
+    async def original() -> None:
+        monkeypatch.setattr(world.store, "settle_plan_change", crash)
+        with pytest.raises(RuntimeError):
+            await service.change(PlanKey.PRO, NOW, "a" * 64, author)
+        monkeypatch.setattr(world.store, "settle_plan_change", settled)
+
+    world.provider.before["read_plan_state"] = original
+
+    with pytest.raises(BillingRefused) as refused:
+        asyncio.run(service.change(PlanKey.PRO, NOW, "a" * 64, author))
+
+    assert refused.value.detail is BillingDetail.PLAN_CHANGE_RUNNING
+    assert world.plan() == "pro@1"
+    assert len(world.provider.sent) == 1
 
 
 def test_a_click_that_opens_between_two_reads_is_joined(
@@ -305,13 +418,13 @@ def test_a_click_that_opens_between_two_reads_is_joined(
         monkeypatch.setattr(world.store, "get_plan_change", read)
         held = await read(tenant_id)
         with pytest.raises(RuntimeError):
-            await service.change(PlanKey.PRO, "a" * 64, author)
+            await service.change(PlanKey.PRO, NOW, "a" * 64, author)
         return held
 
     monkeypatch.setattr(world.store, "get_plan_change", overtaken)
 
     with pytest.raises(BillingRefused) as refused:
-        asyncio.run(service.change(PlanKey.PRO, "b" * 64, author))
+        asyncio.run(service.change(PlanKey.PRO, NOW, "b" * 64, author))
 
     assert refused.value.detail is BillingDetail.PLAN_CHANGE_RUNNING
 
@@ -406,12 +519,12 @@ def test_a_late_duplicate_of_a_declined_upgrade_is_not_sent(world: BillingWorld)
     async def others() -> None:
         for name in "ab":
             with pytest.raises(BillingRefused):
-                await service.change(PlanKey.PRO, name * 64, author)
+                await service.change(PlanKey.PRO, NOW, name * 64, author)
 
     world.provider.before["read_plan_state"] = others
 
     with pytest.raises(BillingRefused) as refused:
-        asyncio.run(service.change(PlanKey.PRO, "a" * 64, author))
+        asyncio.run(service.change(PlanKey.PRO, NOW, "a" * 64, author))
 
     assert refused.value.detail is BillingDetail.PAYMENT_FAILED
     assert len(world.provider.sent) == 2
@@ -424,12 +537,12 @@ def test_a_late_duplicate_of_a_keep_leaves_a_later_downgrade(world: BillingWorld
     assert world.change("starter")[0] == 200
 
     async def others() -> None:
-        await service.change(PlanKey.FARM, "a" * 64, author)
-        await service.change(PlanKey.STARTER, "b" * 64, author)
+        await service.change(PlanKey.FARM, KEEP, "a" * 64, author)
+        await service.change(PlanKey.STARTER, PERIOD_END, "b" * 64, author)
 
     world.provider.before["read_plan_state"] = others
 
-    answer = asyncio.run(service.change(PlanKey.FARM, "a" * 64, author))
+    answer = asyncio.run(service.change(PlanKey.FARM, KEEP, "a" * 64, author))
 
     assert answer.target_plan_version_id == "farm@1"
     assert len(world.provider.sent) == 3
@@ -440,8 +553,9 @@ def test_a_late_duplicate_of_a_keep_leaves_a_later_downgrade(world: BillingWorld
 async def _outcome(
     service: BillingPlanChangeService, target: PlanKey, name: str, author: BillingAuthor
 ) -> str:
+    timing = NOW if target is PlanKey.PRO else PERIOD_END
     try:
-        answer = await service.change(target, name * 64, author)
+        answer = await service.change(target, timing, name * 64, author)
     except BillingRefused as refused:
         return refused.detail.value
     return answer.target_plan_version_id
@@ -502,8 +616,8 @@ def test_a_joined_request_is_not_answered_while_its_twin_sends(
 
     assert (original, twin) == ("plan_change_running", "pro@1")
     service, author = _service(world)
-    for name in "bc":
-        assert asyncio.run(_outcome(service, PlanKey.PRO, name, author)) == "pro@1"
+    for name, outcome in (("b", "pro@1"), ("c", "plan_change_outdated")):
+        assert asyncio.run(_outcome(service, PlanKey.PRO, name, author)) == outcome
     assert world.plan() == "pro@1"
     assert len(world.provider.plan_changes) == 1
     assert len(world.provider.sent) == 3
@@ -533,7 +647,7 @@ def test_a_request_found_in_effect_is_not_answered_while_its_twin_sends(
     service, author = _service(world)
 
     async def removed() -> None:
-        await service.change(PlanKey.FARM, "a" * 64, author)
+        await service.change(PlanKey.FARM, KEEP, "a" * 64, author)
 
     original, twin = _twin_opens_before_the_record(
         world, monkeypatch, PlanKey.STARTER, before=removed
@@ -579,15 +693,203 @@ def test_a_keep_resumed_after_the_renewal_charges_nothing(key: str, world: Billi
     world.provider.start_next_period("cus_1", "sub_a")
     world.wait(minutes=1)
 
-    assert world.change("farm", key) == UNCONFIRMED
+    assert world.change("farm", key, timing=KEEP) == UNCONFIRMED
 
     assert len(world.provider.sent) == 2
     assert world.plan() == "starter@1"
     world.wait(minutes=5)
-    assert world.change("farm", key) == _refused("billing_provider_refused")
+    refused = world.change("farm", key, timing=KEEP)
+    assert refused == _refused("billing_provider_refused")
     assert not _is_open(world)
     assert len(world.provider.sent) == 2
     assert world.plan() == "starter@1"
+
+
+def test_an_answer_stored_after_the_held_change_is_read_wins(
+    world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, author = _service(world)
+    read = world.store.get_plan_change
+
+    async def overtaken(tenant_id: str) -> Any:
+        monkeypatch.setattr(world.store, "get_plan_change", read)
+        await service.change(PlanKey.STARTER, PERIOD_END, "a" * 64, author)
+
+        def lose() -> None:
+            raise RuntimeError("crash")
+
+        world.provider.before["schedule_plan_change"] = lose
+        with pytest.raises(RuntimeError):
+            await service.change(PlanKey.FARM, KEEP, "b" * 64, author)
+        return await read(tenant_id)
+
+    monkeypatch.setattr(world.store, "get_plan_change", overtaken)
+
+    answer = asyncio.run(service.change(PlanKey.STARTER, PERIOD_END, "a" * 64, author))
+
+    assert answer.target_plan_version_id == "starter@1"
+
+
+@pytest.mark.parametrize("first", [KEY, "another-tab-1"])
+def test_a_joined_keep_is_never_computed_as_an_upgrade(first: str, world: BillingWorld) -> None:
+    second = "another-tab-1" if first == KEY else KEY
+    assert world.change("starter")[0] == 200
+    world.provider.now = day(30) - timedelta(minutes=1)
+    world.provider.losses = [False, False]
+    assert world.change("farm", KEY) == UNCONFIRMED
+    world.wait(seconds=45)
+    assert world.change("farm", "another-tab-1") == UNCONFIRMED
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.wait(minutes=12)
+
+    answered = _refused("plan_change_not_applied")
+    assert world.change("farm", first) == answered
+    held = world.held()
+    expected = OUTDATED if first == KEY else answered
+    assert world.change("farm", second) == expected
+    assert world.change("farm", first) == answered
+
+    assert world.held() == held
+    assert world.plan() == "starter@1"
+    assert len(world.provider.sent) == 3
+
+
+def test_a_downgrade_resumed_after_the_renewal_charges_nothing(world: BillingWorld) -> None:
+    world.subscribe("pro@1")
+    assert world.change("starter")[0] == 200
+    world.provider.now = day(30) - timedelta(minutes=1)
+    world.provider.losses = [False]
+    assert world.change("farm", KEY) == UNCONFIRMED
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.wait(minutes=1)
+
+    assert world.change("farm", KEY) == UNCONFIRMED
+
+    assert world.plan() == "starter@1"
+    assert len(world.provider.sent) == 2
+    world.wait(minutes=5)
+    assert world.change("farm", KEY) == _refused("billing_provider_refused")
+    assert world.plan() == "starter@1"
+
+
+@pytest.mark.parametrize(("plan", "timing"), [("farm", KEEP), ("starter", PERIOD_END)])
+def test_a_choice_shown_before_the_renewal_is_outdated_after_it(
+    plan: str, timing: PlanChangeTiming, world: BillingWorld
+) -> None:
+    assert world.change("starter")[0] == 200
+    assert world.shown_timing(plan) is timing
+    held = world.held()
+    world.provider.start_next_period("cus_1", "sub_a")
+
+    assert world.change(plan, KEY, timing=timing) == OUTDATED
+
+    assert world.held() == held
+    assert world.plan() == "starter@1"
+    assert len(world.provider.sent) == 1
+
+
+def test_a_downgrade_shown_before_a_renewal_waits_for_the_next_one(world: BillingWorld) -> None:
+    assert world.preview("starter")[1]["timing"] == "period_end"
+    world.provider.start_next_period("cus_1", "sub_a")
+    status, answer = world.change("starter", timing=PERIOD_END)
+    assert (status, answer["timing"]) == (200, "period_end")
+    assert answer["effective_at"] > "2027-02"
+    assert (world.plan(), world.scheduled()) == ("farm@1", "starter@1")
+
+
+def test_an_upgrade_that_became_a_keep_removes_nothing(world: BillingWorld) -> None:
+    assert world.preview("pro")[1]["timing"] == "now"
+    assert world.change("pro")[0] == 200
+    assert world.change("starter")[0] == 200
+
+    assert world.change("pro", KEY, timing=NOW) == OUTDATED
+
+    assert (world.plan(), world.scheduled()) == ("pro@1", "starter@1")
+    assert len(world.provider.sent) == 2
+
+
+def test_an_open_change_is_joined_only_with_its_timing(world: BillingWorld) -> None:
+    world.provider.losses = [False]
+    assert world.change("pro", KEY) == UNCONFIRMED
+    for timing in (PERIOD_END, KEEP):
+        assert world.change("pro", "another-tab-1", timing=timing) == _refused("plan_change_open")
+    assert len(world.provider.sent) == 1
+
+
+def test_a_key_with_another_timing_is_another_request(world: BillingWorld) -> None:
+    world.provider.losses = [False]
+    assert world.change("pro", KEY) == UNCONFIRMED
+    assert world.change("pro", KEY, timing=KEEP) == _refused("plan_change_open")
+    first = world.change("pro", KEY)
+    assert first[0] == 200
+
+    status, kept = world.change("pro", KEY, timing=KEEP)
+
+    assert (status, kept["timing"]) == (200, "keep")
+    assert world.change("pro", KEY) == first
+    assert len(world.provider.sent) == 2
+
+
+@pytest.mark.parametrize("body", [{}, {"timing": "later"}, {"timing": None}])
+def test_a_change_names_the_timing_that_was_shown(
+    body: dict[str, Any], world: BillingWorld
+) -> None:
+    assert world.ask("POST", CHANGES, {"plan_key": "pro", **body})[0] == 422
+    assert world.ask("POST", PREVIEW, {"plan_key": "pro"})[0] == 200
+    assert world.provider.sent == []
+
+
+SOLD = ("starter", "farm", "pro")
+TABS = (KEY, "another-tab-1")
+CHOICES = [
+    (current, scheduled, plan)
+    for at, current in enumerate(SOLD)
+    for scheduled in (None, *SOLD[:at])
+    for plan in SOLD
+]
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    choice=st.sampled_from(CHOICES),
+    timing=st.sampled_from((PERIOD_END, KEEP)),
+    before=st.integers(min_value=0, max_value=600),
+    losses=st.lists(st.booleans(), min_size=1, max_size=2),
+    retries=st.lists(
+        st.tuples(st.integers(min_value=0, max_value=720), st.sampled_from(TABS), st.booleans()),
+        min_size=1,
+        max_size=4,
+    ),
+)
+@example(
+    ("farm", "starter", "farm"), KEEP, 60, [False, False], [(720, KEY, True), (0, TABS[1], True)]
+)
+@example(("pro", "starter", "farm"), PERIOD_END, 60, [False], [(60, KEY, True)])
+def test_a_request_that_did_not_say_now_never_charges(
+    choice: tuple[str, str | None, str],
+    timing: PlanChangeTiming,
+    before: int,
+    losses: list[bool],
+    retries: list[tuple[int, str, bool]],
+) -> None:
+    current, scheduled, plan = choice
+    with pytest.MonkeyPatch.context() as patch:
+        for world in open_world(patch):
+            world.subscribe(f"{current}@1")
+            if scheduled is not None:
+                assert world.change(scheduled)[0] == 200
+            world.provider.now = day(30) - timedelta(seconds=before)
+            for tab, reached in zip(TABS, losses, strict=False):
+                world.provider.losses = [reached]
+                world.change(plan, tab, timing=timing)
+            assert world.plan() == f"{current}@1"
+            world.provider.start_next_period("cus_1", "sub_a")
+            renewed = world.plan()
+            for seconds, tab, answered in retries:
+                world.wait(seconds=seconds)
+                world.provider.losses = [] if answered else [True]
+                world.change(plan, tab, timing=timing)
+                assert world.plan() == renewed
 
 
 def test_an_answer_is_kept_with_a_numeric_ttl(world: BillingWorld) -> None:

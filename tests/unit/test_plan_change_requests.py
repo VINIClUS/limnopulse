@@ -24,6 +24,7 @@ from limnopulse_core.domain.plan_change_requests import (
     is_quiet,
     is_running,
     is_settled_by_reading,
+    plan_change_request_hash,
     plan_fit,
     plan_key_of,
     settle,
@@ -168,3 +169,24 @@ def test_an_upgrade_is_in_effect_only_when_it_is_the_plan() -> None:
     assert is_in_effect("starter@1", later, current="farm@1", scheduled="starter@1")
     assert is_in_effect("starter@1", later, current="starter@1", scheduled=None)
     assert not is_in_effect("farm@1", PlanChangeTiming.KEEP, current="farm@1", scheduled="pro@1")
+
+
+IDEMPOTENCY_KEYS = st.text(
+    st.characters(min_codepoint=33, max_codepoint=126), min_size=8, max_size=128
+)
+REQUESTS = st.tuples(IDEMPOTENCY_KEYS, st.sampled_from(PlanChangeTiming))
+
+
+@given(REQUESTS, REQUESTS)
+def test_a_request_is_named_by_its_key_and_its_timing(
+    one: tuple[str, PlanChangeTiming], other: tuple[str, PlanChangeTiming]
+) -> None:
+    named = plan_change_request_hash(*one)
+    assert plan_change(request_hash=named).request_hash == named
+    assert (named == plan_change_request_hash(*other)) is (one == other)
+
+
+@given(IDEMPOTENCY_KEYS)
+def test_one_key_names_a_request_for_each_timing(key: str) -> None:
+    named = {plan_change_request_hash(key, timing) for timing in PlanChangeTiming}
+    assert len(named) == len(PlanChangeTiming)

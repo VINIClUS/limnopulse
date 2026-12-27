@@ -1,7 +1,6 @@
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from hashlib import sha256
 from typing import Annotated
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -144,7 +143,7 @@ def get_billing_author(tenant_id: str, access: TenantAccessDep) -> BillingAuthor
 BillingAuthorDep = Annotated[BillingAuthor, Depends(get_billing_author)]
 
 
-def get_request_hash(
+def get_idempotency_key(
     idempotency_key: Annotated[
         str,
         Header(
@@ -154,7 +153,7 @@ def get_request_hash(
         ),
     ],
 ) -> str:
-    return sha256(idempotency_key.encode()).hexdigest()
+    return idempotency_key
 
 
-RequestHashDep = Annotated[str, Depends(get_request_hash)]
+IdempotencyKeyDep = Annotated[str, Depends(get_idempotency_key)]

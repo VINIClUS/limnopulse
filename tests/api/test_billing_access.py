@@ -25,7 +25,7 @@ MUTATIONS = {
     "checkout": (CHECKOUT, ORDER),
     "portal": (PORTAL, None),
     "plan_change_preview": (PREVIEW, {"plan_key": "pro"}),
-    "plan_change": (CHANGES, {"plan_key": "pro"}),
+    "plan_change": (CHANGES, {"plan_key": "pro", "timing": "now"}),
 }
 STORE_DOWN = ClientError(
     {"Error": {"Code": "InternalServerError", "Message": "down"}}, "TransactWriteItems"
