@@ -74,7 +74,7 @@ def test_every_fault_is_counted_once(records: list[Recorded]) -> None:
 
 
 @given(RECORDS)
-def test_the_last_finished_round_gives_the_age_and_the_unread_accounts(
+def test_the_age_is_of_the_last_round_and_the_unread_accounts_are_the_most(
     records: list[Recorded],
 ) -> None:
     found = sent(folded(records))
@@ -82,7 +82,7 @@ def test_the_last_finished_round_gives_the_age_and_the_unread_accounts(
     unread = [value for name, value, _ in records if name == UNREAD]
 
     assert found.get(AGE_SENT) == (ages[-1] if ages else None)
-    assert found[("BillingUnreadAccounts", None)] == (unread[-1] if unread else 0)
+    assert found[("BillingUnreadAccounts", None)] == max(unread, default=0)
 
 
 @given(RECORDS)
@@ -112,12 +112,17 @@ def test_unsent_faults_are_carried_and_an_old_age_is_not(
     kept = sent(carried(before, after))
     together = sent(folded(unsent + later))
 
-    for key in ALWAYS_SENT - {("BillingUnreadAccounts", None)}:
+    for key in ALWAYS_SENT:
         assert kept[key] == together[key]
-    assert kept[("BillingUnreadAccounts", None)] == max(
-        before.unread_accounts, after.unread_accounts
-    )
     assert kept.get(AGE_SENT) == sent(after).get(AGE_SENT)
+
+
+def test_a_clean_round_keeps_the_unread_accounts_of_an_unsent_one() -> None:
+    unsent = carried(folded([(UNREAD, 3, {})]), PassCounts())
+
+    counts = folded([(UNREAD, 0, {})], unsent)
+
+    assert sent(counts)[("BillingUnreadAccounts", None)] == 3
 
 
 def test_a_pass_without_accounts_sends_zeros() -> None:

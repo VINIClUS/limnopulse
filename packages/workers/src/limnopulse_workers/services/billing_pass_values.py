@@ -53,7 +53,7 @@ def counted(counts: PassCounts, name: str, value: float, labels: Mapping[str, st
         case found if found == NOTICE_METRIC and labels["result"] in REACHED_NOBODY:
             return replace(counts, notices_undelivered=counts.notices_undelivered + value)
         case "billing_unread_accounts":
-            return replace(counts, unread_accounts=value)
+            return replace(counts, unread_accounts=max(counts.unread_accounts, value))
         case "billing_oldest_reconciliation_age_seconds":
             return replace(counts, oldest_age_seconds=value)
         case _:
