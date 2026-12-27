@@ -332,7 +332,6 @@ class _PaidSubscription:
     first_paid_at: datetime
     last_payment_at: datetime
     paid_through: datetime
-    last_settlement_at: datetime
 
     def unpaid(self, at: datetime, unpaid_at: datetime | None) -> bool:
         owing = unpaid_at is not None and self.last_payment_at <= unpaid_at
@@ -344,17 +343,11 @@ def _paid_subscription(subscription: SubscriptionFacts) -> _PaidSubscription | N
     if first_paid_at is None:
         return None
     paid = [invoice for invoice in subscription.invoices if invoice.state is InvoiceState.PAID]
-    settlements = [
-        (invoice.settled_at, invoice.state)
-        for invoice in subscription.invoices
-        if invoice.settled_at is not None
-    ]
     return _PaidSubscription(
         subscription=subscription,
         first_paid_at=first_paid_at,
-        last_payment_at=max(at for at, state in settlements if state is InvoiceState.PAID),
+        last_payment_at=max(invoice.settled_at for invoice in paid if invoice.settled_at),
         paid_through=max(invoice.period_end for invoice in paid),
-        last_settlement_at=max(at for at, _ in settlements),
     )
 
 
@@ -582,8 +575,16 @@ def _paid_since_assignment(
     ]
 
 
+def _replaced_by(paid: _PaidSubscription, first_payment_at: datetime) -> bool:
+    ended_at = paid.subscription.ended_at
+    return ended_at is not None and ended_at < first_payment_at
+
+
 def _current(
-    candidates: Sequence[_PaidSubscription], at: datetime, unpaid_at: datetime | None
+    candidates: Sequence[_PaidSubscription],
+    at: datetime,
+    unpaid_at: datetime | None,
+    recorded: str | None,
 ) -> _PaidSubscription:
     live = [paid for paid in candidates if paid.subscription.live]
     if live:
@@ -595,7 +596,51 @@ def _current(
                 paid.subscription.subscription_id,
             ),
         )
-    return max(candidates, key=lambda paid: (paid.first_paid_at, paid.subscription.subscription_id))
+    owing = [paid for paid in candidates if paid.unpaid(at, unpaid_at)]
+    for paid in owing:
+        if paid.subscription.subscription_id == recorded:
+            return paid
+    newest = max(paid.first_paid_at for paid in candidates)
+    counted = [
+        paid for paid in candidates if paid not in owing or not _replaced_by(paid, newest)
+    ] or candidates
+    running = [paid for paid in counted if paid not in owing and paid.paid_through > at]
+    return max(
+        running or [paid for paid in counted if paid in owing] or counted,
+        key=lambda paid: (
+            paid.paid_through,
+            paid.first_paid_at,
+            paid.subscription.subscription_id,
+        ),
+    )
+
+
+def _current_and_debt(
+    candidates: Sequence[_PaidSubscription],
+    at: datetime,
+    unpaid_at: datetime | None,
+    recorded: str | None,
+) -> tuple[_PaidSubscription, datetime | None]:
+    current = _current(candidates, at, unpaid_at, recorded)
+    if unpaid_at is None or current.unpaid(at, unpaid_at):
+        return current, unpaid_at
+    return _current(candidates, at, None, None), None
+
+
+def _settled_late(candidates: Sequence[_PaidSubscription]) -> bool:
+    end = max(
+        paid.subscription.ended_at for paid in candidates if paid.subscription.ended_at is not None
+    )
+    return any(
+        invoice.settled_at is not None
+        and invoice.settled_at > end
+        and (
+            invoice.attempt_failed
+            or (invoice.due_at is not None and invoice.settled_at > invoice.due_at)
+        )
+        for paid in candidates
+        for invoice in paid.subscription.invoices
+    )
 
 
 def _fold(
@@ -608,7 +653,8 @@ def _fold(
     subscribed_at = max(paid.first_paid_at for paid in candidates)
     replaced = facts.subscribed_at is None or subscribed_at > facts.subscribed_at
     unpaid_at = None if replaced else facts.unpaid_at
-    current = _current(candidates, evidence.retrieved_at, unpaid_at)
+    recorded = None if replaced else account.provider_subscription_id
+    current, unpaid_at = _current_and_debt(candidates, evidence.retrieved_at, unpaid_at, recorded)
     subscription = current.subscription
     last_payment_at = max(paid.last_payment_at for paid in candidates)
     observed = BillingFacts(
@@ -623,11 +669,19 @@ def _fold(
     )
     before = _replace_facts(observed, ended_at=None, end_reason=None) if replaced else facts
     if current.unpaid(evidence.retrieved_at, unpaid_at):
-        folded = _fold_debt(before, observed, at, periods)
+        folded = _fold_debt(before, observed, evidence.retrieved_at, at, periods)
     elif subscription.live:
         folded = observed
     else:
-        folded = _fold_end(before, observed, current, at, first_sight=replaced)
+        folded = _fold_end(
+            before,
+            observed,
+            retrieved_at=evidence.retrieved_at,
+            at=at,
+            settled_late=_settled_late(candidates),
+            first_sight=replaced,
+            periods=periods,
+        )
     if stop_schedule(folded, periods) != stop_schedule(before, periods):
         folded = _replace_facts(folded, notice_at=None)
     return _replace_account(
@@ -641,16 +695,34 @@ def _fold(
     )
 
 
+def _paid_again(before: BillingFacts, observed: BillingFacts) -> bool:
+    return (
+        before.last_payment_at is not None
+        and observed.last_payment_at is not None
+        and observed.last_payment_at > before.last_payment_at
+    )
+
+
 def _fold_debt(
-    before: BillingFacts, observed: BillingFacts, at: datetime, periods: BillingPeriods
+    before: BillingFacts,
+    observed: BillingFacts,
+    retrieved_at: datetime,
+    at: datetime,
+    periods: BillingPeriods,
 ) -> BillingFacts:
     if before.unpaid_at is None:
         if before.stopped_at is not None:
             return before
-        extended = _replace_facts(before, paid_through=observed.paid_through)
+        extended = _replace_facts(
+            before,
+            paid_through=(
+                observed.paid_through if _paid_again(before, observed) else before.paid_through
+            ),
+            last_payment_at=observed.last_payment_at,
+        )
         if effective_status(extended, at, periods) is not BillingStatus.ACTIVE:
             return extended
-        return _replace_facts(observed, unpaid_at=at)
+        return _replace_facts(observed, unpaid_at=retrieved_at)
     return _replace_facts(
         observed,
         unpaid_at=before.unpaid_at,
@@ -666,31 +738,57 @@ def _fold_debt(
 def _fold_end(
     before: BillingFacts,
     observed: BillingFacts,
-    current: _PaidSubscription,
-    at: datetime,
     *,
+    retrieved_at: datetime,
+    at: datetime,
+    settled_late: bool,
     first_sight: bool,
+    periods: BillingPeriods,
 ) -> BillingFacts:
-    paid_again = (
-        before.last_payment_at is not None and current.last_payment_at > before.last_payment_at
+    paid_again = _paid_again(before, observed)
+    still_stopped = _replace_facts(
+        observed,
+        last_payment_at=before.last_payment_at,
+        settled_at=before.settled_at,
+        notice_at=before.notice_at,
+        stopped_at=before.stopped_at,
+        stop_kind=before.stop_kind,
     )
     if before.stopped_at is not None and not paid_again:
-        return _replace_facts(
-            observed,
-            last_payment_at=before.last_payment_at,
-            settled_at=before.settled_at,
-            notice_at=before.notice_at,
-            stopped_at=before.stopped_at,
-            stop_kind=before.stop_kind,
-        )
-    ended_at = current.subscription.ended_at
-    settled_late = ended_at is not None and current.last_settlement_at > ended_at
+        return still_stopped
     is_news = first_sight or before.ended_at is None or before.unpaid_at is not None or paid_again
-    return _replace_facts(
+    restored = _replace_facts(
         observed,
         settled_at=at if settled_late and is_news else before.settled_at,
         notice_at=before.notice_at,
     )
+    schedule = stop_schedule(restored, periods)
+    if _repeats_the_cancellation(before, schedule, retrieved_at):
+        return _replace_facts(still_stopped, last_payment_at=observed.last_payment_at)
+    started_at = _running_restriction(before, at, periods)
+    if started_at is not None and schedule is not None and not schedule.needs_notice:
+        return _replace_facts(restored, settled_at=min(at, started_at))
+    return restored
+
+
+def _repeats_the_cancellation(
+    before: BillingFacts, schedule: StopSchedule | None, retrieved_at: datetime
+) -> bool:
+    return (
+        before.stop_kind is StopKind.CANCELED
+        and schedule is not None
+        and schedule.kind is StopKind.CANCELED
+        and schedule.due_at <= retrieved_at
+    )
+
+
+def _running_restriction(
+    before: BillingFacts, at: datetime, periods: BillingPeriods
+) -> datetime | None:
+    status = effective_status(before, at, periods)
+    if before.ended_at is None or status not in (BillingStatus.GRACE, BillingStatus.RESTRICTED):
+        return None
+    return _restricted_from(before, periods)
 
 
 def _record_stop(

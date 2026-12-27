@@ -52,6 +52,7 @@ class BillingWorld:
     def run(self, steps: list[Step]) -> None:
         operations = {
             "reconcile": self.reconcile,
+            "wait": self.wait,
             "notify": self.notify,
             "assign": self.assign,
             "subscribe": self.subscribe,
@@ -72,6 +73,9 @@ class BillingWorld:
         self.account = reconcile(before, seen, at)
         self.passes.append(Pass(before, self.account, at, seen, self.relieved))
         self.relieved = False
+
+    def wait(self, _: int) -> None:
+        return None
 
     def notify(self, _: int) -> None:
         if notice_is_due(self.account.facts, day(self.clock)):
