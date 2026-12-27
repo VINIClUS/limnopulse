@@ -21,7 +21,8 @@ from limnopulse_core.domain.billing import (
     SubscriptionEnd,
 )
 from limnopulse_core.repositories.billing import CheckoutState
-from tests.support.billing_api_world import OWNER, BillingWorld, open_world
+from tests.support.billing_api_world import OWNER, SUMMARY, BillingWorld, open_world
+from tests.support.billing_fakes import FakeBillingProvider
 from tests.support.billing_strategies import invoice, subscription
 
 UNPAID = invoice(0, InvoiceState.OPEN, first=True, settling=True, period_end=30)
@@ -161,6 +162,35 @@ def test_a_lost_answer_is_repeated_with_the_same_key(world: BillingWorld) -> Non
     assert world.checkout()[0] == 201
     keys = [request.idempotency_key for request in world.provider.opened]
     assert keys[0] != keys[1] == keys[2]
+
+
+def test_the_address_of_a_session_that_is_not_stored_is_never_given(
+    world: BillingWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.link()
+    provider = world.provider
+
+    async def create() -> None:
+        await FakeBillingProvider.open_checkout(provider, provider.opened[-1])
+
+    provider.before["open_checkout"] = create
+    provider.failures["open_checkout"] = [BillingProviderErrorCode.CONNECTION_FAILED]
+    lost = world.checkout()
+    assert lost == _refused("billing_provider_unavailable", 503)
+    (unknown,) = provider.checkouts.values()
+    assert _usable(world) == [unknown.session_id]
+
+    given = []
+    for plan in ("pro", "farm", "farm"):
+        status, answer = world.checkout(plan_key=plan)
+        stored = asyncio.run(world.store.get_open_checkout(world.tenant_id))
+        assert stored is not None
+        assert (status, answer["url"]) == (201, stored.url)
+        given.append(answer["url"])
+
+    assert unknown.url not in given
+    assert given[1] == given[2]
+    assert unknown.session_id not in f"{world.ask('GET', SUMMARY)} {caplog.text}"
 
 
 def _order(plan: str = "farm@1") -> CheckoutOrder:
