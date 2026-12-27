@@ -1,7 +1,8 @@
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -50,7 +51,9 @@ from limnopulse_core.repositories.billing import (
     OpenCheckout,
     PlanChangePreview,
     PlanChangeRequest,
+    PlanState,
     ProviderEvent,
+    ScheduledPlan,
 )
 
 PINNED_API_VERSION = "2026-12-16.endive"
@@ -61,6 +64,7 @@ SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_WEBHOOK_SECRETS = 2
 PAGE_LIMIT = 100
 CLOCK_SKEW = timedelta(minutes=1)
+_SETTLED_MARK = "billing_settled"
 _SUCCESS = range(200, 300)
 _CONFLICT = 409
 _FAILED_DEPENDENCY = 424
@@ -197,6 +201,7 @@ class _EventIdentifiers(BaseModel):
 @dataclass(frozen=True)
 class _Payments:
     intents: Mapping[str, stripe.PaymentIntent]
+    charges: Mapping[str, stripe.Charge]
     failed: frozenset[str]
     succeeded: frozenset[str]
 
@@ -349,26 +354,47 @@ class StripeBillingProvider:
         return await _run("open_portal", call)
 
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
-        return await _run("retrieve_evidence", lambda: self._evidence(provider_customer_id))
+        abandoned = threading.Event()
+
+        def wanted() -> None:
+            if abandoned.is_set():
+                raise _unavailable()
+
+        try:
+            return await _run(
+                "retrieve_evidence",
+                lambda: self._evidence(provider_customer_id, wanted),
+                abandon_on_cancel=True,
+            )
+        finally:
+            abandoned.set()
+
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> PlanState:
+        return await _run(
+            "read_plan_state",
+            lambda: self._plan_state(provider_customer_id, provider_subscription_id),
+        )
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
         require_utc(request.effective_at, "effective_at")
 
         def call() -> PlanChangePreview:
-            change = self._plan_change(request)
+            planned = self._plan_change(request)
             details: InvoiceCreatePreviewParamsSubscriptionDetails = {
                 "items": [
                     {
-                        "id": change.item.id,
-                        "price": change.target.price_id,
-                        "quantity": change.quantity,
+                        "id": planned.item.id,
+                        "price": planned.target.price_id,
+                        "quantity": planned.quantity,
                     }
                 ],
                 "proration_behavior": "none",
             }
-            if change.immediate:
+            if planned.immediate:
                 details["proration_behavior"] = "always_invoice"
-                details["proration_date"] = change.effective_at
+                details["proration_date"] = planned.effective_at
             invoice = self._stripe.v1.invoices.create_preview(
                 {
                     "customer": request.provider_customer_id,
@@ -377,10 +403,10 @@ class StripeBillingProvider:
                 }
             )
             self._require_mode(invoice.livemode)
-            if invoice.currency.upper() != change.current.currency.value:
+            if invoice.currency.upper() != planned.current.currency.value:
                 raise _unexpected(BillingProviderErrorCode.CURRENCY_MISMATCH)
             return PlanChangePreview(
-                currency=change.current.currency,
+                currency=planned.current.currency,
                 amount_due_minor=max(invoice.amount_due, 0),
                 effective_at=request.effective_at,
             )
@@ -393,13 +419,13 @@ class StripeBillingProvider:
         require_utc(request.effective_at, "effective_at")
 
         def call() -> None:
-            change = self._plan_change(request)
-            if change.immediate:
-                self._upgrade_now(change, idempotency_key)
-            elif change.target.price_id == change.current.price_id:
-                self._keep_plan(change, idempotency_key)
+            planned = self._plan_change(request)
+            if planned.immediate:
+                self._upgrade_now(planned, idempotency_key)
+            elif planned.target.price_id == planned.current.price_id:
+                self._keep_plan(planned, idempotency_key)
             else:
-                self._change_at_period_end(change, idempotency_key)
+                self._change_at_period_end(planned, idempotency_key)
 
         await _run("schedule_plan_change", call)
 
@@ -447,42 +473,56 @@ class StripeBillingProvider:
             raise _unexpected(BillingProviderErrorCode.UNKNOWN_CHECKOUT_STATUS)
         return session, CheckoutState(session.status)
 
-    def _evidence(self, customer_id: str) -> ProviderEvidence:
+    def _evidence(self, customer_id: str, wanted: Callable[[], None]) -> ProviderEvidence:
         retrieved_at = self._clock()
+        wanted()
         customer = self._stripe.v1.customers.retrieve(customer_id)
         if getattr(customer, "deleted", None):
             raise _unexpected(BillingProviderErrorCode.CUSTOMER_DELETED)
         self._require_mode(customer.livemode)
+        wanted()
         listed = {
             subscription.id: subscription
-            for subscription in self._stripe.v1.subscriptions.list(
-                {"customer": customer_id, "status": "all", "limit": PAGE_LIMIT}
-            ).auto_paging_iter()
+            for subscription in _while_wanted(
+                self._stripe.v1.subscriptions.list(
+                    {"customer": customer_id, "status": "all", "limit": PAGE_LIMIT}
+                ).auto_paging_iter(),
+                wanted,
+            )
         }
         subscriptions = {
             name: subscription
             for name, subscription in listed.items()
             if subscription.status != "incomplete_expired"
         }
+        wanted()
         invoices = {
             invoice.id: invoice
-            for invoice in self._stripe.v1.invoices.list(
-                {"customer": customer_id, "limit": PAGE_LIMIT, "expand": ["data.payments"]}
-            ).auto_paging_iter()
+            for invoice in _while_wanted(
+                self._stripe.v1.invoices.list(
+                    {"customer": customer_id, "limit": PAGE_LIMIT, "expand": ["data.payments"]}
+                ).auto_paging_iter(),
+                wanted,
+            )
             if invoice.status != "draft"
         }
         payments = (
-            self._payments(customer_id) if invoices else _Payments({}, frozenset(), frozenset())
+            self._payments(customer_id, wanted)
+            if invoices
+            else _Payments({}, {}, frozenset(), frozenset())
         )
         facts: dict[str, list[tuple[int, InvoiceFacts]]] = {name: [] for name in subscriptions}
         for invoice in invoices.values():
+            wanted()
             owner = _invoice_subscription(invoice)
             if owner in facts:
                 self._require_mode(invoice.livemode)
-                facts[owner].append((invoice.created, self._invoice_facts(invoice, payments)))
+                facts[owner].append(
+                    (invoice.created, self._invoice_facts(invoice, payments, wanted))
+                )
             elif owner in listed:
                 self._require_mode(invoice.livemode)
-                if self._payment_taken(invoice, payments):
+                if self._has_unsettled_payment(invoice, payments, wanted):
                     raise _unexpected(BillingProviderErrorCode.PAYMENT_ON_EXPIRED_SUBSCRIPTION)
         return ProviderEvidence(
             provider_customer_id=customer_id,
@@ -495,20 +535,32 @@ class StripeBillingProvider:
             ),
         )
 
-    def _payments(self, customer_id: str) -> _Payments:
+    def _payments(self, customer_id: str, wanted: Callable[[], None]) -> _Payments:
+        wanted()
         intents = {
             intent.id: intent
-            for intent in self._stripe.v1.payment_intents.list(
-                {"customer": customer_id, "limit": PAGE_LIMIT}
-            ).auto_paging_iter()
+            for intent in _while_wanted(
+                self._stripe.v1.payment_intents.list(
+                    {"customer": customer_id, "limit": PAGE_LIMIT}
+                ).auto_paging_iter(),
+                wanted,
+            )
         }
+        charges: dict[str, stripe.Charge] = {}
         charged: dict[str, set[str]] = {"failed": set(), "succeeded": set()}
-        for charge in self._stripe.v1.charges.list(
-            {"customer": customer_id, "limit": PAGE_LIMIT}
-        ).auto_paging_iter():
+        wanted()
+        for charge in _while_wanted(
+            self._stripe.v1.charges.list(
+                {"customer": customer_id, "limit": PAGE_LIMIT}
+            ).auto_paging_iter(),
+            wanted,
+        ):
+            charges[charge.id] = charge
             if charge.status in charged:
                 charged[charge.status].add(_identifier(charge.payment_intent) or charge.id)
-        return _Payments(intents, frozenset(charged["failed"]), frozenset(charged["succeeded"]))
+        return _Payments(
+            intents, charges, frozenset(charged["failed"]), frozenset(charged["succeeded"])
+        )
 
     def _subscription_facts(
         self, subscription: stripe.Subscription, invoices: Iterable[tuple[int, InvoiceFacts]]
@@ -562,7 +614,9 @@ class StripeBillingProvider:
             if owed.data:
                 raise ConflictError("a dearer plan waits until the subscription owes nothing")
 
-    def _invoice_facts(self, invoice: stripe.Invoice, payments: _Payments) -> InvoiceFacts:
+    def _invoice_facts(
+        self, invoice: stripe.Invoice, payments: _Payments, wanted: Callable[[], None]
+    ) -> InvoiceFacts:
         state = _INVOICE_STATES.get(invoice.status)
         if state is None:
             raise _unexpected(BillingProviderErrorCode.UNKNOWN_INVOICE_STATUS)
@@ -572,8 +626,8 @@ class StripeBillingProvider:
         }.get(state)
         if state in SETTLED_INVOICE_STATES and settled_at is None:
             raise _unexpected(BillingProviderErrorCode.MISSING_SETTLEMENT_INSTANT)
-        active, names = self._invoice_payments(invoice)
-        intents = [self._intent(name, payments) for name in active]
+        active, names = self._invoice_payments(invoice, wanted)
+        intents = [self._intent(name, payments, wanted) for name in active]
         in_flight = any(intent.status in _IN_FLIGHT for intent in intents)
         waiting = any(
             intent.status == "requires_action"
@@ -598,40 +652,66 @@ class StripeBillingProvider:
                 or any(intent.last_payment_error is not None for intent in intents)
             ),
             settling=state is InvoiceState.OPEN and in_flight,
-            period_end=_instant(self._service_period_end(invoice)),
+            period_end=_instant(self._service_period_end(invoice, wanted)),
             due_at=None if invoice.due_date is None else _instant(invoice.due_date),
             settled_at=None if settled_at is None else _instant(settled_at),
         )
 
-    def _intent(self, name: str, payments: _Payments) -> stripe.PaymentIntent:
-        return payments.intents.get(name) or self._stripe.v1.payment_intents.retrieve(name)
+    def _intent(
+        self, name: str, payments: _Payments, wanted: Callable[[], None]
+    ) -> stripe.PaymentIntent:
+        if found := payments.intents.get(name):
+            return found
+        wanted()
+        return self._stripe.v1.payment_intents.retrieve(name)
 
-    def _payment_taken(self, invoice: stripe.Invoice, payments: _Payments) -> bool:
-        if invoice.status == "paid":
-            return True
-        for item in self._payment_items(invoice):
-            intent = _identifier(getattr(item.payment, "payment_intent", None))
+    def _has_unsettled_payment(
+        self, invoice: stripe.Invoice, payments: _Payments, wanted: Callable[[], None]
+    ) -> bool:
+        any_taken = False
+        for item in self._payment_items(invoice, wanted):
+            name = _identifier(getattr(item.payment, "payment_intent", None))
             charge = _identifier(getattr(item.payment, "charge", None))
-            if item.status == "paid" or not payments.succeeded.isdisjoint((intent, charge)):
+            taken = item.status == "paid" or not payments.succeeded.isdisjoint((name, charge))
+            intent = None if name is None else self._intent(name, payments, wanted)
+            if not (taken or (intent is not None and intent.status == "succeeded")):
+                continue
+            marked = intent or (
+                invoice if charge is None else self._charge(charge, payments, wanted)
+            )
+            if not _is_settled(marked):
                 return True
-            if intent is not None and self._intent(intent, payments).status == "succeeded":
-                return True
-        return False
+            any_taken = True
+        return invoice.status == "paid" and not any_taken and not _is_settled(invoice)
 
-    def _payment_items(self, invoice: stripe.Invoice) -> Iterable[stripe.InvoicePayment]:
+    def _charge(self, name: str, payments: _Payments, wanted: Callable[[], None]) -> stripe.Charge:
+        if found := payments.charges.get(name):
+            return found
+        wanted()
+        return self._stripe.v1.charges.retrieve(name)
+
+    def _payment_items(
+        self, invoice: stripe.Invoice, wanted: Callable[[], None]
+    ) -> Iterable[stripe.InvoicePayment]:
         listed = invoice.payments
         if listed is None:
             raise _unexpected(BillingProviderErrorCode.MISSING_INVOICE_PAYMENTS)
         if not listed.has_more:
             return listed.data
-        return self._stripe.v1.invoice_payments.list(
-            {"invoice": invoice.id, "limit": PAGE_LIMIT}
-        ).auto_paging_iter()
+        wanted()
+        return _while_wanted(
+            self._stripe.v1.invoice_payments.list(
+                {"invoice": invoice.id, "limit": PAGE_LIMIT}
+            ).auto_paging_iter(),
+            wanted,
+        )
 
-    def _invoice_payments(self, invoice: stripe.Invoice) -> tuple[list[str], set[str]]:
+    def _invoice_payments(
+        self, invoice: stripe.Invoice, wanted: Callable[[], None]
+    ) -> tuple[list[str], set[str]]:
         active: list[str] = []
         names: set[str] = set()
-        for item in self._payment_items(invoice):
+        for item in self._payment_items(invoice, wanted):
             intent = _identifier(getattr(item.payment, "payment_intent", None))
             charge = _identifier(getattr(item.payment, "charge", None))
             names.update(name for name in (intent, charge) if name is not None)
@@ -639,14 +719,61 @@ class StripeBillingProvider:
                 active.append(intent)
         return active, names
 
-    def _service_period_end(self, invoice: stripe.Invoice) -> int:
+    def _service_period_end(self, invoice: stripe.Invoice, wanted: Callable[[], None]) -> int:
         lines: Iterable[stripe.InvoiceLineItem] = invoice.lines.data
         if invoice.lines.has_more:
-            lines = self._stripe.v1.invoices.line_items.list(
-                invoice.id, {"limit": PAGE_LIMIT}
-            ).auto_paging_iter()
+            wanted()
+            lines = _while_wanted(
+                self._stripe.v1.invoices.line_items.list(
+                    invoice.id, {"limit": PAGE_LIMIT}
+                ).auto_paging_iter(),
+                wanted,
+            )
         ends = (line.period.end for line in lines if _bills_the_subscription(line))
         return max(ends, default=invoice.period_end)
+
+    def _plan_state(self, customer_id: str, subscription_id: str) -> PlanState:
+        subscription = self._stripe.v1.subscriptions.retrieve(
+            subscription_id, {"expand": ["schedule"]}
+        )
+        self._require_mode(subscription.livemode)
+        if _identifier(subscription.customer) != customer_id:
+            raise NotFoundError("the provider customer has no such subscription")
+        if (
+            subscription.status == "incomplete_expired"
+            or _subscription_end(subscription)[0] is not None
+        ):
+            raise NotFoundError("the subscription has ended")
+        schedule = subscription.schedule
+        if isinstance(schedule, str):
+            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS)
+        item, price = self._priced_item(subscription)
+        ends_at = _cancellation(subscription, schedule, item)
+        return PlanState(
+            plan_version_id=price.plan_version_id,
+            interval=price.interval,
+            currency=price.currency,
+            period_end=_instant(item.current_period_end),
+            ends_at=None if ends_at is None else _instant(ends_at),
+            scheduled=None if schedule is None else self._scheduled_plan(schedule, price),
+        )
+
+    def _scheduled_plan(
+        self, schedule: stripe.SubscriptionSchedule, current: CatalogPrice
+    ) -> ScheduledPlan | None:
+        try:
+            upcoming = _next_phase(schedule)
+        except ConflictError:
+            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS) from None
+        if upcoming is None:
+            return None
+        price_id = _phase_price(upcoming)
+        if price_id is None:
+            raise _unexpected(BillingProviderErrorCode.UNEXPECTED_SUBSCRIPTION_ITEMS)
+        if price_id == current.price_id:
+            return None
+        plan_version_id = self._config.prices.known(price_id).plan_version_id
+        return ScheduledPlan(plan_version_id, _instant(upcoming.start_date))
 
     def _plan_change(self, request: PlanChangeRequest) -> _PlanChange:
         subscription = self._stripe.v1.subscriptions.retrieve(request.provider_subscription_id)
@@ -679,6 +806,11 @@ class StripeBillingProvider:
             started and request.effective_at <= self._clock() + CLOCK_SKEW
         ):
             raise ConflictError("the billing period does not match the plan change")
+        if effective_at == item.current_period_start and (
+            target.price_id != current.price_id
+            or (schedule is not None and _next_phase(schedule) is not None)
+        ):
+            raise ConflictError("the boundary of the plan change has passed")
         if not at_period_end and target.price_id != current.price_id:
             self._require_no_downgrade(item, target)
             self._require_nothing_owed(request)
@@ -686,43 +818,49 @@ class StripeBillingProvider:
             subscription, item, current, target, effective_at, not at_period_end, schedule
         )
 
-    def _upgrade_now(self, change: _PlanChange, key: str) -> None:
-        schedule = change.schedule
+    def _upgrade_now(self, planned: _PlanChange, key: str) -> None:
+        schedule = planned.schedule
+        if schedule is not None and _next_phase(schedule) is not None:
+            raise ConflictError("another plan change is scheduled")
+        if planned.target.price_id == planned.current.price_id:
+            return
         if schedule is not None:
-            if _next_phase(schedule) is not None:
-                raise ConflictError("another plan change is scheduled")
             self._stripe.v1.subscription_schedules.release(
                 schedule.id, {}, {"idempotency_key": _derived_key("release", key)}
             )
         self._stripe.v1.subscriptions.update(
-            change.subscription.id,
+            planned.subscription.id,
             {
                 "items": [
                     {
-                        "id": change.item.id,
-                        "price": change.target.price_id,
-                        "quantity": change.quantity,
+                        "id": planned.item.id,
+                        "price": planned.target.price_id,
+                        "quantity": planned.quantity,
                     }
                 ],
                 "payment_behavior": "error_if_incomplete",
                 "proration_behavior": "always_invoice",
-                "proration_date": change.effective_at,
+                "proration_date": planned.effective_at,
             },
             {"idempotency_key": _derived_key("plan-change", key)},
         )
 
-    def _keep_plan(self, change: _PlanChange, key: str) -> None:
-        schedule = change.schedule
+    def _keep_plan(self, planned: _PlanChange, key: str) -> None:
+        schedule = planned.schedule
         if schedule is not None:
             self._stripe.v1.subscription_schedules.release(
                 schedule.id, {}, {"idempotency_key": _derived_key("plan-change", key)}
             )
+            released = self._stripe.v1.subscriptions.retrieve(planned.subscription.id)
+            _, price = self._priced_item(released)
+            if price.price_id != planned.current.price_id:
+                raise ConflictError("the scheduled plan change has already taken effect")
 
-    def _change_at_period_end(self, change: _PlanChange, key: str) -> None:
-        schedule = change.schedule
+    def _change_at_period_end(self, planned: _PlanChange, key: str) -> None:
+        schedule = planned.schedule
         if schedule is None:
             schedule = self._stripe.v1.subscription_schedules.create(
-                {"from_subscription": change.subscription.id},
+                {"from_subscription": planned.subscription.id},
                 {"idempotency_key": _derived_key("schedule", key)},
             )
         refused: stripe.IdempotencyError | None = None
@@ -732,19 +870,25 @@ class StripeBillingProvider:
                 {
                     "end_behavior": "release",
                     "proration_behavior": "none",
-                    "phases": _phases(schedule, change),
+                    "phases": _phases(schedule, planned),
                 },
                 {"idempotency_key": _derived_key("plan-change", key)},
             )
         except stripe.IdempotencyError as error:
             refused = error
         stored = self._stripe.v1.subscription_schedules.retrieve(schedule.id)
-        upcoming = _next_phase(stored)
+        running = _current_phase(stored)
+        upcoming = running if running.start_date == planned.effective_at else _next_phase(stored)
         if upcoming is None or (upcoming.start_date, _phase_price(upcoming)) != (
-            change.effective_at,
-            change.target.price_id,
+            planned.effective_at,
+            planned.target.price_id,
         ):
             raise refused or ConflictError("the scheduled plan change is not in effect")
+
+
+def _is_settled(marked: stripe.PaymentIntent | stripe.Charge | stripe.Invoice) -> bool:
+    metadata: Any = marked.metadata
+    return metadata is not None and bool(metadata.to_dict().get(_SETTLED_MARK, "").strip())
 
 
 def portal_violations(configuration: stripe.billing_portal.Configuration) -> tuple[str, ...]:
@@ -761,8 +905,14 @@ def portal_violations(configuration: stripe.billing_portal.Configuration) -> tup
     return tuple(name for name, violated in checks.items() if violated)
 
 
-async def _run[T](operation: str, call: Callable[[], T]) -> T:
-    return await to_thread.run_sync(_guarded, operation, call)
+async def _run[T](operation: str, call: Callable[[], T], *, abandon_on_cancel: bool = False) -> T:
+    return await to_thread.run_sync(_guarded, operation, call, abandon_on_cancel=abandon_on_cancel)
+
+
+def _while_wanted[T](items: Iterable[T], wanted: Callable[[], None]) -> Iterator[T]:
+    for item in items:
+        yield item
+        wanted()
 
 
 def _guarded[T](operation: str, call: Callable[[], T]) -> T:
@@ -830,6 +980,14 @@ def _failure(error: stripe.StripeError, status: int) -> tuple[BillingProviderErr
 def _unexpected(code: BillingProviderErrorCode) -> BillingProviderError:
     return BillingProviderError(
         f"the provider answer was refused: {code.value}", retryable=False, code=code
+    )
+
+
+def _unavailable() -> BillingProviderError:
+    return BillingProviderError(
+        "the retrieval was abandoned",
+        retryable=True,
+        code=BillingProviderErrorCode.PROVIDER_UNAVAILABLE,
     )
 
 
@@ -903,6 +1061,20 @@ def _subscription_end(
     return _instant(ended_at), _END_REASONS[reason]
 
 
+def _cancellation(
+    subscription: stripe.Subscription,
+    schedule: stripe.SubscriptionSchedule | None,
+    item: stripe.SubscriptionItem,
+) -> int | None:
+    if subscription.cancel_at is not None:
+        return subscription.cancel_at
+    if subscription.cancel_at_period_end:
+        return item.current_period_end
+    if schedule is not None and schedule.end_behavior == "cancel":
+        return schedule.phases[-1].end_date
+    return None
+
+
 def _current_phase(schedule: stripe.SubscriptionSchedule) -> stripe.SubscriptionSchedule.Phase:
     window = schedule.current_phase
     for phase in schedule.phases:
@@ -924,19 +1096,19 @@ def _phase_price(phase: stripe.SubscriptionSchedule.Phase) -> str | None:
 
 
 def _phases(
-    schedule: stripe.SubscriptionSchedule, change: _PlanChange
+    schedule: stripe.SubscriptionSchedule, planned: _PlanChange
 ) -> list[SubscriptionScheduleUpdateParamsPhase]:
     phase = _current_phase(schedule)
-    if _phase_price(phase) != change.current.price_id:
+    if _phase_price(phase) != planned.current.price_id:
         raise ConflictError("the running phase does not have the current price")
-    current = _carried(phase, change.current.price_id, change.quantity)
+    current = _carried(phase, planned.current.price_id, planned.quantity)
     current["start_date"] = phase.start_date
-    current["end_date"] = change.effective_at
-    if change.subscription.status == "trialing" and phase.trial_end is not None:
+    current["end_date"] = planned.effective_at
+    if planned.subscription.status == "trialing" and phase.trial_end is not None:
         current["trial_end"] = phase.trial_end
-    target = _carried(phase, change.target.price_id, change.quantity)
+    target = _carried(phase, planned.target.price_id, planned.quantity)
     target["proration_behavior"] = "none"
-    target["duration"] = {"interval": change.current.interval.value, "interval_count": 1}
+    target["duration"] = {"interval": planned.current.interval.value, "interval_count": 1}
     return [current, target]
 
 

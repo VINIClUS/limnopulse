@@ -187,6 +187,7 @@ READ_FIELDS = {
             "payments.has_more",
             "payments.data.0.status",
             "payments.data.0.payment.type",
+            "metadata",
         )
     ),
     "invoices/in_1/lines": ("has_more", "data.0.period.end", "data.0.parent.type"),
@@ -196,8 +197,16 @@ READ_FIELDS = {
         "data.0.status",
         "data.0.last_payment_error",
         "data.0.next_action.type",
+        "data.0.metadata",
     ),
-    "charges?customer=cus_1": ("data.0.id", "data.0.status", "data.0.payment_intent"),
+    "payment_intents/pi_1": ("id", "status", "metadata"),
+    "charges?customer=cus_1": (
+        "data.0.id",
+        "data.0.status",
+        "data.0.payment_intent",
+        "data.0.metadata",
+    ),
+    "charges/ch_1": ("id", "metadata"),
     "billing_portal/configurations/bpc_1": (
         "livemode",
         "active",
@@ -205,6 +214,13 @@ READ_FIELDS = {
         "features.subscription_update.enabled",
         "features.subscription_cancel.enabled",
         "features.subscription_cancel.mode",
+    ),
+    "subscriptions/sub_1?expand[]=schedule": (
+        "schedule.current_phase.start_date",
+        "schedule.end_behavior",
+        "schedule.phases.0.start_date",
+        "schedule.phases.0.end_date",
+        "schedule.phases.0.items.0.price",
     ),
     "subscription_schedules/sub_sched_1": (
         "id",
