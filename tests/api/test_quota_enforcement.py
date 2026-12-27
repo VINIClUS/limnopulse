@@ -214,6 +214,32 @@ def test_the_trial_limits_hold_on_every_v2_create(trial: Farm) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("path", "body", "earlier"),
+    [(SITES, {"name": "N"}, 0), (DEVICES, {"name": "N"}, 1), (ACCOUNTS, ACCOUNT, 0)],
+)
+def test_a_twin_request_that_took_the_last_place_is_replayed(
+    path: str, body: dict[str, Any], earlier: int, trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trial.save(plan="farm@1" if path == ACCOUNTS else "trial@1")
+    for _ in range(earlier):
+        trial.made(path, body)
+    read = trial.dynamo.get_item
+    twins: list[Any] = []
+
+    def interrupted(**request: Any) -> Any:
+        if request["Key"]["SK"] == {"S": "BILLING#ENTITLEMENTS"}:
+            monkeypatch.setattr(trial.dynamo, "get_item", read)
+            twins.append(trial.made(path, body, "twin-key-1"))
+        return read(**request)
+
+    monkeypatch.setattr(trial.dynamo, "get_item", interrupted)
+    created = trial.made(path, body, "twin-key-1")
+
+    assert twins == [created]
+    assert trial.call("POST", path, body).status_code == 402
+
+
 def test_the_default_site_of_a_pond_is_checked_with_it(trial: Farm) -> None:
     trial.made(SITES, {"name": "North"})
     before = dict(trial.dynamo.items)

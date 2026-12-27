@@ -224,9 +224,10 @@ async def test_a_host_failure_wins_and_keeps_its_own_indexes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_host_failure_of_a_plain_client_keeps_its_error() -> None:
+@pytest.mark.parametrize("counter", ["None", "ConditionalCheckFailed"])
+async def test_a_host_failure_of_a_plain_client_keeps_its_error(counter: str) -> None:
     store = _world().store()
-    error = _cancelled("ConditionalCheckFailed", "None")
+    error = _cancelled("ConditionalCheckFailed", counter)
 
     async def send(actions: Sequence[Any]) -> None:
         raise error
@@ -299,7 +300,8 @@ async def test_audit_mode_logs_the_denial_and_creates(
         await _create(store, _writer(store, EnforcementMode.AUDIT), "dev-9")
 
     assert await _used(store) == (before[0] + 1, before[1] + 1)
-    (record,) = caplog.records
+    *unreadable, record = caplog.records
+    assert len(unreadable) == int(state in {"unavailable", "malformed"})
     assert record.levelno == logging.WARNING
     assert "applied=False" in record.getMessage()
 

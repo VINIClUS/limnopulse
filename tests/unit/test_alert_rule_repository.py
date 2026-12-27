@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from typing import Any
 
 import pytest
@@ -15,7 +16,8 @@ from limnopulse_api.domain.alerts import (
     AlertRule,
     AlertSeverity,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.audit import AuditContext
 from tests.support.counted_writes import (
     action_key,
@@ -1106,3 +1108,90 @@ async def test_create_and_replace_do_not_write_channels() -> None:
     assert "channels" not in replacement
     assert "channels" not in idempotency["replaced"]
     assert "channels" not in idempotency["replacement"]
+
+
+def full_quota(client: RecordingDynamoClient) -> DynamoAlertRuleRepository:
+    class Refusing(QuotaWriter):
+        async def commit(self, *args: Any, **kwargs: Any) -> None:
+            raise QuotaDeniedError("quota_exceeded")
+
+    return DynamoAlertRuleRepository(
+        domain_table_name="LimnopulseDomain",
+        audit_table_name="LimnopulseAudit",
+        client=client,
+        clock=lambda: NOW,
+        quotas=Refusing("LimnopulseDomain"),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["active", "replaced"])
+async def test_a_stale_rule_is_a_conflict_before_it_is_a_full_quota(status: str) -> None:
+    client = RecordingDynamoClient()
+    stored = make_rule(version=2 if status == "active" else 1, status=status, enabled=False)
+    client.seed("LimnopulseDomain", make_repository(client)._rule_to_item(stored))
+    repository = full_quota(client)
+    replacement = make_rule(rule_id="rule_new", replaces_rule_id="rule_1")
+
+    with pytest.raises(ConflictError):
+        await repository.update_rule("tnt_1", "rule_1", 1, {"enabled": True}, audit_context())
+    with pytest.raises(ConflictError):
+        await repository.replace_rule(
+            "tnt_1", "rule_1", 1, replacement, "replace-request-1", "a" * 64, audit_context()
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_change_of_a_rule_comes_from_consistent_reads() -> None:
+    client = RecordingDynamoClient()
+    repository = make_repository(client)
+    client.seed("LimnopulseDomain", repository._rule_to_item(make_rule()))
+    replacement = make_rule(rule_id="rule_new", replaces_rule_id="rule_1")
+
+    await repository.update_rule("tnt_1", "rule_1", 1, {"enabled": False}, audit_context())
+    with pytest.raises(QuotaDeniedError):
+        await full_quota(client).replace_rule(
+            "tnt_1", "rule_1", 2, replacement, "replace-request-1", "a" * 64, audit_context()
+        )
+
+    def consistency(prefix: str) -> list[bool]:
+        return [
+            call["ConsistentRead"]
+            for call in client.get_item_calls
+            if call["Key"]["SK"]["S"].startswith(prefix)
+        ]
+
+    assert consistency("ALERT_RULE#") == [True, True]
+    assert consistency("IDEMPOTENCY#")[-1] is True
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_sent_again_after_a_conflict_uses_another_token() -> None:
+    class BusyClient(RecordingDynamoClient):
+        tokens: list[str]
+
+        def transact_write_items(self, **kwargs: Any) -> dict[str, Any]:
+            self.tokens = [*getattr(self, "tokens", []), kwargs["ClientRequestToken"]]
+            if len(self.tokens) < 3:
+                raise ClientError(
+                    {
+                        "Error": {"Code": "TransactionCanceledException", "Message": "busy"},
+                        "CancellationReasons": [{"Code": "TransactionConflict"}],
+                    },
+                    "TransactWriteItems",
+                )
+            return super().transact_write_items(**kwargs)
+
+    client = BusyClient()
+    repository = make_repository(client)
+    client.seed("LimnopulseDomain", repository._rule_to_item(make_rule()))
+    replacement = make_rule(rule_id="rule_new", replaces_rule_id="rule_1")
+
+    await repository.replace_rule(
+        "tnt_1", "rule_1", 1, replacement, "replace-request-1", "a" * 64, audit_context()
+    )
+
+    first = sha256(f"tnt_1\0replace-request-1\0{'a' * 64}".encode()).hexdigest()[:36]
+    assert client.tokens[0] == first
+    assert len(set(client.tokens)) == 3
+    assert all(len(token) == 36 for token in client.tokens)
