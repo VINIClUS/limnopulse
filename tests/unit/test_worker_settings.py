@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from limnopulse_core.adapters.aws_clients import aws_client_kwargs
 from limnopulse_core.domain.billing import EnforcementMode
-from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
+from limnopulse_workers.admin import billing, telemetry_quarantine, telemetry_replay
 from limnopulse_workers.settings import (
     WorkerSettings,
     dynamodb_client_kwargs,
@@ -221,6 +221,7 @@ def test_client_kwargs_wrap_the_core_helper_with_each_service_endpoint(
 
 
 OPERATOR_COMMANDS: dict[str, tuple[Callable[..., int], list[str]]] = {
+    "billing": (billing.main, ["preflight"]),
     "telemetry_replay": (telemetry_replay.main, ["dead-letters"]),
     "telemetry_quarantine": (telemetry_quarantine.main, ["list", "--tenant", "tnt_local_001"]),
 }
