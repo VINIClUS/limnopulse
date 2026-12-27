@@ -25,9 +25,9 @@ the process list. They need bash or zsh.
 
 ## Workflows
 
-The definitions are `ops/novu/workflows/alert-warning.json` and `alert-critical.json`. Change them in
-the repository, never in the dashboard. `scripts/dev/novu_workflows.py` acts on the environment that
-owns the key.
+The definitions are `ops/novu/workflows/alert-warning.json`, `alert-critical.json` and
+`billing-notice.json`. Change them in the repository, never in the dashboard.
+`scripts/dev/novu_workflows.py` acts on the environment that owns the key.
 
 1. With the **Development** key, apply the definitions and check them:
 
@@ -159,6 +159,10 @@ Do not edit a delivery row to force another send, and do not trigger by hand wit
 event stays visible in the panel. After you fix the cause, tell the affected tenant through the usual
 contact if the alert still matters.
 
+A delivery with kind `billing` has no alert event. If it is a `stop_due` notice and nobody was
+reached, nothing stops, and the worker opens a new round at a later reconciliation. Fix the cause and
+watch the results `undelivered` and `no_member` of `billing_notices_total`.
+
 ## Key rotation
 
 Novu can hold two keys during a rotation. The old one stays valid until you delete it.
@@ -240,7 +244,12 @@ Retention is still open in [the PII backlog](../backlog/notification-pii-retenti
 2. If one channel is at fault, disable its integration in Novu and keep the relay running instead.
 3. If a workflow is at fault, revert its definition in the repository, then apply, publish and check.
 4. If the release is at fault, promote the previous one with the `rollback` label. This works between
-   releases that both deliver through Novu.
+   releases that both deliver through Novu. Once `enforce` has written notices, do not promote a relay
+   that does not know billing while a billing intent is pending, or a billing delivery is pending or
+   accepted. It reports an error for each of them and never closes them, and some hundreds of them can
+   keep a new alert from being sent. Fix forward, or set the worker to `audit`, wait for the pass that
+   withdraws the notices, let the present relay close the intents and their deliveries (an accepted
+   one can take about 6 hours), and only then promote the older one.
 5. Resume the relay, then the evaluator, and confirm that a controlled alert reaches `confirmed`.
 
 A rollback to `main-4b11b91` or earlier crosses the cutover, and an image change alone is not enough:

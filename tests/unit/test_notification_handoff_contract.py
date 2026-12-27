@@ -13,6 +13,9 @@ from scripts.dev import novu_workflows
 DEFINITIONS = {item["workflowId"]: item for item in novu_workflows.load_definitions()}
 VECTORS = json.loads(exporter.OUTPUT_PATH.read_text(encoding="utf-8"))["vectors"]
 IDENTITY_FIELD = st.text(min_size=1).filter(lambda value: "\0" not in value)
+ALERT_WORKFLOWS = sorted(
+    workflow for workflow, item in DEFINITIONS.items() if "billing" not in item["tags"]
+)
 LIQUID = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
 
 
@@ -51,7 +54,12 @@ def test_templates_use_declared_variables_and_single_quotes(workflow_id: str) ->
             assert set(re.findall(r"payload\.(\w+)", expression)) <= declared
 
 
-@pytest.mark.parametrize("workflow_id", sorted(DEFINITIONS))
+def test_every_workflow_that_is_not_a_billing_one_is_an_alert() -> None:
+    assert ALERT_WORKFLOWS == ["alert-critical", "alert-warning"]
+    assert all(DEFINITIONS[workflow]["tags"] == ["alerts"] for workflow in ALERT_WORKFLOWS)
+
+
+@pytest.mark.parametrize("workflow_id", ALERT_WORKFLOWS)
 def test_email_bodies_escape_free_text(workflow_id: str) -> None:
     email = next(
         step for step in DEFINITIONS[workflow_id]["steps"] if step["type"] == "email"

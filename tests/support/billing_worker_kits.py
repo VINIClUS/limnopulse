@@ -21,13 +21,14 @@ from limnopulse_core.domain.billing import (
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_workers.admin import billing
 from limnopulse_workers.services.billing_messages import MessageAction
+from limnopulse_workers.services.billing_notices import RelayedNotices
 from limnopulse_workers.services.billing_outcomes import PassResult
 from tests.support.billing_dynamo_kits import DynamoWorld
 from tests.support.billing_dynamo_subject import DynamoBillingStore
+from tests.support.billing_notice_stages import DynamoNoticeStage, IssuingNotices
 from tests.support.billing_strategies import CUSTOMER, TENANT, day, invoice, subscription
 from tests.support.billing_worker_world import (
     BillingWorkerWorld,
-    IssuingNotices,
     billing_event,
     queue_message,
 )
@@ -124,6 +125,9 @@ async def a_debt_ends_in_an_announced_stop(world: DynamoWorld) -> None:
     store = world.store()
     worker = _worker(store)
     await _linked_trial(store)
+    stage = DynamoNoticeStage(store)
+    stage.set_member(TENANT, "ana", "active")
+    worker.notices = RelayedNotices(stage.outbox, worker.metrics)
     worker.show(subscription(FIRST_PAID, SECOND_OPEN))
     statuses = []
     for number in (5, 12, 23, 25, 26):
@@ -132,6 +136,10 @@ async def a_debt_ends_in_an_announced_stop(world: DynamoWorld) -> None:
         account = await store.get_billing_account(TENANT)
         assert account is not None
         statuses.append(effective_status(account.facts, worker.now))
+        for stored in await stage.outbox.list_intents(TENANT):
+            if not stored.expanded:
+                stage.expand(stored.intent, ("ana",))
+                stage.set_delivery(stored.intent, "ana", "accepted", worker.now)
 
     assert statuses == [
         BillingStatus.GRACE,

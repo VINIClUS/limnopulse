@@ -50,9 +50,13 @@ type Handoff struct {
 	WindowStart   time.Time
 	WindowEnd     time.Time
 	URL           string
+	Billing       BillingContent
 }
 
 func NewHandoff(source AlertSource, links WebLinks) (Handoff, error) {
+	if source.Kind == NotificationKindBilling {
+		return Handoff{}, errors.New("a billing notification is not an alert")
+	}
 	deliveryID, err := NewDeliveryID(source.EventID, source.Kind, source.RecipientID)
 	if err != nil {
 		return Handoff{}, err
@@ -107,12 +111,9 @@ const (
 )
 
 func BuildAlertEventURL(links WebLinks, tenantID, eventID string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(links.BaseURL))
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" {
-		return "", errors.New("invalid Limnopulse web URL")
-	}
-	if parsed.Scheme != "https" && (!links.AllowInsecure || parsed.Scheme != "http") {
-		return "", errors.New("limnopulse web URL must use HTTPS")
+	base, err := webBase(links)
+	if err != nil {
+		return "", err
 	}
 	if err := validateIdentityField("tenant ID", tenantID); err != nil {
 		return "", err
@@ -120,8 +121,18 @@ func BuildAlertEventURL(links WebLinks, tenantID, eventID string) (string, error
 	if err := validateIdentityField("event ID", eventID); err != nil {
 		return "", err
 	}
-	return parsed.Scheme + "://" + parsed.Host + strings.TrimSuffix(parsed.EscapedPath(), "/") +
-		"/tenants/" + url.PathEscape(tenantID) + "/alert-events/" + url.PathEscape(eventID), nil
+	return base + "/tenants/" + url.PathEscape(tenantID) + "/alert-events/" + url.PathEscape(eventID), nil
+}
+
+func webBase(links WebLinks) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(links.BaseURL))
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" {
+		return "", errors.New("invalid Limnopulse web URL")
+	}
+	if parsed.Scheme != "https" && (!links.AllowInsecure || parsed.Scheme != "http") {
+		return "", errors.New("limnopulse web URL must use HTTPS")
+	}
+	return parsed.Scheme + "://" + parsed.Host + strings.TrimSuffix(parsed.EscapedPath(), "/"), nil
 }
 
 func roundObservedValue(value, threshold float64) float64 {

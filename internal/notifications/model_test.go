@@ -25,7 +25,7 @@ func TestNotificationEnumsExposeOnlyContractValues(t *testing.T) {
 		{
 			name: "notification kinds",
 			got:  stringsOf(NotificationKinds()),
-			want: []string{"opening", "recovery"},
+			want: []string{"opening", "recovery", "billing"},
 		},
 		{
 			name: "severities",

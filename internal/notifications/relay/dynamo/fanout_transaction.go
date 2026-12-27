@@ -89,19 +89,23 @@ func (store Store) deliveryMutation(
 	attributes := map[string]any{
 		"entity_type": "notification_delivery", "relay_schema_version": notifications.RelaySchemaVersion,
 		"tenant_id": delivery.TenantID, "outbox_id": delivery.OutboxID, "delivery_id": delivery.DeliveryID,
-		"event_id": delivery.EventID, "rule_id": delivery.RuleID, "kind": string(delivery.Kind),
+		"kind":         string(delivery.Kind),
 		"recipient_id": delivery.RecipientID, "state": string(notifications.DeliveryStatePending),
 		"delivery_revision": int64(1), "attempt_count": 0, "created_at": createdAt, "updated_at": createdAt,
-		"intent_created_at":       work.CreatedAt.UTC().Format(fixedUTCLayout),
-		"evaluation_window_start": work.Evaluation.WindowStart.UTC().Format(fixedUTCLayout),
-		"evaluation_window_end":   work.Evaluation.WindowEnd.UTC().Format(fixedUTCLayout),
-		"evaluated_at":            work.Evaluation.EvaluatedAt.UTC().Format(fixedUTCLayout),
-		"available_at":            availableAt.UTC().Format(fixedUTCLayout),
-		"relay_work_kind":         string(notifications.WorkKindDelivery),
-		"relay_gsi_pk":            index.PartitionKey, "relay_gsi_sk": index.SortKey,
+		"intent_created_at": work.CreatedAt.UTC().Format(fixedUTCLayout),
+		"available_at":      availableAt.UTC().Format(fixedUTCLayout),
+		"relay_work_kind":   string(notifications.WorkKindDelivery),
+		"relay_gsi_pk":      index.PartitionKey, "relay_gsi_sk": index.SortKey,
 	}
-	if work.Evaluation.Value != nil {
-		attributes["evaluation_value"] = *work.Evaluation.Value
+	if delivery.Kind != notifications.NotificationKindBilling {
+		attributes["event_id"] = delivery.EventID
+		attributes["rule_id"] = delivery.RuleID
+		attributes["evaluation_window_start"] = work.Evaluation.WindowStart.UTC().Format(fixedUTCLayout)
+		attributes["evaluation_window_end"] = work.Evaluation.WindowEnd.UTC().Format(fixedUTCLayout)
+		attributes["evaluated_at"] = work.Evaluation.EvaluatedAt.UTC().Format(fixedUTCLayout)
+		if work.Evaluation.Value != nil {
+			attributes["evaluation_value"] = *work.Evaluation.Value
+		}
 	}
 	if delivery.Kind == notifications.NotificationKindRecovery {
 		attributes["depends_on_outbox_id"] = delivery.DependsOnOutboxID

@@ -30,6 +30,7 @@ from limnopulse_core.adapters.billing_keys import BILLING_PROVIDER_KEY
 from limnopulse_core.adapters.dynamodb_billing import DynamoBillingRepository
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.adapters.sqs_work_queue import SqsWorkQueue
+from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.domain.billing_audit import BillingAuditActor
 from limnopulse_workers.billing_loop import (
     IDLE_WAIT_SECONDS,
@@ -40,8 +41,15 @@ from limnopulse_workers.billing_loop import (
     no_liveness,
 )
 from limnopulse_workers.billing_metrics import StructuredLogBillingMetrics
+from limnopulse_workers.billing_notice_outbox import DynamoBillingNoticeOutbox
 from limnopulse_workers.billing_provider import compose_provider
 from limnopulse_workers.services.billing_messages import BillingEventProcessor, RetrySchedule
+from limnopulse_workers.services.billing_notices import (
+    AuditedNotices,
+    BillingNotices,
+    NoticeOutbox,
+    RelayedNotices,
+)
 from limnopulse_workers.services.billing_outcomes import BillingMetrics
 from limnopulse_workers.services.billing_pass import BillingPass
 from limnopulse_workers.services.billing_reconciler import (
@@ -49,8 +57,6 @@ from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_TIMEOUT_SECONDS,
     SAVE_ALLOWANCE,
     EvidenceSource,
-    NoStopNotices,
-    StopNotices,
     TenantReconciler,
 )
 from limnopulse_workers.services.billing_recount import AuditOrigin, UsageRecounter
@@ -152,30 +158,44 @@ def _event_queue(
     return SqsWorkQueue(client=sqs, queue_url=settings.billing_events_queue_url)
 
 
+def _notices(
+    mode: EnforcementMode, outbox: NoticeOutbox, metrics: BillingMetrics
+) -> BillingNotices:
+    if mode is EnforcementMode.ENFORCE:
+        return RelayedNotices(outbox, metrics)
+    return AuditedNotices(outbox, metrics)
+
+
 def build_worker(
     settings: BillingWorkerSettings,
     *,
     provider: EvidenceSource | None,
     livemode: bool = False,
-    notices: StopNotices | None = None,
+    notices: BillingNotices | None = None,
     client_factory: Callable[..., Any] = boto3.client,
     metrics: BillingMetrics | None = None,
     clock: Callable[[], datetime] = utc_now,
     liveness: Callable[[], None] = no_liveness,
 ) -> BillingWorkerLoop:
     recorded = metrics or StructuredLogBillingMetrics()
+    dynamodb = _dynamodb_client(settings, client_factory)
     store = DynamoBillingRepository(
         settings.dynamodb_domain_table,
-        _dynamodb_client(settings, client_factory),
+        dynamodb,
         audit_table_name=settings.dynamodb_audit_table,
         clock=clock,
+    )
+    announced = notices or _notices(
+        settings.billing_enforcement,
+        DynamoBillingNoticeOutbox(settings.dynamodb_domain_table, dynamodb, clock=clock),
+        recorded,
     )
 
     def reconciler(source: str) -> TenantReconciler:
         return TenantReconciler(
             store,
             provider,
-            notices or NoStopNotices(),
+            announced,
             origin=AuditOrigin(BillingAuditActor.WORKER, ACTOR_ID, source),
             metrics=recorded,
             clock=clock,

@@ -1,0 +1,362 @@
+{
+  "schema_version": 1,
+  "vectors": [
+    {
+      "name": "trial_ending_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "trial_ending",
+        "caused_at": "2027-01-15T00:00:00Z",
+        "round": 1,
+        "effective_at": "2027-01-15T00:00:00Z",
+        "send_until": "2027-01-15T00:00:00Z",
+        "created_at": "2027-01-12T06:30:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_4287a1902f2e9bf23361cb744fe5a2c5c94e7c8f6698be4d04c80b44c3a856ea",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_4287a1902f2e9bf23361cb744fe5a2c5c94e7c8f6698be4d04c80b44c3a856ea",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_4287a1902f2e9bf23361cb744fe5a2c5c94e7c8f6698be4d04c80b44c3a856ea",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "trial_ending",
+        "billing_caused_at": "2027-01-15T00:00:00.000000000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-01-15T00:00:00.000000000Z",
+        "billing_send_until": "2027-01-15T00:00:00.000000000Z",
+        "created_at": "2027-01-12T06:30:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-01-12T06:30:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#44",
+        "relay_gsi_sk": "INTENT#2027-01-12T06:30:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfNDI4N2ExOTAyZjJlOWJmMjMzNjFjYjc0NGZlNWEyYzVjOTRlN2M4ZjY2OThiZTRkMDRjODBiNDRjM2E4NTZlYQ"
+      },
+      "delivery_id": "del_c8f2d28580b8b58db7f2817ba1f046d70f898eb074a6fac681de38f0a8bc6bed",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "trial_ending",
+          "date": "15/01/2027 00:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_c8f2d28580b8b58db7f2817ba1f046d70f898eb074a6fac681de38f0a8bc6bed"
+      }
+    },
+    {
+      "name": "paid_period_ending_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "paid_period_ending",
+        "caused_at": "2027-02-28T23:59:59.999999Z",
+        "round": 1,
+        "effective_at": "2027-02-28T23:59:59.999999Z",
+        "send_until": "2027-02-28T23:59:59.999999Z",
+        "created_at": "2027-02-26T00:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_3aa15ea2fdc73c6bc04ba4cb66103efb2c5df2f9266ae1cfc5d44b2ac90a1b62",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_3aa15ea2fdc73c6bc04ba4cb66103efb2c5df2f9266ae1cfc5d44b2ac90a1b62",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_3aa15ea2fdc73c6bc04ba4cb66103efb2c5df2f9266ae1cfc5d44b2ac90a1b62",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "paid_period_ending",
+        "billing_caused_at": "2027-02-28T23:59:59.999999000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-02-28T23:59:59.999999000Z",
+        "billing_send_until": "2027-02-28T23:59:59.999999000Z",
+        "created_at": "2027-02-26T00:00:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-02-26T00:00:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#32",
+        "relay_gsi_sk": "INTENT#2027-02-26T00:00:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfM2FhMTVlYTJmZGM3M2M2YmMwNGJhNGNiNjYxMDNlZmIyYzVkZjJmOTI2NmFlMWNmYzVkNDRiMmFjOTBhMWI2Mg"
+      },
+      "delivery_id": "del_d225e8bc774b28f8aed434908dca04096438137de371649d7292039b2f80f2a3",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "paid_period_ending",
+          "date": "28/02/2027 23:59 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_d225e8bc774b28f8aed434908dca04096438137de371649d7292039b2f80f2a3"
+      }
+    },
+    {
+      "name": "payment_failed_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "payment_failed",
+        "caused_at": "2027-03-01T12:00:00.000001Z",
+        "round": 1,
+        "effective_at": "2027-03-08T12:00:00.000001Z",
+        "send_until": "2027-03-08T12:00:00.000001Z",
+        "created_at": "2027-03-01T12:00:01Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_fa15cd05405beb845b63165c46b53b09d20e83af7a1c1d4f7152afbdfb3b1f0e",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_fa15cd05405beb845b63165c46b53b09d20e83af7a1c1d4f7152afbdfb3b1f0e",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_fa15cd05405beb845b63165c46b53b09d20e83af7a1c1d4f7152afbdfb3b1f0e",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "payment_failed",
+        "billing_caused_at": "2027-03-01T12:00:00.000001000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-03-08T12:00:00.000001000Z",
+        "billing_send_until": "2027-03-08T12:00:00.000001000Z",
+        "created_at": "2027-03-01T12:00:01.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-03-01T12:00:01.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#47",
+        "relay_gsi_sk": "INTENT#2027-03-01T12:00:01.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfZmExNWNkMDU0MDViZWI4NDViNjMxNjVjNDZiNTNiMDlkMjBlODNhZjdhMWMxZDRmNzE1MmFmYmRmYjNiMWYwZQ"
+      },
+      "delivery_id": "del_d6d30e9b929d8b5a774018eaf1fc6c57d5968a6491c9557530235c95f758fc47",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "payment_failed",
+          "date": "08/03/2027 12:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_d6d30e9b929d8b5a774018eaf1fc6c57d5968a6491c9557530235c95f758fc47"
+      }
+    },
+    {
+      "name": "restricted_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "restricted",
+        "caused_at": "2027-03-08T12:00:00Z",
+        "round": 1,
+        "effective_at": "2027-03-22T12:00:00Z",
+        "send_until": "2027-03-19T12:00:00Z",
+        "created_at": "2027-03-08T18:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_b2331802668bece351334088ae7281591e33acab36b7962a7796be305fa8f02d",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_b2331802668bece351334088ae7281591e33acab36b7962a7796be305fa8f02d",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_b2331802668bece351334088ae7281591e33acab36b7962a7796be305fa8f02d",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "restricted",
+        "billing_caused_at": "2027-03-08T12:00:00.000000000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-03-22T12:00:00.000000000Z",
+        "billing_send_until": "2027-03-19T12:00:00.000000000Z",
+        "created_at": "2027-03-08T18:00:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-03-08T18:00:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#44",
+        "relay_gsi_sk": "INTENT#2027-03-08T18:00:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfYjIzMzE4MDI2NjhiZWNlMzUxMzM0MDg4YWU3MjgxNTkxZTMzYWNhYjM2Yjc5NjJhNzc5NmJlMzA1ZmE4ZjAyZA"
+      },
+      "delivery_id": "del_0429b35992c9fc7f24da381ec0a2f70d790d9d4fae18f11c91b41d7c03e6ab18",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "restricted",
+          "date": "22/03/2027 12:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_0429b35992c9fc7f24da381ec0a2f70d790d9d4fae18f11c91b41d7c03e6ab18"
+      }
+    },
+    {
+      "name": "stop_due_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "stop_due",
+        "caused_at": "2027-03-22T12:00:00Z",
+        "round": 1,
+        "effective_at": "2027-03-22T18:00:00Z",
+        "send_until": "2027-03-22T18:00:00Z",
+        "created_at": "2027-03-19T18:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_a68f667b89bbe999c4b31dd9c967bd9c812f2aab684340629d634eb79b88af7c",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_a68f667b89bbe999c4b31dd9c967bd9c812f2aab684340629d634eb79b88af7c",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_a68f667b89bbe999c4b31dd9c967bd9c812f2aab684340629d634eb79b88af7c",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "stop_due",
+        "billing_caused_at": "2027-03-22T12:00:00.000000000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-03-22T18:00:00.000000000Z",
+        "billing_send_until": "2027-03-22T18:00:00.000000000Z",
+        "created_at": "2027-03-19T18:00:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-03-19T18:00:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#15",
+        "relay_gsi_sk": "INTENT#2027-03-19T18:00:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfYTY4ZjY2N2I4OWJiZTk5OWM0YjMxZGQ5Yzk2N2JkOWM4MTJmMmFhYjY4NDM0MDYyOWQ2MzRlYjc5Yjg4YWY3Yw"
+      },
+      "delivery_id": "del_5361a1ed8805c30bd08b94191222be3d831c2468c7348e284f4b57f69ead08e5",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "stop_due",
+          "date": "22/03/2027 18:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_5361a1ed8805c30bd08b94191222be3d831c2468c7348e284f4b57f69ead08e5"
+      }
+    },
+    {
+      "name": "stop_due_round_12",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "stop_due",
+        "caused_at": "2027-03-22T12:00:00Z",
+        "round": 12,
+        "effective_at": "2027-03-28T18:00:00Z",
+        "send_until": "2027-03-28T18:00:00Z",
+        "created_at": "2027-03-25T18:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_44f6508f330e292a25a159585cc28c683a751a21f661a52f6117fa8d4e598fe9",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_44f6508f330e292a25a159585cc28c683a751a21f661a52f6117fa8d4e598fe9",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_44f6508f330e292a25a159585cc28c683a751a21f661a52f6117fa8d4e598fe9",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "stop_due",
+        "billing_caused_at": "2027-03-22T12:00:00.000000000Z",
+        "billing_round": 12,
+        "billing_effective_at": "2027-03-28T18:00:00.000000000Z",
+        "billing_send_until": "2027-03-28T18:00:00.000000000Z",
+        "created_at": "2027-03-25T18:00:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-03-25T18:00:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#10",
+        "relay_gsi_sk": "INTENT#2027-03-25T18:00:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfNDRmNjUwOGYzMzBlMjkyYTI1YTE1OTU4NWNjMjhjNjgzYTc1MWEyMWY2NjFhNTJmNjExN2ZhOGQ0ZTU5OGZlOQ"
+      },
+      "delivery_id": "del_1c3550f2af23f3375a8f3cb6b0bda0f7a82fc980b6cfd05aaf364707624cfd2e",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "stop_due",
+          "date": "28/03/2027 18:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_1c3550f2af23f3375a8f3cb6b0bda0f7a82fc980b6cfd05aaf364707624cfd2e"
+      }
+    },
+    {
+      "name": "stopped_round_1",
+      "input": {
+        "tenant_id": "tnt_1",
+        "recipient_id": "user_01",
+        "step": "stopped",
+        "caused_at": "2027-12-31T21:00:00Z",
+        "round": 1,
+        "effective_at": "2027-12-31T21:00:00Z",
+        "send_until": "2028-01-30T21:00:00Z",
+        "created_at": "2027-12-31T21:00:00Z",
+        "web_url": "https://limnopulse.com"
+      },
+      "outbox_id": "outbox_billing_417da2ae327a670882f9be19e8235ee4bf23362ff314949ff77fbe0823f95bd1",
+      "record": {
+        "PK": "TENANT#tnt_1",
+        "SK": "NOTIFICATION_OUTBOX#outbox_billing_417da2ae327a670882f9be19e8235ee4bf23362ff314949ff77fbe0823f95bd1",
+        "entity_type": "notification_outbox",
+        "outbox_id": "outbox_billing_417da2ae327a670882f9be19e8235ee4bf23362ff314949ff77fbe0823f95bd1",
+        "tenant_id": "tnt_1",
+        "kind": "billing",
+        "status": "ready",
+        "billing_step": "stopped",
+        "billing_caused_at": "2027-12-31T21:00:00.000000000Z",
+        "billing_round": 1,
+        "billing_effective_at": "2027-12-31T21:00:00.000000000Z",
+        "billing_send_until": "2028-01-30T21:00:00.000000000Z",
+        "created_at": "2027-12-31T21:00:00.000000000Z",
+        "relay_schema_version": 3,
+        "expansion_status": "pending",
+        "available_at": "2027-12-31T21:00:00.000000000Z",
+        "relay_work_kind": "INTENT",
+        "relay_gsi_pk": "NOTIFICATION_RELAY#V1#BUCKET#19",
+        "relay_gsi_sk": "INTENT#2027-12-31T21:00:00.000000000Z#dG50XzE#b3V0Ym94X2JpbGxpbmdfNDE3ZGEyYWUzMjdhNjcwODgyZjliZTE5ZTgyMzVlZTRiZjIzMzYyZmYzMTQ5NDlmZjc3ZmJlMDgyM2Y5NWJkMQ"
+      },
+      "delivery_id": "del_3d3cd131167ee327bfb8130815759d0fd4f0390fc71dddc1d774c97793d4516d",
+      "trigger": {
+        "name": "billing-notice",
+        "to": {
+          "subscriberId": "sub_ae781adca72a047f5ba39070f85e6c798c96f17c5e9921f5aa7d7cfe57026ab0"
+        },
+        "payload": {
+          "kind": "billing",
+          "step": "stopped",
+          "date": "31/12/2027 21:00 UTC",
+          "tenantId": "tnt_1",
+          "url": "https://limnopulse.com/settings/billing"
+        },
+        "transactionId": "del_3d3cd131167ee327bfb8130815759d0fd4f0390fc71dddc1d774c97793d4516d"
+      }
+    }
+  ]
+}

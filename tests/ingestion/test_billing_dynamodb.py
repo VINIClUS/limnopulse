@@ -13,6 +13,8 @@ from tests.support.billing_dynamo_kits import (
     concurrent_creates_stop_at_the_limit,
     concurrent_releases_all_succeed,
 )
+from tests.support.billing_notice_kits import NOTICE_OUTBOX_CONTRACT
+from tests.support.billing_notice_stages import DynamoNoticeStage, NoticeStage
 from tests.support.billing_worker_kits import BILLING_WORKER_SCENARIOS
 from tests.support.ingestion_harness import IngestionTables, dynamodb_client, table_pair
 
@@ -45,6 +47,14 @@ async def test_the_worker_on_dynamodb_local(
     scenario: Callable[[DynamoWorld], Awaitable[None]], ingestion_tables: IngestionTables
 ) -> None:
     await scenario(_world(ingestion_tables))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", NOTICE_OUTBOX_CONTRACT, ids=lambda item: item.__name__)
+async def test_the_notice_outbox_on_dynamodb_local(
+    scenario: Callable[[NoticeStage], Awaitable[None]], ingestion_tables: IngestionTables
+) -> None:
+    await scenario(DynamoNoticeStage(_world(ingestion_tables).store()))
 
 
 @pytest.mark.asyncio

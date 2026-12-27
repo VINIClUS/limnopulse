@@ -3,8 +3,13 @@ from pathlib import Path
 
 import pytest
 
+from limnopulse_workers.billing_notice_outbox import REACHED_STATES, SETTLED_STATES
+from limnopulse_workers.services.billing_notices import RelayedNotices
 from tests.formal.test_tla_conformance_credentials import FORMAL, pair_set, spec_text, string_set
 from tests.formal.test_tla_conformance_provisioning import action_body, config_constants
+from tests.support.billing_notice_stages import InMemoryNoticeOutbox
+from tests.support.billing_strategies import TENANT, day, trial_account
+from tests.support.billing_worker_world import RecordingBillingMetrics
 
 SPEC = FORMAL / "NotificationHandoff.tla"
 NOTIFICATIONS = Path(__file__).resolve().parents[2] / "internal" / "notifications"
@@ -117,13 +122,92 @@ def test_a_repeated_attempt_passes_through_the_lookup() -> None:
 
 
 def test_the_plan_checks_the_opening_the_incident_and_then_the_membership() -> None:
-    plan = go_function("PlanHandoff", go_source("relay/dynamo/handoff.go"))
-    steps = ("openingState(", "StaleAfterResolution(", "membershipActive(")
+    source = go_source("relay/dynamo/handoff.go")
+    plan = go_function("planAlert", source) + go_function("planForMember", source)
+    steps = ("openingState(", "StaleAfterResolution(", "planForMember(", "membershipActive(")
     guards = ("OpeningGuard", "ResolvedGuard", "MembershipGuard")
     body = action_body(SPEC, "Plan")
 
     assert [plan.index(step) for step in steps] == sorted(plan.index(step) for step in steps)
     assert [body.index(guard) for guard in guards] == sorted(body.index(guard) for guard in guards)
+
+
+def test_every_kind_has_its_plan_and_an_unknown_one_has_none() -> None:
+    plan = go_function("PlanHandoff", go_source("relay/dynamo/handoff.go"))
+    kinds = go_strings("NotificationKind", go_source("model.go"))
+    cases = re.findall(r"case ([^\n]+):\s+return store\.(\w+)\(", plan)
+    planned = {
+        kinds[name]: function
+        for names, function in cases
+        for name in re.findall(r"NotificationKind\w+", names)
+    }
+
+    assert planned == {
+        "opening": "planAlert",
+        "recovery": "planAlert",
+        "billing": "planBilling",
+    }
+    assert set(planned) == set(kinds.values())
+    assert "relay.ErrInvalidSource" in plan.split("default:")[1]
+
+
+def test_a_billing_plan_reads_the_notice_again_and_the_membership_last() -> None:
+    plan = go_function("planBilling", go_source("relay/dynamo/billing.go"))
+    silenced = go_function("SilencedBy", go_source("billing.go"))
+    steps = ("loadBillingNotice(", "SilencedBy(now)", "planForMember(")
+    body = action_body(SPEC, "Plan")
+
+    assert [plan.index(step) for step in steps] == sorted(plan.index(step) for step in steps)
+    assert "getConsistent(" in go_function(
+        "loadBillingNotice", go_source("relay/dynamo/billing.go")
+    )
+    assert silenced.index("CancelledAt") < silenced.index("SendUntil")
+    guards = ("WithdrawnGuard", "ExpiredGuard", "MembershipGuard")
+    assert [body.index(guard) for guard in guards] == sorted(body.index(guard) for guard in guards)
+
+
+def test_the_worker_counts_and_retries_with_the_states_of_the_spec() -> None:
+    assert string_set(SPEC, "ReachedStates") == REACHED_STATES
+    assert string_set(SPEC, "TerminalStates") == SETTLED_STATES
+    assert string_set(SPEC, "UnreachedStates") == SETTLED_STATES - REACHED_STATES
+
+
+OUTCOMES = [
+    (state, silenced)
+    for state in SETTLED_STATES | {"pending", "accepted"}
+    for silenced in ("", "withdrawn", "expired")
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "silenced"), sorted(OUTCOMES))
+async def test_the_worker_records_and_opens_a_round_only_where_the_spec_does(
+    state: str, silenced: str
+) -> None:
+    stage = InMemoryNoticeOutbox()
+    account = trial_account(customer=None)
+    stage.set_account_version(TENANT, account.version)
+    stage.set_member(TENANT, "ana", "active")
+    notices = RelayedNotices(stage, RecordingBillingMetrics())
+    assert await notices.announce(account, day(25), facts_are_current=True) is None
+    (first,) = await stage.list_intents(TENANT)
+    stage.expand(first.intent, ("ana",))
+    accepted = day(25.1) if state in REACHED_STATES else None
+    stage.set_delivery(first.intent, "ana", state, accepted)
+    if silenced == "withdrawn":
+        await stage.cancel_intent(first.intent, day(25.2), account_version=account.version)
+    seen_at = first.intent.send_until if silenced == "expired" else day(25.5)
+
+    recorded = await notices.announce(account, seen_at, facts_are_current=True)
+
+    reached = state in string_set(SPEC, "ReachedStates")
+    unreached = state in string_set(SPEC, "UnreachedStates")
+    over = silenced == "withdrawn" or unreached or (silenced == "expired" and not reached)
+    rounds = {found.intent.round for found in await stage.list_intents(TENANT)}
+    assert (recorded is not None) == (reached and silenced != "withdrawn")
+    assert rounds == ({1, 2} if over else {1})
+    assert "NoticeGuard => state[d] \\in ReachedStates" in action_body(SPEC, "RecordNotice")
+    assert "RoundGuard => FirstRoundIsOver" in action_body(SPEC, "OpenRetry")
 
 
 def test_a_lease_is_taken_only_when_free_or_expired() -> None:
@@ -138,7 +222,7 @@ def test_every_passing_configuration_enables_every_guard(path: Path) -> None:
     guards = set(re.findall(r"^\s+(\w+Guard),?$", spec_text(SPEC), flags=re.MULTILINE))
     constants = config_constants(path)
 
-    assert len(guards) == 11
+    assert len(guards) == 15
     assert {constants[guard] for guard in guards} == {"TRUE"}
 
 

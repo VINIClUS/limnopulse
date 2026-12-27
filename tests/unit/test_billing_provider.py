@@ -32,10 +32,10 @@ from limnopulse_workers.services.billing_outcomes import (
     PassResult,
 )
 from tests.support.billing_fakes import RETRYABLE_PROVIDER_ERRORS
+from tests.support.billing_notice_stages import IssuingNotices
 from tests.support.billing_strategies import TENANT, day, invoice, subscription, trial_account
 from tests.support.billing_worker_world import (
     BillingWorkerWorld,
-    IssuingNotices,
     billing_event,
     queue_message,
 )

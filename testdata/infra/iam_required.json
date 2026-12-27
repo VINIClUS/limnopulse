@@ -1354,6 +1354,11 @@
   ],
   "billing_worker": [
     [
+      "dynamodb:ConditionCheckItem",
+      "table",
+      []
+    ],
+    [
       "dynamodb:GetItem",
       "table",
       []
@@ -1370,6 +1375,11 @@
     ],
     [
       "dynamodb:Query",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:UpdateItem",
       "table",
       []
     ],

@@ -79,6 +79,7 @@ type Work struct {
 	LeaseEpoch         int64
 	LeaseExpiresAt     time.Time
 	Evaluation         EvaluationSnapshot
+	Billing            notifications.BillingNotice
 	Delivery           notifications.DeliveryProgress
 }
 

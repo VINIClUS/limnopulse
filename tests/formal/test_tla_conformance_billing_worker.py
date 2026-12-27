@@ -32,9 +32,9 @@ from tests.formal.test_tla_conformance_billing import (
 )
 from tests.formal.test_tla_conformance_credentials import spec_text
 from tests.formal.test_tla_conformance_provisioning import config_constants
+from tests.support.billing_notice_stages import IssuingNotices
 from tests.support.billing_worker_world import (
     BillingWorkerWorld,
-    IssuingNotices,
     billing_event,
     queue_message,
 )
@@ -121,7 +121,9 @@ class System:
         self.faults = faults
         self.differential = Differential(MODULE, CONSTANTS)
         self.model = self.differential.start()
-        self.base = BillingWorkerWorld(notices=IssuingNotices())
+        notices = IssuingNotices()
+        self.base = BillingWorkerWorld(notices=notices)
+        notices.clock = self.base.clock
         self.reached: Counter[str] = Counter()
         self.queue: list[Message] = []
         self.received: Counter[int] = Counter()
