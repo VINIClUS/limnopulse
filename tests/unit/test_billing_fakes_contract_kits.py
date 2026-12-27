@@ -44,12 +44,15 @@ from tests.support.billing_contract_kits import (
     a_customer_link_is_audited_with_its_write,
     a_first_recount_does_not_lose_a_concurrent_change,
     a_live_event_is_reported_as_live,
+    a_never_paid_subscription_takes_no_plan_change,
     a_new_account_has_no_provider_customer,
     a_new_choice_replaces_the_scheduled_plan_change,
+    a_plan_already_in_effect_needs_no_change,
     a_processed_receipt_is_final_in_a_race,
     a_recount_does_not_lose_a_concurrent_change,
     a_recount_is_audited_with_its_write,
     a_removed_plan_change_is_not_confirmed_again,
+    a_replaced_plan_change_is_not_confirmed_again,
     a_snapshot_version_names_one_content,
     a_subscription_that_never_started_is_left_out,
     a_write_with_a_recorded_event_changes_nothing,
@@ -63,6 +66,7 @@ from tests.support.billing_contract_kits import (
     an_ended_subscription_takes_no_plan_change,
     an_upgrade_starts_at_most_a_minute_ahead,
     an_upgrade_starts_at_once,
+    an_upgrade_waits_for_an_uncollectible_debt,
     an_upgrade_waits_for_the_debt,
     changes_keep_a_counter_initialized_and_versioned,
     checkout_key_belongs_to_one_tenant,
@@ -220,7 +224,7 @@ class _Subject:
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> billing.SubscriptionFacts:
         paid = billing.InvoiceState.PAID
-        start = (self.provider.now - day(0)) / timedelta(days=1)
+        start = (self.provider.now.replace(microsecond=0) - day(0)) / timedelta(days=1)
         seeded = subscription(
             invoice(0, paid, first=True, period_end=start + 0.5, settled=start),
             invoice(1, paid, period_end=start + 30, settled=start + 0.5),
@@ -228,6 +232,9 @@ class _Subject:
         )
         self.provider.subscriptions[provider_customer_id] = [seeded]
         return seeded
+
+    async def start_period(self, provider_subscription_id: str, start: datetime) -> None:
+        self.provider.period_starts[provider_subscription_id] = start
 
     async def checkout_is_expired(self, session_id: str) -> bool:
         return self.provider.checkouts[session_id].expires_at <= self.provider.now
@@ -345,6 +352,16 @@ class _RandomNames(_Subject):
 
 def _digest(name: str) -> str:
     return sha256(name.encode()).hexdigest()[:16]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", BILLING_PROVIDER_CONTRACT, ids=lambda item: item.__name__)
+async def test_the_fake_provider_follows_the_contract_between_two_seconds(
+    scenario: Callable[[ProviderSubject], Awaitable[None]],
+) -> None:
+    held = FakeBillingProvider(now=day(60) + timedelta(microseconds=123_456))
+    held.events[(b"{}", "signed")] = EVENT
+    await scenario(_Subject(held))
 
 
 @pytest.mark.asyncio
@@ -1760,6 +1777,46 @@ class RecordsTheKeyOfNoChange(FakeBillingProvider):
         self.plan_changes.setdefault(idempotency_key, request)
 
 
+class IgnoresThePeriodStart(FakeBillingProvider):
+    def _is_immediate(
+        self, request: ports.PlanChangeRequest, current: billing.SubscriptionFacts
+    ) -> bool:
+        self.period_starts.clear()
+        return super()._is_immediate(request, current)
+
+
+class IgnoresAnUpgradeAhead(FakeBillingProvider):
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        _, immediate = self._plan_change(request)
+        if not immediate or request.effective_at <= self.now:
+            await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+
+
+class ConfirmsAReplacedChange(FakeBillingProvider):
+    def _require_in_effect(
+        self,
+        held: ports.PlanChangeRequest,
+        request: ports.PlanChangeRequest,
+        current: billing.SubscriptionFacts,
+    ) -> None:
+        if held != request or current.subscription_id not in self.scheduled:
+            super()._require_in_effect(held, request, current)
+
+
+class CountsOnlyOpenInvoicesAsDebt(FakeBillingProvider):
+    def _require_nothing_owed(self, current: billing.SubscriptionFacts) -> None:
+        if any(item.state is billing.InvoiceState.OPEN for item in current.invoices):
+            super()._require_nothing_owed(current)
+
+
+class ChangesANeverPaidSubscription(FakeBillingProvider):
+    def _require_service(self, current: billing.SubscriptionFacts) -> None:
+        if not current.live:
+            super()._require_service(current)
+
+
 class TruncatesBeforeTheClockCheck(FakeBillingProvider):
     def _plan_change(
         self, request: ports.PlanChangeRequest
@@ -1847,6 +1904,11 @@ class ComparesFractionsOfASecond(FakeBillingProvider):
         (UpgradesOverAScheduledChange, a_new_choice_replaces_the_scheduled_plan_change),
         (ConfirmsARemovedChange, a_removed_plan_change_is_not_confirmed_again),
         (TruncatesBeforeTheClockCheck, an_upgrade_starts_at_most_a_minute_ahead),
+        (IgnoresThePeriodStart, plan_change_follows_the_billing_period),
+        (IgnoresAnUpgradeAhead, an_upgrade_starts_at_most_a_minute_ahead),
+        (ConfirmsAReplacedChange, a_replaced_plan_change_is_not_confirmed_again),
+        (CountsOnlyOpenInvoicesAsDebt, an_upgrade_waits_for_an_uncollectible_debt),
+        (ChangesANeverPaidSubscription, a_never_paid_subscription_takes_no_plan_change),
     ],
 )
 async def test_the_provider_contract_rejects_a_wrong_provider(
@@ -1864,6 +1926,11 @@ async def test_the_provider_contract_rejects_a_wrong_provider(
         (
             RecordsTheKeyOfNoChange,
             a_choice_that_changes_nothing_leaves_its_key_free,
+            "the idempotency key belongs to another request",
+        ),
+        (
+            RecordsTheKeyOfNoChange,
+            a_plan_already_in_effect_needs_no_change,
             "the idempotency key belongs to another request",
         ),
         (

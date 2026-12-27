@@ -424,6 +424,7 @@ def provider_error(code: BillingProviderErrorCode) -> BillingProviderError:
 @dataclass
 class FakeBillingProvider:
     now: datetime = DAY_ZERO
+    period_starts: dict[str, datetime] = field(default_factory=dict)
     customers: dict[str, str] = field(default_factory=dict)
     customer_tenants: dict[str, str] = field(default_factory=dict)
     scheduled: dict[str, PlanChangeRequest] = field(default_factory=dict)
@@ -526,7 +527,7 @@ class FakeBillingProvider:
         current, immediate = self._plan_change(request)
         request = self._in_whole_seconds(request)
         name, target = current.subscription_id, request.target_plan_version_id
-        if not immediate and target == current.plan_version_id and name not in self.scheduled:
+        if target == current.plan_version_id and name not in self.scheduled:
             return
         held = self.plan_changes.get(idempotency_key)
         if held is not None:
@@ -573,7 +574,8 @@ class FakeBillingProvider:
         effective_at = self._in_whole_seconds(request).effective_at
         if effective_at == end:
             return False
-        started = current.created_at <= effective_at < end
+        start = self.period_starts.get(current.subscription_id, current.created_at)
+        started = start <= effective_at < end
         if not (started and request.effective_at <= self.now + timedelta(minutes=1)):
             raise ConflictError("the billing period does not match the plan change")
         return True

@@ -1617,6 +1617,8 @@ class ProviderSubject(Protocol):
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts: ...
 
+    async def start_period(self, provider_subscription_id: str, start: datetime) -> None: ...
+
     async def checkout_is_expired(self, session_id: str) -> bool: ...
 
     async def complete_checkout(self, session_id: str) -> None: ...
@@ -2214,6 +2216,12 @@ async def plan_change_follows_the_billing_period(subject: ProviderSubject) -> No
     await _refuses(subject, naive, ValueError, "naive")
     cheaper = replace(change, target_plan_version_id="starter@1", effective_at=seeded.created_at)
     await _refuses(subject, cheaper, ConflictError, "cheaper")
+    await subject.pass_time()
+    renewed_at = subject.now().replace(microsecond=0)
+    await subject.start_period(seeded.subscription_id, renewed_at)
+    stale = replace(change, target_plan_version_id="pro@1", effective_at=seeded.created_at)
+    await _refuses(subject, stale, ConflictError, "stale")
+    await subject.provider.preview_plan_change(replace(stale, effective_at=renewed_at))
 
 
 async def an_upgrade_starts_at_once(subject: ProviderSubject) -> None:
@@ -2277,6 +2285,17 @@ async def a_choice_that_changes_nothing_leaves_its_key_free(subject: ProviderSub
         assert await subject.scheduled_plan_change(seeded.subscription_id) is None
 
 
+async def a_plan_already_in_effect_needs_no_change(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    kept = replace(change, target_plan_version_id="farm@1", effective_at=seeded.created_at)
+    await subject.provider.schedule_plan_change(kept, idempotency_key="c1")
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+    with pytest.raises(ConflictError):
+        await subject.provider.schedule_plan_change(kept, idempotency_key="c2")
+    assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+
+
 async def plan_change_dates_count_whole_seconds(subject: ProviderSubject) -> None:
     seeded, change = await _paid(subject)
     precise = replace(change, effective_at=change.effective_at + timedelta(milliseconds=500))
@@ -2295,6 +2314,41 @@ async def an_upgrade_starts_at_most_a_minute_ahead(subject: ProviderSubject) -> 
     await subject.provider.schedule_plan_change(
         replace(change, effective_at=latest), idempotency_key="c2"
     )
+    seen = await subject.provider.retrieve_evidence(change.provider_customer_id)
+    assert [item.plan_version_id for item in seen.subscriptions] == ["pro@1"]
+    assert await subject.scheduled_plan_change(change.provider_subscription_id) is None
+
+
+async def a_replaced_plan_change_is_not_confirmed_again(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject)
+    dearer = replace(change, target_plan_version_id="pro@1")
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    await subject.provider.schedule_plan_change(dearer, idempotency_key="c2")
+    with pytest.raises(ConflictError):
+        await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert await subject.scheduled_plan_change(change.provider_subscription_id) == dearer
+
+
+async def an_upgrade_waits_for_an_uncollectible_debt(subject: ProviderSubject) -> None:
+    retrying = _retrying(subject.now())
+    invoices = tuple(
+        item.model_copy(update={"state": InvoiceState.UNCOLLECTIBLE})
+        if item.state is InvoiceState.OPEN
+        else item
+        for item in retrying.invoices
+    )
+    _, upgrade = await _placed_change(subject, retrying.model_copy(update={"invoices": invoices}))
+    await _refuses(subject, upgrade, ConflictError, "c1")
+
+
+async def a_never_paid_subscription_takes_no_plan_change(subject: ProviderSubject) -> None:
+    unpaid = _wanted(
+        "unpaid",
+        _wanted_invoice("unpaid", 0, InvoiceState.OPEN, _ago(subject.now(), 1), failed=True),
+        created_at=_ago(subject.now(), 1),
+    )
+    for number, change in enumerate(await _placed_change(subject, unpaid)):
+        await _refuses(subject, change, ConflictError, f"c{number}")
 
 
 async def customer_key_belongs_to_one_tenant(subject: ProviderSubject) -> None:
@@ -2343,8 +2397,12 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     a_new_choice_replaces_the_scheduled_plan_change,
     a_removed_plan_change_is_not_confirmed_again,
     a_choice_that_changes_nothing_leaves_its_key_free,
+    a_plan_already_in_effect_needs_no_change,
     plan_change_dates_count_whole_seconds,
     an_upgrade_starts_at_most_a_minute_ahead,
+    a_replaced_plan_change_is_not_confirmed_again,
+    an_upgrade_waits_for_an_uncollectible_debt,
+    a_never_paid_subscription_takes_no_plan_change,
     customer_key_belongs_to_one_tenant,
     checkout_refuses_what_cannot_be_sold,
 )
