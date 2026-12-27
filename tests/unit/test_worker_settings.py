@@ -19,6 +19,7 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "sqs_endpoint_url": (None, None, None),
     "provisioning_commands_queue_url": ("", None, None),
     "device_connection_events_queue_url": ("", None, None),
+    "billing_events_queue_url": ("", None, None),
     "influxdb_url": ("http://localhost:8086", None, None),
     "influxdb_token": ("local-dev-token", None, None),
     "influxdb_org": ("limnopulse", None, None),

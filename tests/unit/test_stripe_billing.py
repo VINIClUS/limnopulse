@@ -64,7 +64,7 @@ from tests.support.billing_contract_kits import BILLING_PROVIDER_CONTRACT
 from tests.support.billing_fakes import RETRYABLE_PROVIDER_ERRORS
 from tests.support.billing_strategies import DAY_ZERO, day, invoice, subscription, subscriptions
 from tests.support.package_imports import package_imports, package_sources
-from tests.support.stripe_stub import Call, Document, StripeStub, StubTransport
+from tests.support.stripe_stub import PAGE_SIZE, Call, Document, StripeStub, StubTransport
 from tests.support.stripe_world import (
     CATALOG,
     INVOICE_EVENT,
@@ -1637,6 +1637,50 @@ async def _with_many_pages(world: StripeWorld) -> str:
             for number in range(2)
         ]
         world.seed(customer, subscription(*paid, name=name))
+    listed = world.stub.objects["in_sub_a_0"]["payments"]
+    listed.extend({**listed[0], "id": f"inpay_more_{number}"} for number in range(PAGE_SIZE))
+    alone = world.stub.objects["in_sub_b_0"]
+    alone["payments"] = [
+        {
+            **listed[0],
+            "id": f"inpay_{name}",
+            "status": "open",
+            "payment": {"type": "payment_intent", "payment_intent": name},
+        }
+        for name in ("pi_alone_0", "pi_alone_1")
+    ]
+    for name in ("pi_alone_0", "pi_alone_1"):
+        world.stub.add(
+            {
+                "id": name,
+                "object": "payment_intent",
+                "status": "canceled",
+                "next_action": None,
+                "last_payment_error": None,
+                "metadata": {},
+            }
+        )
+    world.seed(
+        customer,
+        subscription(
+            invoice(0, PAID, first=True, period_end=30, settled=0, subscription="sub_d"),
+            name="sub_d",
+        ),
+    )
+    world.stub.objects["sub_d"]["status"] = "incomplete_expired"
+    world.stub.objects["in_sub_d_0"]["payments"] = [
+        {**listed[0], "id": f"inpay_{name}", "payment": {"type": "charge", "charge": name}}
+        for name in ("ch_alone_0", "ch_alone_1")
+    ]
+    for name in ("ch_alone_0", "ch_alone_1"):
+        world.stub.add(
+            {
+                "id": name,
+                "object": "charge",
+                "status": "succeeded",
+                "metadata": {"billing_settled": "yes"},
+            }
+        )
     world.stub.calls.clear()
     return customer
 
@@ -1729,7 +1773,7 @@ async def test_an_abandoned_retrieval_sends_no_further_request(
     ids=["schedule_plan_change", "preview_plan_change", "read_plan_state"],
 )
 @pytest.mark.asyncio
-async def test_any_other_operation_finishes_before_its_cancellation_is_seen(
+async def test_any_other_operation_finishes_before_its_cancel_scope_is_left(
     operation: Callable[[StripeBillingProvider, str], Awaitable[object]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2320,6 +2320,8 @@ async def a_request_for_a_passed_boundary_changes_nothing(subject: ProviderSubje
     await subject.provider.schedule_plan_change(change, idempotency_key="c1")
     assert await _plan_state(subject, change) == entered
 
+    within = replace(dearer, effective_at=change.effective_at + timedelta(milliseconds=500))
+    await _refuses(subject, within, ConflictError, "c8")
     upgrade = replace(dearer, effective_at=change.effective_at + timedelta(seconds=1))
     await subject.provider.schedule_plan_change(upgrade, idempotency_key="c4")
     await _refuses(subject, change, ConflictError, "c5")

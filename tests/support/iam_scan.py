@@ -585,9 +585,39 @@ def _api_sources() -> _PythonSources:
     return _PythonSources.from_paths(_api_modules())
 
 
+WORKER_ONLY_CORE_WRITES = frozenset(
+    {
+        "DynamoBillingRepository.create_enterprise_plan_version",
+        "DynamoBillingRepository.record_event_receipt",
+        "DynamoBillingRepository.save_recount",
+        "DynamoBillingRepository.settle_event_receipt",
+    }
+)
+
+
+def _writes_outside_the_api(
+    modules: Iterable[tuple[str, str]], writes: Iterable[_Write], unrun: frozenset[str]
+) -> tuple[_Write, ...]:
+    names = {qualname.rsplit(".", 1)[-1]: qualname for qualname in unrun}
+    called = sorted(
+        f"{module} names {names[name]}"
+        for module, text in modules
+        for name in _mentions(ast.parse(text)) & names.keys()
+    )
+    assert called == [], called
+    listed = tuple(writes)
+    found = {write.site.split("::")[1] for write in listed}
+    assert unrun <= found, f"no longer a write: {sorted(unrun - found)}"
+    return tuple(write for write in listed if write.site.split("::")[1] not in unrun)
+
+
 @functools.cache
 def _api_writes() -> tuple[_Write, ...]:
-    return tuple(_api_sources().writes())
+    modules = [
+        (path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8"))
+        for path in _api_modules()
+    ]
+    return _writes_outside_the_api(modules, _api_sources().writes(), WORKER_ONLY_CORE_WRITES)
 
 
 # --- Go: transaction items and standalone writes -----------------------------------------------
@@ -1422,6 +1452,7 @@ def _go_role(name: str) -> _GoRole:
 
 
 AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
+BILLING_WORKER_ENTRY = "limnopulse_workers.billing"
 AWS_CLIENT_SERVICES = ("dynamodb", "iot", "sqs", "s3", "kinesis")
 KINESIS_RESOURCE = "kinesis/stream"
 KINESIS_CONSUMER_ACTIONS = (
@@ -1668,6 +1699,11 @@ def _aws_iot_provisioning_required() -> frozenset[Grant]:
     return frozenset(_python_principal_required(_closure_modules(AWS_IOT_PROVISIONING_ENTRY)))
 
 
+@functools.cache
+def _billing_worker_required() -> frozenset[Grant]:
+    return frozenset(_python_principal_required(_closure_modules(BILLING_WORKER_ENTRY)))
+
+
 def _write_entries(writes: Iterable[_Write]) -> list[dict[str, object]]:
     entries = {
         (
@@ -1725,5 +1761,6 @@ def contract() -> dict[str, object]:
             for role in (_go_role(name),)
         },
         "aws_iot_provisioning": _grant_entries(_aws_iot_provisioning_required()),
+        "billing_worker": _grant_entries(_billing_worker_required()),
         "telemetry_stream": _grant_entries(_telemetry_stream_required()),
     }

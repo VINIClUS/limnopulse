@@ -6,6 +6,7 @@ from limnopulse_core.domain.sms_budget import PERIOD_PATTERN
 from limnopulse_core.domain.v2_common import QuotaDimension
 
 ALERT_RULE_PREFIX = "ALERT_RULE#"
+BILLING_PROVIDER_KEY = "stripe"
 
 
 def _part(value: str) -> str:

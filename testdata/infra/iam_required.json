@@ -490,15 +490,6 @@
         "standalone": false
       },
       {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.create_enterprise_plan_version",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.link_provider_customer",
         "operation": "Put",
         "action": "dynamodb:PutItem",
@@ -517,15 +508,6 @@
         "standalone": false
       },
       {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.record_event_receipt",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.replace_open_checkout",
         "operation": "Put",
         "action": "dynamodb:PutItem",
@@ -536,24 +518,6 @@
       },
       {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.save_billing_account",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.save_recount",
-        "operation": "Put",
-        "action": "dynamodb:PutItem",
-        "tables": [
-          "domain"
-        ],
-        "standalone": false
-      },
-      {
-        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.settle_event_receipt",
         "operation": "Put",
         "action": "dynamodb:PutItem",
         "tables": [
@@ -1385,6 +1349,43 @@
     [
       "sqs:ReceiveMessage",
       "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ]
+  ],
+  "billing_worker": [
+    [
+      "dynamodb:GetItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:PutItem",
+      "audit",
+      []
+    ],
+    [
+      "dynamodb:PutItem",
+      "table",
+      []
+    ],
+    [
+      "dynamodb:Query",
+      "table",
+      []
+    ],
+    [
+      "sqs:ChangeMessageVisibility",
+      "setting/BILLING_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:DeleteMessage",
+      "setting/BILLING_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:ReceiveMessage",
+      "setting/BILLING_EVENTS_QUEUE_URL",
       []
     ]
   ],
