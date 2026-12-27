@@ -117,8 +117,12 @@ def test_a_job_that_is_not_running_yet_is_not_marked_alive(tmp_path: Path, stamp
             "TELEMETRY_STREAM_STATUS_POLL_SECONDS": "60",
             "TELEMETRY_STREAM_STALL_AFTER_SECONDS": SECRET,
         },
+        {
+            "TELEMETRY_STREAM_ARN": "arn:aws:kinesis:us-east-1:000000000000:stream/s",
+            "BILLING_ENFORCEMENT": SECRET,
+        },
     ],
-    ids=["malformed-arn", "no-arn", "malformed-stall"],
+    ids=["malformed-arn", "no-arn", "malformed-stall", "unknown-enforcement"],
 )
 def test_invalid_settings_exit_78_before_submitting_and_echo_no_value(
     tmp_path: Path,

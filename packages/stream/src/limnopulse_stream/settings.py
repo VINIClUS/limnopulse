@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 InitialPosition = Literal["TRIM_HORIZON", "LATEST"]
@@ -39,3 +39,10 @@ class StreamSettings(BaseSettings):
         if self.telemetry_stream_arn:
             return self.telemetry_stream_arn.split(":")[3]
         return self.aws_region
+
+
+def invalid_settings(error: ValidationError) -> str:
+    return "; ".join(
+        ": ".join(filter(None, (".".join(map(str, found["loc"])).upper(), found["msg"])))
+        for found in error.errors(include_url=False, include_context=False, include_input=False)
+    )
