@@ -53,6 +53,7 @@ from tests.support.billing_contract_kits import (
     a_recount_is_audited_with_its_write,
     a_removed_plan_change_is_not_confirmed_again,
     a_replaced_plan_change_is_not_confirmed_again,
+    a_request_for_a_passed_boundary_changes_nothing,
     a_snapshot_version_names_one_content,
     a_subscription_that_never_started_is_left_out,
     a_write_with_a_recorded_event_changes_nothing,
@@ -1892,6 +1893,26 @@ class ChangesASubscriptionThatIsSetToEnd(FakeBillingProvider):
         self.ending = kept
 
 
+class KeepsThePlanOfASubscriptionThatIsSetToEnd(FakeBillingProvider):
+    def _plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> tuple[billing.SubscriptionFacts, bool]:
+        kept = self.ending
+        if self._subscription(request).plan_version_id == request.target_plan_version_id:
+            self.ending = set()
+        try:
+            return super()._plan_change(request)
+        finally:
+            self.ending = kept
+
+
+class ChargesForAPassedBoundary(FakeBillingProvider):
+    def _require_a_boundary_ahead(
+        self, request: ports.PlanChangeRequest, current: billing.SubscriptionFacts
+    ) -> None:
+        return None
+
+
 class ReportsTheStartOfThePeriodAsItsEnd(FakeBillingProvider):
     async def read_plan_state(
         self, provider_customer_id: str, provider_subscription_id: str
@@ -2015,6 +2036,8 @@ class ComparesFractionsOfASecond(FakeBillingProvider):
         (ReportsAnEnteredPlanAsScheduled, plan_state_follows_a_change_into_effect),
         (HidesTheCancellation, plan_state_reports_a_cancellation),
         (ChangesASubscriptionThatIsSetToEnd, plan_state_reports_a_cancellation),
+        (KeepsThePlanOfASubscriptionThatIsSetToEnd, plan_state_reports_a_cancellation),
+        (ChargesForAPassedBoundary, a_request_for_a_passed_boundary_changes_nothing),
         (ReportsTheStartOfThePeriodAsItsEnd, plan_state_reports_the_running_period),
         (ReadsThePlanStateOfAnotherCustomer, plan_state_belongs_to_the_customer),
         (ReadsThePlanStateOfAnEndedSubscription, plan_state_belongs_to_the_customer),

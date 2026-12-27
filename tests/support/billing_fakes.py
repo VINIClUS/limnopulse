@@ -615,6 +615,7 @@ class FakeBillingProvider:
         target = request.target_plan_version_id
         _require_sold(target)
         immediate = self._is_immediate(request, current)
+        self._require_a_boundary_ahead(request, current)
         if immediate and target != current.plan_version_id:
             self._require_no_downgrade(current, target)
             self._require_nothing_owed(current)
@@ -645,6 +646,16 @@ class FakeBillingProvider:
         if not (started and request.effective_at <= self.now + timedelta(minutes=1)):
             raise ConflictError("the billing period does not match the plan change")
         return True
+
+    def _require_a_boundary_ahead(
+        self, request: PlanChangeRequest, current: SubscriptionFacts
+    ) -> None:
+        name = current.subscription_id
+        start = self.period_starts.get(name, current.created_at).replace(microsecond=0)
+        if self._in_whole_seconds(request).effective_at != start:
+            return
+        if request.target_plan_version_id != current.plan_version_id or name in self.scheduled:
+            raise ConflictError("the boundary of the plan change has passed")
 
     def _require_no_downgrade(self, current: SubscriptionFacts, target: str) -> None:
         if PLAN_AMOUNTS[target] < PLAN_AMOUNTS[current.plan_version_id]:

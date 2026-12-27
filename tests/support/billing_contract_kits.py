@@ -2220,19 +2220,21 @@ async def plan_change_follows_the_billing_period(subject: ProviderSubject) -> No
         await _refuses(subject, replace(change, effective_at=date), ConflictError, f"r{number}")
     naive = replace(change, effective_at=end.replace(tzinfo=None))
     await _refuses(subject, naive, ValueError, "naive")
-    cheaper = replace(change, target_plan_version_id="starter@1", effective_at=seeded.created_at)
+    inside = seeded.created_at + timedelta(seconds=1)
+    cheaper = replace(change, target_plan_version_id="starter@1", effective_at=inside)
     await _refuses(subject, cheaper, ConflictError, "cheaper")
     await subject.pass_time()
     renewed_at = subject.now().replace(microsecond=0)
     await subject.start_period(seeded.subscription_id, renewed_at)
-    stale = replace(change, target_plan_version_id="pro@1", effective_at=seeded.created_at)
+    stale = replace(change, target_plan_version_id="pro@1", effective_at=inside)
     await _refuses(subject, stale, ConflictError, "stale")
-    await subject.provider.preview_plan_change(replace(stale, effective_at=renewed_at))
+    upgrade = replace(stale, effective_at=renewed_at + timedelta(seconds=1))
+    await subject.provider.preview_plan_change(upgrade)
 
 
 async def an_upgrade_starts_at_once(subject: ProviderSubject) -> None:
     seeded, later = await _paid(subject, "pro@1")
-    upgrade = replace(later, effective_at=seeded.created_at)
+    upgrade = replace(later, effective_at=seeded.created_at + timedelta(seconds=1))
     preview = await subject.provider.preview_plan_change(upgrade)
     assert preview.amount_due_minor > 0
     for _ in range(2):
@@ -2264,7 +2266,10 @@ async def a_new_choice_replaces_the_scheduled_plan_change(subject: ProviderSubje
     await schedule(dearer, idempotency_key="c2")
     assert await subject.scheduled_plan_change(name) == dearer
     with pytest.raises(ConflictError):
-        await schedule(replace(dearer, effective_at=seeded.created_at), idempotency_key="c3")
+        await schedule(
+            replace(dearer, effective_at=seeded.created_at + timedelta(seconds=1)),
+            idempotency_key="c3",
+        )
     assert await subject.scheduled_plan_change(name) == dearer
     await schedule(replace(change, target_plan_version_id="farm@1"), idempotency_key="c4")
     assert await subject.scheduled_plan_change(name) is None
@@ -2302,6 +2307,27 @@ async def a_plan_already_in_effect_needs_no_change(subject: ProviderSubject) -> 
     assert await subject.scheduled_plan_change(seeded.subscription_id) == change
 
 
+async def a_request_for_a_passed_boundary_changes_nothing(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject)
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    await subject.start_next_period(change.provider_subscription_id)
+    entered = await _plan_state(subject, change)
+    kept = replace(change, target_plan_version_id="farm@1")
+    dearer = replace(change, target_plan_version_id="pro@1")
+    await _refuses(subject, kept, ConflictError, "c2")
+    await _refuses(subject, dearer, ConflictError, "c3")
+    await subject.provider.preview_plan_change(change)
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert await _plan_state(subject, change) == entered
+
+    upgrade = replace(dearer, effective_at=change.effective_at + timedelta(seconds=1))
+    await subject.provider.schedule_plan_change(upgrade, idempotency_key="c4")
+    await _refuses(subject, change, ConflictError, "c5")
+    later = replace(change, effective_at=entered.period_end)
+    await subject.provider.schedule_plan_change(later, idempotency_key="c6")
+    await _refuses(subject, dearer, ConflictError, "c7")
+
+
 async def plan_change_dates_count_whole_seconds(subject: ProviderSubject) -> None:
     seeded, change = await _paid(subject)
     precise = replace(change, effective_at=change.effective_at + timedelta(milliseconds=500))
@@ -2333,6 +2359,10 @@ async def a_replaced_plan_change_is_not_confirmed_again(subject: ProviderSubject
     with pytest.raises(ConflictError):
         await subject.provider.schedule_plan_change(change, idempotency_key="c1")
     assert await subject.scheduled_plan_change(change.provider_subscription_id) == dearer
+    await subject.provider.schedule_plan_change(change, idempotency_key="c3")
+    with pytest.raises(ConflictError):
+        await subject.provider.schedule_plan_change(dearer, idempotency_key="c2")
+    assert await subject.scheduled_plan_change(change.provider_subscription_id) == change
 
 
 async def an_upgrade_waits_for_an_uncollectible_debt(subject: ProviderSubject) -> None:
@@ -2417,6 +2447,8 @@ async def plan_state_reports_a_cancellation(subject: ProviderSubject) -> None:
     await subject.cancel_at_period_end(change.provider_subscription_id)
     assert await _plan_state(subject, change) == replace(before, ends_at=before.period_end)
     await _refuses(subject, change, ConflictError, "c1")
+    kept = replace(change, target_plan_version_id="farm@1")
+    await _refuses(subject, kept, ConflictError, "c2")
     await subject.start_next_period(change.provider_subscription_id)
     with pytest.raises(NotFoundError):
         await _plan_state(subject, change)
@@ -2486,6 +2518,7 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     a_removed_plan_change_is_not_confirmed_again,
     a_choice_that_changes_nothing_leaves_its_key_free,
     a_plan_already_in_effect_needs_no_change,
+    a_request_for_a_passed_boundary_changes_nothing,
     plan_change_dates_count_whole_seconds,
     an_upgrade_starts_at_most_a_minute_ahead,
     a_replaced_plan_change_is_not_confirmed_again,
