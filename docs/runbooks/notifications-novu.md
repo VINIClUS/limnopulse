@@ -25,9 +25,9 @@ the process list. They need bash or zsh.
 
 ## Workflows
 
-The definitions are `ops/novu/workflows/alert-warning.json` and `alert-critical.json`. Change them in
-the repository, never in the dashboard. `scripts/dev/novu_workflows.py` acts on the environment that
-owns the key.
+The definitions are `ops/novu/workflows/alert-warning.json`, `alert-critical.json` and
+`billing-notice.json`. Change them in the repository, never in the dashboard.
+`scripts/dev/novu_workflows.py` acts on the environment that owns the key.
 
 1. With the **Development** key, apply the definitions and check them:
 
