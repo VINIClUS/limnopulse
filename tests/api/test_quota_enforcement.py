@@ -280,6 +280,23 @@ def test_alert_rules_count_when_they_are_enabled(trial: Farm) -> None:
     assert trial.usage()["active_alert_rules"] == (3, True)
 
 
+def test_a_twin_replacement_that_took_the_last_place_is_replayed(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = rule_body(trial)
+    for _ in range(2):
+        trial.made(RULES, body)
+    sleeping = trial.made(RULES, {**body, "enabled": False})
+    path = f"{RULES}/{sleeping['rule_id']}/replace"
+    replacement = {**body, "expected_version": 1}
+    twins = interposed(trial, monkeypatch, lambda: trial.made(path, replacement, "twin-key-1"))
+
+    created = trial.made(path, replacement, "twin-key-1")
+
+    assert twins == [created]
+    assert trial.usage()["active_alert_rules"] == (3, True)
+
+
 def test_the_history_of_a_trial_ends_after_seven_days(trial: Farm) -> None:
     asset = rule_body(trial)["asset_id"]
     now = datetime.now(UTC)

@@ -1110,9 +1110,15 @@ async def test_create_and_replace_do_not_write_channels() -> None:
     assert "channels" not in idempotency["replacement"]
 
 
-def full_quota(client: RecordingDynamoClient) -> DynamoAlertRuleRepository:
+def full_quota(
+    client: RecordingDynamoClient, *, concurrent: AlertRule | None = None
+) -> DynamoAlertRuleRepository:
     class Refusing(QuotaWriter):
         async def commit(self, *args: Any, **kwargs: Any) -> None:
+            if concurrent is not None:
+                client.seed(
+                    "LimnopulseDomain", make_repository(client)._rule_to_item(concurrent)
+                )
             raise QuotaDeniedError("quota_exceeded")
 
     return DynamoAlertRuleRepository(
@@ -1142,6 +1148,49 @@ async def test_a_stale_rule_is_a_conflict_before_it_is_a_full_quota(status: str)
 
 
 @pytest.mark.asyncio
+async def test_an_update_that_lost_its_rule_to_another_write_is_a_conflict() -> None:
+    client = RecordingDynamoClient()
+    client.seed(
+        "LimnopulseDomain", make_repository(client)._rule_to_item(make_rule(enabled=False))
+    )
+    repository = full_quota(client, concurrent=make_rule(version=2))
+
+    with pytest.raises(ConflictError):
+        await repository.update_rule("tnt_1", "rule_1", 1, {"enabled": True}, audit_context())
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_that_lost_its_rule_to_another_key_is_a_conflict() -> None:
+    client = RecordingDynamoClient()
+    client.seed(
+        "LimnopulseDomain", make_repository(client)._rule_to_item(make_rule(enabled=False))
+    )
+    repository = full_quota(
+        client,
+        concurrent=make_rule(version=2, status="replaced", enabled=False),
+    )
+    replacement = make_rule(rule_id="rule_new", replaces_rule_id="rule_1")
+
+    with pytest.raises(ConflictError):
+        await repository.replace_rule(
+            "tnt_1", "rule_1", 1, replacement, "replace-request-2", "a" * 64, audit_context()
+        )
+
+
+@pytest.mark.asyncio
+async def test_an_update_of_a_current_rule_over_a_full_quota_is_denied() -> None:
+    client = RecordingDynamoClient()
+    client.seed(
+        "LimnopulseDomain", make_repository(client)._rule_to_item(make_rule(enabled=False))
+    )
+
+    with pytest.raises(QuotaDeniedError):
+        await full_quota(client).update_rule(
+            "tnt_1", "rule_1", 1, {"enabled": True}, audit_context()
+        )
+
+
+@pytest.mark.asyncio
 async def test_the_change_of_a_rule_comes_from_consistent_reads() -> None:
     client = RecordingDynamoClient()
     repository = make_repository(client)
@@ -1161,7 +1210,7 @@ async def test_the_change_of_a_rule_comes_from_consistent_reads() -> None:
             if call["Key"]["SK"]["S"].startswith(prefix)
         ]
 
-    assert consistency("ALERT_RULE#") == [True, True]
+    assert consistency("ALERT_RULE#") == [True, True, True]
     assert consistency("IDEMPOTENCY#")[-1] is True
 
 

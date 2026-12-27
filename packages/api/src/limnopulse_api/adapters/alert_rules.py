@@ -31,7 +31,7 @@ from limnopulse_api.domain.alerts import (
 )
 from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
 from limnopulse_core.adapters.dynamodb_usage import UsageChange
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.audit import AuditContext
 from limnopulse_core.domain.counted_resources import counts_alert_rule, net_change
 from limnopulse_core.domain.v2_common import QuotaDimension
@@ -167,26 +167,30 @@ class DynamoAlertRuleRepository:
             if semantic_change
             else []
         )
-        await self._transact(
-            tenant_id,
-            [
-                self._conditioned_rule_update(
-                    tenant_id=tenant_id,
-                    rule_id=rule_id,
-                    expected_version=expected_version,
-                    updates={
-                        **dict(updates),
-                        "updated_at": now.isoformat(),
-                        "version": expected_version + 1,
-                        **operational_updates,
-                    },
-                    remove_fields=removed_fields,
-                ),
-                *resolution_operations,
-                self._conditioned_put(self.audit_table_name, audit_item),
-            ],
-            changes=[self._change(existing, updated)] if "enabled" in updates else [],
-        )
+        try:
+            await self._transact(
+                tenant_id,
+                [
+                    self._conditioned_rule_update(
+                        tenant_id=tenant_id,
+                        rule_id=rule_id,
+                        expected_version=expected_version,
+                        updates={
+                            **dict(updates),
+                            "updated_at": now.isoformat(),
+                            "version": expected_version + 1,
+                            **operational_updates,
+                        },
+                        remove_fields=removed_fields,
+                    ),
+                    *resolution_operations,
+                    self._conditioned_put(self.audit_table_name, audit_item),
+                ],
+                changes=[self._change(existing, updated)] if "enabled" in updates else [],
+            )
+        except QuotaDeniedError:
+            self._require_still_current(tenant_id, rule_id, expected_version)
+            raise
         return updated
 
     async def replace_rule(
@@ -318,6 +322,8 @@ class DynamoAlertRuleRepository:
             )
             if replay is not None:
                 return replay
+            if isinstance(exc, QuotaDeniedError):
+                self._require_still_current(tenant_id, rule_id, expected_version)
             self._raise_if_conflict(exc)
             raise
         return result
@@ -576,6 +582,11 @@ class DynamoAlertRuleRepository:
     def _require_current(self, rule: AlertRule, expected_version: int) -> None:
         if rule.version != expected_version or rule.status != "active":
             raise ConflictError(f"Alert rule {rule.rule_id} changed")
+
+    def _require_still_current(self, tenant_id: str, rule_id: str, expected_version: int) -> None:
+        current = self._get_rule(tenant_id, rule_id)
+        if current is not None:
+            self._require_current(current, expected_version)
 
     async def _transact(
         self,
