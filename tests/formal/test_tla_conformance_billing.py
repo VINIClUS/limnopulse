@@ -43,7 +43,7 @@ from tests.support.tla_expression import TlaModule, Value
 
 SPEC = FORMAL / "BillingConvergence.tla"
 SMS_SPEC = FORMAL / "SmsBudget.tla"
-SPECS = {"BillingConvergence": 14, "QuotaCounter": 7, "SmsBudget": 10}
+SPECS = {"BillingConvergence": 14, "ConflictRetry": 4, "QuotaCounter": 7, "SmsBudget": 10}
 OPERATORS = ("RestrictedFrom", "Status", "StopDue", "StopKind", "NoticeDue", "StopAllowed")
 PERIOD_CONSTANTS = {
     "trial": "TrialTicks",
