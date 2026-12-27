@@ -312,6 +312,16 @@ def _fail_the_read_back(world: StripeWorld, failure: stripe.StripeError) -> None
             pytest.param(stripe.APIError("down", http_status=status), id=str(status))
             for status in (200, 424, 500, 503)
         ),
+        pytest.param(
+            stripe.InvalidRequestError(
+                "gone",
+                "id",
+                code="resource_missing",
+                http_status=404,
+                json_body={"error": {"code": "resource_missing"}},
+            ),
+            id="404",
+        ),
     ],
 )
 @pytest.mark.asyncio

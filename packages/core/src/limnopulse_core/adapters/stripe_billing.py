@@ -287,7 +287,10 @@ class StripeBillingProvider:
                 session, state = self._checkout_session(session.id)
             except stripe.StripeError as error:
                 code, _ = _failure(error, error.http_status or 0)
-                if code is not BillingProviderErrorCode.PROVIDER_UNAVAILABLE:
+                if code not in (
+                    BillingProviderErrorCode.PROVIDER_UNAVAILABLE,
+                    BillingProviderErrorCode.OBJECT_MISSING,
+                ):
                     raise
                 raise BillingProviderError(
                     "the created checkout session could not be read back",
