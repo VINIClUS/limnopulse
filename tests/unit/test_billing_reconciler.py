@@ -1,5 +1,6 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -21,6 +22,7 @@ from limnopulse_core.domain.billing import (
     reconcile,
 )
 from limnopulse_core.domain.billing_audit import BillingAuditEvent
+from limnopulse_core.domain.billing_notices import DueNotice, NoticeStep
 from limnopulse_workers import billing
 from limnopulse_workers.services import billing_reconciler
 from limnopulse_workers.services.billing_outcomes import (
@@ -31,11 +33,11 @@ from limnopulse_workers.services.billing_outcomes import (
 from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_MAX_AGE,
     SAVE_ALLOWANCE,
-    StopNotice,
     account_transition,
     audited_objects,
     evidence_is_fresh,
 )
+from tests.support.billing_notice_stages import IssuingNotices
 from tests.support.billing_strategies import (
     CUSTOMER,
     DAY_ZERO,
@@ -47,7 +49,7 @@ from tests.support.billing_strategies import (
     subscription,
     trial_account,
 )
-from tests.support.billing_worker_world import BillingWorkerWorld, IssuingNotices
+from tests.support.billing_worker_world import BillingWorkerWorld
 
 FIRST = invoice(0, InvoiceState.PAID, first=True, period_end=30, settled=1)
 FAILED = invoice(1, failed=True, period_end=60, due=30)
@@ -235,7 +237,7 @@ async def test_a_cancellation_of_the_customer_stops_without_a_notice() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_stop_that_needs_a_notice_is_recorded_before_notices_exist() -> None:
+async def test_no_notice_means_no_stop_in_audit_mode() -> None:
     indebted = BillingWorkerWorld(live())
     await reconcile_on(indebted, 2)
     indebted.show(live(FAILED))
@@ -261,7 +263,9 @@ async def test_a_trial_without_a_customer_is_noticed_and_then_stopped() -> None:
     await reconcile_on(world, 24)
     assert notices.issued == []
     await reconcile_on(world, 26)
-    assert notices.issued == [StopNotice(TENANT, day(28), day(29))]
+    assert notices.issued == [
+        (TENANT, DueNotice(NoticeStep.STOP_DUE, day(28), day(29), day(29)))
+    ]
     assert world.account.facts.notice_at == day(26)
     await reconcile_on(world, 28)
     assert world.account.facts.stopped_at is None
@@ -449,21 +453,22 @@ async def test_a_change_of_facts_without_a_change_of_status_is_audited() -> None
 
 
 @pytest.mark.asyncio
-async def test_a_notice_that_was_issued_slowly_is_recorded_and_not_issued_again() -> None:
-    notices = IssuingNotices()
-    world = BillingWorkerWorld(live(), notices=notices)
+async def test_a_notice_is_recorded_with_its_acceptance_and_not_with_the_write() -> None:
+    world = BillingWorkerWorld(live(), notices=IssuingNotices())
     await reconcile_on(world, 2)
     world.show(live(FAILED))
     await reconcile_on(world, 31)
-    issue = notices.issue_stop_notice
+    issue = world.notices.announce
 
-    async def slowly(notice: StopNotice) -> bool:
-        world.advance(minutes=30)
-        return await issue(notice)
+    async def slowly(*args: Any, **options: Any) -> datetime | None:
+        accepted_at = await issue(*args, **options)
+        world.advance(minutes=3)
+        return accepted_at
 
-    notices.issue_stop_notice = slowly  # type: ignore[method-assign]
+    world.notices.announce = slowly  # type: ignore[method-assign]
 
     await reconcile_on(world, 50)
 
-    assert len(notices.issued) == 1
-    assert world.account.facts.notice_at == day(50) + timedelta(minutes=30)
+    assert world.account.facts.notice_at == day(50)
+    assert world.account.updated_at == day(50) + timedelta(minutes=3)
+    assert world.audits()[-1] == ("billing.notice_recorded", "restricted", "restricted")

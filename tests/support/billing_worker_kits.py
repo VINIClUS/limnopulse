@@ -24,10 +24,10 @@ from limnopulse_workers.services.billing_messages import MessageAction
 from limnopulse_workers.services.billing_outcomes import PassResult
 from tests.support.billing_dynamo_kits import DynamoWorld
 from tests.support.billing_dynamo_subject import DynamoBillingStore
+from tests.support.billing_notice_stages import IssuingNotices
 from tests.support.billing_strategies import CUSTOMER, TENANT, day, invoice, subscription
 from tests.support.billing_worker_world import (
     BillingWorkerWorld,
-    IssuingNotices,
     billing_event,
     queue_message,
 )

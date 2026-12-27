@@ -18,16 +18,15 @@ from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_core.domain.work_queue import WorkQueueMessage
 from limnopulse_workers.billing_metrics import StructuredLogBillingMetrics
 from limnopulse_workers.services.billing_messages import BillingEventProcessor, RetrySchedule
+from limnopulse_workers.services.billing_notices import AuditedNotices, BillingNotices
 from limnopulse_workers.services.billing_pass import BillingPass
 from limnopulse_workers.services.billing_reconciler import (
     EvidenceSource,
-    NoStopNotices,
-    StopNotice,
-    StopNotices,
     TenantReconciler,
 )
 from limnopulse_workers.services.billing_recount import AuditOrigin, UsageRecounter
 from tests.support.billing_fakes import FakeBillingProvider, InMemoryBillingStore
+from tests.support.billing_notice_stages import InMemoryNoticeOutbox
 from tests.support.billing_strategies import CUSTOMER, DAY_ZERO, TENANT, trial_account
 
 EVENT_ORIGIN = AuditOrigin(BillingAuditActor.WORKER, "billing-worker", "billing_worker.event")
@@ -69,18 +68,6 @@ class RecordingBillingMetrics:
 
 
 @dataclass
-class IssuingNotices:
-    issued: list[StopNotice] = field(default_factory=list)
-    accepts: bool = True
-
-    async def issue_stop_notice(self, notice: StopNotice) -> bool:
-        await asyncio.sleep(0)
-        if self.accepts:
-            self.issued.append(notice)
-        return self.accepts
-
-
-@dataclass
 class ProviderProbe:
     provider: FakeBillingProvider
     before: Callable[[], None] = lambda: None
@@ -107,7 +94,7 @@ class BillingWorkerWorld:
         self,
         *subscriptions: SubscriptionFacts,
         account: BillingAccount | None = None,
-        notices: StopNotices | None = None,
+        notices: BillingNotices | None = None,
         store: CountingBillingStore | None = None,
         source: EvidenceSource | None = None,
         with_provider: bool = True,
@@ -117,7 +104,7 @@ class BillingWorkerWorld:
         self.provider = linked_provider(*subscriptions)
         self.probe = ProviderProbe(self.provider)
         self.metrics = RecordingBillingMetrics()
-        self.notices = notices or NoStopNotices()
+        self.notices = notices or AuditedNotices(InMemoryNoticeOutbox(), self.metrics)
         self.source = (source or self.probe) if with_provider else None
         self.monotonic = 0.0
         self.marks = 0

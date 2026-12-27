@@ -57,6 +57,7 @@ BILLING_FIELDS = {
     "stripe_secret_key",
     "stripe_mode",
     "billing_price_catalog",
+    "billing_enforcement",
     "billing_max_messages",
     "billing_wait_seconds",
     "billing_visibility_seconds",

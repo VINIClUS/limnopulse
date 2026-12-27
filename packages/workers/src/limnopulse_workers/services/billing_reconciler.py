@@ -7,7 +7,6 @@ from typing import Protocol
 
 from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.billing import (
-    LAUNCH_PERIODS,
     BillingAccount,
     EntitlementSnapshot,
     ProviderEvidence,
@@ -16,7 +15,6 @@ from limnopulse_core.domain.billing import (
     project_snapshot,
     reconcile,
     record_notice,
-    stop_schedule,
 )
 from limnopulse_core.domain.billing_audit import (
     BillingAuditEvent,
@@ -24,6 +22,7 @@ from limnopulse_core.domain.billing_audit import (
     new_billing_audit_event_id,
 )
 from limnopulse_core.repositories.billing import BillingAccountRepository
+from limnopulse_workers.services.billing_notices import BillingNotices
 from limnopulse_workers.services.billing_outcomes import (
     BillingMetrics,
     EvidenceExpired,
@@ -45,28 +44,6 @@ MAX_AUDITED_INVOICES = 16
 
 class EvidenceSource(Protocol):
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence: ...
-
-
-@dataclass(frozen=True, slots=True)
-class StopNotice:
-    tenant_id: str
-    stop_due_at: datetime
-    earliest_stop_at: datetime
-
-
-class StopNotices(Protocol):
-    async def issue_stop_notice(self, notice: StopNotice) -> bool: ...
-
-
-class NoStopNotices:
-    async def issue_stop_notice(self, notice: StopNotice) -> bool:
-        logger.info(
-            "billing stop waits for a notice: tenant_id=%s due_at=%s earliest_stop_at=%s",
-            notice.tenant_id,
-            notice.stop_due_at.isoformat(),
-            notice.earliest_stop_at.isoformat(),
-        )
-        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +124,7 @@ class TenantReconciler:
         self,
         store: BillingAccountRepository,
         provider: EvidenceSource | None,
-        notices: StopNotices,
+        notices: BillingNotices,
         *,
         origin: AuditOrigin,
         metrics: BillingMetrics,
@@ -193,9 +170,8 @@ class TenantReconciler:
             saved = await self._save(reconciled, snapshot, account.version, audit)
             self._count_stop(transition, saved)
             outcome = TenantOutcome(TenantResult.SAVED, saved)
-        if evidence is None and account.provider_customer_id is not None:
-            return outcome
-        return await self._announce_stop(outcome, snapshot)
+        facts_are_current = evidence is not None or account.provider_customer_id is None
+        return await self._announce(outcome, snapshot, facts_are_current=facts_are_current)
 
     async def _evidence(self, account: BillingAccount) -> ProviderEvidence | None:
         customer = account.provider_customer_id
@@ -235,32 +211,33 @@ class TenantReconciler:
         result = TenantResult.SUPERSEDED if superseded else TenantResult.SUBSCRIPTION_MISSING
         return TenantOutcome(result, account)
 
-    async def _announce_stop(
-        self, outcome: TenantOutcome, snapshot: EntitlementSnapshot | None
+    async def _announce(
+        self,
+        outcome: TenantOutcome,
+        snapshot: EntitlementSnapshot | None,
+        *,
+        facts_are_current: bool,
     ) -> TenantOutcome:
-        account, at = outcome.account, self._clock()
-        if account is None or not notice_is_due(account.facts, at):
+        account = outcome.account
+        if account is None:
             return outcome
-        schedule = stop_schedule(account.facts)
-        if schedule is None:
-            return outcome
-        notice = StopNotice(
-            tenant_id=account.tenant_id,
-            stop_due_at=schedule.due_at,
-            earliest_stop_at=max(schedule.due_at, at + LAUNCH_PERIODS.notice),
+        accepted_at = await self._notices.announce(
+            account, self._clock(), facts_are_current=facts_are_current
         )
-        if not await self._notices.issue_stop_notice(notice):
+        if accepted_at is None or not notice_is_due(account.facts, accepted_at):
             return outcome
-        issued_at = self._clock()
-        status = effective_status(account.facts, issued_at)
-        noticed = record_notice(account, issued_at)
+        recorded_at = max(self._clock(), account.updated_at)
+        status = effective_status(account.facts, recorded_at)
+        noticed = record_notice(account, accepted_at).model_copy(
+            update={"updated_at": recorded_at}
+        )
         transition = AccountTransition("billing.notice_recorded", status.value, status.value)
         named = audited_objects(noticed, None, None)
         saved = await self._save(
             noticed,
-            project_snapshot(noticed, snapshot, issued_at),
+            project_snapshot(noticed, snapshot, recorded_at),
             account.version,
-            self._audit(account.tenant_id, transition, named, issued_at),
+            self._audit(account.tenant_id, transition, named, recorded_at),
         )
         return replace(outcome, result=TenantResult.SAVED, account=saved)
 

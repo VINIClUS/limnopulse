@@ -1,0 +1,93 @@
+{
+  "workflowId": "billing-notice",
+  "name": "Avisos de cobrança",
+  "description": "Fim do período, pagamento pendente, limitação e interrupção do serviço.",
+  "active": true,
+  "validatePayload": true,
+  "severity": "high",
+  "tags": [
+    "billing"
+  ],
+  "payloadSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "kind",
+      "step",
+      "date",
+      "tenantId",
+      "url"
+    ],
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "billing"
+        ]
+      },
+      "step": {
+        "type": "string",
+        "enum": [
+          "trial_ending",
+          "paid_period_ending",
+          "payment_failed",
+          "restricted",
+          "stop_due",
+          "stopped"
+        ]
+      },
+      "date": {
+        "type": "string"
+      },
+      "tenantId": {
+        "type": "string"
+      },
+      "url": {
+        "type": "string"
+      }
+    }
+  },
+  "preferences": {
+    "workflow": {
+      "all": {
+        "enabled": true,
+        "readOnly": true
+      },
+      "channels": {}
+    },
+    "user": null
+  },
+  "steps": [
+    {
+      "name": "Inbox",
+      "type": "in_app",
+      "controlValues": {
+        "subject": "{% if payload.step == 'trial_ending' %}O período de teste está terminando{% elsif payload.step == 'paid_period_ending' %}O período pago está terminando{% elsif payload.step == 'payment_failed' %}Um pagamento não foi confirmado{% elsif payload.step == 'restricted' %}O serviço está limitado{% elsif payload.step == 'stop_due' %}O monitoramento será interrompido{% else %}O monitoramento foi interrompido{% endif %}",
+        "body": "{% if payload.step == 'trial_ending' %}O período de teste termina em {{payload.date}}. Escolha um plano antes dessa data para evitar a limitação do serviço.{% elsif payload.step == 'paid_period_ending' %}O período pago termina em {{payload.date}}. Depois dessa data, o serviço pode ser limitado ou interrompido.{% elsif payload.step == 'payment_failed' %}Não é possível criar novos recursos enquanto houver um pagamento pendente. Se ele não for confirmado até {{payload.date}}, o serviço será limitado.{% elsif payload.step == 'restricted' %}Os dispositivos atuais continuam monitorados e os alertas críticos continuam ativos. Sem regularização, o monitoramento pode ser interrompido a partir de {{payload.date}}, e nunca antes de três dias após um novo aviso.{% elsif payload.step == 'stop_due' %}O monitoramento e os alertas podem ser interrompidos a partir de {{payload.date}}, e nunca antes de três dias após este aviso.{% else %}O monitoramento e os alertas estão parados desde {{payload.date}}. Os dados não foram apagados.{% endif %} Se o pagamento já foi feito, nenhuma ação é necessária.",
+        "redirect": {
+          "url": "{{payload.url}}",
+          "target": "_self"
+        },
+        "disableOutputSanitization": true
+      }
+    },
+    {
+      "name": "Email",
+      "type": "email",
+      "controlValues": {
+        "editorType": "html",
+        "subject": "[Cobrança] {% if payload.step == 'trial_ending' %}O período de teste está terminando{% elsif payload.step == 'paid_period_ending' %}O período pago está terminando{% elsif payload.step == 'payment_failed' %}Um pagamento não foi confirmado{% elsif payload.step == 'restricted' %}O serviço está limitado{% elsif payload.step == 'stop_due' %}O monitoramento será interrompido{% else %}O monitoramento foi interrompido{% endif %}",
+        "body": "<h1>{% if payload.step == 'trial_ending' %}O período de teste está terminando{% elsif payload.step == 'paid_period_ending' %}O período pago está terminando{% elsif payload.step == 'payment_failed' %}Um pagamento não foi confirmado{% elsif payload.step == 'restricted' %}O serviço está limitado{% elsif payload.step == 'stop_due' %}O monitoramento será interrompido{% else %}O monitoramento foi interrompido{% endif %}</h1><p>{% if payload.step == 'trial_ending' %}O período de teste termina em {{payload.date}}. Escolha um plano antes dessa data para evitar a limitação do serviço.{% elsif payload.step == 'paid_period_ending' %}O período pago termina em {{payload.date}}. Depois dessa data, o serviço pode ser limitado ou interrompido.{% elsif payload.step == 'payment_failed' %}Não é possível criar novos recursos enquanto houver um pagamento pendente. Se ele não for confirmado até {{payload.date}}, o serviço será limitado.{% elsif payload.step == 'restricted' %}Os dispositivos atuais continuam monitorados e os alertas críticos continuam ativos. Sem regularização, o monitoramento pode ser interrompido a partir de {{payload.date}}, e nunca antes de três dias após um novo aviso.{% elsif payload.step == 'stop_due' %}O monitoramento e os alertas podem ser interrompidos a partir de {{payload.date}}, e nunca antes de três dias após este aviso.{% else %}O monitoramento e os alertas estão parados desde {{payload.date}}. Os dados não foram apagados.{% endif %}</p><p>Se o pagamento já foi feito, nenhuma ação é necessária.</p><table><tr><td><strong>Organização</strong></td><td>{{payload.tenantId | escape}}</td></tr></table><p><a href=\"{{payload.url}}\">Abrir no LimnoPulse</a></p>",
+        "layoutId": null
+      }
+    },
+    {
+      "name": "Telegram",
+      "type": "chat",
+      "controlValues": {
+        "body": "{% if payload.step == 'trial_ending' %}O período de teste está terminando{% elsif payload.step == 'paid_period_ending' %}O período pago está terminando{% elsif payload.step == 'payment_failed' %}Um pagamento não foi confirmado{% elsif payload.step == 'restricted' %}O serviço está limitado{% elsif payload.step == 'stop_due' %}O monitoramento será interrompido{% else %}O monitoramento foi interrompido{% endif %}\n{% if payload.step == 'trial_ending' %}O período de teste termina em {{payload.date}}. Escolha um plano antes dessa data para evitar a limitação do serviço.{% elsif payload.step == 'paid_period_ending' %}O período pago termina em {{payload.date}}. Depois dessa data, o serviço pode ser limitado ou interrompido.{% elsif payload.step == 'payment_failed' %}Não é possível criar novos recursos enquanto houver um pagamento pendente. Se ele não for confirmado até {{payload.date}}, o serviço será limitado.{% elsif payload.step == 'restricted' %}Os dispositivos atuais continuam monitorados e os alertas críticos continuam ativos. Sem regularização, o monitoramento pode ser interrompido a partir de {{payload.date}}, e nunca antes de três dias após um novo aviso.{% elsif payload.step == 'stop_due' %}O monitoramento e os alertas podem ser interrompidos a partir de {{payload.date}}, e nunca antes de três dias após este aviso.{% else %}O monitoramento e os alertas estão parados desde {{payload.date}}. Os dados não foram apagados.{% endif %}\nSe o pagamento já foi feito, nenhuma ação é necessária.\n{{payload.url}}",
+        "editorType": "text"
+      }
+    }
+  ]
+}

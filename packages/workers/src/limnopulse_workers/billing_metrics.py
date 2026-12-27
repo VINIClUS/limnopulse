@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 
 from limnopulse_core.domain.billing import StopKind
+from limnopulse_core.domain.billing_notices import NoticeStep
+from limnopulse_workers.services.billing_notices import NOTICE_METRIC, NoticeResult
 from limnopulse_workers.services.billing_outcomes import (
     PROVIDER_ERROR_CODES,
     EventCategory,
@@ -28,6 +30,7 @@ BILLING_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
     },
     "billing_counter_recounts_total": {"result": _values(RecountResult)},
     "billing_stops_recorded_total": {"kind": _values(StopKind)},
+    NOTICE_METRIC: {"step": _values(NoticeStep), "result": _values(NoticeResult)},
     "billing_duplicate_subscriptions_total": {},
     "billing_passes_total": {"result": _values(PassResult)},
     "billing_oldest_reconciliation_age_seconds": {},
