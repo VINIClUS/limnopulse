@@ -23,7 +23,7 @@ from limnopulse_core.domain.billing import (
 )
 from limnopulse_core.repositories.billing import PlanChangeRequest, ProviderEvent
 from tests.support.billing_contract_kits import PlacedSubscription
-from tests.support.billing_fakes import never_started
+from tests.support.billing_fakes import PERIODS, never_started
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
 from tests.support.stripe_stub import API_VERSION, Document, StripeStub, StubTransport
 
@@ -207,6 +207,50 @@ class StripeWorld:
             }
         )
 
+    async def start_period(self, provider_subscription_id: str, start: datetime) -> None:
+        item = self.stub.objects[provider_subscription_id]["items"]["data"][0]
+        item["current_period_start"] = int(start.timestamp())
+
+    async def cancel_at_period_end(self, provider_subscription_id: str) -> None:
+        stored = self.stub.objects[provider_subscription_id]
+        end = stored["items"]["data"][0]["current_period_end"]
+        stored.update(cancel_at_period_end=True, cancel_at=end)
+
+    async def start_next_period(self, provider_subscription_id: str) -> None:
+        self.cross_the_boundary(provider_subscription_id)
+
+    def cross_the_boundary(self, name: str) -> None:
+        stored = self.stub.objects[name]
+        item = stored["items"]["data"][0]
+        start = item["current_period_end"]
+        self.at = datetime.fromtimestamp(start, UTC)
+        schedule = self.stub.objects.get(stored["schedule"] or "")
+        phases = [] if schedule is None else schedule["phases"]
+        entered = next((phase for phase in phases if phase["start_date"] == start), None)
+        canceled = schedule is not None and schedule["end_behavior"] == "cancel"
+        if stored["cancel_at_period_end"] or (canceled and entered is None):
+            stored.update(
+                status="canceled",
+                ended_at=start,
+                canceled_at=start,
+                cancellation_details={"reason": "cancellation_requested"},
+            )
+            return
+        end = start + int(PERIODS[CATALOG.known(item["price"]["id"]).interval].total_seconds())
+        if schedule is not None:
+            if entered is None:
+                self.stub.release_schedule({}, schedule["id"])
+            else:
+                end = entered["end_date"]
+                schedule["current_phase"] = {"start_date": start, "end_date": end}
+                item["price"] = self.stub.prices[entered["items"][0]["price"]]
+        item.update(current_period_start=start, current_period_end=end)
+        settled, period_end = ((at - seconds(DAY_ZERO)) / 86_400 for at in (start, end))
+        renewal = invoice(
+            start, InvoiceState.PAID, period_end=period_end, settled=settled, subscription=name
+        )
+        self.seed_invoice(stored["customer"], name, renewal, created=start)
+
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
         paid = InvoiceState.PAID
         start = (self.at.replace(microsecond=0) - DAY_ZERO) / timedelta(days=1)
@@ -306,12 +350,14 @@ class StripeWorld:
                 "status": _intent_status(facts),
                 "next_action": None,
                 "last_payment_error": None,
+                "metadata": {},
             }
         )
         return self.stub.add(
             {
                 "id": facts.invoice_id,
                 "object": "invoice",
+                "metadata": {},
                 "customer": customer,
                 "created": created,
                 "status": STATUS[facts.state],

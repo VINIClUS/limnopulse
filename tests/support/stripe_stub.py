@@ -223,7 +223,10 @@ class StripeStub:
         return self._page("/v1/subscriptions", found, params)
 
     def get_subscription(self, params: Document, name: str) -> Document:
-        return self._get("subscription", name)
+        found = self._get("subscription", name)
+        if "schedule" in params.get("expand", []) and found["schedule"] is not None:
+            return {**found, "schedule": self._get("subscription_schedule", found["schedule"])}
+        return found
 
     def update_subscription(self, params: Document, name: str) -> Document:
         subscription = self._get("subscription", name)
@@ -276,6 +279,9 @@ class StripeStub:
 
     def get_payment_intent(self, params: Document, name: str) -> Document:
         return self._get("payment_intent", name)
+
+    def get_charge(self, params: Document, name: str) -> Document:
+        return self._get("charge", name)
 
     def list_charges(self, params: Document) -> Document:
         return self._page("/v1/charges", self._of_customer("charge", params), params)
@@ -343,7 +349,8 @@ class StripeStub:
             raise StubError(400, "")
         phases = []
         start = int(params["phases"][0]["start_date"])
-        assert start == schedule["current_phase"]["start_date"]
+        if start != schedule["current_phase"]["start_date"]:
+            raise StubError(400, "", param="phases")
         for sent in params["phases"]:
             (item,) = sent["items"]
             assert ("end_date" in sent) != ("duration" in sent)
@@ -352,6 +359,8 @@ class StripeStub:
             else:
                 length = {"month": 30, "year": 365}[sent["duration"]["interval"]]
                 end = start + length * int(sent["duration"]["interval_count"]) * 86_400
+            if end <= start:
+                raise StubError(400, "", param="phases")
             window = {"start_date": start, "end_date": end}
             tax = {"enabled": sent.get("automatic_tax", {}).get("enabled") == "true"}
             phases.append({**_phase({**sent, **window}, item["price"]), "automatic_tax": tax})
@@ -421,6 +430,7 @@ _ROUTES: tuple[tuple[str, str, Callable[..., Document]], ...] = (
     ("get", r"/v1/payment_intents", StripeStub.list_payment_intents),
     ("get", r"/v1/payment_intents/([^/]+)", StripeStub.get_payment_intent),
     ("get", r"/v1/charges", StripeStub.list_charges),
+    ("get", r"/v1/charges/([^/]+)", StripeStub.get_charge),
     ("post", r"/v1/subscription_schedules", StripeStub.create_schedule),
     ("get", r"/v1/subscription_schedules/([^/]+)", StripeStub.get_schedule),
     ("post", r"/v1/subscription_schedules/([^/]+)", StripeStub.update_schedule),

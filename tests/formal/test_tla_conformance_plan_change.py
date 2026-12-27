@@ -3,13 +3,14 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from hashlib import sha256
 
 import pytest
 import stripe
 
 from limnopulse_core.core.errors import BillingProviderError, ConflictError
-from limnopulse_core.domain.billing import InvoiceState
+from limnopulse_core.domain.billing import BillingCurrency, BillingInterval, InvoiceState
 from limnopulse_core.repositories.billing import PlanChangeRequest
 from tests.formal.test_tla_conformance_credentials import FORMAL, pair_set
 from tests.support.billing_strategies import DAY_ZERO, day, invoice, subscription
@@ -36,9 +37,9 @@ class Request:
 REQUESTS = {
     "down": Request("starter@1", day(30), "down"),
     "keep": Request("farm@1", day(30), "keep"),
-    "up": Request("pro@1", DAY_ZERO, "up"),
+    "up": Request("pro@1", DAY_ZERO + timedelta(seconds=1), "up"),
     "reused": Request("pro@1", day(30), "down"),
-    "again": Request("starter@1", day(30), "again"),
+    "again": Request("pro@1", day(30), "again"),
 }
 
 
@@ -53,6 +54,22 @@ class Client:
         self.world = world
         self.stub = world.stub
         self.customer = customer
+        self.crossing: int | None = None
+        self.points = 0
+
+    @property
+    def crossed(self) -> bool:
+        return self.crossing is not None and self.points > self.crossing
+
+    def cross(self) -> None:
+        self.world.cross_the_boundary("sub_a")
+
+    async def in_effect(self, name: str) -> bool:
+        target, upcoming = REQUESTS[name].target, await self.upcoming()
+        if name == "up":
+            return self.plan == target
+        settled = upcoming is None and (self.crossed or not self.attached)
+        return upcoming == target or (settled and self.plan == target)
 
     @property
     def plan(self) -> str:
@@ -63,6 +80,16 @@ class Client:
     def attached(self) -> bool:
         return self.stub.objects["sub_a"]["schedule"] is not None
 
+    def applied(self, name: str) -> bool:
+        request = REQUESTS[name]
+        key = f"plan-change-{sha256(request.key.encode()).hexdigest()}"
+        if key not in self.stub._replays:
+            return False
+        call, _, status = self.stub._replays[key]
+        price = CATALOG.offered(request.target, BillingInterval.MONTH, BillingCurrency.BRL)
+        named = call.path.endswith("/release") or price.price_id in str(call.params)
+        return status == 200 and named
+
     async def upcoming(self) -> str | None:
         change = await self.world.scheduled_plan_change("sub_a")
         return None if change is None else change.target_plan_version_id
@@ -70,7 +97,7 @@ class Client:
     async def ask(self, name: str, loss: Loss | None = None) -> str:
         request = REQUESTS[name]
         change = PlanChangeRequest(self.customer, "sub_a", request.target, request.effective_at)
-        self.stub.before = None if loss is None else self._losing(loss)
+        self.stub.before = self._watched(None if loss is None else self._losing(loss))
         try:
             await self.world.provider.schedule_plan_change(change, idempotency_key=request.key)
         except ConflictError:
@@ -80,6 +107,20 @@ class Client:
         finally:
             self.stub.before = None
         return "done"
+
+    def _watched(self, lose: Callable[[Call], None] | None) -> Callable[[Call], None]:
+        written: list[bool] = []
+
+        def before(call: Call) -> None:
+            if not written or written[-1] or call.method == "post":
+                if self.points == self.crossing:
+                    self.cross()
+                self.points += 1
+            written.append(call.method == "post" or any(written))
+            if lose is not None:
+                lose(call)
+
+        return before
 
     def _losing(self, loss: Loss) -> Callable[[Call], None]:
         keys: list[str] = []
@@ -120,6 +161,15 @@ async def _attached_without_a_change(client: Client) -> None:
     assert (client.attached, await client.upcoming()) == (True, None)
 
 
+async def _crossed(client: Client) -> None:
+    client.cross()
+
+
+async def _changed_by_the_boundary(client: Client) -> None:
+    await _scheduled(client)
+    client.cross()
+
+
 SITUATIONS: dict[str, tuple[Callable[[Client], Awaitable[None]], bool, str]] = {
     "later, nothing attached": (_nothing, False, "down"),
     "later, attached": (_attached_without_a_change, False, "down"),
@@ -129,6 +179,9 @@ SITUATIONS: dict[str, tuple[Callable[[Client], Awaitable[None]], bool, str]] = {
     "now, change upcoming": (_scheduled, False, "up"),
     "now, nothing upcoming": (_attached_without_a_change, False, "up"),
     "now, nothing attached": (_nothing, False, "up"),
+    "late, date of the last period": (_crossed, False, "up"),
+    "late, in effect": (_changed_by_the_boundary, False, "down"),
+    "late, boundary passed": (_changed_by_the_boundary, False, "keep"),
 }
 
 
@@ -193,7 +246,7 @@ async def test_an_outdated_release_key_refuses_and_keeps_the_newer_change() -> N
         await client.ask("keep"),
     ]
     assert kept == ["done", "lost", "done", "refuse"]
-    assert await client.upcoming() == "starter@1"
+    assert await client.upcoming() == "pro@1"
 
     client = await _client()
     upgraded = [
@@ -280,3 +333,35 @@ async def test_every_order_with_one_lost_answer_keeps_the_invariants(lost: int, 
         "lost then done",
         "lost then refuse",
     }
+
+
+async def _follow_across_the_boundary(
+    order: tuple[str, ...], crossing: int, loss: Loss | None
+) -> str | None:
+    client = await _client()
+    client.crossing = crossing
+    answers = []
+    for name, planned in ((order[0], loss), (order[1], None), (order[0], None)):
+        charged = len(_charges(client))
+        answer = await client.ask(name, planned)
+        after = await client.in_effect(name)
+        assert name == "up" or len(_charges(client)) == charged, (order, crossing, loss)
+        if answer == "done":
+            assert after, (order, crossing, loss, answers)
+        if answer == "refuse" and name != "up" and client.applied(name):
+            assert not after, (order, crossing, loss, answers)
+        answers.append(answer)
+    return answers[-1] if client.crossed else None
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+@pytest.mark.asyncio
+async def test_every_order_across_the_boundary_keeps_the_invariants(loss: Loss | None) -> None:
+    reached: dict[int, set[str | None]] = {}
+    for crossing in range(20):
+        reached[crossing] = {
+            await _follow_across_the_boundary(order, crossing, loss)
+            for order in itertools.permutations(("down", "keep", "up", "reused", "again"), 2)
+        }
+    assert {"done", "refuse"} <= set.union(*reached.values())
+    assert reached[max(reached)] == {None}
