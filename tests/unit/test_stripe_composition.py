@@ -56,11 +56,18 @@ def test_a_complete_configuration_offers_only_the_plans_on_sale() -> None:
     assert composed.events_queue_url == "https://queue"
 
 
-def test_no_configuration_is_silent(caplog: pytest.LogCaptureFixture) -> None:
-    blank = dict.fromkeys(COMPLETE, "  ")
-    assert compose_billing(Settings(_env_file=None, app_env="test")) is None
-    assert compose_billing(_settings(**blank)) is None
-    assert _errors(caplog) == []
+@pytest.mark.parametrize(
+    "settings",
+    [Settings(_env_file=None, app_env="test"), _settings(**dict.fromkeys(COMPLETE, "  "))],
+    ids=["absent", "blank"],
+)
+def test_no_configuration_is_off_and_warned_once(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert compose_billing(settings) is None
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, "billing provider is off: it has no configuration")
+    ]
 
 
 @pytest.mark.parametrize("missing", COMPLETE)
@@ -88,6 +95,19 @@ def test_a_partial_configuration_turns_all_of_it_off(
         {"billing_web_base_url": "https://private@app.example"},
         {"billing_web_base_url": "https://app.example?private"},
         {"billing_web_base_url": "https://"},
+        {"billing_web_base_url": "https://private.example:abc"},
+        {"billing_web_base_url": "https://private.example:99999"},
+        {"billing_web_base_url": "https://private.example:0"},
+        {"billing_web_base_url": "https://private host"},
+        {"billing_web_base_url": "https://%zz"},
+        {"billing_web_base_url": "https://."},
+        {"billing_web_base_url": "https://-"},
+        {"billing_web_base_url": "https://private..example"},
+        {"billing_web_base_url": "https://-private.example"},
+        {"billing_web_base_url": "https://private-.example"},
+        {"billing_web_base_url": "https://private.example:"},
+        {"billing_web_base_url": "https://[::1]"},
+        {"billing_web_base_url": "https://[v1.private]"},
         {"stripe_mode": "live", "stripe_secret_key": "sk_live_private"},
     ],
 )
@@ -97,6 +117,22 @@ def test_a_wrong_value_is_off_and_logged_once_without_it(
     assert compose_billing(_settings(**wrong)) is None
     (line,) = _errors(caplog)
     assert "private" not in line and "whsec" not in line
+
+
+@pytest.mark.parametrize(
+    ("address", "origin"),
+    [
+        ("https://app.example", "https://app.example"),
+        ("https://app.example/", "https://app.example"),
+        ("https://App.Example", "https://App.Example"),
+        ("https://app.example:8443", "https://app.example:8443"),
+        ("https://localhost:3000", "https://localhost:3000"),
+    ],
+)
+def test_a_web_address_is_kept_as_an_origin(address: str, origin: str) -> None:
+    composed = compose_billing(_settings(billing_web_base_url=address))
+    assert composed is not None
+    assert composed.gateway.web_base_url == origin
 
 
 def test_production_accepts_only_live_keys(caplog: pytest.LogCaptureFixture) -> None:

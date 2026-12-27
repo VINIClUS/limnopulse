@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -14,6 +15,8 @@ from limnopulse_core.adapters.stripe_billing import (
 from limnopulse_core.domain.plan_change_requests import SOLD_PLAN_KEYS, plan_key_of
 
 PRODUCTION = "prod"
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_AUTHORITY = re.compile(rf"{_LABEL}(?:\.{_LABEL})*(?::[0-9]+)?")
 
 _LOGGER = logging.getLogger("limnopulse.billing")
 
@@ -32,12 +35,7 @@ class ComposedBilling:
 def _web_origin(value: str) -> str:
     parts = urlsplit(value)
     origin = f"https://{parts.netloc}"
-    if (
-        not parts.hostname
-        or parts.username is not None
-        or parts.password is not None
-        or value.rstrip("/") != origin
-    ):
+    if not _AUTHORITY.fullmatch(parts.netloc) or parts.port == 0 or value.rstrip("/") != origin:
         raise ValueError("the web address is an https origin")
     return origin
 
@@ -84,7 +82,10 @@ def _configured(settings: Settings) -> ComposedBilling | None:
 
 def compose_billing(settings: Settings) -> ComposedBilling | None:
     try:
-        return _configured(settings)
+        composed = _configured(settings)
     except StripeRefused as reason:
         _LOGGER.error("billing provider is off: %s", reason)
         return None
+    if composed is None:
+        _LOGGER.warning("billing provider is off: it has no configuration")
+    return composed
