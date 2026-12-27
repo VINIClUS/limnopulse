@@ -1171,7 +1171,7 @@ def _signed_by(payload: bytes, signature: str, secret: str) -> bool:
 def _parsed[T](parse: Callable[[], T]) -> T | None:
     try:
         return parse()
-    except ValueError:
+    except (RecursionError, ValueError):
         return None
 
 

@@ -14,7 +14,16 @@ from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
 from limnopulse_api.services.billing_events import QUEUED_EVENT_TYPES, BillingEventIntake
 from limnopulse_core.domain.billing_events import parse_billing_event
-from tests.support.stripe_world import INVOICE_EVENT, SECRETS, StripeWorld, event_document, signed
+from tests.support.stripe_world import (
+    INVOICE_EVENT,
+    NESTED,
+    NESTED_OBJECT,
+    SECRETS,
+    StripeWorld,
+    event_document,
+    signed,
+    signed_text,
+)
 
 PATH = "/webhooks/stripe"
 PRIVATE = ("buyer@example.com", "whsec", "t=", "v1=", '"object"', "cus_1", "sub_1")
@@ -97,6 +106,15 @@ def test_an_event_is_queued_with_its_six_identifiers(http: TestClient, queue: Qu
 @pytest.mark.parametrize("secret", SECRETS)
 def test_both_signing_secrets_are_accepted(secret: str, http: TestClient) -> None:
     assert _post(http, *signed(INVOICE_EVENT, secret))[0] == 200
+
+
+@pytest.mark.parametrize("payload", [NESTED, NESTED_OBJECT], ids=["array", "object"])
+def test_a_signed_body_nested_too_deeply_is_malformed(
+    payload: str, http: TestClient, queue: Queue, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert _post(http, *signed_text(payload))[0] == 400
+    assert queue.sent == []
+    assert _results(caplog) == ["malformed"]
 
 
 @pytest.mark.parametrize("event_type", sorted(QUEUED_EVENT_TYPES))

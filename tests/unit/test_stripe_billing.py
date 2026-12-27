@@ -68,6 +68,8 @@ from tests.support.stripe_stub import PAGE_SIZE, Call, Document, StripeStub, Stu
 from tests.support.stripe_world import (
     CATALOG,
     INVOICE_EVENT,
+    NESTED,
+    NESTED_OBJECT,
     SECRETS,
     StripeWorld,
     config,
@@ -76,6 +78,7 @@ from tests.support.stripe_world import (
     price_document,
     seconds,
     signed,
+    signed_text,
 )
 
 OPEN, PAID, VOID = InvoiceState.OPEN, InvoiceState.PAID, InvoiceState.VOID
@@ -2335,6 +2338,16 @@ def test_no_event_is_accepted_without_a_secret() -> None:
     world = StripeWorld(config=config(webhook_secrets=()))
     with pytest.raises(AuthError):
         world.provider.verify_event(*signed(INVOICE_EVENT))
+
+
+@pytest.mark.parametrize("payload", [NESTED, NESTED_OBJECT], ids=["array", "object"])
+def test_a_signed_body_nested_too_deeply_is_malformed(payload: str, world: StripeWorld) -> None:
+    with pytest.raises(ProviderEventRejected) as rejected:
+        world.provider.verify_event(*signed_text(payload))
+    assert (rejected.value.reason, rejected.value.event_id) == (
+        ProviderEventRejection.MALFORMED,
+        None,
+    )
 
 
 @given(st.binary(max_size=64), st.text(max_size=64))
