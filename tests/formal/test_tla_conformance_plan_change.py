@@ -207,6 +207,18 @@ async def test_an_outdated_release_key_refuses_and_keeps_the_newer_change() -> N
 
 
 @pytest.mark.asyncio
+async def test_a_replayed_change_that_was_removed_is_refused() -> None:
+    client = await _client()
+    answers = [
+        await client.ask("down", Loss(1, reached=True)),
+        await client.ask("keep"),
+        await client.ask("down"),
+    ]
+    assert answers == ["lost", "done", "refuse"]
+    assert (client.plan, client.attached) == ("farm@1", False)
+
+
+@pytest.mark.asyncio
 async def test_a_declined_upgrade_stays_refused_under_its_key() -> None:
     client = await _client()
     client.stub.decline = ("card_declined", None)
@@ -226,7 +238,6 @@ LOSSES = [None, *(Loss(write, reached) for write in range(2) for reached in (Tru
 
 async def _follow(order: tuple[str, ...], lost: int, loss: Loss | None, *, owed: bool) -> str:
     client = await _client(owed=owed)
-    applied: set[str] = set()
     answers = []
     keys: dict[tuple[str, str], set[str]] = {}
     asked = [(name, loss if index == lost else None) for index, name in enumerate(order)]
@@ -240,9 +251,8 @@ async def _follow(order: tuple[str, ...], lost: int, loss: Loss | None, *, owed:
         target = REQUESTS[name].target
         if name == "up":
             assert changed == upcoming
-        if target in (client.plan, changed):
-            applied.add(name)
-        assert answer != "done" or name in applied
+        kept = client.plan == target and (name == "up" or not client.attached)
+        assert answer != "done" or changed == target or kept
         assert not owed or client.plan == "farm@1"
         answers.append(answer)
     assert answers[-1] != "lost"

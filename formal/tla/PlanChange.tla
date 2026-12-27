@@ -8,6 +8,7 @@ CONSTANTS
     DebtGuard,
     UpcomingGuard,
     DeclineGuard,
+    ReplayGuard,
     Recovery
 
 Plans == {"base", "cheap", "middle", "dear"}
@@ -147,7 +148,7 @@ Update(r) ==
         schedule == sent[r][1] IN
     /\ step[r] = "update"
     /\ IF savedUpdate[key] = sent[r]
-       THEN /\ Answer(r, "done")
+       THEN /\ Answer(r, IF ReplayGuard THEN Recovered(r) ELSE "done")
             /\ replayed' = TRUE
             /\ UNCHANGED <<upcoming, carried, savedUpdate, applied, recovered, outdated>>
        ELSE IF savedUpdate[key] # <<>>
@@ -220,6 +221,11 @@ TypeOK ==
     /\ applied \subseteq Requests
 
 AConfirmedChangeWasApplied == \A r \in Requests : step[r] = "done" => r \in applied
+InEffect(r) ==
+    IF Now(r) THEN plan = Target(r)
+    ELSE Upcoming = Target(r) \/ (attached = "none" /\ plan = Target(r))
+Confirms(r) == step[r] # "done" /\ step'[r] = "done"
+AConfirmedChangeIsInEffect == [][\A r \in Requests : Confirms(r) => InEffect(r)']_vars
 NoUpgradeInDebt == plan = "dear" => ~owed
 NoScheduledChangeIsDropped == ~dropped
 ADeclinedUpgradeChangesNothing ==
