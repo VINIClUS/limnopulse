@@ -11,9 +11,13 @@ from hypothesis import strategies as st
 
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
+from limnopulse_core.adapters.dynamodb_billing import DynamoBillingRepository
 from limnopulse_core.domain.billing import (
     COUNTED_DIMENSIONS,
+    BillingBasis,
+    BillingFacts,
     EnforcementMode,
+    StopKind,
 )
 from limnopulse_core.domain.entitlement_decisions import tenant_limit
 from limnopulse_core.domain.plans import catalog_plan_version
@@ -38,6 +42,7 @@ from tests.support.quota_farm import (
 )
 
 FULL = {"detail": "quota_exceeded"}
+DECISIONS = "limnopulse_core.adapters.entitlement_lookup"
 
 
 @pytest.fixture
@@ -280,6 +285,48 @@ def test_alert_rules_count_when_they_are_enabled(trial: Farm) -> None:
     assert trial.usage()["active_alert_rules"] == (3, True)
 
 
+@pytest.mark.parametrize("stale", ["toggle", "replace"])
+def test_a_rule_write_that_lost_to_a_toggle_changes_no_counter(
+    stale: str, trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = rule_body(trial)
+    path = f"{RULES}/{trial.made(RULES, body)['rule_id']}"
+    change = {"expected_version": 1, "enabled": False}
+    send = trial.dynamo.transact_write_items
+    winners: list[Any] = []
+
+    def interrupted(**request: Any) -> Any:
+        monkeypatch.setattr(trial.dynamo, "transact_write_items", send)
+        winners.append(trial.call("PATCH", path, change))
+        return send(**request)
+
+    monkeypatch.setattr(trial.dynamo, "transact_write_items", interrupted)
+    lost = (
+        trial.call("PATCH", path, change)
+        if stale == "toggle"
+        else trial.call("POST", f"{path}/replace", {**body, **change})
+    )
+
+    assert [winner.status_code for winner in winners] == [200]
+    assert lost.status_code == 409, lost.text
+    assert trial.usage()["active_alert_rules"] == (0, True)
+
+
+@pytest.mark.parametrize(("provider", "counted"), [("aws_iot", 1), ("mqtt_direct", 0)])
+def test_a_revoked_account_releases_only_what_it_counted(
+    provider: str, counted: int, trial: Farm
+) -> None:
+    trial.save(plan="farm@1")
+    account = trial.made(ACCOUNTS, {**ACCOUNT, "provider_key": provider})
+    assert trial.usage()["connector_accounts"] == (counted, True)
+
+    path = f"{ACCOUNTS}/{account['integration_account_id']}/status"
+    revoked = trial.call("POST", path, {"expected_version": 1, "status": "revoked"})
+
+    assert revoked.status_code == 200, revoked.text
+    assert trial.usage()["connector_accounts"] == (0, True)
+
+
 def test_a_twin_replacement_that_took_the_last_place_is_replayed(
     trial: Farm, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,6 +377,82 @@ def test_the_history_of_a_trial_ends_after_seven_days(trial: Farm) -> None:
     assert read(20).status_code == 200
 
 
+def close_history(farm: Farm) -> None:
+    now = datetime.now(UTC)
+    farm.save(
+        facts=BillingFacts(
+            basis=BillingBasis.TRIAL,
+            trial_started_at=now - timedelta(days=120),
+            stopped_at=now - timedelta(days=100),
+            stop_kind=StopKind.SUSPENDED,
+        )
+    )
+
+
+def latest_observations(farm: Farm, asset: str) -> Any:
+    return farm.http.get(
+        f"/v2/tenants/{farm.tenant_id}/observations/latest",
+        params={"asset_id": asset},
+        headers=HEADERS,
+    )
+
+
+def test_the_latest_observations_close_with_the_history(
+    trial: Farm, caplog: pytest.LogCaptureFixture
+) -> None:
+    asset = rule_body(trial)["asset_id"]
+    close_history(trial)
+
+    with caplog.at_level(logging.INFO, logger=DECISIONS):
+        latest = latest_observations(trial, asset)
+
+    assert (latest.status_code, latest.json()) == (402, {"detail": "history_window_closed"})
+    assert any("reason=history_window_closed" in record.getMessage() for record in caplog.records)
+
+
+def test_a_slow_snapshot_read_does_not_hold_the_history(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asset = rule_body(trial)["asset_id"]
+    close_history(trial)
+    read = DynamoBillingRepository.get_entitlement_snapshot
+
+    async def slow(store: DynamoBillingRepository, tenant_id: str, *, consistent: bool) -> Any:
+        await asyncio.sleep(0.2)
+        return await read(store, tenant_id, consistent=consistent)
+
+    monkeypatch.setattr(DynamoBillingRepository, "get_entitlement_snapshot", slow)
+    monkeypatch.setattr(f"{DECISIONS}.LOOKUP_SECONDS", 0.01)
+
+    assert latest_observations(trial, asset).status_code == 200
+
+
+def test_a_create_reads_the_snapshot_consistently(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = trial.dynamo.get_item
+    consistency: list[bool] = []
+
+    def recorded(**request: Any) -> Any:
+        if request["Key"]["SK"] == {"S": "BILLING#ENTITLEMENTS"}:
+            consistency.append(request.get("ConsistentRead", False))
+        return read(**request)
+
+    monkeypatch.setattr(trial.dynamo, "get_item", recorded)
+    trial.made(DEVICES, {"name": "One"})
+
+    assert consistency == [True]
+
+
+def test_a_snapshot_of_an_unknown_plan_version_never_admits_a_create(trial: Farm) -> None:
+    snapshot = trial.dynamo.items[(f"TENANT#{trial.tenant_id}", "BILLING#ENTITLEMENTS")]
+    snapshot["plan_version_id"] = "trial@99"
+
+    denied = trial.call("POST", DEVICES, {"name": "One"})
+
+    assert (denied.status_code, denied.json()) == (503, {"detail": "service unavailable"})
+
+
 def test_an_unreadable_snapshot_never_admits_a_create(trial: Farm) -> None:
     snapshot = trial.dynamo.items.pop((f"TENANT#{trial.tenant_id}", "BILLING#ENTITLEMENTS"))
     missing = trial.call("POST", DEVICES, {"name": "One"})
@@ -345,7 +468,7 @@ def test_audit_counts_everything_and_denies_nothing(
 ) -> None:
     audited.save(plan="trial@1")
     audited.stop()
-    with caplog.at_level(logging.INFO, logger="limnopulse_core.adapters.entitlement_lookup"):
+    with caplog.at_level(logging.INFO, logger=DECISIONS):
         pond = audited.made(PONDS, {"name": "West"})
         for number in range(3):
             audited.made(SITES, {"name": f"Site {number}"})
@@ -370,6 +493,24 @@ def test_audit_counts_everything_and_denies_nothing(
     denials = [record.getMessage() for record in caplog.records if "verdict=deny" in record.message]
     assert denials and all("applied=False" in message for message in denials)
     assert not any("sub_1" in message or "West" in message for message in denials)
+
+
+def test_every_full_dimension_of_a_create_is_logged(
+    audited: Farm, caplog: pytest.LogCaptureFixture
+) -> None:
+    audited.save(plan="trial@1")
+    pond = audited.made(PONDS, {"name": "West"})
+    device = audited.made(DEVICES, {"name": "One"})
+    for _ in range(4):
+        audited.made(components_of(device["device_id"]), PROBE)
+
+    with caplog.at_level(logging.INFO, logger=DECISIONS):
+        audited.made(LEGACY_DEVICES, {"pond_id": pond["pond_id"], "name": "Probe"})
+
+    assert any(
+        "verdict=deny" in message and "dimension=components" in message
+        for message in (record.getMessage() for record in caplog.records)
+    )
 
 
 @settings(

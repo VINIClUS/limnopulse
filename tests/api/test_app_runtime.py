@@ -638,3 +638,8 @@ def test_an_absent_or_complete_notification_configuration_is_silent(
         pass
 
     assert [entry for entry in caplog.records if entry.name == "limnopulse_api.main"] == []
+
+
+def test_the_dynamodb_client_gives_up_within_the_published_limits() -> None:
+    assert (_DYNAMODB_CONFIG.connect_timeout, _DYNAMODB_CONFIG.read_timeout) == (1, 5)
+    assert _DYNAMODB_CONFIG.retries == {"mode": "standard", "total_max_attempts": 4}
