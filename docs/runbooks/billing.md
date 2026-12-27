@@ -33,7 +33,8 @@ operator tools. Each one names the setting and not the value.
 
 ## Reading the audit decisions
 
-The API logs one line for each create and each history read that it decides. A denial is a warning:
+The API writes one line for each create and each history read that it decides. A denial is a warning, and
+any other decision is an information line. With the log settings of the API image, only the denials appear:
 
 ```text
 entitlement decision tenant=<tenant-id> mode=audit action=increase_resource verdict=deny applied=False reason=quota_exceeded status=active dimension=devices
