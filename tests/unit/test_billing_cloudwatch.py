@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -258,6 +259,28 @@ async def test_a_failed_call_keeps_the_faults_and_logs_no_message(
     assert ("BillingOldestReconciliationAgeSeconds", None) not in cloudwatch.sent()
     assert f"billing metrics not published ({type(failure).__name__})" in caplog.text
     assert SECRET not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_faults_counted_during_a_failed_call_are_kept_too(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    cloudwatch = CloudWatch(RuntimeError(SECRET))
+    cloudwatch.release.clear()
+    metrics = publisher(cloudwatch)
+    try:
+        metrics.record("billing_provider_errors_total", code="object_missing", retryable="false")
+        metrics.publish()
+        metrics.record("billing_provider_errors_total", code="object_missing", retryable="false")
+    finally:
+        cloudwatch.release.set()
+    await settled(metrics)
+    metrics.publish()
+    await settled(metrics)
+
+    assert cloudwatch.sent()[("BillingProviderErrors", "false")] == 2
+    assert caplog.text.count('"metric":"billing_provider_errors_total"') == 2
 
 
 @pytest.mark.asyncio
