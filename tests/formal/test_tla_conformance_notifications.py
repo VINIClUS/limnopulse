@@ -175,7 +175,7 @@ def test_the_worker_counts_and_retries_with_the_states_of_the_spec() -> None:
 OUTCOMES = [
     (state, silenced)
     for state in SETTLED_STATES | {"pending", "accepted"}
-    for silenced in ("", "withdrawn")
+    for silenced in ("", "withdrawn", "expired")
 ]
 
 
@@ -194,18 +194,20 @@ async def test_the_worker_records_and_opens_a_round_only_where_the_spec_does(
     stage.expand(first.intent, ("ana",))
     accepted = day(25.1) if state in REACHED_STATES else None
     stage.set_delivery(first.intent, "ana", state, accepted)
-    if silenced:
+    if silenced == "withdrawn":
         await stage.cancel_intent(first.intent, day(25.2))
+    seen_at = first.intent.send_until if silenced == "expired" else day(25.5)
 
-    recorded = await notices.announce(account, day(25.5), facts_are_current=True)
+    recorded = await notices.announce(account, seen_at, facts_are_current=True)
 
     reached = state in string_set(SPEC, "ReachedStates")
     unreached = state in string_set(SPEC, "UnreachedStates")
+    over = silenced == "withdrawn" or unreached or (silenced == "expired" and not reached)
     rounds = {found.intent.round for found in await stage.list_intents(TENANT)}
-    assert (recorded is not None) == (reached and not silenced)
-    assert rounds == ({1, 2} if unreached or silenced else {1})
+    assert (recorded is not None) == (reached and silenced != "withdrawn")
+    assert rounds == ({1, 2} if over else {1})
     assert "NoticeGuard => state[d] \\in ReachedStates" in action_body(SPEC, "RecordNotice")
-    assert "RoundGuard =>" in action_body(SPEC, "OpenRetry")
+    assert "RoundGuard => FirstRoundIsOver" in action_body(SPEC, "OpenRetry")
 
 
 def test_a_lease_is_taken_only_when_free_or_expired() -> None:

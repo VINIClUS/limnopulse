@@ -88,6 +88,10 @@ vars == <<deliveryVars, relayVars, providerVars, lookedUp, worldVars, crashes>>
 Lower(a, b) == IF a < b THEN a ELSE b
 Less(a) == IF a = 0 THEN 0 ELSE a - 1
 Notices == Rounds \cap Deliveries
+FirstRoundIsOver ==
+    \/ "billing" \in withdrawn
+    \/ state["billing"] \in UnreachedStates
+    \/ "billing" \in expired /\ state["billing"] \notin ReachedStates
 Due(d) ==
     CASE d = "recovery" -> recoveryDue
       [] d = "retry" -> retryDue
@@ -345,7 +349,7 @@ OpenRetry ==
     /\ "retry" \in Deliveries
     /\ ~retryDue
     /\ ~recorded
-    /\ RoundGuard => "billing" \in withdrawn \/ state["billing"] \in UnreachedStates
+    /\ RoundGuard => FirstRoundIsOver
     /\ retryDue' = TRUE
     /\ UNCHANGED <<deliveryVars, relayVars, providerVars, lookedUp, member, incidentVars, withdrawn, expired, recorded, crashes>>
 
@@ -455,7 +459,7 @@ OpenNoticesAreNeverSilenced ==
     [][\A d \in Notices :
         state'[d] = "cancelled" /\ state[d] # "cancelled" => ~member \/ d \in withdrawn \/ d \in expired]_vars
 ANewRoundFollowsAnUnreachedOne ==
-    [][retryDue' /\ ~retryDue => "billing" \in withdrawn \/ state["billing"] \in UnreachedStates]_vars
+    [][retryDue' /\ ~retryDue => FirstRoundIsOver]_vars
 OnlyAnAcceptedNoticeIsRecorded ==
     [][recorded' /\ ~recorded =>
         \E d \in Notices \ withdrawn : state[d] \in ReachedStates /\ runs[d] > 0]_vars
