@@ -9,7 +9,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from tests.support.health_world import HEADERS, HealthWorld
 
 from limnopulse_api.api.openapi_contract import iter_effective_api_routes
 from limnopulse_api.api.v2.schemas import calibrations as calibration_schemas
@@ -41,6 +40,7 @@ from tests.support.health_evidence import (
     series,
     verdict_series,
 )
+from tests.support.health_world import HEADERS, HealthWorld
 
 ROOT = Path(__file__).resolve().parents[2]
 DECISIONS = tuple(f"H{number}" for number in range(1, 11))

@@ -2,7 +2,6 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from tests.support.health_world import HealthWorld
 
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 from tests.support.health_evidence import (
@@ -13,6 +12,7 @@ from tests.support.health_evidence import (
     SALINITY,
     calibration,
 )
+from tests.support.health_world import HealthWorld
 
 DAY = timedelta(days=1)
 
