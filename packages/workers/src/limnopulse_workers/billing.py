@@ -23,7 +23,7 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, model_validator
 
 from limnopulse_core.adapters.aws_clients import LOCAL_ENVIRONMENTS
 from limnopulse_core.adapters.billing_keys import BILLING_PROVIDER_KEY
@@ -91,7 +91,6 @@ class BillingWorkerSettings(WorkerSettings):
     stripe_secret_key: SecretStr = SecretStr("")
     stripe_mode: str = ""
     billing_price_catalog: str = ""
-    billing_enforcement: EnforcementMode = EnforcementMode.AUDIT
     billing_max_messages: int = Field(default=4, ge=1, le=10)
     billing_wait_seconds: int = Field(default=20, ge=0, le=20)
     billing_visibility_seconds: int = Field(default=120, ge=30, le=43_200)
@@ -106,13 +105,6 @@ class BillingWorkerSettings(WorkerSettings):
     billing_tenant_deadline_seconds: int = Field(
         default=90, ge=_SHORTEST_DEADLINE_SECONDS, le=_LONGEST_DEADLINE_SECONDS
     )
-
-    @field_validator("billing_enforcement", mode="before")
-    @classmethod
-    def read_blank_enforcement_as_audit(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.strip() or EnforcementMode.AUDIT
-        return value
 
     @model_validator(mode="after")
     def validate_billing_retry_base_within_cap(self) -> BillingWorkerSettings:
