@@ -36,12 +36,14 @@ from tests.support.billing_contract_kits import (
     a_recount_does_not_lose_a_concurrent_change,
     a_recount_is_audited_with_its_write,
     a_snapshot_version_names_one_content,
+    a_write_with_a_recorded_event_changes_nothing,
     account_save_requires_an_existing_account,
     an_account_creation_is_audited_with_its_write,
     an_account_is_created_with_its_own_snapshot,
     an_account_is_saved_with_its_own_snapshot,
     an_account_save_is_audited_with_its_write,
     an_account_save_keeps_the_provider_customer,
+    an_audit_record_is_identified_by_tenant_instant_and_event,
     changes_keep_a_counter_initialized_and_versioned,
     checkout_reports_what_was_requested,
     checkout_retry_returns_the_same_session,
@@ -884,7 +886,7 @@ def _audits_a_lost_write(method: str) -> type[InMemoryBillingStore]:
         except ConflictError:
             audit = kwargs.get("audit")
             if isinstance(audit, BillingAuditEvent):
-                self.audits[audit.event_id] = audit
+                self._record(audit)
             raise
 
     return type(f"AuditsALost_{method}", (InMemoryBillingStore,), {method: write})
@@ -925,6 +927,86 @@ class FirstRecountUnconditional(InMemoryBillingStore):
             )
         self.counters[(tenant_id, dimension)] = saved
         return saved
+
+
+class AuditIdAloneIsTheIdentity(InMemoryBillingStore):
+    def _require_new_event(self, audit: BillingAuditEvent | None) -> None:
+        if audit is not None and any(key[2] == audit.event_id for key in self.audits):
+            raise ConflictError("the audit event is already recorded")
+
+
+def _commits_before_its_audit(method: str) -> type[InMemoryBillingStore]:
+    async def write(
+        self: InMemoryBillingStore,
+        subject: billing.BillingAccount | str,
+        *args: object,
+        audit: BillingAuditEvent | None = None,
+        **kwargs: object,
+    ) -> object:
+        self._require_audit(subject if isinstance(subject, str) else subject.tenant_id, audit)
+        written = await getattr(InMemoryBillingStore, method)(self, subject, *args, **kwargs)
+        self._require_new_event(audit)
+        self._record(audit)
+        return written
+
+    return type(f"CommitsBeforeItsAudit_{method}", (InMemoryBillingStore,), {method: write})
+
+
+class FirstRecountForgetsItsAudit(InMemoryBillingStore):
+    async def save_recount(
+        self,
+        tenant_id: str,
+        dimension: QuotaDimension,
+        *,
+        read_version: int | None,
+        counted: int,
+        audit: BillingAuditEvent | None = None,
+    ) -> billing.UsageCounter:
+        return await super().save_recount(
+            tenant_id,
+            dimension,
+            read_version=read_version,
+            counted=counted,
+            audit=None if read_version is None else audit,
+        )
+
+
+class SavesByTheReservationIdentityAlone(InMemoryBillingStore):
+    async def save_sms_ledger(self, ledger: SmsLedger, *, expected: SmsLedger) -> None:
+        named = {"tenant_id": expected.period.tenant_id, "period": expected.period.period}
+        own = SmsLedger(ledger.period.model_copy(update=named), ledger.reservation)
+        await super().save_sms_ledger(own, expected=expected)
+        self.sms_periods[(ledger.period.tenant_id, ledger.period.period)] = ledger.period
+
+
+class ChangeKeepsAnEmptyRead(InMemoryBillingStore):
+    async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        key = (tenant_id, dimension)
+        read = self.counters.get(key)
+        await asyncio.sleep(0)
+        current = None if read is None else self.counters.get(key)
+        self.counters[key] = billing.change_usage(current, tenant_id, dimension, net)
+
+
+class RefusedAccountLeavesItsSnapshot(InMemoryBillingStore):
+    async def create_billing_account(
+        self,
+        account: billing.BillingAccount,
+        snapshot: billing.EntitlementSnapshot,
+        *,
+        audit: BillingAuditEvent | None = None,
+    ) -> None:
+        if account.provider_customer_id is not None:
+            self.snapshots[account.tenant_id] = snapshot
+        await super().create_billing_account(account, snapshot, audit=audit)
+
+
+class AuditIdentityIgnoresTheEventId(InMemoryBillingStore):
+    def _require_new_event(self, audit: BillingAuditEvent | None) -> None:
+        if audit is not None and any(
+            key[:2] == (audit.tenant_id, audit.occurred_at) for key in self.audits
+        ):
+            raise ConflictError("the audit event is already recorded")
 
 
 class DeniedStartWritesThePeriod(InMemoryBillingStore):
@@ -1040,7 +1122,17 @@ SAVES_AGAINST_A_RESERVATION = (
         (SavesAnyTransition, sms_save_advances_the_period_by_one_version),
         (_checks_then_writes("settle_event_receipt"), a_processed_receipt_is_final_in_a_race),
         (ProcessedOverwritesProcessed, a_processed_receipt_is_final_in_a_race),
+        (AuditIdAloneIsTheIdentity, an_audit_record_is_identified_by_tenant_instant_and_event),
+        (AuditIdentityIgnoresTheEventId, an_audit_record_is_identified_by_tenant_instant_and_event),
         (FirstRecountUnconditional, a_first_recount_does_not_lose_a_concurrent_change),
+        *(
+            (_commits_before_its_audit(name), a_write_with_a_recorded_event_changes_nothing)
+            for name in AUDITED_WRITES
+        ),
+        (FirstRecountForgetsItsAudit, a_write_with_a_recorded_event_changes_nothing),
+        (SavesByTheReservationIdentityAlone, sms_save_never_writes_another_ledger),
+        (ChangeKeepsAnEmptyRead, a_first_recount_does_not_lose_a_concurrent_change),
+        (RefusedAccountLeavesItsSnapshot, a_new_account_has_no_provider_customer),
         *((StalePeriodPut, kit) for kit in SAVES_AGAINST_A_RESERVATION),
         *((StalePeriodPutAtOnce, kit) for kit in SAVES_AGAINST_A_RESERVATION),
         (

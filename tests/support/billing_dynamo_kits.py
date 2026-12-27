@@ -584,7 +584,39 @@ async def a_receipt_keeps_its_exact_expiry_and_a_numeric_ttl(world: DynamoWorld)
     assert await store.get_event_receipt("provider", "evt_1") == processed
 
 
+async def a_save_loses_against_a_reservation(world: DynamoWorld) -> None:
+    outside = world.store()
+    held = await subscribed(outside)
+    ledger = await _reserved(outside, held, "r1")
+    client = InterposedClient(
+        world.client, before_write=_run(lambda: _reserved(outside, held, "r2"))
+    )
+    with pytest.raises(ConflictError):
+        await world.store(client).save_sms_ledger(release_before_call(ledger), expected=ledger)
+    budget = await outside.get_sms_budget_period(TENANT, PERIOD)
+    assert budget is not None
+    assert budget.calls_reserved == 2
+
+
+async def a_link_loses_against_an_account_save(world: DynamoWorld) -> None:
+    outside = world.store()
+    await subscribed(outside, "starter@1")
+    account = await outside.get_billing_account(TENANT)
+    assert account is not None
+    moved = assign_plan(account, "farm@1", day(1))
+    client = InterposedClient(world.client, before_write=_run(lambda: _save(outside, moved, 1)))
+    with pytest.raises(ConflictError):
+        await world.store(client).link_provider_customer(
+            TENANT, "provider", "cus_1", expected_version=1
+        )
+    stored = await outside.get_billing_account(TENANT)
+    assert stored is not None
+    assert stored.plan_version_id == "farm@1"
+
+
 DYNAMO_BILLING_CONTRACT: tuple[Callable[[DynamoWorld], Awaitable[None]], ...] = (
+    a_save_loses_against_a_reservation,
+    a_link_loses_against_an_account_save,
     concurrent_creates_stop_at_the_limit,
     concurrent_releases_all_succeed,
     a_repeated_seed_keeps_the_counters,

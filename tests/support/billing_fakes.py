@@ -48,6 +48,10 @@ from limnopulse_core.repositories.billing import (
 from tests.support.billing_strategies import DAY_ZERO
 
 
+def _audit_key(audit: BillingAuditEvent) -> tuple[str, datetime, str]:
+    return audit.tenant_id, audit.occurred_at, audit.event_id
+
+
 @dataclass
 class InMemoryBillingStore:
     accounts: dict[str, BillingAccount] = field(default_factory=dict)
@@ -59,7 +63,7 @@ class InMemoryBillingStore:
     checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
     sms_periods: dict[tuple[str, str], SmsBudgetPeriod] = field(default_factory=dict)
     sms_reservations: dict[tuple[str, str, str], SmsReservation] = field(default_factory=dict)
-    audits: dict[str, BillingAuditEvent] = field(default_factory=dict)
+    audits: dict[tuple[str, datetime, str], BillingAuditEvent] = field(default_factory=dict)
 
     async def get_entitlement_snapshot(
         self, tenant_id: str, *, consistent: bool = False
@@ -182,13 +186,20 @@ class InMemoryBillingStore:
         await asyncio.sleep(0)
         account = self._require_version(tenant_id, expected_version)
         key = (provider, provider_customer_id)
-        if account.provider_customer_id is not None or key in self.customers:
-            raise ConflictError("the tenant or the provider customer is already linked")
+        if account.provider_customer_id is not None:
+            raise ConflictError("the tenant already has a linked provider customer")
+        linked = BillingAccount.model_validate(
+            {
+                **dict(account),
+                "provider_customer_id": provider_customer_id,
+                "version": expected_version + 1,
+            }
+        )
+        if key in self.customers:
+            raise ConflictError("the provider customer is already linked")
         self._require_new_event(audit)
         self.customers[key] = tenant_id
-        self.accounts[tenant_id] = account.model_copy(
-            update={"provider_customer_id": provider_customer_id, "version": expected_version + 1}
-        )
+        self.accounts[tenant_id] = linked
         self._record(audit)
         return self.accounts[tenant_id]
 
@@ -196,6 +207,8 @@ class InMemoryBillingStore:
         return self.customers.get((provider, provider_customer_id))
 
     async def list_billed_tenants(self, *, cursor: str | None, limit: int) -> TenantPage:
+        if limit < 1:
+            raise ValueError("limit must be at least 1")
         remaining = [item for item in sorted(self.accounts) if cursor is None or item > cursor]
         page = tuple(remaining[:limit])
         return TenantPage(page, page[-1] if len(remaining) > limit else None)
@@ -300,10 +313,7 @@ class InMemoryBillingStore:
     def _require_snapshot(self, tenant_id: str, entitlements: TenantEntitlements) -> None:
         stored = self.snapshots.get(tenant_id)
         used = entitlements.snapshot
-        if stored is None or (stored.tenant_id, stored.snapshot_version) != (
-            used.tenant_id,
-            used.snapshot_version,
-        ):
+        if stored != used:
             raise ConflictError("the entitlement snapshot changed")
 
     def _store_sms(self, ledger: SmsLedger) -> None:
@@ -336,12 +346,12 @@ class InMemoryBillingStore:
             raise ValueError("the audit event belongs to another tenant")
 
     def _require_new_event(self, audit: BillingAuditEvent | None) -> None:
-        if audit is not None and audit.event_id in self.audits:
+        if audit is not None and _audit_key(audit) in self.audits:
             raise ConflictError("the audit event is already recorded")
 
     def _record(self, audit: BillingAuditEvent | None) -> None:
         if audit is not None:
-            self.audits[audit.event_id] = audit
+            self.audits[_audit_key(audit)] = audit
 
     def _require_version(self, tenant_id: str, expected_version: int) -> BillingAccount:
         account = self.accounts.get(tenant_id)
