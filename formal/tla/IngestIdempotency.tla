@@ -602,7 +602,7 @@ NoCheckpointBeforeDurable ==
             \/ i <= trimmed /\ s \in archive
             \/ Settled(s)
             \/ s \in QueuedSlots(snapshot'.queues)
-            \/ s \in dropped
+            \/ s \in dropped /\ ~InFlight(s)
             \/ pc = "durable" /\ cslot = s]_vars
 
 HasEffect(i) ==
