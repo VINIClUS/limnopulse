@@ -998,6 +998,48 @@ async def test_a_downgrade_keeps_the_discounts_and_taxes_of_the_phase(world: Str
         assert phase["collection_method"] == "charge_automatically"
 
 
+@pytest.mark.asyncio
+async def test_a_downgrade_keeps_the_settings_of_the_item(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    schedule = world.stub.objects[world.stub.objects["sub_a"]["schedule"]]
+    schedule["phases"][0]["items"][0].update(
+        tax_rates=[{"id": "txr_item", "object": "tax_rate"}],
+        discounts=[{"discount": "di_item", "coupon": None, "promotion_code": None}],
+        metadata={"note": "kept"},
+    )
+    await world.provider.schedule_plan_change(_change(customer, "pro@1"), idempotency_key="c2")
+
+    for phase, price in zip(
+        world.stub.writes()[-1].params["phases"],
+        ("price_farm_month", "price_pro_month"),
+        strict=True,
+    ):
+        assert phase["items"] == [
+            {
+                "price": price,
+                "quantity": "1",
+                "tax_rates": ["txr_item"],
+                "discounts": [{"discount": "di_item"}],
+                "metadata": {"note": "kept"},
+            }
+        ]
+
+
+@pytest.mark.parametrize(("status", "kept"), [("trialing", True), ("active", False)])
+@pytest.mark.asyncio
+async def test_a_downgrade_keeps_only_a_running_trial(
+    world: StripeWorld, status: str, kept: bool
+) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(status=status, trial_end=seconds(day(14)))
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+
+    current, target = world.stub.writes()[-1].params["phases"]
+    assert current.get("trial_end") == (str(seconds(day(14))) if kept else None)
+    assert "trial_end" not in target
+
+
 @pytest.mark.parametrize("losses", [1, 3, 4])
 @pytest.mark.asyncio
 async def test_a_downgrade_survives_a_lost_response(world: StripeWorld, losses: int) -> None:

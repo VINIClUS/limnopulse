@@ -216,6 +216,10 @@ READ_FIELDS = {
         "phases.0.collection_method",
         "phases.0.default_tax_rates",
         "phases.0.discounts",
+        "phases.0.trial_end",
+        "phases.0.items.0.metadata",
+        "phases.0.items.0.tax_rates",
+        "phases.0.items.0.discounts",
     ),
 }
 

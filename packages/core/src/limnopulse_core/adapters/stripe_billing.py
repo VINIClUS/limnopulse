@@ -17,6 +17,7 @@ from stripe.params import (
     InvoiceCreatePreviewParamsSubscriptionDetails,
     SubscriptionScheduleUpdateParamsPhase,
     SubscriptionScheduleUpdateParamsPhaseDiscount,
+    SubscriptionScheduleUpdateParamsPhaseItem,
 )
 
 from limnopulse_core.core.errors import (
@@ -894,6 +895,8 @@ def _phases(
     current = _carried(phase, change.current.price_id, change.quantity)
     current["start_date"] = phase.start_date
     current["end_date"] = change.effective_at
+    if change.subscription.status == "trialing" and phase.trial_end is not None:
+        current["trial_end"] = phase.trial_end
     target = _carried(phase, change.target.price_id, change.quantity)
     target["proration_behavior"] = "none"
     target["duration"] = {"interval": change.current.interval.value, "interval_count": 1}
@@ -904,7 +907,7 @@ def _carried(
     phase: stripe.SubscriptionSchedule.Phase, price_id: str, quantity: int
 ) -> SubscriptionScheduleUpdateParamsPhase:
     kept: SubscriptionScheduleUpdateParamsPhase = {
-        "items": [{"price": price_id, "quantity": quantity}]
+        "items": [_carried_item(phase, price_id, quantity)]
     }
     if phase.metadata:
         kept["metadata"] = phase.metadata.to_dict()
@@ -921,8 +924,23 @@ def _carried(
     return kept
 
 
+def _carried_item(
+    phase: stripe.SubscriptionSchedule.Phase, price_id: str, quantity: int
+) -> SubscriptionScheduleUpdateParamsPhaseItem:
+    item: stripe.SubscriptionSchedule.Phase.Item = phase["items"][0]
+    kept: SubscriptionScheduleUpdateParamsPhaseItem = {"price": price_id, "quantity": quantity}
+    if item.metadata:
+        kept["metadata"] = item.metadata.to_dict()
+    if item.tax_rates:
+        kept["tax_rates"] = [rate.id for rate in item.tax_rates]
+    if item.discounts:
+        kept["discounts"] = [_discount(discount) for discount in item.discounts]
+    return kept
+
+
 def _discount(
-    discount: stripe.SubscriptionSchedule.Phase.Discount,
+    discount: stripe.SubscriptionSchedule.Phase.Discount
+    | stripe.SubscriptionSchedule.Phase.Item.Discount,
 ) -> SubscriptionScheduleUpdateParamsPhaseDiscount:
     if (applied := _identifier(discount.discount)) is not None:
         return {"discount": applied}

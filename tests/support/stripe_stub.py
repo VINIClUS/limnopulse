@@ -324,6 +324,7 @@ class StripeStub:
                             **window,
                             "metadata": subscription["metadata"],
                             "default_payment_method": subscription["default_payment_method"],
+                            "trial_end": subscription.get("trial_end"),
                         },
                         item["price"]["id"],
                     )
@@ -380,7 +381,16 @@ def _phase(values: Document, price: str) -> Document:
         "proration_behavior": values.get("proration_behavior", "create_prorations"),
         "start_date": values["start_date"],
         "end_date": values["end_date"],
-        "items": [{"price": price, "quantity": 1}],
+        "trial_end": values.get("trial_end"),
+        "items": [
+            {
+                "price": price,
+                "quantity": 1,
+                "metadata": {},
+                "discounts": [],
+                "tax_rates": [],
+            }
+        ],
     }
 
 
