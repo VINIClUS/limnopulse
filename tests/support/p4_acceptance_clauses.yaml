@@ -399,7 +399,7 @@ records:
           - events::test_no_fact_comes_from_the_event
           - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
   - path: docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md
-    digest: 406ee46d9291df57fe9e66c5624cd60f4abbf9979481ac0f03883fa6be4cb0b8
+    digest: 8528142142acbe7f1c5bb3906e10fbbbc57a9c523c3ca8da79bfbb0d59de859b
     context:
       - reason: 'a heading, or the date of the decision'
         text:
@@ -1033,11 +1033,12 @@ records:
           - decisions::test_history_is_readable_when_the_snapshot_cannot_be_read
           - quota_routes::test_a_slow_snapshot_read_does_not_hold_the_history
       - text:
-          - 'In audit mode, nothing waits for a billing read except'
+          - 'In audit mode, a create, a history read and a telemetry'
         tests:
           - quota_writer::test_a_slow_entitlement_read_does_not_hold_an_audit_create
           - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[hanging]
           - quota_routes::test_a_slow_snapshot_read_does_not_hold_the_history
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
       - text:
           - 'A tenant without a snapshot keeps its ingestion and'
         tests:
