@@ -349,7 +349,8 @@ class StripeStub:
             raise StubError(400, "")
         phases = []
         start = int(params["phases"][0]["start_date"])
-        assert start == schedule["current_phase"]["start_date"]
+        if start != schedule["current_phase"]["start_date"]:
+            raise StubError(400, "", param="phases")
         for sent in params["phases"]:
             (item,) = sent["items"]
             assert ("end_date" in sent) != ("duration" in sent)
@@ -358,6 +359,8 @@ class StripeStub:
             else:
                 length = {"month": 30, "year": 365}[sent["duration"]["interval"]]
                 end = start + length * int(sent["duration"]["interval_count"]) * 86_400
+            if end <= start:
+                raise StubError(400, "", param="phases")
             window = {"start_date": start, "end_date": end}
             tax = {"enabled": sent.get("automatic_tax", {}).get("enabled") == "true"}
             phases.append({**_phase({**sent, **window}, item["price"]), "automatic_tax": tax})

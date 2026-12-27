@@ -784,6 +784,10 @@ class StripeBillingProvider:
             self._stripe.v1.subscription_schedules.release(
                 schedule.id, {}, {"idempotency_key": _derived_key("plan-change", key)}
             )
+            released = self._stripe.v1.subscriptions.retrieve(change.subscription.id)
+            _, price = self._priced_item(released)
+            if price.price_id != change.current.price_id:
+                raise ConflictError("the scheduled plan change has already taken effect")
 
     def _change_at_period_end(self, change: _PlanChange, key: str) -> None:
         schedule = change.schedule

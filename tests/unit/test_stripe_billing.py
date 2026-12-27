@@ -1492,6 +1492,41 @@ async def test_the_plan_state_reports_a_schedule_that_ends_in_a_cancellation(
     world.cross_the_boundary("sub_a")
     state = await world.provider.read_plan_state(customer, "sub_a")
     assert (state.ends_at, state.scheduled) == (day(60), None)
+    world.cross_the_boundary("sub_a")
+    with pytest.raises(NotFoundError):
+        await world.provider.read_plan_state(customer, "sub_a")
+
+
+@given(
+    cancel_at=st.none() | st.integers(1, 59),
+    at_period_end=st.booleans(),
+    schedule_cancels=st.none() | st.booleans(),
+)
+def test_the_end_of_the_plan_state_is_the_first_cancellation_that_is_set(
+    cancel_at: int | None, at_period_end: bool, schedule_cancels: bool | None
+) -> None:
+    async def read() -> datetime | None:
+        world = StripeWorld()
+        customer, stored = await _subscribed(world)
+        if schedule_cancels is not None:
+            await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+            behavior = "cancel" if schedule_cancels else "release"
+            world.stub.objects[stored["schedule"]]["end_behavior"] = behavior
+        explicit = None if cancel_at is None else seconds(day(cancel_at))
+        stored.update(cancel_at=explicit, cancel_at_period_end=at_period_end)
+        return (await world.provider.read_plan_state(customer, "sub_a")).ends_at
+
+    ends_at = asyncio.run(read())
+    cancellations = [
+        end
+        for is_set, end in (
+            (cancel_at is not None, day(cancel_at or 0)),
+            (at_period_end, day(30)),
+            (schedule_cancels, day(60)),
+        )
+        if is_set
+    ]
+    assert ends_at == next(iter(cancellations), None)
 
 
 @pytest.mark.asyncio
@@ -1603,6 +1638,26 @@ async def test_a_change_that_takes_effect_before_it_is_read_back_is_confirmed(
 
     world.stub.before = cross_the_boundary
     await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    world.stub.before = None
+    assert (await _only(world, customer)).plan_version_id == "starter@1"
+
+
+@pytest.mark.asyncio
+async def test_a_kept_plan_is_not_confirmed_when_the_change_took_effect_first(
+    world: StripeWorld,
+) -> None:
+    customer, _ = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+
+    def cross_the_boundary(call: Call) -> None:
+        if call.path.endswith("/release"):
+            world.cross_the_boundary("sub_a")
+
+    world.stub.before = cross_the_boundary
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(
+            _change(customer, "farm@1"), idempotency_key="keep"
+        )
     world.stub.before = None
     assert (await _only(world, customer)).plan_version_id == "starter@1"
 

@@ -224,7 +224,11 @@ class StripeWorld:
         item = stored["items"]["data"][0]
         start = item["current_period_end"]
         self.at = datetime.fromtimestamp(start, UTC)
-        if stored["cancel_at_period_end"]:
+        schedule = self.stub.objects.get(stored["schedule"] or "")
+        phases = [] if schedule is None else schedule["phases"]
+        entered = next((phase for phase in phases if phase["start_date"] == start), None)
+        canceled = schedule is not None and schedule["end_behavior"] == "cancel"
+        if stored["cancel_at_period_end"] or (canceled and entered is None):
             stored.update(
                 status="canceled",
                 ended_at=start,
@@ -233,11 +237,7 @@ class StripeWorld:
             )
             return
         end = start + int(PERIODS[CATALOG.known(item["price"]["id"]).interval].total_seconds())
-        schedule = self.stub.objects.get(stored["schedule"] or "")
         if schedule is not None:
-            entered = next(
-                (phase for phase in schedule["phases"] if phase["start_date"] == start), None
-            )
             if entered is None:
                 self.stub.release_schedule({}, schedule["id"])
             else:
