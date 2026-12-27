@@ -33,6 +33,8 @@ class QuotaDimension(StrEnum):
     DEVICES = "devices"
     COMPONENTS = "components"
     NOTIFICATION_DESTINATIONS = "notification_destinations"
+    CONNECTOR_ACCOUNTS = "connector_accounts"
+    ACTIVE_ALERT_RULES = "active_alert_rules"
 
 
 def require_utc(value: datetime, field_name: str) -> datetime:
