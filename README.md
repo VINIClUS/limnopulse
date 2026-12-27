@@ -226,9 +226,10 @@ The API never calls AWS IoT: it records each enrollment, rotation or decommissio
 
 ## Billing
 
-Billing starts in `audit` mode: usage is counted, each decision is logged, and nothing is denied
-([ADR-025](docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md)). Without Stripe settings, Checkout and
-the portal answer `503`, and the rest works.
+Billing starts in `audit` mode: usage is counted, denials are logged or counted, and nothing is denied
+([ADR-025](docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md)). Without Stripe settings, the
+summary, entitlements and plans routes work, and subscription, Checkout, the portal, plan change preview,
+plan changes and the webhook answer `503`.
 
 ```text
 GET  /v1/tenants/{tenant_id}/billing/summary

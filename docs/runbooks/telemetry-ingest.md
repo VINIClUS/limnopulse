@@ -98,8 +98,10 @@ uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters
 2. **Diagnose.** Fix the cause first: an outage is over, a bug fix is deployed, or a deferred
    DeviceIntegration, account or Device is active again. Invalid or forged bodies
    (`envelope_invalid`, `fenced_unverified`) will fail again; replay them only after investigation.
-3. **Replay.** Each dead letter is put back on the stream with its original partition key and deleted
-   only after the put succeeded:
+3. **Replay.** Under `BILLING_ENFORCEMENT=enforce`, a replayed reading that was received after the stop
+   of a tenant that is still stopped is dropped, and its letter is already deleted: read
+   [After a stop](billing.md#after-a-stop) first. Each dead letter is put back on the stream with its
+   original partition key and deleted only after the put succeeded:
 
 ```bash
 uv run --locked python -m limnopulse_workers.admin.telemetry_replay dead-letters --apply

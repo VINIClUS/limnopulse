@@ -30,3 +30,5 @@ These records map the V4 architecture to explicit implementation gates. The Stat
 | [ADR-024](ADR-024-novu-cloud-delivers-notifications.md) | Before notifications run in production |
 | [ADR-025](ADR-025-billing-status-is-derived-from-dated-facts.md) | Phase 4 |
 | [ADR-026](ADR-026-health-is-derived-from-received-evidence.md) | Phase 6 |
+
+ADR-025 runs in production in `audit` mode without a billing provider; see [current state](../current-state.md).

@@ -17,10 +17,10 @@ Stripe Dashboard follow the Stripe documentation.
 
 | In `audit` | In `enforce` |
 |---|---|
-| Creates, history reads and telemetry are admitted. A denial is only logged. | The denial is applied: 402 for a create or a history read, a drop for telemetry. |
+| Creates, history reads and telemetry are admitted. A denial is only logged or counted. | The denial is applied: 402 for a create or a history read, a drop for telemetry. |
 | A new tenant gets the plan `grandfathered@1`. | A new tenant gets a trial of 14 days. |
 | A notice is logged and never sent. | The notification relay sends each notice through Novu. |
-| Only a cancellation that the customer asked for can stop a tenant. Any other stop needs a notice. | Every due stop is recorded, at least three days after its notice. |
+| A cancellation that the customer asked for stops a tenant. Any other stop needs a notice, which only `enforce` sends. | Every due stop is recorded, at least three days after its notice. |
 
 In both modes the counters run, the worker makes its passes, and SMS and commands stay denied where the
 plan or the status denies them. A create, a history read and each telemetry reading wait up to two
@@ -64,13 +64,14 @@ counted. In `enforce` its reading is retried, and then goes to the dead letters.
 | `BILLING_EVENTS_QUEUE_URL` | yes | yes | The billing-events queue |
 | `STRIPE_WEBHOOK_SECRETS` | yes | no | One or two signing secrets, separated by a comma |
 | `STRIPE_PORTAL_CONFIGURATION_ID` | yes | no | The portal configuration, `bpc_…` |
-| `BILLING_WEB_BASE_URL` | yes | no | The `https` origin of the panel, without a path |
+| `BILLING_WEB_BASE_URL` | yes | no | The `https` origin of the panel, without a path; an IPv6 host, a trailing dot or an underscore is refused |
 | `BILLING_PASS_INTERVAL_SECONDS` | no | yes | 43200 by default: one pass every 12 hours |
 
 The seven Stripe settings of the API go together. With none of them, billing is off and Checkout and
-Portal answer 503. With some of them, or with an invalid one, billing is off too, and the log has one
-error that starts with `billing provider is off`. It does not name the setting. The worker acts the
-same way with its mode, key and catalog, and without them it still recounts.
+Portal answer 503, as do the subscription, plan change preview, plan change and webhook routes. With
+some of them, or with an invalid one, billing is off too, and the log has one error that starts with
+`billing provider is off`. The line about a missing or invalid setting names it, and never its value.
+The worker acts the same way with its mode, key and catalog, and without them it still recounts.
 
 A price catalog entry:
 
@@ -83,13 +84,18 @@ entry, the worker can no longer read any customer who has that price.
 
 ## Operator commands
 
-`limnopulse_workers.admin.billing` runs with the settings of the billing worker. In the cluster, run it
-in the pod of the worker, for example with `kubectl exec -i`, and pass the inventory as `/dev/stdin`.
-That form was not run here.
+`limnopulse_workers.admin.billing` runs with the settings of the billing worker. The commands in the
+subsections are for a checkout. The image of the worker has no `uv`: in the cluster, drop
+`uv run --locked`, as in this backfill. That form was not run here.
 
-It prints one JSON object per line. Exit codes: 0 success, 1 the command could not run, 3 something was
-refused, failed or is not acknowledged. `backfill` and `assign` change nothing without `--apply`.
-`preflight` never writes. The operator ID goes to the audit: use an opaque ID and no personal data.
+```bash
+kubectl -n limnopulse exec -i deploy/billing-worker -- python -m limnopulse_workers.admin.billing backfill --inventory /dev/stdin --operator <operator-id> < tenants.txt
+```
+
+The tool prints one JSON object per line. Exit codes: 0 success, 1 the command could not run, 3
+something was refused, failed or is not acknowledged. `backfill` and `assign` change nothing without
+`--apply`. `preflight` never writes. The operator ID goes to the audit: use an opaque ID and no personal
+data.
 
 The inventory is a file with one tenant ID per line. Take it outside the application, so that it also
 holds the tenants that billing does not know. This read-only scan is for an operator; the application
@@ -180,8 +186,10 @@ billed and missing from the inventory: find out why.
 3. Watch the denials in the API log, `ingress_suspension_dropped_total` and
    `billing_stops_recorded_total` through the next two passes.
 
-A stop that was recorded in `audit`, after a cancellation, applies at once. Any other due stop
-needs its notice first, so it comes three days later at the earliest.
+A stop that is already recorded applies at once. In `audit` the worker records the stop of a
+cancellation, and also the stop of a debt or a trial whose notice was accepted under an earlier
+`enforce`: a return to `audit` does not clear that notice. Any other due stop needs its notice first, so
+it comes three days later at the earliest.
 
 ### Return to `audit`
 
@@ -201,7 +209,9 @@ keys, and every other environment only test keys.
    sold. Write their IDs in `BILLING_PRICE_CATALOG`.
 2. **Portal configuration.** Enable the invoice history, the payment method update and the cancellation
    at the end of the period. Disable subscription updates, pauses and customer updates. The API refuses
-   to open the portal with any other choice.
+   to open the portal when the configuration is inactive, allows subscription updates, pauses or customer
+   updates, or does not cancel at the end of the period. It does not check the invoice history or the
+   payment method update: confirm both by hand.
 3. **Payment methods.** Keep Pix off everywhere in the Dashboard. Checkout excludes it, but the portal and
    the hosted invoices follow the Dashboard. Keep Boleto off until the check below is done.
 4. **Keys.** Create one restricted key for the API and one for the worker. The worker only reads, so
@@ -263,11 +273,12 @@ minimum.
 ## Reconciliation and alarms
 
 A pass visits every billed tenant, reads its objects from Stripe, updates the facts, records a due stop
-and recounts five counters. It runs at start and then every 12 hours. A webhook event does the same for
-one tenant at once, so a lost event costs at most one interval.
+and recounts five counters. It runs at start and then every 12 hours. A webhook event reconciles one
+tenant at once, without the recount, so a lost event costs at most one interval.
 
-The alarms are described in the [README of `limnopulse-infra`][infra]. Each one fires on the
-values of a pass, so it can stay on for a day after the cause is gone.
+The alarms are described in the [README of `limnopulse-infra`][infra]. Each `billing-worker-*` alarm
+fires on the values of a pass, so it can stay on for a day after the cause is gone. The alarms notify
+only after `billing_worker_enabled` is `true` in `limnopulse-infra`.
 
 | Alarm | What it means | Action |
 |---|---|---|
@@ -279,8 +290,10 @@ values of a pass, so it can stay on for a day after the cause is gone.
 | `billing-worker-silent` | No pass finished in 24 hours. | Check the pod. Exit 78 is a wrong setting; the log names it. |
 | `billing-events-*` | Events wait or went to the dead-letter queue. | See [Stuck or poisoned event](#stuck-or-poisoned-event). |
 
-A due stop is recorded 12 to 24 hours after its date, two passes later. A worker that is down stops no
-pond. It delays the stops and the counts.
+A stop that needs a notice is recorded 12 to 24 hours after its date, two passes later. A cancellation
+that the customer asked for is recorded at the first pass or event after its date. A payment that is
+still settling can delay either one. A worker that is down stops no pond. It delays the stops and the
+counts.
 
 | Code | Action |
 |---|---|
@@ -305,7 +318,9 @@ operator settles it:
 2. In the Stripe Dashboard, add the metadata key `billing_settled` to every PaymentIntent that was taken on
    that subscription. Use the charge when there is no PaymentIntent, and the invoice when it was marked
    as paid by hand. The value is a short note, such as a date. Write no personal data.
-3. Wait for the next pass, or resend an event of that customer from Stripe.
+3. Wait for the next pass, or resend from Stripe an event that the worker logged as
+   `billing event not applied` with `payment_on_expired_subscription`. An event that was already
+   processed does nothing.
 
 If you remove the key, the error comes back. That the Dashboard offers this edit in this state is
 unproven: try it together with the Boleto check.
@@ -325,8 +340,8 @@ rescued: the next pass repairs the state.
 
 For a message in the dead-letter queue:
 
-1. Read its body in the queue. It holds only identifiers. Check `livemode` first: a test endpoint that
-   points at production gives `wrong_mode`.
+1. Read its body in the queue. It holds only identifiers. `wrong_mode` means that the API that queued
+   the event and the worker have different `STRIPE_MODE` values.
 2. Fix the cause.
 3. Wait for the next pass, or restart the worker to start one. Then delete the message.
 
@@ -339,6 +354,9 @@ If Stripe shows failed deliveries, read the answer of the webhook:
 | 400 | Wrong signing secret, wrong API version of the endpoint, or a body that is not an event |
 | 408, 413 | The body was too slow or above 256 KiB |
 | 503 | Billing is off, or the queue did not accept the event. Stripe sends it again. |
+
+An event of the other mode, live or test, that is signed with a configured secret is answered 200 and
+dropped. Stripe shows it as delivered, and the API counts it with the result `mode_mismatch`.
 
 ## Rotate the API key
 
@@ -395,7 +413,10 @@ the InfluxDB bucket in production accepts old points is a point of
 
 - **Stop only the worker:** set its `count` to 0 in `limnopulse-gitops`. Facts and counters stay.
 - **Turn Stripe off:** remove all the Stripe settings of the API and of the worker, and restart both. A
-  customer with a subscription is then neither noticed nor stopped, and keeps paying in Stripe.
+  customer with a subscription is then neither noticed nor stopped, and keeps paying in Stripe. Payments
+  are no longer read: a recorded debt still moves to `restricted` on its date, even after the customer
+  paid, and in `enforce` creates are then denied until you return to `audit`. When a tenant has a Stripe
+  customer, the `billing-worker-oldest-reconciliation` alarm then fires and no log line names a tenant.
 - **Roll back the release:** an image without `limnopulse_workers.billing` needs the `count` of the worker
   at 0, or its manifest removed, in the same pull request. No check stops such a promotion.
 - **Roll back the infrastructure:** follow the order in
@@ -436,6 +457,8 @@ Two limits on how far a release can go back:
   and opens no second one.
 - **A step twice.** A member can also receive a step twice when a round passed its date with an attempt still
   unanswered.
+- **A member who was not reached.** When Novu accepted the notice for one member, no new round opens for that
+  step. A member whose own delivery failed does not get it.
 - **Second tenant.** Each tenant of one user gets its own trial. The preflight shows them.
 
 [infra]: https://github.com/VINIClUS/limnopulse-infra/blob/main/opentofu/README.md#billing-worker

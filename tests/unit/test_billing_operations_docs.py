@@ -1,4 +1,5 @@
 import importlib.util
+import inspect
 import json
 import re
 import shlex
@@ -7,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from limnopulse_api.api.v1.routers import health
 from limnopulse_api.core.config import Settings
 from limnopulse_api.services.billing import BillingDetail
 from limnopulse_api.services.billing_events import QUEUED_EVENT_TYPES
+from limnopulse_core.adapters import stripe_billing
 from limnopulse_core.adapters.billing_keys import BillingKeyBuilder
 from limnopulse_core.adapters.stripe_billing import PINNED_API_VERSION
 from limnopulse_core.domain.entitlement_decisions import ReasonCode
@@ -18,6 +21,7 @@ from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_workers.admin import billing as billing_admin
 from limnopulse_workers.billing import BillingWorkerSettings
 from limnopulse_workers.billing_metrics import BILLING_METRICS
+from limnopulse_workers.services import billing_messages, billing_pass, billing_reconciler
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNBOOK = ROOT / "docs/runbooks/billing.md"
@@ -42,6 +46,9 @@ SECTIONS = (
     "Rollback",
     "Known limits",
 )
+ADMIN_MODULE = "python -m limnopulse_workers.admin.billing "
+CHECKOUT_COMMAND = f"uv run --locked {ADMIN_MODULE}"
+CLUSTER_COMMAND = f"kubectl -n limnopulse exec -i deploy/billing-worker -- {ADMIN_MODULE}"
 
 
 def _text(document: Path) -> str:
@@ -63,8 +70,9 @@ def _named(cells: list[str]) -> set[str]:
 
 def _commands(document: Path) -> Iterator[list[str]]:
     for line in _text(document).splitlines():
-        if line.startswith("uv run --locked python -m limnopulse_workers.admin.billing "):
-            yield shlex.split(re.sub(r"<([a-z-]+)>", r"\1", line))[6:]
+        if line.startswith((CHECKOUT_COMMAND, CLUSTER_COMMAND)):
+            arguments = line.split(ADMIN_MODULE, 1)[1].split(" < ", 1)[0]
+            yield shlex.split(re.sub(r"<([a-z-]+)>", r"\1", arguments))
 
 
 def _anchors(document: Path) -> set[str]:
@@ -109,6 +117,7 @@ def test_every_operator_command_parses() -> None:
     assert {command[0] for command in commands} == {"backfill", "assign", "preflight"}
     for command in commands:
         billing_admin._parser().parse_args(command)
+    assert any("/dev/stdin" in command for command in commands)
 
 
 def test_the_webhook_events_are_the_ones_the_api_queues() -> None:
@@ -226,3 +235,31 @@ def test_the_other_documents_link_to_the_runbook(document: Path) -> None:
     assert links
     for target, anchor in links:
         _assert_reachable(target, anchor)
+
+
+def test_the_values_that_the_runbook_quotes_come_from_the_code() -> None:
+    text = " ".join(_text(RUNBOOK).split())
+    answers = set(re.findall(r"\b[45]\d\d `((?:billing|plan_change)_[a-z_]+)`", text))
+    readiness = set(re.findall(r"`/readyz`[^.]*?`(billing_[a-z_]+)`", text))
+    assert readiness == {"billing_api_version_mismatch"}
+    assert answers - readiness <= {detail.value for detail in BillingDetail}
+    assert "billing_customer_missing" in answers
+    assert "billing_api_version_mismatch" in inspect.getsource(health)
+    assert f"`{stripe_billing._SETTLED_MARK}`" in _section("Reconciliation and alarms")
+    default = BillingWorkerSettings.model_fields["billing_pass_interval_seconds"].default
+    assert f"{default} by default" in text
+    admin = inspect.getsource(billing_admin)
+    failures = _named(_first_cells(_section("Before `enforce`")))
+    literal = {name for name in failures - {"failures"} if not name.startswith("<")}
+    assert {"missing_account", "snapshot_differs", "unreadable_record"} <= literal
+    assert all(f'"{name}"' in admin for name in literal)
+    refused = _section("Operator commands").split("`refused` comes with", 1)[1].split(". ", 1)[0]
+    reasons = set(re.findall(r"`([a-z_]+)`", refused))
+    assert reasons == {"unknown_tenant", "unknown_plan_version", "conflict"}
+    assert all(f'"{name}"' in admin for name in reasons)
+    logged = "".join(
+        inspect.getsource(module) for module in (billing_messages, billing_pass, billing_reconciler)
+    )
+    lines = re.findall(r"`(billing (?:tenant|account|event) [a-z ]+)`", text)
+    assert lines
+    assert all(line in logged for line in lines)

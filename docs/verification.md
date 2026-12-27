@@ -64,7 +64,8 @@ the practices, and each runs as a blocking job in `verify.yml`.
 
   Each checker has planted-violation cases.
 - **Billing acceptance (P4).** `tests/contracts/test_p4_acceptance_gate.py` maps every
-  sentence of ADR-010 and ADR-025 to a clause with its proof, or marks it as context, in
+  sentence of the normative sections of ADR-010 and ADR-025 (Decision, Implementation gate
+  and the Consequences of ADR-025) to a clause with its proof, or marks it as context, in
   `tests/support/p4_acceptance_clauses.yaml`. A changed sentence, a missing test or a
   skipped one fails. `tests/integration/test_stripe_mock.py` needs `RUN_STRIPE_MOCK=1`
   and stripe-mock 0.208.0 on `127.0.0.1:12111`; CI does not run it. No gate calls Stripe.
