@@ -75,9 +75,8 @@ def test_the_spec_settles_as_the_code_does() -> None:
     ):
         assert clause in settle, clause
     assert '[] Held -> Free(r) /\\ slot \\in {"none", r}' in _definition("Admitted(r)")
-    assert (
-        'IF Outdated(r) THEN "outdated" ELSE IF Held /\\ InEffect(r) THEN "done"'
-        in _definition("Start(r)")
+    assert 'IF Outdated(r) THEN "outdated" ELSE IF Held /\\ InEffect(r) THEN "done"' in _definition(
+        "Start(r)"
     )
 
 
@@ -218,6 +217,38 @@ def test_the_store_guards_what_the_spec_guards(
         "LimnopulseDomain", IngestionDynamoClient(), audit_table_name="LimnopulseAudit"
     )
     asyncio.run(scenario(store))
+
+
+@pytest.mark.parametrize(
+    "plan,timing", [("pro", PlanChangeTiming.NOW), ("starter", PlanChangeTiming.PERIOD_END)]
+)
+def test_only_the_same_request_joins_an_open_change(
+    plan: str, timing: PlanChangeTiming, world: BillingWorld
+) -> None:
+    assert "Target(other) = Target(r)" in _definition("Join(r, other)")
+    world.provider.losses = [False]
+    assert world.change(plan, SENT, timing=timing)[0] == 503
+    others = [(plan, other) for other in PlanChangeTiming if other is not timing]
+    for target, shown in [*others, ("business", PlanChangeTiming.NOW), ("business", timing)]:
+        answer = world.change(target, "another-tab", timing=shown)
+        assert answer == (409, {"detail": "plan_change_open"})
+    assert len(world.provider.sent) == 1
+
+
+@pytest.mark.parametrize("target", ["starter", "farm"])
+def test_nothing_for_the_period_end_is_sent_after_the_boundary(
+    target: str, world: BillingWorld
+) -> None:
+    assert 'ELSE IF PassedGuard THEN "late, boundary passed"' in _definition("LateSituation(r)")
+    if target == "farm":
+        assert world.change("starter")[0] == 200
+    world.provider.now = day(30) - timedelta(minutes=1)
+    world.provider.losses = [False]
+    assert world.change(target, SENT)[0] == 503
+    sent = len(world.provider.sent)
+    world.provider.now = day(30)
+    world.change(target, SENT)
+    assert len(world.provider.sent) == sent
 
 
 def test_a_duplicate_that_read_no_answer_writes_nothing(world: BillingWorld) -> None:

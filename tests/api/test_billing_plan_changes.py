@@ -821,12 +821,26 @@ def test_an_upgrade_that_became_a_keep_removes_nothing(world: BillingWorld) -> N
     assert len(world.provider.sent) == 2
 
 
-def test_an_open_change_is_joined_only_with_its_timing(world: BillingWorld) -> None:
+@pytest.mark.parametrize(("plan", "timing"), [("pro", NOW), ("starter", PERIOD_END)])
+def test_an_open_change_is_joined_only_with_its_timing(
+    plan: str, timing: PlanChangeTiming, world: BillingWorld
+) -> None:
+    world.provider.losses = [False]
+    assert world.change(plan, KEY, timing=timing) == UNCONFIRMED
+    for other in set(PlanChangeTiming) - {timing}:
+        assert world.change(plan, "another-tab-1", timing=other) == _refused("plan_change_open")
+    assert len(world.provider.sent) == 1
+
+
+def test_an_open_change_is_joined_only_with_its_target(world: BillingWorld) -> None:
     world.provider.losses = [False]
     assert world.change("pro", KEY) == UNCONFIRMED
-    for timing in (PERIOD_END, KEEP):
-        assert world.change("pro", "another-tab-1", timing=timing) == _refused("plan_change_open")
+
+    other = world.change("business", "another-tab-1", timing=NOW)
+
+    assert other == _refused("plan_change_open")
     assert len(world.provider.sent) == 1
+    assert world.plan() == "farm@1"
 
 
 def test_a_key_with_another_timing_is_another_request(world: BillingWorld) -> None:
