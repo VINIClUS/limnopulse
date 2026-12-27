@@ -35,4 +35,4 @@ The execution baseline above is the frozen approved V4 planning point. Issue #28
 - **Not built:** the billing screens and the message for a denied request (#226). Critical SMS (ADR-024), commands (#25) and Push destinations have entitlement rules and no runtime.
 - **Changed for every request:** the DynamoDB client of the API waits 1 second to connect and 5 seconds to read, and makes 4 attempts in all.
 
-In the Billing/Push/SMS/commands row, billing is no longer only planned. The conditions for `enforce` and for Stripe are in the [billing runbook](runbooks/billing.md).
+In the Billing/Push/SMS/commands row, billing is no longer only planned. What is missing before `enforce` is in [#232](https://github.com/VINIClUS/limnopulse/issues/232) and [#226](https://github.com/VINIClUS/limnopulse/issues/226). The procedures are in the [billing runbook](runbooks/billing.md).

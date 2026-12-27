@@ -139,19 +139,15 @@ uv run --locked python -m limnopulse_workers.admin.billing assign --tenant <tena
 
 ## Before `enforce`
 
-All of these must be true:
+What is still missing is in [#232](https://github.com/VINIClUS/limnopulse/issues/232), and the work in the
+web client is in [#226](https://github.com/VINIClUS/limnopulse/issues/226). Do not set `enforce` while a
+point of the first list of #232, or of #226, is open. Check these too, because they depend on the release
+that runs:
 
-1. The billing screens and the message for a 402 are in the web client
-   ([#226](https://github.com/VINIClUS/limnopulse/issues/226)). Every notice links to
-   `/settings/billing`, and every monitoring view must show that monitoring stopped.
-2. Checkout, payment, failure, cancellation and the portal ran in a real Stripe sandbox, with its own
-   environment and its own table.
-3. The customer terms describe the trial, the grace, the stop and the history after it.
-4. The workflow `billing-notice` is published in Novu Production and the relay of this release runs. See
-   the [notifications runbook](notifications-novu.md#workflows).
-5. No process is on a release from before the usage counters. After a rollback past that release, every
-   tenant must be recounted, the new ones too, because the older release does not move the counters.
-6. The preflight passes and the operator acknowledged its list.
+- The workflow `billing-notice` is published in Novu Production and the relay of this release runs. See the
+  [notifications runbook](notifications-novu.md#workflows).
+- No process is on a release from before the usage counters. After a rollback past that release, recount
+  every tenant: see [Rollback](#rollback).
 
 ### Preflight
 
@@ -392,7 +388,8 @@ When the tenant is back:
    archive over the hours when it was sent.
 
 A decommissioned device, or one whose certificate was replaced, has its old readings rejected. How long
-the InfluxDB bucket in production accepts old points was not checked.
+the InfluxDB bucket in production accepts old points is a point of
+[#232](https://github.com/VINIClUS/limnopulse/issues/232).
 
 ## Rollback
 
@@ -416,17 +413,15 @@ Two limits on how far a release can go back:
 
 ## Known limits
 
+[#232](https://github.com/VINIClUS/limnopulse/issues/232) holds the limits that still need work. These stay:
+
 - **Upgrades that need the bank.** When the bank asks for an authentication, the upgrade is refused. The
   billing screens must handle it.
 - **Pix** is not sold. It needs mandate options for each price.
 - **Repeated notices.** While Novu reports `unknown`, a member can receive the same step at each pass, and the
   service does not stop.
-- **No early notice of a cancellation.** A subscription that is cancelled at the end of its period
-  normally gets no notice before that date.
 - **Parallel creates.** About 48 creates of one kind at the same time in one tenant can answer 503, in
   `audit` too. Nothing is written, and a retry works.
-- **SMS after a downgrade.** Messages reserved under the old plan can still start under the new one. SMS
-  is not enabled.
 - **Schedules in Stripe.** One that was edited by hand can read as nothing scheduled.
 - **A void after the end.** When the subscription has already ended, voiding its unpaid invoice does not
   clear the stop. Assign a plan instead.
@@ -434,8 +429,6 @@ Two limits on how far a release can go back:
   `canceled` where `suspended` was expected, or the reverse.
 - **An upgrade in the first second of a period** is refused with `billing_provider_refused`. Nothing is
   charged, and a new request works.
-- **Slow writes.** When DynamoDB does not answer, the write of a create can take up to about 43 seconds,
-  after its reads. The timeout of the production proxy was not checked.
 - **A step twice.** A member can also receive a step twice when a round passed its date with an attempt still
   unanswered.
 - **Second tenant.** Each tenant of one user gets its own trial. The preflight shows them.
