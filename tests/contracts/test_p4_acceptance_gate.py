@@ -41,17 +41,19 @@ class Model(Part):
     properties: tuple[str, ...] = Field(min_length=1)
 
 
-class Clause(Part):
+class Quoted(Part):
     text: tuple[str, ...] = Field(min_length=1)
+
+
+class Clause(Quoted):
     tests: tuple[str, ...] = Field(min_length=1)
     model: Model | None = None
     rest_belongs_to: str = ""
     also_proven_in: str = ""
 
 
-class Context(Part):
+class Context(Quoted):
     reason: str = Field(min_length=1)
-    text: tuple[str, ...] = Field(min_length=1)
 
 
 class DecisionRecord(Part):
