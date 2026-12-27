@@ -132,7 +132,9 @@ class QuotaWriter:
     ) -> None:
         usage = merged_changes([*created_changes(self.table_name, actions), *changes])
         spent = ConflictBudget() if budget is None else budget
-        for _ in range(SNAPSHOT_ROUNDS):
+        for sent in range(SNAPSHOT_ROUNDS):
+            if sent and spent.expired:
+                break
             counters = await self._usage_actions(tenant_id, usage)
             transaction = [*actions, *counters]
             if len(transaction) > MAX_TRANSACTION_ACTIONS:

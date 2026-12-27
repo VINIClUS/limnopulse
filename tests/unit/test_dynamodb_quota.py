@@ -386,6 +386,26 @@ async def test_no_send_starts_after_the_deadline() -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_round_starts_after_the_deadline() -> None:
+    store = _world().store()
+    await subscribed(store)
+    now = 0.0
+    sent = 0
+
+    async def send(actions: Sequence[Any]) -> None:
+        nonlocal now, sent
+        sent += 1
+        now += 11.0
+        raise DynamoConditionalConflict((2,))
+
+    with pytest.raises(EntitlementsUnavailableError):
+        await _writer(store, EnforcementMode.ENFORCE).commit(
+            TENANT, [_device(store, "dev-1")], send, budget=ConflictBudget(monotonic=lambda: now)
+        )
+    assert sent == 1
+
+
+@pytest.mark.asyncio
 async def test_a_transaction_above_the_limit_is_an_error() -> None:
     store = _world().store()
     actions = [_device(store, f"dev-{number}") for number in range(100)]

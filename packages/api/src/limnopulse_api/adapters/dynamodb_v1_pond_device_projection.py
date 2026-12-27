@@ -964,7 +964,7 @@ class DynamoV1PondDeviceProjection(CountedRepositoryBase):
                 if definitive:
                     label = sorted(definitive)[0]
                     raise ConflictError(_CONFLICT_MESSAGES.get(label, "conflict")) from exc
-                if attempt == MAX_ATTEMPTS:
+                if attempt == MAX_ATTEMPTS or budget.expired:
                     raise ConflictError("concurrent projection update") from exc
                 await self._retry_sleep(attempt)
             else:

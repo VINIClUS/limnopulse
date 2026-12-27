@@ -40,7 +40,7 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import (
     device_lookup_to_item,
     device_v2_to_item,
 )
-from limnopulse_core.adapters.dynamodb_quota import QuotaWriter
+from limnopulse_core.adapters.dynamodb_quota import ConflictBudget, QuotaWriter
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
 from limnopulse_core.adapters.transaction_retry import CONFLICT_ATTEMPTS
 from limnopulse_core.core.errors import ConflictError, NotFoundError
@@ -714,6 +714,26 @@ async def test_transaction_conflicts_are_retried_but_other_errors_are_not() -> N
     client = store()
     client.fail_transactions = [cancelled("ThrottlingError", "TransactionConflict")]
     with pytest.raises(ClientError):
+        await projection(client).create_pond(TENANT, "pond_west", "West", None)
+    assert len(client.transactions) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_plan_is_made_again_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projection_module, "ConflictBudget", lambda: ConflictBudget(seconds=0))
+    client = store()
+    reasons = [{"Code": "ConditionalCheckFailed"}, *[{"Code": "None"}] * 4]
+    client.fail_transactions = [
+        ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException", "Message": "x"},
+                "CancellationReasons": reasons,
+            },
+            "TransactWriteItems",
+        )
+    ]
+
+    with pytest.raises(ConflictError, match="concurrent projection update"):
         await projection(client).create_pond(TENANT, "pond_west", "West", None)
     assert len(client.transactions) == 1
 
