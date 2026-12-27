@@ -11,7 +11,12 @@ from pydantic import ValidationError
 from limnopulse_core.adapters.aws_clients import aws_client_kwargs
 from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
-from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
+from limnopulse_workers.settings import (
+    WorkerSettings,
+    dynamodb_client_kwargs,
+    invalid_setting_names,
+    sqs_client_kwargs,
+)
 
 WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "app_env": ("local", None, None),
@@ -318,3 +323,61 @@ def test_the_dead_letter_and_archive_prefixes_must_differ() -> None:
             telemetry_dead_letter_prefix="raw/",
             telemetry_archive_prefix="raw/",
         )
+
+
+REFUSED_VALUE = "Zq9-never-echoed"
+
+
+@pytest.mark.parametrize("command", sorted(OPERATOR_COMMANDS))
+def test_operator_tools_name_the_invalid_setting_and_not_its_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    caplog: pytest.LogCaptureFixture,
+    command: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BILLING_ENFORCEMENT", REFUSED_VALUE)
+    main, argv = OPERATOR_COMMANDS[command]
+    out, err = io.StringIO(), io.StringIO()
+
+    assert main(argv, out=out, err=err) == 1
+    assert out.getvalue() == '{"error":"settings"}\n'
+    assert json.loads(err.getvalue()) == {"invalid_settings": ["BILLING_ENFORCEMENT"]}
+    assert REFUSED_VALUE not in out.getvalue() + err.getvalue() + caplog.text
+
+
+@pytest.mark.parametrize("command", sorted(OPERATOR_COMMANDS))
+def test_operator_tools_explain_a_refusal_of_combined_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "600")
+    monkeypatch.setenv("TELEMETRY_INGEST_RETRY_CAP_SECONDS", "300")
+    main, argv = OPERATOR_COMMANDS[command]
+    out, err = io.StringIO(), io.StringIO()
+
+    assert main(argv, out=out, err=err) == 1
+    assert out.getvalue() == '{"error":"settings"}\n'
+    assert json.loads(err.getvalue()) == {"invalid_settings": ["(combined settings)"]}
+
+
+@given(
+    st.dictionaries(
+        st.sampled_from(sorted(WORKER_FIELDS)), st.from_regex(r"#[0-9]{8}#", fullmatch=True)
+    )
+)
+def test_the_invalid_setting_names_are_the_refused_fields_and_nothing_else(
+    refused: dict[str, str],
+) -> None:
+    error = ValidationError.from_exception_data(
+        "WorkerSettings",
+        [
+            {"type": "missing", "loc": (name,), "input": value}
+            for name, value in [*refused.items(), *refused.items()]
+        ],
+    )
+
+    names = invalid_setting_names(error)
+
+    assert names == (sorted(name.upper() for name in refused) or ["(combined settings)"])
+    assert all(value not in name for value in refused.values() for name in names)

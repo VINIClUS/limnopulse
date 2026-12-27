@@ -703,3 +703,37 @@ async def test_the_composed_worker_settles_an_enrollment_end_to_end() -> None:
 
     record = await world.store.get_provisioning_command("di_" + "2" * 32, "cmd_" + f"{1:032x}")
     assert record is not None and record.status is ProvisioningCommandStatus.SUCCEEDED
+
+
+@pytest.mark.parametrize(
+    ("environment", "named"),
+    [
+        ({"BILLING_ENFORCEMENT": "Zq9-never-echoed"}, "BILLING_ENFORCEMENT"),
+        (
+            {
+                "TELEMETRY_INGEST_RETRY_BASE_SECONDS": "600",
+                "TELEMETRY_INGEST_RETRY_CAP_SECONDS": "300",
+            },
+            "(combined settings)",
+        ),
+    ],
+    ids=["one-setting", "combined-settings"],
+)
+def test_the_refusal_to_start_names_the_invalid_setting_and_not_its_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    environment: dict[str, str],
+    named: str,
+) -> None:
+    monkeypatch.setattr(liveness, "liveness_path", lambda: tmp_path / "stamp")
+    monkeypatch.chdir(tmp_path)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    assert entrypoint.main([]) == entrypoint.EXIT_CONFIG
+
+    assert named in caplog.text
+    assert "Zq9-never-echoed" not in caplog.text
+    assert capsys.readouterr().out == ""

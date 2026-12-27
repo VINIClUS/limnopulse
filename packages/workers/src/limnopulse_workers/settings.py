@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
@@ -8,6 +8,7 @@ from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
+COMBINED_SETTINGS = "(combined settings)"
 
 
 class WorkerSettings(BaseSettings):
@@ -93,6 +94,11 @@ class WorkerSettings(BaseSettings):
         if self.app_env == "prod" and self.environment_name == "local":
             raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
         return self
+
+
+def invalid_setting_names(error: ValidationError) -> list[str]:
+    names = {str(found["loc"][0]).upper() for found in error.errors() if found["loc"]}
+    return sorted(names) or [COMBINED_SETTINGS]
 
 
 def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:

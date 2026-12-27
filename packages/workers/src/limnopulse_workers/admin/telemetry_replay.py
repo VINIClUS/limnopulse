@@ -21,7 +21,12 @@ from limnopulse_core.domain.ingestion import (
 )
 from limnopulse_core.repositories.ingestion import IngressRecordProducer, TelemetryArchive
 from limnopulse_workers.services.keyed_retry import record_key
-from limnopulse_workers.settings import WorkerSettings, kinesis_client_kwargs, s3_client_kwargs
+from limnopulse_workers.settings import (
+    WorkerSettings,
+    invalid_setting_names,
+    kinesis_client_kwargs,
+    s3_client_kwargs,
+)
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -191,8 +196,9 @@ def main(
     err = err or sys.stderr
     try:
         settings = settings or WorkerSettings()
-    except ValidationError:
+    except ValidationError as error:
         _emit(out, {"error": "settings"})
+        _emit(err, {"invalid_settings": invalid_setting_names(error)})
         return EXIT_ERROR
     if not settings.telemetry_archive_bucket:
         _emit(out, {"error": "settings"})
