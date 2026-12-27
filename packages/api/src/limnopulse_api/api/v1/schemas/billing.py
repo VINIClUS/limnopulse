@@ -90,6 +90,16 @@ class OpenPlanChangeResponse(BaseModel):
     started_at: datetime
 
 
+class ScheduledPlanResponse(BaseModel):
+    plan_version_id: str
+    effective_at: datetime
+
+
+class SubscriptionStateResponse(BaseModel):
+    ends_at: datetime | None
+    scheduled_plan: ScheduledPlanResponse | None
+
+
 class BillingSummaryResponse(BillingStandingResponse):
     basis: BillingBasis | None
     stop_kind: StopKind | None

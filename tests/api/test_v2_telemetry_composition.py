@@ -82,7 +82,7 @@ HEALTH_PATHS = {
     "/v2/tenants/{tenant_id}/devices/{device_id}/health",
     "/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health",
 }
-TENANT_ROUTE_COUNT = 68
+TENANT_ROUTE_COUNT = 69
 INGRESS_ENVIRONMENT = {
     "SQS_TELEMETRY_INGRESS_QUEUE_URL": "http://localhost:9324/000000000000/limnopulse-telemetry-ingress",
     "SQS_ENDPOINT_URL": "http://localhost:9324",

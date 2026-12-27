@@ -174,7 +174,7 @@ HEALTH_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/devices/{device_id}/health", "get"),
     ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health", "get"),
 }
-V1_TENANT_ROUTE_COUNT = 26
+V1_TENANT_ROUTE_COUNT = 27
 TELEMETRY_V2_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/metric-definitions", "get"),
     ("/v2/tenants/{tenant_id}/observations", "get"),

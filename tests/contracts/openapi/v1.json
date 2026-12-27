@@ -2035,6 +2035,25 @@
         "title": "ReasonCode",
         "type": "string"
       },
+      "ScheduledPlanResponse": {
+        "properties": {
+          "effective_at": {
+            "format": "date-time",
+            "title": "Effective At",
+            "type": "string"
+          },
+          "plan_version_id": {
+            "title": "Plan Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_version_id",
+          "effective_at"
+        ],
+        "title": "ScheduledPlanResponse",
+        "type": "object"
+      },
       "SmsEntitlement": {
         "additionalProperties": false,
         "properties": {
@@ -2088,6 +2107,38 @@
         ],
         "title": "StopKind",
         "type": "string"
+      },
+      "SubscriptionStateResponse": {
+        "properties": {
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "scheduled_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduledPlanResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ends_at",
+          "scheduled_plan"
+        ],
+        "title": "SubscriptionStateResponse",
+        "type": "object"
       },
       "TenantCreate": {
         "properties": {
@@ -3816,6 +3867,78 @@
           }
         },
         "summary": "Create Portal Session",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/tenants/{tenant_id}/billing/subscription": {
+      "get": {
+        "operationId": "get_billing_subscription_v1_tenants__tenant_id__billing_subscription_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Billing Subscription",
         "tags": [
           "billing"
         ]

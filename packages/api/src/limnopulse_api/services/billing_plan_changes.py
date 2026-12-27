@@ -128,6 +128,10 @@ class BillingPlanChangeService:
             fit=await self._fit(author.tenant_id, plan_version_id),
         )
 
+    async def read_subscription(self, tenant_id: str) -> PlanState:
+        subscription, customer = await self._current_subscription(tenant_id)
+        return await self._read_state(customer, subscription.subscription_id)
+
     async def change(
         self, target: PlanKey, request_hash: str, author: BillingAuthor
     ) -> AnsweredPlanChange:

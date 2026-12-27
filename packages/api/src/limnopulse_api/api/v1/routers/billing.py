@@ -36,6 +36,8 @@ from limnopulse_api.api.v1.schemas.billing import (
     PlanFitResponse,
     PlanOfferResponse,
     PortalSessionResponse,
+    ScheduledPlanResponse,
+    SubscriptionStateResponse,
     UsageResponse,
 )
 from limnopulse_api.services.billing import BillingDetail, BillingRefused
@@ -52,6 +54,9 @@ router = APIRouter(
 ReadAccess = Annotated[TenantAccess, Depends(require_tenant_read_access())]
 READ_ERRORS: dict[int | str, dict[str, Any]] = {
     code: {"model": ErrorResponse} for code in (403, 503)
+}
+SUBSCRIPTION_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: {"model": ErrorResponse} for code in (403, 409, 503)
 }
 SESSION_ERRORS: dict[int | str, dict[str, Any]] = {
     code: {"model": ErrorResponse} for code in (402, 403, 409, 503)
@@ -168,6 +173,26 @@ async def list_billing_plans(
             )
             for plan in plans
         ]
+    )
+
+
+@router.get(
+    "/subscription",
+    response_model=SubscriptionStateResponse,
+    responses=SUBSCRIPTION_ERRORS,
+    dependencies=[Depends(require_billing_manager("subscription"))],
+)
+async def get_billing_subscription(
+    author: BillingAuthorDep, service: PlanChangeServiceDep
+) -> SubscriptionStateResponse:
+    try:
+        state = await service.read_subscription(author.tenant_id)
+    except BillingRefused as refused:
+        raise refused_response(refused) from None
+    scheduled = state.scheduled
+    return SubscriptionStateResponse(
+        ends_at=state.ends_at,
+        scheduled_plan=None if scheduled is None else ScheduledPlanResponse(**asdict(scheduled)),
     )
 
 

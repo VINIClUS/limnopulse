@@ -5,25 +5,36 @@ import pytest
 from hypothesis import given
 
 from limnopulse_api.services.billing_overview import billing_dates
+from limnopulse_core.core.errors import BillingProviderErrorCode
 from limnopulse_core.domain.billing import (
     LAUNCH_PERIODS,
     BillingBasis,
     BillingFacts,
     BillingStatus,
     EnforcementMode,
+    InvoiceState,
     StopKind,
     SubscriptionEnd,
     effective_status,
     stop_is_allowed,
 )
+from limnopulse_core.domain.roles import TenantRole
 from tests.support.billing_api_world import (
     ENTITLEMENTS,
     PLANS,
+    SUBSCRIPTION,
     SUMMARY,
     BillingWorld,
     open_world,
 )
-from tests.support.billing_strategies import DAY_ZERO, billing_facts, day, days
+from tests.support.billing_strategies import (
+    DAY_ZERO,
+    billing_facts,
+    day,
+    days,
+    invoice,
+    subscription,
+)
 
 
 @pytest.fixture
@@ -164,3 +175,132 @@ def test_a_stop_is_never_announced_before_its_notice() -> None:
     assert billing_dates(facts, day(40)).stop_not_before == day(43)
     noticed = facts.model_copy(update={"notice_at": day(41)})
     assert billing_dates(noticed, day(50)).stop_not_before == day(41) + timedelta(days=3)
+
+
+NOTHING_CHANGES = {"ends_at": None, "scheduled_plan": None}
+
+
+def test_the_subscription_shows_a_scheduled_downgrade_and_its_date(world: BillingWorld) -> None:
+    world.subscribe()
+    assert world.change("starter")[0] == 200
+
+    status, answer = world.ask("GET", SUBSCRIPTION)
+
+    assert (status, answer["ends_at"]) == (200, None)
+    assert answer["scheduled_plan"]["plan_version_id"] == "starter@1"
+    assert datetime.fromisoformat(answer["scheduled_plan"]["effective_at"]) == day(30)
+    assert [name for name in PROVIDER_NAMES if name in str(answer)] == []
+
+
+def test_the_subscription_shows_a_cancellation_at_period_end(world: BillingWorld) -> None:
+    world.subscribe()
+    world.provider.cancel_at_period_end("sub_a")
+
+    status, answer = world.ask("GET", SUBSCRIPTION)
+
+    assert (status, answer["scheduled_plan"]) == (200, None)
+    assert datetime.fromisoformat(answer["ends_at"]) == day(30)
+    assert [name for name in PROVIDER_NAMES if name in str(answer)] == []
+
+
+def test_a_subscription_with_nothing_scheduled_says_so(world: BillingWorld) -> None:
+    world.subscribe()
+    assert world.ask("GET", SUBSCRIPTION) == (200, NOTHING_CHANGES)
+
+
+def test_an_open_plan_change_does_not_hide_the_subscription(world: BillingWorld) -> None:
+    world.subscribe()
+    world.provider.losses = [False]
+    assert world.change("starter")[0] == 503
+
+    assert world.ask("GET", SUBSCRIPTION) == (200, NOTHING_CHANGES)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_without_a_live_subscription_there_is_nothing_to_read(
+    linked: bool, world: BillingWorld
+) -> None:
+    if linked:
+        world.link()
+    answer = world.ask("GET", SUBSCRIPTION)
+    assert answer == (409, {"detail": "no_active_subscription"})
+
+
+@pytest.mark.parametrize("operation", ["retrieve_evidence", "read_plan_state"])
+def test_a_provider_that_is_down_is_not_read_as_nothing_scheduled(
+    operation: str, world: BillingWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.subscribe()
+    world.provider.failures[operation] = [BillingProviderErrorCode.CONNECTION_FAILED]
+
+    answer = world.ask("GET", SUBSCRIPTION)
+
+    assert answer == (503, {"detail": "billing_provider_unavailable"})
+    assert "billing provider call failed" in caplog.text
+
+
+def test_the_polled_reads_never_ask_the_provider(world: BillingWorld) -> None:
+    world.subscribe()
+    asked: list[str] = []
+    calls = ("retrieve_evidence", "read_plan_state", "read_checkout")
+    world.provider.before = {call: lambda call=call: asked.append(call) for call in calls}
+    for path in (SUMMARY, ENTITLEMENTS, PLANS):
+        assert world.ask("GET", path)[0] == 200
+    assert asked == []
+
+    assert world.ask("GET", SUBSCRIPTION)[0] == 200
+    assert asked == ["retrieve_evidence", "read_plan_state"]
+
+
+def test_a_subscription_that_ended_is_not_read(world: BillingWorld) -> None:
+    paid = invoice(0, InvoiceState.PAID, first=True, period_end=30, settled=0)
+    world.subscribe(facts=subscription(paid, ended=1, reason=SubscriptionEnd.CUSTOMER))
+    assert world.ask("GET", SUBSCRIPTION) == (409, {"detail": "no_active_subscription"})
+
+
+def test_a_subscription_that_ends_during_the_read_is_not_shown(world: BillingWorld) -> None:
+    world.subscribe()
+    world.provider.before["read_plan_state"] = lambda: world.provider.subscriptions.clear()
+    assert world.ask("GET", SUBSCRIPTION) == (409, {"detail": "no_active_subscription"})
+
+
+def test_an_outsider_or_a_removed_admin_does_not_read_the_subscription(
+    world: BillingWorld,
+) -> None:
+    denied = (403, {"detail": "tenant access denied"})
+    world.join("sub_2", TenantRole.ADMIN)
+    assert world.ask("GET", SUMMARY, user="sub_2")[0] == 200
+    world.join("sub_2", TenantRole.ADMIN, status="removed")
+    assert world.ask("GET", SUBSCRIPTION, user="sub_2") == denied
+    assert world.ask("GET", SUBSCRIPTION, user="outsider") == denied
+    users = [user for action, user in world.actions() if action == "billing.subscription.denied"]
+    assert sorted(users) == ["outsider", "sub_2"]
+
+
+def test_without_a_provider_the_subscription_is_unavailable(world: BillingWorld) -> None:
+    world.subscribe()
+    world.state.billing_gateway = None
+    assert world.ask("GET", SUBSCRIPTION) == (503, {"detail": "billing_unavailable"})
+
+
+@pytest.mark.parametrize("role", list(TenantRole))
+def test_only_an_owner_or_admin_reads_the_subscription_and_it_is_audited(
+    role: TenantRole, world: BillingWorld
+) -> None:
+    world.subscribe()
+    world.join("sub_2", role)
+
+    status, answer = world.ask("GET", SUBSCRIPTION, user="sub_2")
+
+    if role in {TenantRole.OWNER, TenantRole.ADMIN}:
+        assert (status, answer) == (200, NOTHING_CHANGES)
+        assert world.actions() == [("billing.subscription.allowed", "sub_2")]
+    else:
+        assert (status, answer) == (403, {"detail": "tenant access denied"})
+        assert world.actions() == [("billing.subscription.denied", "sub_2")]
+
+
+def test_the_subscription_declares_only_what_it_can_answer(world: BillingWorld) -> None:
+    paths = world.farm.http.get("/openapi.json").json()["paths"]
+    operation = paths["/v1/tenants/{tenant_id}/billing/subscription"]["get"]
+    assert set(operation["responses"]) == {"200", "403", "409", "422", "503"}

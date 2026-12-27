@@ -137,6 +137,7 @@ ignore_names = [
   "resolved_by",
   "rule_name",
   "rule_version",
+  "scheduled_plan",
   "self_service_available",
   "session_id",
   "suppression_source_event_id",
