@@ -544,7 +544,7 @@ def test_audit_logs_the_history_it_would_close(
 
     assert latest.status_code == 200
     logged = "action=read_history verdict=deny applied=False reason=history_window_closed"
-    assert any(logged in record.getMessage() for record in caplog.records)
+    assert [r.levelno for r in caplog.records if logged in r.getMessage()] == [logging.WARNING]
 
 
 def test_a_full_second_dimension_of_a_create_is_logged(

@@ -408,7 +408,7 @@ records:
           - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
           - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
   - path: docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md
-    digest: 9bbcf0f9b38051cd6ed7641e6c6276631ad49612c698702f7f87d6fc724c319b
+    digest: 7a6c8532167f615f66a28dafa87bc98beeab567e75f90ad250fc2d07b7f1e774
     context:
       - reason: 'a heading, or the date of the decision'
         text:
@@ -951,7 +951,7 @@ records:
           - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
           - decisions::test_the_mode_changes_whether_a_decision_applies_and_never_the_verdict
       - text:
-          - 'A create and a history read leave a log line;'
+          - 'A denied create or history read leaves a warning in'
         tests:
           - quota_writer::test_audit_mode_logs_the_denial_and_creates
           - quota_routes::test_audit_logs_the_history_it_would_close
