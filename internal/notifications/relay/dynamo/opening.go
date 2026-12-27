@@ -14,11 +14,16 @@ func (store Store) ExpandIntent(
 	work relay.Work,
 	request relay.ExpandRequest,
 ) (relay.WorkResult, error) {
-	if work.Kind != notifications.WorkKindIntent || work.NotificationKind != notifications.NotificationKindOpening {
+	if work.Kind != notifications.WorkKindIntent || (work.NotificationKind != notifications.NotificationKindOpening &&
+		work.NotificationKind != notifications.NotificationKindBilling) {
 		return relay.WorkResult{}, fmt.Errorf("invalid opening expansion work")
 	}
 	if err := validateExpansion(work, request); err != nil {
 		return relay.WorkResult{}, err
+	}
+	if work.NotificationKind == notifications.NotificationKindBilling &&
+		work.Billing.SilencedBy(request.RelayTime) != "" {
+		return relay.WorkResult{}, store.commitFanoutPage(ctx, work, request, nil, relay.WorkResult{}, "")
 	}
 	page, err := store.queryMemberships(ctx, work, request.PageSize)
 	if err != nil {
@@ -69,7 +74,11 @@ func deliveryFor(
 	recipientID string,
 	openingDeliveryID string,
 ) (notifications.Delivery, error) {
-	deliveryID, err := notifications.NewDeliveryID(work.EventID, work.NotificationKind, recipientID)
+	sourceID := work.EventID
+	if work.NotificationKind == notifications.NotificationKindBilling {
+		sourceID = work.OutboxID
+	}
+	deliveryID, err := notifications.NewDeliveryID(sourceID, work.NotificationKind, recipientID)
 	if err != nil {
 		return notifications.Delivery{}, err
 	}

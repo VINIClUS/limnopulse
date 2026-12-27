@@ -67,8 +67,8 @@ func OutboxID(eventID string, kind NotificationKind) string {
 	return "outbox_" + identityDigest("limnopulse:outbox:v2", eventID, string(kind))
 }
 
-func NewDeliveryID(eventID string, kind NotificationKind, recipientID string) (string, error) {
-	if err := validateIdentityField("event ID", eventID); err != nil {
+func NewDeliveryID(sourceID string, kind NotificationKind, recipientID string) (string, error) {
+	if err := validateIdentityField("source ID", sourceID); err != nil {
 		return "", err
 	}
 	if err := kind.Validate(); err != nil {
@@ -77,7 +77,7 @@ func NewDeliveryID(eventID string, kind NotificationKind, recipientID string) (s
 	if err := validateIdentityField("recipient ID", recipientID); err != nil {
 		return "", err
 	}
-	return "del_" + identityDigest("limnopulse:delivery:v2", eventID, string(kind), recipientID), nil
+	return "del_" + identityDigest("limnopulse:delivery:v2", sourceID, string(kind), recipientID), nil
 }
 
 func NewSubscriberID(tenantID, recipientID string) (string, error) {

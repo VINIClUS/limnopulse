@@ -9,6 +9,16 @@ import (
 
 func testDelivery(t *testing.T, kind NotificationKind) Delivery {
 	t.Helper()
+	if kind == NotificationKindBilling {
+		id, err := NewDeliveryID("outbox_billing_1", kind, "user_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Delivery{
+			TenantID: "tnt_1", OutboxID: "outbox_billing_1", DeliveryID: id, Kind: kind,
+			RecipientID: "user_1", CreatedAt: time.Unix(1, 0),
+		}
+	}
 	id, err := NewDeliveryID("alert_1", kind, "user_1")
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +53,18 @@ func TestDeliveriesAreValidatedAsAWhole(t *testing.T) {
 		change(&delivery)
 		if err := delivery.Validate(); err == nil {
 			t.Errorf("%s: accepted %+v", name, delivery)
+		}
+	}
+	for name, change := range map[string]func(*Delivery){
+		"event":      func(delivery *Delivery) { delivery.EventID = "alert_1" },
+		"rule":       func(delivery *Delivery) { delivery.RuleID = "rule_1" },
+		"outbox":     func(delivery *Delivery) { delivery.OutboxID = "outbox_billing_2" },
+		"dependency": func(delivery *Delivery) { delivery.DependsOnOutboxID = "outbox_opening" },
+	} {
+		delivery := testDelivery(t, NotificationKindBilling)
+		change(&delivery)
+		if err := delivery.Validate(); err == nil {
+			t.Errorf("billing %s: accepted %+v", name, delivery)
 		}
 	}
 	recovery := testDelivery(t, NotificationKindRecovery)

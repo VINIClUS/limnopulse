@@ -11,6 +11,8 @@ const (
 	ReasonMembershipInactive SettlementReason = "recipient_membership_inactive"
 	ReasonIncidentResolved   SettlementReason = "incident_resolved"
 	ReasonOpeningNotAccepted SettlementReason = "opening_not_accepted"
+	ReasonNoticeCancelled    SettlementReason = "billing_notice_cancelled"
+	ReasonNoticeExpired      SettlementReason = "billing_notice_expired"
 	ReasonInvalidSource      SettlementReason = "invalid_source"
 	ReasonRejected           SettlementReason = "handoff_rejected"
 	ReasonAttemptsExhausted  SettlementReason = "handoff_attempts_exhausted"
@@ -33,15 +35,26 @@ type Delivery struct {
 }
 
 func (delivery Delivery) Validate() error {
-	for _, field := range []struct{ name, value string }{
+	fields := []struct{ name, value string }{
 		{"tenant ID", delivery.TenantID}, {"outbox ID", delivery.OutboxID},
-		{"event ID", delivery.EventID}, {"rule ID", delivery.RuleID},
-	} {
+	}
+	sourceID := delivery.OutboxID
+	if delivery.Kind == NotificationKindBilling {
+		if delivery.EventID != "" || delivery.RuleID != "" {
+			return fmt.Errorf("a billing notification has no alert event and no rule")
+		}
+	} else {
+		sourceID = delivery.EventID
+		fields = append(fields, []struct{ name, value string }{
+			{"event ID", delivery.EventID}, {"rule ID", delivery.RuleID},
+		}...)
+	}
+	for _, field := range fields {
 		if err := validateIdentityField(field.name, field.value); err != nil {
 			return err
 		}
 	}
-	wantID, err := NewDeliveryID(delivery.EventID, delivery.Kind, delivery.RecipientID)
+	wantID, err := NewDeliveryID(sourceID, delivery.Kind, delivery.RecipientID)
 	if err != nil {
 		return err
 	}
@@ -52,8 +65,8 @@ func (delivery Delivery) Validate() error {
 		{"opening outbox ID", delivery.DependsOnOutboxID},
 		{"opening delivery ID", delivery.DependsOnDeliveryID},
 	} {
-		if delivery.Kind == NotificationKindOpening && field.value != "" {
-			return fmt.Errorf("%s must be empty for an opening notification", field.name)
+		if delivery.Kind != NotificationKindRecovery && field.value != "" {
+			return fmt.Errorf("%s must be empty for a notification without an opening", field.name)
 		}
 		if delivery.Kind == NotificationKindRecovery {
 			if err := validateIdentityField(field.name, field.value); err != nil {

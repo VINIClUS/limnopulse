@@ -53,6 +53,7 @@ type relayItem struct {
 	LastAttemptAt         string                         `dynamodbav:"last_attempt_at"`
 	LastAttemptOutcome    notifications.AttemptOutcome   `dynamodbav:"last_attempt_outcome"`
 	AcceptedAt            string                         `dynamodbav:"accepted_at"`
+	billingFields
 }
 
 func (store Store) Reload(
@@ -106,7 +107,8 @@ func (store Store) Reload(
 	revision := item.ExpansionRevision
 	switch candidate.Kind {
 	case notifications.WorkKindIntent:
-		if item.EntityType != "notification_outbox" || item.Kind != notifications.NotificationKindOpening {
+		if item.EntityType != "notification_outbox" ||
+			(item.Kind != notifications.NotificationKindOpening && item.Kind != notifications.NotificationKindBilling) {
 			return relay.Work{}, false, fmt.Errorf("intent base item has invalid type")
 		}
 		if item.PK != "TENANT#"+item.TenantID || item.SK != "NOTIFICATION_OUTBOX#"+item.OutboxID {
@@ -145,7 +147,7 @@ func (store Store) Reload(
 	default:
 		return relay.Work{}, false, candidate.Kind.Validate()
 	}
-	if itemID == "" || item.TenantID == "" || item.OutboxID == "" || item.EventID == "" || item.RuleID == "" ||
+	if itemID == "" || item.TenantID == "" || item.OutboxID == "" || !sourceIsComplete(item) ||
 		state == "" || item.Kind.Validate() != nil {
 		return relay.Work{}, false, fmt.Errorf("relay base item is incomplete")
 	}
@@ -170,7 +172,7 @@ func (store Store) Reload(
 			return relay.Work{}, false, fmt.Errorf("decode relay intent created time: %w", err)
 		}
 	}
-	evaluation, err := evaluationSnapshotFromItem(item)
+	evaluation, billing, err := sourceSnapshot(candidate.Kind, item)
 	if err != nil {
 		return relay.Work{}, false, err
 	}
@@ -187,8 +189,30 @@ func (store Store) Reload(
 		DeliveriesCreated:  item.DeliveriesCreated,
 		RecipientsFiltered: item.RecipientsFiltered, LeaseOwner: item.RelayLeaseOwner,
 		LeaseEpoch: item.RelayLeaseEpoch, CreatedAt: createdAt, IntentCreatedAt: intentCreatedAt,
-		Evaluation: evaluation, Delivery: progress,
+		Evaluation: evaluation, Billing: billing, Delivery: progress,
 	}, true, nil
+}
+
+func sourceIsComplete(item relayItem) bool {
+	if item.Kind == notifications.NotificationKindBilling {
+		return item.EventID == "" && item.RuleID == ""
+	}
+	return item.EventID != "" && item.RuleID != ""
+}
+
+func sourceSnapshot(
+	kind notifications.WorkKind,
+	item relayItem,
+) (relay.EvaluationSnapshot, notifications.BillingNotice, error) {
+	if item.Kind != notifications.NotificationKindBilling {
+		evaluation, err := evaluationSnapshotFromItem(item)
+		return evaluation, notifications.BillingNotice{}, err
+	}
+	if kind != notifications.WorkKindIntent {
+		return relay.EvaluationSnapshot{}, notifications.BillingNotice{}, nil
+	}
+	notice, err := item.billingFields.notice(item.TenantID, item.OutboxID)
+	return relay.EvaluationSnapshot{}, notice, err
 }
 
 func deliveryProgress(kind notifications.WorkKind, item relayItem) (notifications.DeliveryProgress, error) {

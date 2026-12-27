@@ -57,30 +57,53 @@ type triggerPayload struct {
 	ObservedValue string `json:"observedValue,omitempty"`
 }
 
+type billingPayload struct {
+	Kind     string `json:"kind"`
+	Step     string `json:"step"`
+	Date     string `json:"date"`
+	TenantID string `json:"tenantId"`
+	URL      string `json:"url"`
+}
+
 type triggerRequest struct {
 	Name          string           `json:"name"`
 	To            triggerRecipient `json:"to"`
-	Payload       triggerPayload   `json:"payload"`
+	Payload       any              `json:"payload"`
 	TransactionID string           `json:"transactionId"`
 }
 
-func newTriggerRequest(handoff notifications.Handoff) triggerRequest {
-	return triggerRequest{
-		Name: "alert-" + string(handoff.Severity),
-		To:   triggerRecipient{SubscriberID: handoff.SubscriberID},
-		Payload: triggerPayload{
+func newTriggerRequest(handoff notifications.Handoff) (triggerRequest, error) {
+	request := triggerRequest{
+		To: triggerRecipient{SubscriberID: handoff.SubscriberID}, TransactionID: handoff.DeliveryID,
+	}
+	switch handoff.Kind {
+	case notifications.NotificationKindOpening, notifications.NotificationKindRecovery:
+		request.Name = "alert-" + string(handoff.Severity)
+		request.Payload = triggerPayload{
 			Kind: string(handoff.Kind), EventID: handoff.EventID, RuleName: handoff.RuleName,
 			AssetID: handoff.AssetID, MetricLabel: handoff.MetricLabel, Condition: handoff.Condition,
 			WindowStart: handoff.WindowStart.UTC().Format(time.RFC3339),
 			WindowEnd:   handoff.WindowEnd.UTC().Format(time.RFC3339),
 			URL:         handoff.URL, ComponentID: handoff.ComponentID, ObservedValue: handoff.ObservedValue,
-		},
-		TransactionID: handoff.DeliveryID,
+		}
+	case notifications.NotificationKindBilling:
+		request.Name = "billing-notice"
+		request.Payload = billingPayload{
+			Kind: string(handoff.Kind), Step: string(handoff.Billing.Step), Date: handoff.Billing.Date,
+			TenantID: handoff.Billing.TenantID, URL: handoff.URL,
+		}
+	default:
+		return triggerRequest{}, handoff.Kind.Validate()
 	}
+	return request, nil
 }
 
 func (client *Client) Trigger(ctx context.Context, handoff notifications.Handoff) error {
-	body, err := json.Marshal(newTriggerRequest(handoff))
+	request, err := newTriggerRequest(handoff)
+	if err != nil {
+		return failure(notifications.HandoffErrorPermanent, "notification kind has no workflow")
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return failure(notifications.HandoffErrorPermanent, "request cannot be encoded")
 	}

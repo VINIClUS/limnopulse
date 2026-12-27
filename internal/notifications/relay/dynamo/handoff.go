@@ -26,6 +26,17 @@ type eventSnapshot struct {
 }
 
 func (store Store) PlanHandoff(ctx context.Context, work relay.Work, now time.Time) (relay.HandoffPlan, error) {
+	switch work.NotificationKind {
+	case notifications.NotificationKindOpening, notifications.NotificationKindRecovery:
+		return store.planAlert(ctx, work, now)
+	case notifications.NotificationKindBilling:
+		return store.planBilling(ctx, work, now)
+	default:
+		return relay.HandoffPlan{}, fmt.Errorf("%w: %w", relay.ErrInvalidSource, work.NotificationKind.Validate())
+	}
+}
+
+func (store Store) planAlert(ctx context.Context, work relay.Work, now time.Time) (relay.HandoffPlan, error) {
 	if work.NotificationKind == notifications.NotificationKindRecovery {
 		opening, err := store.openingState(ctx, work)
 		if err != nil {
@@ -57,6 +68,14 @@ func (store Store) PlanHandoff(ctx context.Context, work relay.Work, now time.Ti
 	if err != nil {
 		return relay.HandoffPlan{}, fmt.Errorf("%w: %w", relay.ErrInvalidSource, err)
 	}
+	return store.planForMember(ctx, work, handoff)
+}
+
+func (store Store) planForMember(
+	ctx context.Context,
+	work relay.Work,
+	handoff notifications.Handoff,
+) (relay.HandoffPlan, error) {
 	if handoff.DeliveryID != work.DeliveryID {
 		return relay.HandoffPlan{}, fmt.Errorf("%w: delivery identity diverges", relay.ErrInvalidSource)
 	}

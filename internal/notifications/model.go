@@ -40,11 +40,12 @@ type NotificationKind string
 const (
 	NotificationKindOpening  NotificationKind = "opening"
 	NotificationKindRecovery NotificationKind = "recovery"
+	NotificationKindBilling  NotificationKind = "billing"
 )
 
 func (kind NotificationKind) Validate() error {
 	switch kind {
-	case NotificationKindOpening, NotificationKindRecovery:
+	case NotificationKindOpening, NotificationKindRecovery, NotificationKindBilling:
 		return nil
 	default:
 		return fmt.Errorf("unknown notification kind %q", kind)
@@ -60,7 +61,7 @@ func (kind *NotificationKind) UnmarshalJSON(data []byte) error {
 }
 
 func NotificationKinds() []NotificationKind {
-	return []NotificationKind{NotificationKindOpening, NotificationKindRecovery}
+	return []NotificationKind{NotificationKindOpening, NotificationKindRecovery, NotificationKindBilling}
 }
 
 type Severity string
