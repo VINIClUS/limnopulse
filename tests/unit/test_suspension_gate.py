@@ -507,6 +507,10 @@ def unknown_plan(item: Item) -> None:
     item["plan_version_id"] = "aquapro@1"
 
 
+def unknown_fact(item: Item) -> None:
+    item["facts"]["a_newer_fact"] = "x"
+
+
 def without_facts(item: Item) -> None:
     del item["facts"]
 
@@ -542,10 +546,11 @@ async def world_reading(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", SERVED)
-async def test_an_unknown_plan_key_admits_a_tenant_with_a_live_status(
-    status: BillingStatus,
+@pytest.mark.parametrize("change", [unknown_plan, unknown_fact])
+async def test_an_unknown_plan_key_or_fact_admits_a_tenant_with_a_live_status(
+    status: BillingStatus, change: Callable[[Item], None]
 ) -> None:
-    world = await world_reading(ENFORCE, status, RECEIVED, unknown_plan)
+    world = await world_reading(ENFORCE, status, RECEIVED, change)
 
     decision = await world.processor.process(ingress_record(body()))
 
@@ -557,10 +562,11 @@ async def test_an_unknown_plan_key_admits_a_tenant_with_a_live_status(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", STOPPED)
 @pytest.mark.parametrize("before_receipt", [timedelta(0), SECOND], ids=["at", "after"])
-async def test_an_unknown_plan_key_does_not_hide_a_recorded_stop(
-    status: BillingStatus, before_receipt: timedelta
+@pytest.mark.parametrize("change", [unknown_plan, unknown_fact])
+async def test_an_unknown_plan_key_or_fact_does_not_hide_a_recorded_stop(
+    status: BillingStatus, before_receipt: timedelta, change: Callable[[Item], None]
 ) -> None:
-    world = await world_reading(ENFORCE, status, RECEIVED - before_receipt, unknown_plan)
+    world = await world_reading(ENFORCE, status, RECEIVED - before_receipt, change)
 
     decision = await world.processor.process(ingress_record(body()))
 
