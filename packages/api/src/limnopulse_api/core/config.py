@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     jwks_cache_ttl_seconds: int = Field(default=43_200, ge=21_600, le=86_400)
     membership_cache_ttl_seconds: int = Field(default=120, ge=60, le=300)
     billing_enforcement: EnforcementMode = EnforcementMode.AUDIT
+    stripe_secret_key: SecretStr = SecretStr("")
+    stripe_webhook_secrets: SecretStr = SecretStr("")
+    stripe_mode: str = ""
+    stripe_portal_configuration_id: str = ""
+    billing_price_catalog: str = ""
+    billing_web_base_url: str = ""
+    billing_events_queue_url: str = ""
     novu_secret_key: SecretStr | None = None
     novu_application_identifier: str | None = None
 
