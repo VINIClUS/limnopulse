@@ -1,5 +1,7 @@
 import asyncio
 import json
+import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -7,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from limnopulse_core.adapters.dynamodb_billing import entitlement_snapshot_to_item
 from limnopulse_core.adapters.dynamodb_usage import UsageChange
@@ -63,6 +66,14 @@ SMS_TOTALS = (
     "monetary_released_minor",
 )
 
+SMS_LIMITS = (
+    "plan_version_id",
+    "snapshot_version",
+    "message_limit",
+    "monetary_limit_minor",
+    "max_price_per_message_minor",
+)
+
 
 @dataclass
 class InterposedClient:
@@ -90,6 +101,54 @@ class InterposedClient:
             hook()
         self.transactions.append(request["TransactItems"])
         return self.inner.transact_write_items(**request)
+
+
+@dataclass
+class ContendedClient:
+    inner: Any
+    hold_seconds: float = 0.02
+    conflicts: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    held: set[str] = field(default_factory=set)
+
+    def get_item(self, **request: Any) -> Any:
+        return self.inner.get_item(**request)
+
+    def query(self, **request: Any) -> Any:
+        return self.inner.query(**request)
+
+    def transact_write_items(self, **request: Any) -> Any:
+        keys = [_item_key(action) for action in request["TransactItems"]]
+        with self.lock:
+            busy = [key in self.held for key in keys]
+            if any(busy):
+                self.conflicts += 1
+                raise _transaction_conflict(busy)
+            self.held.update(keys)
+        try:
+            time.sleep(self.hold_seconds)
+            return self.inner.transact_write_items(**request)
+        finally:
+            with self.lock:
+                self.held.difference_update(keys)
+
+
+def _item_key(action: Mapping[str, Any]) -> str:
+    ((_, body),) = action.items()
+    key = body.get("Key") or body["Item"]
+    return json.dumps([body["TableName"], key["PK"], key["SK"]])
+
+
+def _transaction_conflict(busy: list[bool]) -> ClientError:
+    return ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
+            "CancellationReasons": [
+                {"Code": "TransactionConflict" if held else "None"} for held in busy
+            ],
+        },
+        "TransactWriteItems",
+    )
 
 
 @dataclass
@@ -509,9 +568,14 @@ async def every_sms_vector_holds_on_the_store(world: DynamoWorld) -> None:
             assert await _vector_step(store, step) == step["outcome"], where
             stored = await store.get_sms_budget_period(TENANT, PERIOD)
             expected = SmsBudgetPeriod.model_validate(step["period"])
-            assert [getattr(stored, name, 0) for name in SMS_TOTALS] == [
-                getattr(expected, name) for name in SMS_TOTALS
+            realigned = stored is not None and step["operation"] == "reserve"
+            compared = SMS_TOTALS + (SMS_LIMITS if realigned else ())
+            assert [getattr(stored, name, 0) for name in compared] == [
+                getattr(expected, name) for name in compared
             ], where
+            ledger = await store.get_sms_ledger(TENANT, PERIOD, step["reservation_id"])
+            reservation = None if ledger is None else ledger.reservation.model_dump(mode="json")
+            assert reservation == step.get("reservation"), where
 
 
 async def _clear(world: DynamoWorld, store: DynamoBillingStore) -> None:

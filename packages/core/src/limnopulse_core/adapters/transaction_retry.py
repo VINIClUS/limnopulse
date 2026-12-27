@@ -6,8 +6,8 @@ from botocore.exceptions import ClientError
 
 from limnopulse_core.core.errors import ConflictError
 
-CONFLICT_ATTEMPTS = 6
-CONFLICT_BASE_SECONDS = 0.025
+CONFLICT_ATTEMPTS = 10
+CONFLICT_BASE_SECONDS = 0.05
 CONFLICT_CAP_SECONDS = 0.8
 
 

@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,11 +31,16 @@ from limnopulse_core.domain.assets import SiteStatus
 from limnopulse_core.domain.billing import (
     COUNTED_DIMENSIONS,
     BillingAccount,
+    BillingBasis,
+    BillingCurrency,
     BillingFacts,
+    BillingInterval,
     EnforcementMode,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
     ProviderEventStatus,
+    StopKind,
+    SubscriptionEnd,
     UsageCounter,
     open_account,
     project_snapshot,
@@ -51,9 +56,14 @@ from limnopulse_core.domain.counted_resources import (
 )
 from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceStatus
 from limnopulse_core.domain.integrations import IntegrationAccountStatus
-from limnopulse_core.domain.plans import LAUNCH_CATALOG, parse_enterprise_plan_version
-from limnopulse_core.domain.sms_budget import SmsBudgetPeriod, SmsReservation
+from limnopulse_core.domain.plans import LAUNCH_CATALOG, PlanVersion, parse_enterprise_plan_version
+from limnopulse_core.domain.sms_budget import (
+    SmsBudgetPeriod,
+    SmsReservation,
+    SmsReservationState,
+)
 from limnopulse_core.domain.v2_common import QuotaDimension
+from limnopulse_core.repositories.billing import OpenCheckout
 from tests.support.billing_dynamo_kits import (
     PERIOD,
     DynamoWorld,
@@ -190,6 +200,185 @@ def test_accounts_and_snapshots_round_trip(
     assert adapter.entitlement_snapshot_from_item(snapshot_item) == snapshot
     newer = {**account_item, "written_by_a_newer_version": 1}
     assert adapter.billing_account_from_item(newer) == account
+
+
+INSTANTS = st.datetimes(datetime(1970, 1, 2), datetime(8999, 1, 1), timezones=st.just(UTC))
+OPTIONAL_INSTANTS = st.none() | INSTANTS
+SAFE_IDS = st.from_regex(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,40}", fullmatch=True)
+PROVIDER_IDS = st.from_regex(r"[A-Za-z0-9_-]{1,40}", fullmatch=True)
+PLAN_IDS = st.sampled_from(["farm@1", "pro@1", "enterprise@999999"])
+AMOUNTS = st.integers(0, 10**12)
+
+
+@st.composite
+def subscription_accounts(draw: st.DrawFn) -> BillingAccount:
+    ended, stopped = draw(OPTIONAL_INSTANTS), draw(OPTIONAL_INSTANTS)
+    facts = BillingFacts(
+        basis=BillingBasis.SUBSCRIPTION,
+        trial_started_at=draw(OPTIONAL_INSTANTS),
+        plan_assigned_at=draw(OPTIONAL_INSTANTS),
+        subscribed_at=draw(INSTANTS),
+        last_payment_at=draw(INSTANTS),
+        paid_through=draw(INSTANTS),
+        ended_at=ended,
+        end_reason=None if ended is None else draw(st.sampled_from(SubscriptionEnd)),
+        unpaid_at=draw(OPTIONAL_INSTANTS),
+        settled_at=draw(OPTIONAL_INSTANTS),
+        notice_at=draw(OPTIONAL_INSTANTS),
+        stopped_at=stopped,
+        stop_kind=None if stopped is None else draw(st.sampled_from(StopKind)),
+    )
+    return BillingAccount(
+        tenant_id=draw(SAFE_IDS),
+        plan_version_id=draw(PLAN_IDS),
+        provider_customer_id=draw(PROVIDER_IDS),
+        provider_subscription_id=draw(PROVIDER_IDS),
+        provider_price_id=draw(PROVIDER_IDS),
+        billing_interval=draw(st.sampled_from(BillingInterval)),
+        billing_currency=draw(st.sampled_from(BillingCurrency)),
+        facts=facts,
+        reconciled_at=draw(OPTIONAL_INSTANTS),
+        created_at=draw(INSTANTS),
+        updated_at=draw(INSTANTS),
+        version=draw(st.integers(1, 10**9)),
+    )
+
+
+def _through_dynamodb(item: dict[str, Any]) -> dict[str, Any]:
+    store = _world().store()
+    return store.deserialize_item(store.serialize_item(item))
+
+
+@given(subscription_accounts())
+def test_a_subscription_account_and_its_snapshot_round_trip(account: BillingAccount) -> None:
+    snapshot = project_snapshot(account, None, account.updated_at)
+    item = _through_dynamodb(adapter.billing_account_to_item(account))
+    projected = _through_dynamodb(adapter.entitlement_snapshot_to_item(snapshot))
+
+    assert adapter.billing_account_from_item(item) == account
+    assert adapter.entitlement_snapshot_from_item(projected) == snapshot
+
+
+@given(
+    st.builds(
+        ExternalProviderEventReceipt,
+        provider=st.just("provider"),
+        event_id=PROVIDER_IDS,
+        event_type=st.just("invoice.paid"),
+        tenant_id=st.none() | SAFE_IDS,
+        provider_customer_id=st.none() | PROVIDER_IDS,
+        provider_subscription_id=st.none() | PROVIDER_IDS,
+        status=st.sampled_from(ProviderEventStatus),
+        reconciliation_version=st.none() | st.integers(1, 10**9),
+        received_at=INSTANTS,
+        expires_at=INSTANTS,
+        error_code=st.none() | st.just("provider_unavailable"),
+    )
+)
+def test_a_receipt_round_trips_and_its_ttl_is_never_early(
+    receipt: ExternalProviderEventReceipt,
+) -> None:
+    item = _through_dynamodb(adapter.event_receipt_to_item(receipt))
+
+    assert adapter.event_receipt_from_item(item) == receipt
+    assert 0 <= item["expires_at"] - receipt.expires_at.timestamp() < 1
+
+
+@given(
+    st.builds(
+        OpenCheckout,
+        session_id=PROVIDER_IDS,
+        tenant_id=SAFE_IDS,
+        plan_version_id=PLAN_IDS,
+        interval=st.sampled_from(BillingInterval),
+        currency=st.sampled_from(BillingCurrency),
+        url=st.text(min_size=1),
+        expires_at=INSTANTS,
+    )
+)
+def test_a_checkout_round_trips(checkout: OpenCheckout) -> None:
+    item = _through_dynamodb(adapter.open_checkout_to_item(checkout))
+
+    assert adapter.open_checkout_from_item(item) == checkout
+    assert "expires_at" not in item
+
+
+@given(st.sampled_from(LAUNCH_CATALOG), st.integers(1, 999_999), st.integers(0, 10**9))
+def test_a_contract_plan_round_trips(source: PlanVersion, version: int, sites: int) -> None:
+    document = source.model_dump(mode="json")
+    entitlements = {**document["entitlements"], "sites_max": sites}
+    plan = parse_enterprise_plan_version(
+        {"plan_key": "enterprise", "version": version, "entitlements": entitlements}
+    )
+
+    assert (
+        adapter.plan_version_from_item(_through_dynamodb(adapter.plan_version_to_item(plan)))
+        == plan
+    )
+
+
+@given(
+    st.builds(
+        SmsBudgetPeriod,
+        tenant_id=SAFE_IDS,
+        period=st.just(PERIOD),
+        plan_version_id=PLAN_IDS,
+        snapshot_version=st.integers(1, 10**9),
+        currency=st.just("USD"),
+        message_limit=AMOUNTS,
+        monetary_limit_minor=AMOUNTS,
+        max_price_per_message_minor=AMOUNTS,
+        calls_reserved=AMOUNTS,
+        calls_started=AMOUNTS,
+        monetary_reserved_minor=AMOUNTS,
+        monetary_settled_minor=AMOUNTS,
+        monetary_released_minor=AMOUNTS,
+        version=st.integers(1, 10**9),
+    ),
+    st.builds(
+        SmsReservation,
+        reservation_id=SAFE_IDS,
+        tenant_id=SAFE_IDS,
+        period=st.just(PERIOD),
+        amount_minor=st.integers(1, 10**12),
+        state=st.sampled_from(SmsReservationState),
+        settled_minor=st.none() | AMOUNTS,
+    ),
+)
+def test_the_sms_records_round_trip(period: SmsBudgetPeriod, reservation: SmsReservation) -> None:
+    period_item = _through_dynamodb(sms_adapter.sms_period_to_item(period))
+    reservation_item = _through_dynamodb(sms_adapter.sms_reservation_to_item(reservation))
+
+    assert sms_adapter.sms_period_from_item(period_item) == period
+    assert sms_adapter.sms_reservation_from_item(reservation_item) == reservation
+
+
+KEY_BUILDERS: dict[str, Callable[[str, str], dict[str, str]]] = {
+    "account": lambda first, _: KEYS.account(first),
+    "entitlements": lambda first, _: KEYS.entitlements(first),
+    "checkout": lambda first, _: KEYS.open_checkout(first),
+    "registry": lambda first, _: KEYS.billed_tenant(first),
+    "sms_budget": lambda first, _: KEYS.sms_budget(first, PERIOD),
+    "sms_reservation": lambda first, second: KEYS.sms_reservation(first, PERIOD, second),
+    "customer": KEYS.provider_customer,
+    "receipt": KEYS.event_receipt,
+}
+ONE_PART = {"account", "entitlements", "checkout", "registry", "sms_budget"}
+KEY_INPUTS = st.tuples(
+    st.sampled_from(sorted(KEY_BUILDERS)),
+    st.sampled_from(["a", "b", "a:b", "META"]) | SAFE_IDS,
+    st.sampled_from(["a", "b", "b:a", "META"]) | SAFE_IDS,
+)
+
+
+@given(KEY_INPUTS, KEY_INPUTS)
+def test_distinct_identities_have_distinct_keys(
+    one: tuple[str, str, str], other: tuple[str, str, str]
+) -> None:
+    identities = [item[:2] if item[0] in ONE_PART else item for item in (one, other)]
+    keys = [KEY_BUILDERS[kind](first, second) for kind, first, second in (one, other)]
+
+    assert (keys[0] == keys[1]) is (identities[0] == identities[1])
 
 
 @given(st.sampled_from(COUNTED_DIMENSIONS), st.integers(-(10**6), 10**6), st.booleans())
