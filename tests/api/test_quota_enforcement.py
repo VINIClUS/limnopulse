@@ -7,7 +7,10 @@ from typing import Any
 
 import fakeredis.aioredis
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import create_app
@@ -20,7 +23,10 @@ from limnopulse_core.domain.billing import (
     assign_plan,
     project_snapshot,
 )
+from limnopulse_core.domain.entitlement_decisions import tenant_limit
+from limnopulse_core.domain.plans import catalog_plan_version
 from tests.support.billing_dynamo_subject import DynamoBillingStore
+from tests.support.counted_writes import is_usage
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 
 HEADERS = {"X-Dev-User-Sub": "sub_1"}
@@ -105,7 +111,7 @@ class Farm:
         )
 
 
-def _farm(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[Farm]:
+def _farm(monkeypatch: pytest.MonkeyPatch, config: Settings) -> Iterator[Farm]:
     dynamo = IngestionDynamoClient()
     monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *_, **__: dynamo)
     monkeypatch.setattr(
@@ -114,10 +120,10 @@ def _farm(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[Farm]
     monkeypatch.setattr("limnopulse_api.main.InfluxDBClient", _Influx)
     store = DynamoBillingStore(
         dynamo,
-        domain_table=settings.dynamodb_domain_table,
-        audit_table=settings.dynamodb_audit_table,
+        domain_table=config.dynamodb_domain_table,
+        audit_table=config.dynamodb_audit_table,
     )
-    with TestClient(create_app(settings)) as http:
+    with TestClient(create_app(config)) as http:
         created = http.post("/v1/tenants", json={"name": "Farm"}, headers=HEADERS)
         assert created.status_code == 201, created.text
         yield Farm(http, dynamo, store, created.json()["tenant_id"])
@@ -367,6 +373,127 @@ def test_audit_counts_everything_and_denies_nothing(
     denials = [record.getMessage() for record in caplog.records if "verdict=deny" in record.message]
     assert denials and all("applied=False" in message for message in denials)
     assert not any("sub_1" in message or "West" in message for message in denials)
+
+
+OPERATIONS = (
+    "site",
+    "archive site",
+    "rename site",
+    "device",
+    "retire device",
+    "component",
+    "retire component",
+    "pond",
+    "legacy device",
+    "account",
+    "revoke account",
+    "rule",
+    "sleeping rule",
+    "toggle rule",
+    "replace rule",
+)
+
+
+def _listed(farm: Farm, path: str) -> list[dict[str, Any]]:
+    response = farm.call("GET", path)
+    assert response.status_code == 200, response.text
+    found: list[dict[str, Any]] = response.json()["items"]
+    return found
+
+
+def _operate(farm: Farm, operation: str, pick: int) -> int:
+    def one(path: str) -> dict[str, Any] | None:
+        rows = _listed(farm, path)
+        return rows[pick % len(rows)] if rows else None
+
+    def patch(path: str, key: str, change: dict[str, Any]) -> int:
+        row = one(path)
+        if row is None:
+            return 404
+        body = {"expected_version": row["version"], **change}
+        return farm.call("PATCH", f"{path}/{row[key]}", body).status_code
+
+    device = one(DEVICES)
+    if operation == "site":
+        return farm.call("POST", SITES, {"name": "S"}).status_code
+    if operation == "archive site":
+        return patch(SITES, "site_id", {"status": "archived"})
+    if operation == "rename site":
+        return patch(SITES, "site_id", {"name": f"S{pick}"})
+    if operation == "device":
+        return farm.call("POST", DEVICES, {"name": "D"}).status_code
+    if operation == "retire device":
+        return patch(DEVICES, "device_id", {"status": "decommissioned"})
+    if operation == "component" and device is not None:
+        return farm.call("POST", _components(device["device_id"]), PROBE).status_code
+    if operation == "retire component" and device is not None:
+        row = one(_components(device["device_id"]))
+        if row is None:
+            return 404
+        body = {"expected_version": row["version"], "status": "decommissioned"}
+        return farm.call(
+            "PATCH", f"/v2/tenants/{{t}}/components/{row['component_id']}", body
+        ).status_code
+    if operation == "pond":
+        return farm.call("POST", PONDS, {"name": "P"}).status_code
+    pond = one(PONDS)
+    if operation == "legacy device" and pond is not None:
+        body = {"pond_id": pond["pond_id"], "name": "L"}
+        return farm.call("POST", LEGACY_DEVICES, body).status_code
+    if operation == "account":
+        return farm.call("POST", ACCOUNTS, ACCOUNT).status_code
+    if operation == "revoke account":
+        row = one(ACCOUNTS)
+        if row is None:
+            return 404
+        path = f"{ACCOUNTS}/{row['integration_account_id']}/status"
+        body = {"expected_version": row["version"], "status": "revoked"}
+        return farm.call("POST", path, body).status_code
+    if "rule" not in operation or pond is None:
+        return 404
+    if operation in {"rule", "sleeping rule"}:
+        return farm.call("POST", RULES, _rule(farm, enabled=operation == "rule")).status_code
+    row = one(RULES)
+    if row is None:
+        return 404
+    if operation == "toggle rule":
+        return patch(RULES, "rule_id", {"enabled": not row["enabled"]})
+    body = {**_rule(farm, enabled=bool(pick % 2)), "expected_version": row["version"]}
+    return farm.call("POST", f"{RULES}/{row['rule_id']}/replace", body).status_code
+
+
+@settings(
+    max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    plan=st.sampled_from(["trial@1", "farm@1"]),
+    operations=st.lists(
+        st.tuples(st.sampled_from(OPERATIONS), st.integers(0, 5)), min_size=5, max_size=25
+    ),
+)
+def test_every_counter_follows_its_rows(
+    trial: Farm, plan: str, operations: list[tuple[str, int]]
+) -> None:
+    created = trial.http.post("/v1/tenants", json={"name": "Next"}, headers=HEADERS)
+    farm = Farm(trial.http, trial.dynamo, trial.store, created.json()["tenant_id"])
+    farm.save(plan=plan)
+    first = len(farm.dynamo.transactions)
+    limits = catalog_plan_version(plan)
+    assert limits is not None
+
+    statuses = {_operate(farm, *operation) for operation in operations}
+
+    assert statuses <= {200, 201, 402, 404, 409}
+    usage = farm.usage()
+    for dimension in COUNTED_DIMENSIONS:
+        limit = tenant_limit(limits.entitlements, dimension)
+        assert limit is not None and usage[dimension.value][0] <= limit
+    before = dict(farm.dynamo.items)
+    for transaction in farm.dynamo.transactions[first:]:
+        if any(is_usage(action) for action in transaction):
+            with pytest.raises(ClientError):
+                farm.dynamo.transact_write_items(TransactItems=transaction)
+    assert farm.dynamo.items == before
 
 
 @pytest.mark.parametrize("value", [None, "", "  ", "audit"])
