@@ -528,8 +528,10 @@ BILLING_WORKER_MODULES = frozenset(
         "packages/workers/src/limnopulse_workers/billing_liveness.py",
         "packages/workers/src/limnopulse_workers/billing_loop.py",
         "packages/workers/src/limnopulse_workers/billing_metrics.py",
+        "packages/workers/src/limnopulse_workers/billing_notice_outbox.py",
         "packages/workers/src/limnopulse_workers/billing_provider.py",
         "packages/workers/src/limnopulse_workers/services/billing_messages.py",
+        "packages/workers/src/limnopulse_workers/services/billing_notices.py",
         "packages/workers/src/limnopulse_workers/services/billing_outcomes.py",
         "packages/workers/src/limnopulse_workers/services/billing_pass.py",
         "packages/workers/src/limnopulse_workers/services/billing_reconciler.py",
@@ -1428,14 +1430,17 @@ def test_a_new_provisioning_call_is_derived_or_fails_the_scan(
 
 BILLING_QUEUE = f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL"
 BILLING_WORKER_GRANTS = {
+    ("dynamodb:ConditionCheckItem", "table", ()),
     ("dynamodb:GetItem", "table", ()),
     ("dynamodb:PutItem", "audit", ()),
     ("dynamodb:PutItem", "table", ()),
     ("dynamodb:Query", "table", ()),
+    ("dynamodb:UpdateItem", "table", ()),
     *((action, BILLING_QUEUE, ()) for action in SQS_CONSUME_ACTIONS),
 }
 _BILLING_REPOSITORY = "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py"
 _BILLING_WORKER = "packages/workers/src/limnopulse_workers/billing.py"
+_BILLING_NOTICES = "packages/workers/src/limnopulse_workers/billing_notice_outbox.py"
 BILLING_WORKER_REACHED = {
     (_BILLING_WORKER, "main"),
     (_BILLING_WORKER, "build_worker"),
@@ -1445,6 +1450,11 @@ BILLING_WORKER_REACHED = {
     (_BILLING_REPOSITORY, "DynamoBillingRepository.save_billing_account"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.save_recount"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.settle_event_receipt"),
+    (_BILLING_NOTICES, "DynamoBillingNoticeOutbox.list_intents"),
+    (_BILLING_NOTICES, "DynamoBillingNoticeOutbox.read_handoff"),
+    (_BILLING_NOTICES, "DynamoBillingNoticeOutbox.has_active_member"),
+    (_BILLING_NOTICES, "DynamoBillingNoticeOutbox.write_intent"),
+    (_BILLING_NOTICES, "DynamoBillingNoticeOutbox.cancel_intent"),
 }
 BILLING_OPERATOR_WRITES = {
     "DynamoBillingRepository.create_billing_account",
@@ -1500,6 +1510,14 @@ def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
             "    lane: EventLane | None = None\n    write = store.usage.change\n",
             ("dynamodb:UpdateItem", "table", ()),
             id="counter-update",
+        ),
+        pytest.param(
+            _BILLING_NOTICES,
+            '            {"Put": self.put_new_request(intent_to_item(intent))},\n',
+            '            {"Put": self.put_new_request(intent_to_item(intent))},\n'
+            '            {"Delete": self.condition_check_request(_intent_key(intent))},\n',
+            ("dynamodb:DeleteItem", "table", ()),
+            id="notice-delete",
         ),
     ],
 )
