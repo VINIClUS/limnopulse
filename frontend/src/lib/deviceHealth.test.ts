@@ -11,10 +11,15 @@ const STATES = [
   "unreliable",
   "failed",
 ];
+const LIFECYCLE = [
+  "device_provisioning",
+  "device_suspended",
+  "device_decommissioned",
+];
 const CODES = [
+  ...LIFECYCLE,
   "device_offline",
   "device_never_reported",
-  "device_suspended",
   "telemetry_stale",
   "telemetry_lost",
   "repeated_jumps",
@@ -64,6 +69,8 @@ const assessments: fc.Arbitrary<DeviceHealth> = fc.record({
 });
 const isOffline = (health: DeviceHealth) =>
   health.reasons.some((reason) => reason.code === "device_offline");
+const isInService = (health: DeviceHealth) =>
+  !health.reasons.some((reason) => LIFECYCLE.includes(reason.code));
 const isReceiving = (health: DeviceHealth) =>
   health.dimensions.some(
     (item) => item.dimension === "connectivity" && item.status === "ok",
@@ -123,11 +130,12 @@ describe("describeDeviceHealth", () => {
     });
   });
 
-  it("keeps every finding of a device that is not offline or healthy", () => {
+  it("keeps every finding but those of the components of a device out of service", () => {
     check((text, health) => {
       if (isOffline(health) || health.state === "healthy") return;
+      const components = isInService(health) ? health.components : [];
       const has = (code: string) =>
-        [health, ...health.components].some((item) =>
+        [health, ...components].some((item) =>
           item.reasons.some((found) => found.code === code),
         );
       expect(text.includes("variações bruscas repetidas")).toBe(
@@ -137,7 +145,7 @@ describe("describeDeviceHealth", () => {
         has("values_out_of_range"),
       );
       expect(/par(ou|aram) de enviar/.test(text)).toBe(
-        health.components.some((item) =>
+        components.some((item) =>
           item.reasons.some((found) => found.code === "telemetry_lost"),
         ),
       );
@@ -256,11 +264,57 @@ describe("describeDeviceHealth", () => {
       "Online · Com problema: 1 sensor parou de enviar leituras, 1 sensor com leituras atrasadas",
     ],
     [
+      assessment({
+        state: "degraded",
+        reasons: [reason("component_degraded")],
+        components: [
+          {
+            reasons: [
+              reason("telemetry_stale", null, "water.ph"),
+              reason("telemetry_stale", null, "water.temperature"),
+            ],
+          },
+        ],
+      }),
+      "Online · Com problema: 2 medidas com leituras atrasadas",
+    ],
+    [
+      assessment({
+        state: "degraded",
+        reasons: [reason("component_degraded")],
+        components: [
+          { reasons: [reason("telemetry_lost")] },
+          { reasons: [reason("telemetry_lost")] },
+        ],
+      }),
+      "Online · Com problema: 2 sensores pararam de enviar leituras",
+    ],
+    [
       assessment({ state: "failed", reasons: [reason("device_offline")] }),
       "Offline",
     ],
   ])("writes the text of case %#", (health, expected) => {
     expect(describeDeviceHealth(health)).toBe(expected);
+  });
+
+  it.each([
+    ["device_provisioning", "dispositivo em ativação"],
+    ["device_suspended", "dispositivo suspenso"],
+    ["device_decommissioned", "dispositivo desativado"],
+  ])("leaves out the lost sensor of a device with %s", (code, expected) => {
+    const health = assessment({
+      state: "unknown",
+      dimensions: [{ dimension: "connectivity", status: "inconclusive" }],
+      reasons: [reason(code)],
+      components: [
+        { reasons: [reason("telemetry_lost"), reason("repeated_jumps")] },
+        { reasons: [reason("no_readings"), reason("calibration_overdue")] },
+      ],
+    });
+
+    expect(describeDeviceHealth(health)).toBe(
+      `Sem informações suficientes para avaliar: ${expected} · Calibração vencida`,
+    );
   });
 
   it("says since when a device is offline", () => {

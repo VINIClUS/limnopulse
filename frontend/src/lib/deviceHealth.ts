@@ -15,10 +15,13 @@ const FINDINGS = new Map([
   ["values_out_of_range", "valores fora da faixa esperada"],
   ["repeated_jumps", "variações bruscas repetidas"],
 ]);
-const MISSING = new Map([
+const OUT_OF_SERVICE = new Map([
   ["device_provisioning", "dispositivo em ativação"],
   ["device_suspended", "dispositivo suspenso"],
   ["device_decommissioned", "dispositivo desativado"],
+]);
+const MISSING = new Map([
+  ...OUT_OF_SERVICE,
   ["device_never_reported", "nenhuma leitura recebida até agora"],
   ["evidence_unavailable", "histórico de leituras indisponível"],
   ["evidence_truncated", "histórico de leituras incompleto"],
@@ -32,6 +35,18 @@ const CALIBRATION = new Map([
 
 const counted = (count: number, one: string, many: string) =>
   count ? [`${count} ${count === 1 ? one : many}`] : [];
+
+function presentLabels(
+  labels: Map<string, string>,
+  sources: DeviceHealth["components"],
+) {
+  const codes = new Set(
+    sources.flatMap((item) => item.reasons.map((reason) => reason.code)),
+  );
+  return [...labels]
+    .filter(([code]) => codes.has(code))
+    .map(([, label]) => label);
+}
 
 function silenceTexts(components: DeviceHealth["components"]) {
   let stopped = 0;
@@ -73,16 +88,17 @@ function offlineText(since: string | null) {
 }
 
 export function describeDeviceHealth(health: DeviceHealth): string {
-  const codes = new Set(
-    [health, ...health.components].flatMap((item) =>
-      item.reasons.map((reason) => reason.code),
-    ),
+  const inService = !health.reasons.some((item) =>
+    OUT_OF_SERVICE.has(item.code),
   );
-  const present = (labels: Map<string, string>) =>
-    [...labels].filter(([code]) => codes.has(code)).map(([, label]) => label);
+  const components = inService ? health.components : [];
+  const evidence = [health, ...components];
   const explained = (text: string, details: string[]) =>
     details.length ? `${text}: ${details.join(", ")}` : text;
-  const findings = [...silenceTexts(health.components), ...present(FINDINGS)];
+  const findings = [
+    ...silenceTexts(components),
+    ...presentLabels(FINDINGS, evidence),
+  ];
   const receiving = health.dimensions.some(
     (item) => item.dimension === "connectivity" && item.status === "ok",
   );
@@ -99,10 +115,14 @@ export function describeDeviceHealth(health: DeviceHealth): string {
         health.state === "unknown" && receiving
           ? RECEIVING_NOT_ENOUGH
           : NOT_ENOUGH,
-        present(MISSING),
+        presentLabels(MISSING, evidence),
       ),
       ...(findings.length ? [explained(ATTENTION, findings)] : []),
     ];
   };
-  return [...situation(), ...present(CALIBRATION)].join(" · ");
+  const calibration = presentLabels(CALIBRATION, [
+    health,
+    ...health.components,
+  ]);
+  return [...situation(), ...calibration].join(" · ");
 }

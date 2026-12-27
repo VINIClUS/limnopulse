@@ -418,7 +418,11 @@ def _go_problems(source: str, names: tuple[str, ...]) -> list[str]:
 def _frontend_problems(source: str, names: tuple[str, ...]) -> list[str]:
     code = strip_comments(source)
     declared = set(re.findall(r'^\s*it\(\s*"([^"]+)"', code, re.MULTILINE))
-    skipped = re.search(r"\.(?:skip|skipIf|runIf|only|todo|fails)\b|\bskip\(", code)
+    skipped = re.search(
+        r"\.(?:skip|skipIf|runIf|only|todo|fails)\b|\bskip\("
+        r"|\b(?:skip|only|todo|fails)[\"']?\s*:",
+        code,
+    )
     return [
         *(["the module is skipped"] if skipped else []),
         *(f"{name} is missing" for name in names if name not in declared),
@@ -494,6 +498,15 @@ def test_a_missing_or_skipped_test_is_caught(
         ("a.test.ts", 'it("test_named", (context) => {\n  context.skip();\n});\n'),
         ("a.test.ts", 'it("test_named", ({ skip }) => {\n  skip();\n});\n'),
         ("a.test.ts", 'it("test_named", () => {});\nit.only("other", () => {});\n'),
+        *(
+            ("a.test.ts", source % option)
+            for option in ("skip", "todo", "fails", "only")
+            for source in (
+                'it("test_named", { %s: true }, () => {});\n',
+                'describe("all", { %s: true }, () => {\n  it("test_named", () => {});\n});\n',
+            )
+        ),
+        ("a.test.ts", 'it("test_named", { retry: 1, "skip": !ready }, () => {});\n'),
     ],
 )
 def test_a_skipped_module_is_caught(tmp_path: Path, path: str, source: str) -> None:
@@ -659,7 +672,9 @@ def test_alternating_readings_do_not_toggle_the_capability(start: str, pattern: 
 
 
 CLAIM = re.compile(
-    r"certifi(?!cate)|accura|(?<!é )precis(?!a de\b)|é precis(?!o\b)"
+    r"certifi(?!cate)|accura"
+    r"|(?<!é )precis(?!a de (?:calibração|calibrar|atenção)\b)"
+    r"|é precis(?!o (?:\w*[aei]r|pôr)\b)"
     r"|exat|acur|garant|guarant|warrant|aferid|confi[aá]ve",
     re.I,
 )
@@ -714,6 +729,9 @@ def test_no_health_answer_claims_certified_accuracy() -> None:
         "accurate",
         "Leitura precisa",
         "A leitura é precisa",
+        "Leitura precisa de oxigênio",
+        "Medição precisa de pH",
+        "O valor é preciso",
         "Alta precisão",
         "Calibração certificada",
     ],
@@ -723,7 +741,13 @@ def test_the_claim_check_catches_a_planted_claim(planted: str) -> None:
 
 
 def test_a_need_is_not_a_claim() -> None:
-    assert claims({"O sensor precisa de calibração", "É preciso calibrar o sensor"}) == set()
+    needs = {
+        "O sensor precisa de calibração",
+        "O sensor precisa de atenção",
+        "É preciso calibrar o sensor",
+    }
+
+    assert claims(needs) == set()
 
 
 HEALTH_PATHS = {
