@@ -245,10 +245,11 @@ Retention is still open in [the PII backlog](../backlog/notification-pii-retenti
 3. If a workflow is at fault, revert its definition in the repository, then apply, publish and check.
 4. If the release is at fault, promote the previous one with the `rollback` label. This works between
    releases that both deliver through Novu. Once `enforce` has written notices, do not promote a relay
-   that does not know billing while billing intents are pending. It reports an error for each of them
-   and never closes them, and some hundreds of them can keep a new alert from being sent. Fix forward,
-   or set the worker to `audit`, wait for the pass that withdraws the notices, let the present relay
-   close them, and only then promote the older one.
+   that does not know billing while a billing intent is pending, or a billing delivery is pending or
+   accepted. It reports an error for each of them and never closes them, and some hundreds of them can
+   keep a new alert from being sent. Fix forward, or set the worker to `audit`, wait for the pass that
+   withdraws the notices, let the present relay close the intents and their deliveries (an accepted
+   one can take about 6 hours), and only then promote the older one.
 5. Resume the relay, then the evaluator, and confirm that a controlled alert reaches `confirmed`.
 
 A rollback to `main-4b11b91` or earlier crosses the cutover, and an image change alone is not enough:
