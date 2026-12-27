@@ -115,3 +115,20 @@ def test_every_text_covers_the_steps_without_a_price() -> None:
         for text in (body, controls.get("subject", "")):
             assert re.search(r"R\$|US\$|BRL|USD|stripe|fatura|valor", text, re.IGNORECASE) is None
         assert "nunca antes de três dias após este aviso" in body
+
+
+def test_every_message_outside_the_inbox_names_the_organization() -> None:
+    for step in DEFINITION["steps"]:
+        if step["type"] != "in_app":
+            assert "payload.tenantId" in step["controlValues"]["body"], step["name"]
+
+
+@pytest.mark.parametrize("step", DEFINITION["steps"], ids=lambda step: step["name"])
+def test_every_sentence_keeps_the_date(step) -> None:
+    chains = re.findall(r"\{% if .*?\{% endif %\}", step["controlValues"]["body"])
+    (sentences,) = [chain for chain in chains if "período de teste termina" in chain]
+    texts = re.split(r"\{%.*?%\}", sentences)[1:-1]
+
+    assert len(texts) == len(NoticeStep)
+    for text in texts:
+        assert "{{payload.date}}" in text
