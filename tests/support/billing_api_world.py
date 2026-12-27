@@ -270,7 +270,7 @@ def open_world(
     dynamo = IngestionDynamoClient()
     settings = Settings(_env_file=None, app_env="test", billing_enforcement=mode)
     for farm in open_farm(monkeypatch, settings, dynamo):
-        provider = ScriptedProvider(now=DAY_ZERO)
+        provider = ScriptedProvider(now=DAY_ZERO + timedelta(minutes=1))
         store = DynamoBillingRequestRepository(
             "LimnopulseDomain", dynamo, audit_table_name="LimnopulseAudit"
         )
