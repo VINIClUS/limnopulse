@@ -136,6 +136,7 @@ records:
           - quota_routes::test_every_counter_follows_its_rows
           - decisions::test_each_dimension_has_its_own_tenant_limit
           - decisions::test_push_destinations_are_limited_per_user
+        rest_belongs_to: 'the work that adds Push destinations'
       - text:
           - 'reserve and create must be atomic where possible,'
         tests:
@@ -172,6 +173,7 @@ records:
         tests:
           - decision_sources::test_no_entitlement_is_kept_in_a_cache
           - store::test_the_dynamodb_adapter_follows_the_store_contract[a_snapshot_version_names_one_content]
+          - suspension_gate::test_a_stop_recorded_after_a_served_read_drops_the_next_reading
       - text:
           - 'a stale active cache entry must never override a'
         tests:
@@ -179,6 +181,8 @@ records:
           - persistence::test_every_deciding_read_is_consistent
           - quota_races::test_a_race_holds_on_the_fake[a_stop_fences_the_creates]
           - quota_races::test_a_race_holds_on_the_fake[a_downgrade_fences_the_creates]
+          - suspension_gate::test_a_stop_recorded_after_a_served_read_drops_the_next_reading
+          - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[active]
       - text:
           - 'Phase 4 tests must prove stale-cache and mid-request'
         tests:
@@ -190,6 +194,7 @@ records:
         model:
           module: SmsBudget
           properties: [NoReservationWhileNotEntitled, NoStartWhileNotEntitled]
+        rest_belongs_to: 'ADR-024 and the work that enables SMS; #25 for commands'
       - text:
           - 'On an absent entitlement cache entry, Phase 4 must'
         tests:
@@ -309,6 +314,7 @@ records:
         tests:
           - operator::test_an_applied_backfill_opens_grandfathered_accounts_and_counts
           - operator::test_a_second_backfill_changes_nothing
+          - operator::test_a_backfill_is_a_dry_run_unless_it_is_applied
       - text:
           - 'migration must preserve all resources and must not'
         tests:
@@ -339,6 +345,7 @@ records:
         tests:
           - persistence::test_the_closed_lists_are_the_fields_of_the_records
           - persistence::test_a_field_added_to_a_record_is_refused_until_it_is_listed
+          - persistence::test_the_rows_without_a_record_have_a_closed_set_of_attributes
       - text:
           - 'ExternalProviderEventReceipt may retain only tenant'
         tests:
@@ -356,6 +363,7 @@ records:
         tests:
           - persistence::test_no_forbidden_field_reaches_an_item
           - persistence::test_no_forbidden_field_hides_in_the_facts
+          - persistence::test_the_rows_without_a_record_have_a_closed_set_of_attributes
       - text:
           - 'Phase 4 must periodically recompute ordinary resource'
         tests:
@@ -398,8 +406,9 @@ records:
           - status_properties::test_the_fold_ignores_the_order_of_what_it_retrieved
           - events::test_no_fact_comes_from_the_event
           - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
   - path: docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md
-    digest: 8528142142acbe7f1c5bb3906e10fbbbc57a9c523c3ca8da79bfbb0d59de859b
+    digest: 9bbcf0f9b38051cd6ed7641e6c6276631ad49612c698702f7f87d6fc724c319b
     context:
       - reason: 'a heading, or the date of the decision'
         text:
@@ -484,6 +493,7 @@ records:
           - status_properties::test_a_stop_with_notice_is_due_only_after_the_whole_restriction
           - status::test_an_open_debt_stops_the_service_after_21_days
           - status::test_a_cancellation_stops_at_the_end_of_the_paid_period_without_notice
+          - status::test_a_cancellation_before_the_period_ends_keeps_the_tenant_active
       - text:
           - 'For a tenant with a provider customer, the same pass'
         tests:
@@ -622,6 +632,7 @@ records:
           - 'Once the unpaid date is set, a payment in process'
         tests:
           - status::test_a_payment_in_process_clears_neither_the_debt_nor_the_notice
+          - status::test_a_settling_retry_postpones_the_stop_for_debt_by_seven_days
       - text:
           - 'The date is cleared when no invoice of the current'
         tests:
@@ -833,6 +844,7 @@ records:
         tests:
           - persistence::test_the_counted_predicates
           - quota_routes::test_every_counter_follows_its_rows
+          - persistence::test_a_recount_reads_only_the_rows_of_its_dimension
       - text:
           - 'Any write that changes which resources satisfy it'
         tests:
@@ -930,6 +942,7 @@ records:
         tests:
           - quota_routes::test_enforcement_is_off_unless_it_is_asked_for
           - worker::test_the_worker_starts_and_stays_healthy_without_any_configuration
+          - worker::test_only_enforce_writes_a_billing_notice
       - text:
           - 'In audit mode, every decision that comes from the'
         tests:
@@ -937,6 +950,12 @@ records:
           - quota_writer::test_audit_mode_logs_the_denial_and_creates
           - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
           - decisions::test_the_mode_changes_whether_a_decision_applies_and_never_the_verdict
+      - text:
+          - 'A create and a history read leave a log line;'
+        tests:
+          - quota_writer::test_audit_mode_logs_the_denial_and_creates
+          - quota_routes::test_audit_logs_the_history_it_would_close
+          - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
       - text:
           - 'SMS, commands and automatic policies are the exception:'
         tests:
@@ -961,6 +980,7 @@ records:
           - operator::test_a_preflight_passes_only_with_the_digest_of_its_own_list
           - operator::test_a_preflight_fails_even_when_acknowledged
           - operator::test_a_preflight_lists_who_would_lose_service
+          - operator::test_a_preflight_reads_every_page_of_the_registry
       - text:
           - 'The operator must acknowledge that list.'
         tests:
@@ -1001,6 +1021,7 @@ records:
           - events::test_an_event_reconciles_its_tenant_and_settles_its_receipt
           - reconciler::test_a_lost_race_reads_and_retrieves_again
           - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
       - text:
           - 'A periodic reconciliation takes the same path, so'
         tests:
@@ -1039,6 +1060,7 @@ records:
           - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[hanging]
           - quota_routes::test_a_slow_snapshot_read_does_not_hold_the_history
           - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - suspension_gate::test_the_composition_hands_the_enforcement_setting_to_the_gate
       - text:
           - 'A tenant without a snapshot keeps its ingestion and'
         tests:
@@ -1096,6 +1118,7 @@ records:
           - persistence::test_any_other_failure_is_never_retried
           - quota_writer::test_rounds_of_one_request_share_the_conflict_budget
           - quota_races::test_a_race_holds_when_the_transactions_conflict[releases_all_succeed]
+          - persistence::test_a_billing_write_survives_a_conflict_and_reports_a_lasting_one
       - text:
           - '**The unpaid period is 21 days**, longer than the'
         tests:

@@ -13,6 +13,7 @@ from pydantic import ValidationError, create_model
 from limnopulse_core.adapters import dynamodb_billing as adapter
 from limnopulse_core.adapters import dynamodb_sms_budget as sms_adapter
 from limnopulse_core.adapters.billing_keys import BillingKeyBuilder
+from limnopulse_core.adapters.dynamodb_billing_requests import DynamoBillingRequestRepository
 from limnopulse_core.adapters.dynamodb_usage import (
     UsageChange,
     UsageCounterActions,
@@ -67,6 +68,7 @@ from limnopulse_core.domain.sms_budget import (
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_core.repositories.billing import OpenCheckout
+from limnopulse_core.repositories.billing_requests import ProviderKeyPurpose
 from tests.support.billing_contract_kits import audit_event
 from tests.support.billing_dynamo_kits import (
     PERIOD,
@@ -102,6 +104,22 @@ FORBIDDEN_FIELDS: dict[str, object] = {
     "card_last4": "4242",
     "limits": {"sites_max": 1},
     "error_message": "free text",
+}
+ROW_ATTRIBUTES = {"PK", "SK", "entity_type", "schema_version", "tenant_id"}
+UNRECORDED_ROWS: dict[str, set[str]] = {
+    "billed_tenant": {"created_at"},
+    "billing_customer_lookup": {"provider", "provider_customer_id"},
+    "billing_open_checkout": {
+        "session_id",
+        "plan_version_id",
+        "billing_interval",
+        "billing_currency",
+        "url",
+        "session_expires_at",
+    },
+    "billing_provider_key": {"version"},
+    "plan_version": {"plan_version_id", "document", "digest"},
+    "usage_counter": {"dimension", "used", "initialized", "version"},
 }
 CODECS: dict[str, tuple[Any, Callable[[Any], dict[str, Any]]]] = {
     "account": (ACCOUNT, adapter.billing_account_to_item),
@@ -168,6 +186,36 @@ def test_no_forbidden_field_reaches_an_item(codec: str, field: str) -> None:
         to_item(smuggled)
     with pytest.raises(ValidationError):
         type(record).model_validate({**dict(record), field: FORBIDDEN_FIELDS[field]})
+
+
+@pytest.mark.asyncio
+async def test_the_rows_without_a_record_have_a_closed_set_of_attributes() -> None:
+    client = IngestionDynamoClient()
+    repository = DynamoBillingRequestRepository(
+        "LimnopulseDomain", client, audit_table_name="LimnopulseAudit"
+    )
+    await repository.create_billing_account(ACCOUNT, SNAPSHOT)
+    await repository.link_provider_customer(TENANT, "stripe", "cus_1", expected_version=1)
+    checkout = OpenCheckout(
+        session_id="cs_1",
+        tenant_id=TENANT,
+        plan_version_id="farm@1",
+        interval=BillingInterval.MONTH,
+        currency=BillingCurrency.BRL,
+        url="https://checkout.example/cs_1",
+        expires_at=day(1),
+    )
+    await repository.replace_open_checkout(checkout, expected_session_id=None)
+    await repository.advance_key_attempt(TENANT, ProviderKeyPurpose.CUSTOMER, spent=1)
+    await repository.save_recount(TENANT, QuotaDimension.SITES, read_version=None, counted=1)
+    listed = LAUNCH_CATALOG[2].model_dump(mode="json")
+    enterprise = {**listed, "plan_key": "enterprise", "version": 1}
+    await repository.create_enterprise_plan_version(parse_enterprise_plan_version(enterprise))
+
+    rows = {str(row["entity_type"]): set(row) - ROW_ATTRIBUTES for row in client.items.values()}
+
+    assert {name: rows[name] for name in UNRECORDED_ROWS} == UNRECORDED_ROWS
+    assert set(rows) - set(UNRECORDED_ROWS) == {"billing_account", "entitlement_snapshot"}
 
 
 @pytest.mark.parametrize("field", FORBIDDEN_FIELDS)

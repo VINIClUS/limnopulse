@@ -3,7 +3,7 @@ import hashlib
 import importlib
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -171,6 +171,18 @@ def module_of(path: Path) -> ModuleType:
     return importlib.import_module(".".join(path.relative_to(ROOT).with_suffix("").parts))
 
 
+def parametrize_fault(function: object) -> str | None:
+    for mark in getattr(function, "pytestmark", []):
+        if mark.name != "parametrize" or not isinstance(mark.args[1], Collection):
+            continue
+        values = list(mark.args[1])
+        if not values:
+            return "has no case"
+        if any(m.name in SKIPPING_MARKERS for v in values for m in getattr(v, "marks", ())):
+            return "can be skipped"
+    return None
+
+
 def python_fault(path: Path, function: str, case: str) -> str | None:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = _top_level_tests(tree).get(function)
@@ -185,11 +197,12 @@ def python_fault(path: Path, function: str, case: str) -> str | None:
         if not isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
     ):
         return "is in a module that can be skipped"
-    if case:
-        module = module_of(path)
-        if case not in cases_of(getattr(module, function)):
-            return "has lost its case"
-    return None
+    if not path.is_relative_to(ROOT):
+        return None
+    proof = getattr(module_of(path), function)
+    if case and case not in cases_of(proof):
+        return "has lost its case"
+    return parametrize_fault(proof)
 
 
 def fault_of(name: str) -> str | None:
@@ -305,6 +318,30 @@ def test_a_proof_that_can_be_skipped_is_reported(source: str, tmp_path: Path) ->
 
     fault = python_fault(path, "test_rule", "")
     assert fault is not None and "can be skipped" in fault
+
+
+@pytest.mark.parametrize(
+    ("values", "fault"),
+    [
+        ("[]", "has no case"),
+        ("[pytest.param(1, marks=pytest.mark.skip)]", "can be skipped"),
+    ],
+)
+def test_a_proof_whose_cases_never_run_is_reported(
+    values: str, fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "test_planted_cases.py"
+    source = (
+        f"import pytest\n@pytest.mark.parametrize('case', {values})\ndef test_rule(case): ...\n"
+    )
+    path.write_text(source, encoding="utf-8")
+    planted = ModuleType(path.stem)
+    planted.__file__ = str(path)
+    exec(compile(source, str(path), "exec"), planted.__dict__)
+    monkeypatch.setitem(sys.modules, path.stem, planted)
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    assert python_fault(path, "test_rule", "") == fault
 
 
 def test_a_module_that_pytest_collected_is_not_imported_again(

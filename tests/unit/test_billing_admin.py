@@ -115,12 +115,13 @@ async def test_an_applied_backfill_opens_grandfathered_accounts_and_counts(tmp_p
     assert sorted(opened) == ["a", "b"]
 
 
+@pytest.mark.parametrize("flags", [("--apply",), ()], ids=["apply", "dry_run"])
 @pytest.mark.asyncio
-async def test_a_second_backfill_changes_nothing(tmp_path: Path) -> None:
+async def test_a_second_backfill_changes_nothing(tmp_path: Path, flags: tuple[str, ...]) -> None:
     store, path = await ready(tmp_path, "a", "b")
     before = snapshot_of(store)
 
-    code, lines = await backfill(store, path, "--apply")
+    code, lines = await backfill(store, path, *flags)
 
     assert (code, snapshot_of(store)) == (0, before)
     assert {line["result"] for line in lines[:-1]} == {"already_billed"}
