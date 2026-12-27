@@ -1,0 +1,1056 @@
+import asyncio
+import json
+import logging
+import shutil
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+import stripe
+from hypothesis import given
+from hypothesis import strategies as st
+
+from limnopulse_core.adapters.stripe_billing import (
+    PINNED_API_VERSION,
+    CatalogPrice,
+    CheckoutState,
+    PriceCatalog,
+    StripeBillingConfig,
+    StripeBillingProvider,
+    StripeMode,
+    api_version_matches,
+    key_mode,
+    parse_price_catalog,
+    portal_violations,
+)
+from limnopulse_core.core.errors import (
+    AuthError,
+    BillingProviderError,
+    ConflictError,
+    NotFoundError,
+    ProviderEventRejected,
+    ProviderEventRejection,
+)
+from limnopulse_core.domain.billing import (
+    BillingCurrency,
+    BillingInterval,
+    InvoiceFacts,
+    InvoiceState,
+    SubscriptionEnd,
+    SubscriptionFacts,
+)
+from limnopulse_core.repositories.billing import (
+    BillingProvider,
+    CheckoutRequest,
+    PlanChangeRequest,
+)
+from tests.support.billing_contract_kits import BILLING_PROVIDER_CONTRACT
+from tests.support.billing_strategies import DAY_ZERO, day, invoice, subscription, subscriptions
+from tests.support.package_imports import package_imports, package_sources
+from tests.support.stripe_stub import Call, Document, StripeStub, StubTransport
+from tests.support.stripe_world import (
+    CATALOG,
+    INVOICE_EVENT,
+    SECRETS,
+    StripeWorld,
+    config,
+    event_document,
+    portal_document,
+    seconds,
+    signed,
+)
+
+OPEN, PAID, VOID = InvoiceState.OPEN, InvoiceState.PAID, InvoiceState.VOID
+PRIVATE = ("buyer@example.com", "private provider text", "sk_test_stub", *SECRETS)
+FIRST = invoice(0, PAID, first=True, period_end=30, settled=0)
+
+
+@pytest.fixture
+def world() -> StripeWorld:
+    return StripeWorld()
+
+
+async def _customer(world: StripeWorld, tenant: str = "tenant-1") -> str:
+    return await world.provider.create_customer(tenant, idempotency_key=f"customer-{tenant}")
+
+
+async def _subscribed(world: StripeWorld, *invoices: InvoiceFacts) -> tuple[str, Document]:
+    customer = await _customer(world)
+    facts = world.seed(customer, subscription(FIRST, *invoices))
+    return customer, world.stub.objects[facts.subscription_id]
+
+
+async def _only(world: StripeWorld, customer: str) -> SubscriptionFacts:
+    (facts,) = (await world.provider.retrieve_evidence(customer)).subscriptions
+    return facts
+
+
+def _checkout(customer: str, **changes: str) -> CheckoutRequest:
+    request = CheckoutRequest(
+        tenant_id="tenant-1",
+        provider_customer_id=customer,
+        plan_version_id="farm@1",
+        interval=BillingInterval.MONTH,
+        currency=BillingCurrency.BRL,
+        success_url="https://app.example/ok",
+        cancel_url="https://app.example/back",
+        idempotency_key="request-1",
+    )
+    return replace(request, **changes)
+
+
+def _change(
+    customer: str, target: str = "starter@1", effective_at: datetime = day(30)
+) -> PlanChangeRequest:
+    return PlanChangeRequest(customer, "sub_a", target, effective_at)
+
+
+@pytest.mark.parametrize("scenario", BILLING_PROVIDER_CONTRACT, ids=lambda item: item.__name__)
+@pytest.mark.asyncio
+async def test_the_adapter_passes_the_provider_kit(scenario, world: StripeWorld) -> None:
+    assert isinstance(world.provider, BillingProvider)
+    await scenario(world)
+
+
+def test_the_pin_matches_the_sdk_and_a_drift_is_reported() -> None:
+    assert PINNED_API_VERSION == "2026-12-16.endive"
+    assert api_version_matches()
+    assert not api_version_matches("2027-01-20.endive")
+
+
+@pytest.mark.asyncio
+async def test_every_request_sends_the_pinned_version(world: StripeWorld, monkeypatch) -> None:
+    monkeypatch.setattr(stripe, "api_version", "2027-01-20.endive")
+    customer, _ = await _subscribed(world)
+    await world.provider.retrieve_evidence(customer)
+
+    assert len(world.stub.calls) >= 6
+    assert {call.headers["Stripe-Version"] for call in world.stub.calls} == {PINNED_API_VERSION}
+
+
+def test_the_default_transport_has_a_bounded_attempt(monkeypatch) -> None:
+    seen = []
+
+    class Recorder(stripe.RequestsClient):
+        def __init__(self, **options) -> None:
+            seen.append(options)
+            super().__init__(**options)
+
+    monkeypatch.setattr(stripe, "RequestsClient", Recorder)
+    StripeBillingProvider(config())
+
+    ((connect, read),) = [options["timeout"] for options in seen]
+    assert 0 < connect + read <= 10
+
+
+@pytest.mark.parametrize(
+    ("key", "mode"),
+    [
+        ("sk_test_1", StripeMode.TEST),
+        ("rk_test_1", StripeMode.TEST),
+        ("rkcs_test_1", StripeMode.TEST),
+        ("sk_live_1", StripeMode.LIVE),
+        ("rk_live_1", StripeMode.LIVE),
+        ("pk_live_1", None),
+        ("sk_live_", None),
+        (" sk_live_1", None),
+        ("", None),
+    ],
+)
+def test_the_key_prefix_gives_the_mode(key: str, mode: StripeMode | None) -> None:
+    assert key_mode(key) is mode
+
+
+@given(st.text())
+def test_key_mode_is_total(key: str) -> None:
+    mode = key_mode(key)
+    assert mode is None or f"_{mode.value}_" in key
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": StripeMode.LIVE},
+        {"secret_key": "sk_live_private"},
+        {"secret_key": "private"},
+        {"webhook_secrets": ("whsec_1", "whsec_2", "whsec_3")},
+        {"webhook_secrets": ("private",)},
+    ],
+)
+def test_a_wrong_configuration_is_refused_without_an_echo(changes: dict[str, object]) -> None:
+    with pytest.raises(ValueError) as caught:
+        config(**changes)
+    assert "private" not in str(caught.value)
+
+
+def test_the_configuration_hides_its_secrets() -> None:
+    assert not any(secret in repr(config()) for secret in PRIVATE)
+
+
+def _price(**changes: object) -> dict[str, object]:
+    return {
+        "price_id": "price_1",
+        "plan_version_id": "farm@1",
+        "interval": "month",
+        "currency": "BRL",
+        **changes,
+    }
+
+
+def test_the_price_catalog_is_parsed_and_keeps_retired_prices() -> None:
+    catalog = parse_price_catalog(json.dumps([_price(), _price(price_id="price_0", offered=False)]))
+
+    assert catalog.offered("farm@1", BillingInterval.MONTH, BillingCurrency.BRL).price_id == (
+        "price_1"
+    )
+    assert catalog.known("price_0").plan_version_id == "farm@1"
+    with pytest.raises(NotFoundError):
+        catalog.offered("farm@1", BillingInterval.YEAR, BillingCurrency.BRL)
+    with pytest.raises(BillingProviderError):
+        catalog.known("price_2")
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "{}",
+        "not json",
+        json.dumps([_price(extra=1)]),
+        json.dumps([_price(plan_version_id="unknown@1")]),
+        json.dumps([_price(currency="EUR")]),
+        json.dumps([_price(), _price()]),
+        json.dumps([_price(), _price(price_id="price_2")]),
+    ],
+)
+def test_a_wrong_price_catalog_is_refused(document: str) -> None:
+    with pytest.raises(ValueError):
+        parse_price_catalog(document)
+
+
+@given(
+    st.lists(
+        st.builds(
+            CatalogPrice,
+            price_id=st.from_regex(r"\Aprice_[a-z0-9]{1,8}\Z"),
+            plan_version_id=st.sampled_from(["starter@1", "farm@1", "enterprise@7"]),
+            interval=st.sampled_from(BillingInterval),
+            currency=st.sampled_from(BillingCurrency),
+        ),
+        unique_by=(
+            lambda price: price.price_id,
+            lambda price: (price.plan_version_id, price.interval, price.currency),
+        ),
+    )
+)
+def test_a_price_and_its_plan_name_each_other(prices: list[CatalogPrice]) -> None:
+    text = json.dumps([price.model_dump(mode="json") for price in prices])
+    catalog = parse_price_catalog(text)
+
+    assert catalog == PriceCatalog(tuple(prices))
+    for price in prices:
+        offered = catalog.offered(price.plan_version_id, price.interval, price.currency)
+        assert offered == catalog.known(price.price_id) == price
+
+
+@pytest.mark.asyncio
+async def test_a_lost_response_creates_one_checkout_session(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    world.stub.lose_responses = 1
+    first = await world.provider.open_checkout(_checkout(customer))
+    world.stub.lose_responses = 3
+    with pytest.raises(BillingProviderError) as lost:
+        await world.provider.open_checkout(_checkout(customer))
+    again = await world.provider.open_checkout(_checkout(customer))
+
+    assert lost.value.retryable
+    assert first == again
+    sessions = [
+        item for item in world.stub.objects.values() if item["object"] == "checkout.session"
+    ]
+    assert len(sessions) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_checkout_sends_the_catalog_price_and_no_personal_data(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    await world.provider.open_checkout(
+        _checkout(customer, idempotency_key="tenant-1:buyer@example.com")
+    )
+    call = world.stub.writes()[-1]
+
+    assert call.params == {
+        "mode": "subscription",
+        "customer": customer,
+        "client_reference_id": "tenant-1",
+        "line_items": [{"price": "price_farm_month", "quantity": "1"}],
+        "subscription_data": {"metadata": {"tenant_id": "tenant-1"}},
+        "adaptive_pricing": {"enabled": "false"},
+        "success_url": "https://app.example/ok",
+        "cancel_url": "https://app.example/back",
+    }
+    key = call.headers["Idempotency-Key"]
+    assert key.startswith("checkout-")
+    assert len(key) <= 255
+    assert "buyer" not in key
+
+
+@pytest.mark.asyncio
+async def test_one_caller_key_does_not_join_two_operations(world: StripeWorld) -> None:
+    customer = await world.provider.create_customer("tenant-1", idempotency_key="same")
+    await world.provider.open_checkout(_checkout(customer, idempotency_key="same"))
+
+    keys = [call.headers["Idempotency-Key"] for call in world.stub.writes()]
+    assert len(set(keys)) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unsold_plan_is_not_found_before_any_request(world: StripeWorld) -> None:
+    with pytest.raises(NotFoundError):
+        await world.provider.open_checkout(_checkout("cus_1", plan_version_id="trial@1"))
+    assert world.stub.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_price_missing_at_the_provider_is_a_configuration_fault(
+    world: StripeWorld,
+) -> None:
+    customer = await _customer(world)
+    del world.stub.prices["price_farm_month"]
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.open_checkout(_checkout(customer))
+    assert (caught.value.retryable, caught.value.code) == (False, "resource_missing")
+
+
+@pytest.mark.parametrize("url", ["https://", "//app.example", "https:app.example", ""])
+@pytest.mark.asyncio
+async def test_a_redirect_needs_a_host(world: StripeWorld, url: str) -> None:
+    with pytest.raises(ValueError):
+        await world.provider.open_checkout(_checkout("cus_1", success_url=url))
+
+
+@pytest.mark.asyncio
+async def test_expiring_is_repeatable_and_refuses_a_complete_session(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    session = await world.provider.open_checkout(_checkout(customer))
+    assert await world.provider.read_checkout(session.session_id) is CheckoutState.OPEN
+    await world.provider.expire_checkout(session.session_id)
+    await world.provider.expire_checkout(session.session_id)
+    assert await world.provider.read_checkout(session.session_id) is CheckoutState.EXPIRED
+
+    world.stub.objects[session.session_id]["status"] = "complete"
+    with pytest.raises(ConflictError):
+        await world.provider.expire_checkout(session.session_id)
+    assert await world.provider.read_checkout(session.session_id) is CheckoutState.COMPLETE
+
+    world.stub.objects[session.session_id]["status"] = "new"
+    with pytest.raises(BillingProviderError):
+        await world.provider.read_checkout(session.session_id)
+
+
+@pytest.mark.parametrize(
+    ("changes", "violation"),
+    [
+        ({"active": False}, "inactive"),
+        ({"subscription_update": {"enabled": True}}, "subscription_update"),
+        ({"subscription_pause": {"enabled": True}}, "subscription_pause"),
+        ({"customer_update": {"enabled": True}}, "customer_update"),
+        (
+            {"subscription_cancel": {"enabled": False, "mode": "at_period_end"}},
+            "subscription_cancel",
+        ),
+        ({"subscription_cancel": {"enabled": True, "mode": "immediately"}}, "subscription_cancel"),
+        ({"subscription_cancel": {"enabled": True, "mode": "later"}}, "subscription_cancel"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_portal_that_allows_more_than_the_policy_is_refused(
+    world: StripeWorld, changes: Document, violation: str
+) -> None:
+    customer = await _customer(world)
+    assert await world.provider.open_portal(customer, return_url="https://app.example")
+    document = portal_document(**changes)
+    world.stub.add(document)
+    before = len(world.stub.writes())
+
+    configuration = stripe.billing_portal.Configuration.construct_from(document, "k")
+    assert portal_violations(configuration) == (violation,)
+    with pytest.raises(BillingProviderError, match=violation) as caught:
+        await world.provider.open_portal(customer, return_url="https://app.example")
+    assert not caught.value.retryable
+    assert len(world.stub.writes()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_portal_session_names_the_checked_configuration(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    await world.provider.open_portal(customer, return_url="https://app.example")
+
+    assert [call.path for call in world.stub.calls[-2:]] == [
+        "/v1/billing_portal/configurations/bpc_1",
+        "/v1/billing_portal/sessions",
+    ]
+    assert world.stub.calls[-1].params["configuration"] == "bpc_1"
+    with pytest.raises(NotFoundError):
+        await world.provider.open_portal("cus_absent", return_url="https://app.example")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_portal_configuration_is_a_permanent_error() -> None:
+    world = StripeWorld(config=config(portal_configuration_id=None))
+    with pytest.raises(BillingProviderError):
+        await world.provider.open_portal("cus_1", return_url="https://app.example")
+    absent = StripeWorld(config=config(portal_configuration_id="bpc_absent"))
+    with pytest.raises(BillingProviderError):
+        await absent.provider.open_portal("cus_1", return_url="https://app.example")
+
+
+@given(st.data())
+def test_the_evidence_gives_back_every_seeded_fact(data: st.DataObject) -> None:
+    asyncio.run(_seeded_facts_come_back(data))
+
+
+async def _seeded_facts_come_back(data: st.DataObject) -> None:
+    world = StripeWorld()
+    mine, theirs = await _customer(world), await _customer(world, "tenant-2")
+    names = data.draw(st.lists(st.sampled_from(["sub_a", "sub_b", "sub_c"]), unique=True))
+    seeded = [world.seed(mine, data.draw(subscriptions(name, 60))) for name in names]
+    other = world.seed(theirs, data.draw(subscriptions("sub_other", 60)))
+    world.now = day(61)
+
+    seen = await world.provider.retrieve_evidence(mine)
+    expected = sorted(seeded, key=lambda facts: (facts.created_at, facts.subscription_id))
+    assert seen.subscriptions == tuple(expected)
+    assert seen.retrieved_at == day(61)
+    assert (await world.provider.retrieve_evidence(theirs)).subscriptions == (other,)
+
+
+@pytest.mark.asyncio
+async def test_the_retrieval_instant_is_before_the_first_request(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+
+    def advance(call: Call) -> None:
+        world.now += timedelta(minutes=1)
+
+    world.stub.before = advance
+    seen = await world.provider.retrieve_evidence(customer)
+    assert seen.retrieved_at == DAY_ZERO
+    assert world.now > DAY_ZERO
+
+
+@pytest.mark.asyncio
+async def test_long_payment_and_line_lists_are_read_to_the_end(world: StripeWorld) -> None:
+    open_invoice = invoice(1, period_end=60)
+    customer, _ = await _subscribed(world, open_invoice)
+    stored = world.stub.objects[open_invoice.invoice_id]
+    (first,) = stored["payments"]
+    world.stub.objects["pi_late"] = {
+        **world.stub.objects[first["payment"]["payment_intent"]],
+        "id": "pi_late",
+        "status": "processing",
+    }
+    stored["payments"] = [
+        {**first, "id": "inpay_1", "status": "canceled"},
+        {**first, "id": "inpay_2", "status": "canceled"},
+        {
+            **first,
+            "id": "inpay_3",
+            "payment": {"type": "payment_intent", "payment_intent": "pi_late"},
+        },
+    ]
+    stored["attempted"] = True
+
+    seen = (await _only(world, customer)).invoices[1]
+    assert (seen.settling, seen.attempt_failed, seen.period_end) == (True, False, day(60))
+
+
+def _intent_change(world: StripeWorld, facts: InvoiceFacts, **changes: object) -> None:
+    world.stub.objects[f"pi_{facts.invoice_id}"].update(changes)
+    world.stub.objects[facts.invoice_id]["attempted"] = True
+
+
+VOUCHER = {"type": "boleto_display_details"}
+
+
+@pytest.mark.parametrize(
+    ("status", "action", "settling", "failed"),
+    [
+        ("processing", None, True, False),
+        ("succeeded", None, True, False),
+        ("requires_payment_method", None, False, True),
+        ("requires_action", {"type": "use_stripe_sdk"}, False, True),
+        ("requires_action", None, False, True),
+        ("requires_action", VOUCHER, False, False),
+        ("requires_action", {"type": "pix_display_qr_code"}, False, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_attempted_open_invoice_follows_its_payment(
+    world: StripeWorld, status: str, action: Document | None, settling: bool, failed: bool
+) -> None:
+    renewal = invoice(1, period_end=60)
+    customer, _ = await _subscribed(world, renewal)
+    _intent_change(world, renewal, status=status, next_action=action)
+
+    seen = (await _only(world, customer)).invoices[1]
+    assert (seen.settling, seen.attempt_failed) == (settling, failed)
+
+
+@pytest.mark.asyncio
+async def test_an_invoice_without_an_attempt_is_neither_settling_nor_failed(
+    world: StripeWorld,
+) -> None:
+    customer, _ = await _subscribed(world, invoice(1, period_end=60))
+    seen = (await _only(world, customer)).invoices[1]
+    assert (seen.settling, seen.attempt_failed) == (False, False)
+
+
+@pytest.mark.parametrize("state", [PAID, VOID])
+@pytest.mark.asyncio
+async def test_a_failed_attempt_is_remembered_after_the_settlement(
+    world: StripeWorld, state: InvoiceState
+) -> None:
+    renewal = invoice(1, state, period_end=60, settled=40)
+    customer, _ = await _subscribed(world, renewal)
+    assert not (await _only(world, customer)).invoices[1].attempt_failed
+    world.stub.objects[renewal.invoice_id]["attempt_count"] = 2
+    assert (await _only(world, customer)).invoices[1].attempt_failed
+
+
+@pytest.mark.asyncio
+async def test_an_error_kept_on_the_payment_is_a_failed_attempt(world: StripeWorld) -> None:
+    renewal = invoice(1, period_end=60)
+    customer, _ = await _subscribed(world, renewal)
+    _intent_change(world, renewal, status="processing", last_payment_error={"code": "x"})
+    seen = (await _only(world, customer)).invoices[1]
+    assert (seen.settling, seen.attempt_failed) == (True, True)
+
+
+@pytest.mark.asyncio
+async def test_a_payment_absent_from_the_customer_list_is_retrieved(world: StripeWorld) -> None:
+    renewal = invoice(1, period_end=60)
+    customer, _ = await _subscribed(world, renewal)
+    _intent_change(world, renewal, status="processing", customer=None)
+    assert (await _only(world, customer)).invoices[1].settling
+
+
+@pytest.mark.asyncio
+async def test_drafts_and_invoices_of_no_subscription_are_left_out(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world, invoice(1, period_end=60), invoice(2, period_end=90))
+    world.stub.objects["in_sub_a_1"]["status"] = "draft"
+    world.stub.objects["in_sub_a_2"]["parent"] = None
+    assert (await _only(world, customer)).invoices == (FIRST,)
+
+
+@pytest.mark.parametrize("status", ["trialing", "active", "past_due", "unpaid", "paused"])
+@pytest.mark.asyncio
+async def test_a_live_status_has_no_end(world: StripeWorld, status: str) -> None:
+    customer, stored = await _subscribed(world)
+    stored["status"] = status
+    assert (await _only(world, customer)).live
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        ("canceled", "cancellation_requested", SubscriptionEnd.CUSTOMER),
+        ("canceled", "payment_failed", SubscriptionEnd.NON_PAYMENT),
+        ("canceled", "payment_disputed", SubscriptionEnd.OTHER),
+        ("canceled", "canceled_by_retention_policy", SubscriptionEnd.OTHER),
+        ("canceled", None, SubscriptionEnd.OTHER),
+        ("incomplete_expired", None, SubscriptionEnd.NON_PAYMENT),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_end_reason_follows_the_cancellation(
+    world: StripeWorld, status: str, reason: str | None, expected: SubscriptionEnd
+) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(status=status, ended_at=seconds(day(3)), cancellation_details={"reason": reason})
+    seen = await _only(world, customer)
+    assert (seen.ended_at, seen.end_reason) == (day(3), expected)
+
+
+@pytest.mark.parametrize(
+    ("target", "changes", "code"),
+    [
+        ("sub_a", {"status": "frozen"}, "unknown_subscription_status"),
+        ("sub_a", {"status": "canceled"}, "missing_end_instant"),
+        (
+            "sub_a",
+            {"status": "canceled", "ended_at": 1, "cancellation_details": {"reason": "new"}},
+            "unknown_end_reason",
+        ),
+        ("sub_a", {"livemode": True}, "mode_mismatch"),
+        ("sub_a", {"currency": "usd"}, "price_catalog_mismatch"),
+        ("in_sub_a_0", {"status": "lost"}, "unknown_invoice_status"),
+        ("in_sub_a_0", {"status": None}, "unknown_invoice_status"),
+        ("in_sub_a_0", {"livemode": True}, "mode_mismatch"),
+        (
+            "in_sub_a_0",
+            {"status_transitions": {"paid_at": None, "voided_at": None}},
+            "missing_settlement_instant",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unknown_answer_is_an_error_and_never_a_default(
+    world: StripeWorld, target: str, changes: Document, code: str
+) -> None:
+    customer, _ = await _subscribed(world)
+    world.stub.objects[target].update(changes)
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.retrieve_evidence(customer)
+    assert (caught.value.retryable, caught.value.code) == (False, code)
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (lambda items: items["data"].append(items["data"][0]), "unexpected_subscription_items"),
+        (lambda items: items["data"].clear(), "unexpected_subscription_items"),
+        (lambda items: items.update(has_more=True), "unexpected_subscription_items"),
+        (
+            lambda items: items["data"][0].update(price={**items["data"][0]["price"], "id": "p"}),
+            "unknown_price",
+        ),
+        (
+            lambda items: items["data"][0]["price"]["recurring"].update(interval_count=3),
+            "price_catalog_mismatch",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_item_outside_the_catalog_is_an_error(world: StripeWorld, change, code) -> None:
+    customer, stored = await _subscribed(world)
+    change(stored["items"])
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.retrieve_evidence(customer)
+    assert caught.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_facts_outside_the_contract_do_not_echo_the_answer(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world, invoice(1, period_end=60))
+    world.stub.objects["in_sub_a_1"]["billing_reason"] = "subscription_create"
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.retrieve_evidence(customer)
+    assert caught.value.code == "invalid_facts"
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_bills_the_previewed_proration(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    world.now = day(10)
+    change = _change(customer, "pro@1", day(10))
+    preview = await world.provider.preview_plan_change(change)
+    previewed = world.stub.calls[-1].params["subscription_details"]
+    assert preview.amount_due_minor == 4_500
+    assert stored["items"]["data"][0]["price"]["id"] == "price_farm_month"
+
+    await world.provider.schedule_plan_change(change, idempotency_key="c1")
+    await world.provider.schedule_plan_change(change, idempotency_key="c1")
+    sent = world.stub.writes()[-1].params
+    assert sent == {
+        "items": [{"id": "si_sub_a", "price": "price_pro_month"}],
+        "payment_behavior": "error_if_incomplete",
+        "proration_behavior": "always_invoice",
+        "proration_date": str(seconds(day(10))),
+    }
+    assert previewed == {
+        name: sent[name] for name in ("items", "proration_behavior", "proration_date")
+    }
+    assert (await _only(world, customer)).plan_version_id == "pro@1"
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(
+            replace(change, target_plan_version_id="starter@1"), idempotency_key="c1"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_declined_upgrade_changes_nothing(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    before = await _only(world, customer)
+    world.stub.declines_updates = True
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.schedule_plan_change(
+            _change(customer, "pro@1", DAY_ZERO), idempotency_key="c1"
+        )
+    assert (caught.value.retryable, caught.value.code) == (False, "card_declined")
+    assert await _only(world, customer) == before
+
+
+@pytest.mark.asyncio
+async def test_a_downgrade_keeps_the_running_phase(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    preview = await world.provider.preview_plan_change(_change(customer))
+    assert preview.amount_due_minor == 1_000
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+
+    kept = {"metadata": {"tenant_id": "tenant-1"}, "default_payment_method": "pm_1"}
+    assert world.stub.writes()[-1].params == {
+        "end_behavior": "release",
+        "proration_behavior": "none",
+        "phases": [
+            {
+                **kept,
+                "items": [{"price": "price_farm_month", "quantity": "1"}],
+                "start_date": str(seconds(DAY_ZERO)),
+                "end_date": str(seconds(day(30))),
+            },
+            {
+                **kept,
+                "items": [{"price": "price_starter_month", "quantity": "1"}],
+                "proration_behavior": "none",
+                "duration": {"interval": "month", "interval_count": "1"},
+            },
+        ],
+    }
+    assert (await _only(world, customer)).plan_version_id == "farm@1"
+
+
+@pytest.mark.asyncio
+async def test_a_downgrade_keeps_the_discounts_and_taxes_of_the_phase(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    name = world.stub.objects["sub_a"]["schedule"]
+    world.stub.objects[name]["phases"][0].update(
+        discounts=[
+            {"discount": "di_1", "coupon": None, "promotion_code": None},
+            {"discount": None, "coupon": None, "promotion_code": "promo_1"},
+            {"discount": None, "coupon": "co_1", "promotion_code": None},
+        ],
+        default_tax_rates=[{"id": "txr_1", "object": "tax_rate"}],
+        automatic_tax={"enabled": True},
+        collection_method="charge_automatically",
+    )
+    await world.provider.schedule_plan_change(_change(customer, "pro@1"), idempotency_key="c2")
+
+    for phase in world.stub.writes()[-1].params["phases"]:
+        assert phase["discounts"] == [
+            {"discount": "di_1"},
+            {"promotion_code": "promo_1"},
+            {"coupon": "co_1"},
+        ]
+        assert phase["default_tax_rates"] == ["txr_1"]
+        assert phase["automatic_tax"] == {"enabled": "true"}
+        assert phase["collection_method"] == "charge_automatically"
+
+
+@pytest.mark.parametrize("losses", [1, 3, 4])
+@pytest.mark.asyncio
+async def test_a_downgrade_survives_a_lost_response(world: StripeWorld, losses: int) -> None:
+    customer, _ = await _subscribed(world)
+    change = _change(customer)
+    world.stub.lose_responses = losses
+    if losses >= 3:
+        with pytest.raises(BillingProviderError):
+            await world.provider.schedule_plan_change(change, idempotency_key="c1")
+    await world.provider.schedule_plan_change(change, idempotency_key="c1")
+
+    schedules = [
+        item for item in world.stub.objects.values() if item["object"] == "subscription_schedule"
+    ]
+    assert len(schedules) == 1
+    assert await world.scheduled_plan_change("sub_a") == change
+
+
+@pytest.mark.asyncio
+async def test_a_retry_accepts_a_schedule_that_already_holds_the_change(
+    world: StripeWorld,
+) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    world.stub.objects[stored["schedule"]]["phases"][0]["automatic_tax"] = {"enabled": False}
+
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(_change(customer, "pro@1"), idempotency_key="c1")
+
+
+@pytest.mark.asyncio
+async def test_a_new_choice_replaces_or_removes_the_scheduled_one(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    await world.provider.schedule_plan_change(_change(customer, "pro@1"), idempotency_key="c2")
+    assert await world.scheduled_plan_change("sub_a") == _change(customer, "pro@1")
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(
+            _change(customer, "pro@1", DAY_ZERO), idempotency_key="c3"
+        )
+
+    keep = _change(customer, "farm@1")
+    await world.provider.schedule_plan_change(keep, idempotency_key="c4")
+    await world.provider.schedule_plan_change(keep, idempotency_key="c4")
+    assert stored["schedule"] is None
+    assert await world.scheduled_plan_change("sub_a") is None
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_leaves_a_schedule_that_has_nothing_to_come(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    schedule = world.stub.objects[stored["schedule"]]
+    last = schedule["phases"][1]
+    schedule["current_phase"] = {"start_date": last["start_date"], "end_date": last["end_date"]}
+    world.now = day(31)
+    stored["items"]["data"][0].update(
+        price=world.stub.prices["price_starter_month"],
+        current_period_start=last["start_date"],
+        current_period_end=last["end_date"],
+    )
+
+    await world.provider.schedule_plan_change(
+        _change(customer, "farm@1", day(31)), idempotency_key="c2"
+    )
+    assert schedule["status"] == "released"
+    assert (await _only(world, customer)).plan_version_id == "farm@1"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"status": "canceled", "ended_at": 1},
+        {"status": "incomplete"},
+        {"cancel_at": seconds(day(30))},
+        {"cancel_at_period_end": True},
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_ending_subscription_takes_no_plan_change(
+    world: StripeWorld, changes: Document
+) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(changes)
+    before = len(world.stub.writes())
+    with pytest.raises(ConflictError):
+        await world.provider.preview_plan_change(_change(customer))
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    assert len(world.stub.writes()) == before
+
+
+@pytest.mark.parametrize("effective_at", [day(-1), day(5), day(29), day(31)])
+@pytest.mark.asyncio
+async def test_a_plan_change_outside_the_rules_is_a_conflict(
+    world: StripeWorld, effective_at: datetime
+) -> None:
+    customer, _ = await _subscribed(world)
+    with pytest.raises(ConflictError):
+        await world.provider.preview_plan_change(_change(customer, effective_at=effective_at))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_change_belongs_to_the_customer(world: StripeWorld) -> None:
+    await _subscribed(world)
+    other = await _customer(world, "tenant-2")
+    with pytest.raises(NotFoundError):
+        await world.provider.preview_plan_change(_change(other))
+    with pytest.raises(NotFoundError):
+        await world.provider.schedule_plan_change(_change(other), idempotency_key="c1")
+    with pytest.raises(ValueError):
+        await world.provider.preview_plan_change(_change(other, effective_at=datetime(2027, 1, 31)))
+
+
+@pytest.mark.asyncio
+async def test_an_object_of_the_other_mode_is_refused(world: StripeWorld) -> None:
+    customer = await _customer(world)
+    world.stub.livemode = True
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.open_checkout(_checkout(customer))
+    assert caught.value.code == "mode_mismatch"
+    with pytest.raises(BillingProviderError):
+        await _customer(world, "tenant-2")
+
+
+def _answer(status: int, code: str | None = None, kind: str = "api_error"):
+    body = {"error": {"type": kind, "code": code, "message": PRIVATE[0], "param": PRIVATE[1]}}
+    return lambda: (json.dumps(body), status, {"stripe-should-retry": "false"})
+
+
+def _broken():
+    raise stripe.APIConnectionError(PRIVATE[1])
+
+
+@pytest.mark.parametrize(
+    ("failure", "retryable", "code"),
+    [
+        (_broken, True, "connection_failed"),
+        (
+            _answer(409, "idempotency_key_in_use", "idempotency_error"),
+            True,
+            "idempotency_key_in_use",
+        ),
+        (_answer(429, "rate_limit"), True, None),
+        (_answer(500), True, "http_500"),
+        (_answer(503), True, "http_503"),
+        (_answer(400, "parameter_invalid_empty"), False, "parameter_invalid_empty"),
+        (_answer(400, "Not A Code buyer@example.com"), False, "http_400"),
+        (_answer(401), False, "http_401"),
+        (_answer(402, "card_declined", "card_error"), False, "card_declined"),
+        (_answer(403), False, "http_403"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_provider_failure_is_classified_without_its_payload(
+    world: StripeWorld, caplog, failure, retryable: bool, code: str | None
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    world.stub.failures.append(failure)
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.retrieve_evidence("cus_1")
+
+    assert caught.value.retryable is retryable
+    assert code is None or caught.value.code == code
+    assert caught.value.__context__ is None
+    shown = f"{caught.value!r} {caplog.text}"
+    assert not any(secret in shown for secret in PRIVATE)
+
+
+@pytest.mark.asyncio
+async def test_nothing_of_a_successful_call_is_logged(world: StripeWorld, caplog) -> None:
+    logging.getLogger("stripe").setLevel(logging.DEBUG)
+    fresh = StripeWorld()
+    caplog.set_level(logging.DEBUG)
+    customer, _ = await _subscribed(fresh)
+    await fresh.provider.retrieve_evidence(customer)
+    assert customer not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failure_is_retried_a_bounded_number_of_times(world: StripeWorld) -> None:
+    def unavailable() -> tuple[str, int, dict[str, str]]:
+        return json.dumps({"error": {"type": "api_error"}}), 503, {}
+
+    world.stub.failures = [unavailable, unavailable]
+    assert await _customer(world)
+    keys = {call.headers["Idempotency-Key"] for call in world.stub.calls}
+    assert (len(world.stub.calls), len(keys)) == (3, 1)
+    world.stub.failures = [unavailable] * 5
+    with pytest.raises(BillingProviderError):
+        await world.provider.retrieve_evidence("cus_1")
+    assert len(world.stub.failures) == 2
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_an_event_signed_with_either_secret_is_accepted(world: StripeWorld, secret: str) -> None:
+    assert world.provider.verify_event(*signed(INVOICE_EVENT, secret)) == world.event
+
+
+@pytest.mark.parametrize(
+    ("payload", "signature"),
+    [
+        signed(INVOICE_EVENT, "whsec_other"),
+        signed(INVOICE_EVENT, age=301),
+        (signed(INVOICE_EVENT)[0], ""),
+        (signed(INVOICE_EVENT)[0], "t=1,v1=é"),
+        (signed(INVOICE_EVENT)[0], f"{signed(INVOICE_EVENT)[1].split(',')[0]},v1=é"),
+        (b"\xff\xfe", signed(INVOICE_EVENT)[1]),
+    ],
+)
+def test_an_event_without_a_fresh_signature_is_refused(
+    world: StripeWorld, payload: bytes, signature: str
+) -> None:
+    with pytest.raises(AuthError) as caught:
+        world.provider.verify_event(payload, signature)
+    assert caught.value.__context__ is None
+
+
+def test_no_event_is_accepted_without_a_secret() -> None:
+    world = StripeWorld(config=config(webhook_secrets=()))
+    with pytest.raises(AuthError):
+        world.provider.verify_event(*signed(INVOICE_EVENT))
+
+
+@given(st.binary(max_size=64), st.text(max_size=64))
+def test_an_unsigned_payload_is_never_accepted(payload: bytes, signature: str) -> None:
+    with pytest.raises(AuthError):
+        StripeWorld().provider.verify_event(payload, signature)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason", "event_id"),
+    [
+        ({"livemode": True}, ProviderEventRejection.MODE_MISMATCH, "evt_1"),
+        (
+            {"livemode": True, "api_version": "2025-01-01.other"},
+            ProviderEventRejection.MODE_MISMATCH,
+            "evt_1",
+        ),
+        ({"api_version": "2025-01-01.other"}, ProviderEventRejection.VERSION_MISMATCH, "evt_1"),
+        ({"api_version": None, "data": {}}, ProviderEventRejection.VERSION_MISMATCH, "evt_1"),
+        ({"object": "v2.core.event"}, ProviderEventRejection.MALFORMED, None),
+        ({"livemode": "false"}, ProviderEventRejection.MALFORMED, None),
+        ({"data": {"object": None}}, ProviderEventRejection.MALFORMED, "evt_1"),
+        (
+            {"data": {"object": {"object": "invoice", "customer": "buyer@example.com"}}},
+            ProviderEventRejection.MALFORMED,
+            "evt_1",
+        ),
+    ],
+)
+def test_a_signed_event_outside_the_contract_has_a_typed_outcome(
+    world: StripeWorld, changes: Document, reason: ProviderEventRejection, event_id: str | None
+) -> None:
+    with pytest.raises(ProviderEventRejected) as caught:
+        world.provider.verify_event(*signed({**INVOICE_EVENT, **changes}))
+    assert (caught.value.reason, caught.value.event_id) == (reason, event_id)
+    assert "buyer" not in str(caught.value)
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("data", "customer", "subscription_id"),
+    [
+        ({"object": "customer", "id": "cus_1"}, "cus_1", None),
+        ({"object": "subscription", "id": "sub_1", "customer": "cus_1"}, "cus_1", "sub_1"),
+        (
+            {"object": "checkout.session", "customer": "cus_1", "subscription": "sub_1"},
+            "cus_1",
+            "sub_1",
+        ),
+        ({"object": "checkout.session", "customer": None, "subscription": None}, None, None),
+        ({"object": "invoice", "customer": {"id": "cus_1"}, "parent": None}, "cus_1", None),
+        (
+            {"object": "invoice", "customer": "cus_1", "parent": {"subscription_details": None}},
+            "cus_1",
+            None,
+        ),
+    ],
+)
+def test_an_event_gives_only_its_identifiers(
+    world: StripeWorld, data: Document, customer: str | None, subscription_id: str | None
+) -> None:
+    seen = world.provider.verify_event(*signed(event_document(data)))
+    assert (seen.provider_customer_id, seen.provider_subscription_id) == (
+        customer,
+        subscription_id,
+    )
+
+
+def _sdk_importers(source: Path) -> set[str]:
+    return {
+        found.importer
+        for found in package_imports(source)
+        if found.target is not None and found.target.split(".")[0] == "stripe"
+    }
+
+
+def test_one_adapter_imports_the_sdk(tmp_path: Path) -> None:
+    sources = package_sources()
+    importers = set().union(*(_sdk_importers(source) for source in sources.values()))
+    assert importers == {"limnopulse_core.adapters.stripe_billing"}
+
+    scratch = tmp_path / "limnopulse_core"
+    shutil.copytree(sources["limnopulse_core"] / "adapters", scratch / "adapters")
+    (scratch / "planted.py").write_text("from stripe import Customer\n", encoding="utf-8")
+    assert any("planted" in name for name in _sdk_importers(scratch))
+
+
+def test_the_stub_and_the_catalog_name_the_same_prices() -> None:
+    world = StripeWorld()
+    assert isinstance(world.stub, StripeStub)
+    assert set(world.stub.prices) == {price.price_id for price in CATALOG.prices}
+    assert isinstance(world.config, StripeBillingConfig)
+    assert StubTransport(world.stub).stub is world.stub

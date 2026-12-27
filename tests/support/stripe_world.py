@@ -1,0 +1,305 @@
+import json
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from time import time
+from typing import Any
+
+import stripe
+
+from limnopulse_core.adapters.stripe_billing import (
+    CatalogPrice,
+    CheckoutState,
+    PriceCatalog,
+    StripeBillingConfig,
+    StripeBillingProvider,
+    StripeMode,
+)
+from limnopulse_core.domain.billing import (
+    BillingCurrency,
+    BillingInterval,
+    InvoiceFacts,
+    InvoiceState,
+    SubscriptionEnd,
+    SubscriptionFacts,
+)
+from limnopulse_core.repositories.billing import PlanChangeRequest, ProviderEvent
+from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
+from tests.support.stripe_stub import API_VERSION, Document, StripeStub, StubTransport
+
+PLANS = {"starter@1": 1_000, "farm@1": 3_000, "pro@1": 9_000}
+SECRETS = ("whsec_new", "whsec_old")
+PORTAL = "bpc_1"
+CATALOG = PriceCatalog(
+    tuple(
+        CatalogPrice(
+            price_id=f"price_{plan.partition('@')[0]}_{interval.value}",
+            plan_version_id=plan,
+            interval=interval,
+            currency=BillingCurrency.BRL,
+        )
+        for plan in PLANS
+        for interval in BillingInterval
+    )
+)
+STATUS = {
+    InvoiceState.OPEN: "open",
+    InvoiceState.PAID: "paid",
+    InvoiceState.VOID: "void",
+    InvoiceState.UNCOLLECTIBLE: "uncollectible",
+}
+END_REASONS = {
+    SubscriptionEnd.CUSTOMER: "cancellation_requested",
+    SubscriptionEnd.NON_PAYMENT: "payment_failed",
+    SubscriptionEnd.OTHER: "payment_disputed",
+}
+
+
+def seconds(at: datetime) -> int:
+    return int(at.timestamp())
+
+
+def config(**changes: Any) -> StripeBillingConfig:
+    base = StripeBillingConfig(
+        mode=StripeMode.TEST,
+        secret_key="sk_test_stub",
+        prices=CATALOG,
+        webhook_secrets=SECRETS,
+        portal_configuration_id=PORTAL,
+    )
+    return replace(base, **changes)
+
+
+def price_document(price: CatalogPrice) -> Document:
+    return {
+        "id": price.price_id,
+        "object": "price",
+        "currency": price.currency.value.lower(),
+        "unit_amount": PLANS[price.plan_version_id],
+        "recurring": {"interval": price.interval.value, "interval_count": 1},
+    }
+
+
+def portal_document(**changes: Any) -> Document:
+    features = {
+        "customer_update": {"enabled": False, "allowed_updates": []},
+        "invoice_history": {"enabled": True},
+        "payment_method_update": {"enabled": True},
+        "subscription_cancel": {"enabled": True, "mode": "at_period_end"},
+        "subscription_pause": {"enabled": False},
+        "subscription_update": {"enabled": False},
+    }
+    return {
+        "id": PORTAL,
+        "object": "billing_portal.configuration",
+        "active": changes.pop("active", True),
+        "features": {**features, **changes},
+    }
+
+
+def event_document(data: Document, **changes: Any) -> Document:
+    return {
+        "id": "evt_1",
+        "object": "event",
+        "type": "invoice.paid",
+        "livemode": False,
+        "created": seconds(DAY_ZERO),
+        "api_version": API_VERSION,
+        "data": {"object": data},
+        **changes,
+    }
+
+
+def signed(document: Document, secret: str = SECRETS[0], *, age: int = 0) -> tuple[bytes, str]:
+    payload = json.dumps(document)
+    header = stripe.WebhookSignature.generate_signature_header(
+        payload, secret, timestamp=int(time()) - age
+    )
+    return payload.encode(), header
+
+
+INVOICE_EVENT = event_document(
+    {
+        "id": "in_1",
+        "object": "invoice",
+        "customer": "cus_1",
+        "customer_email": "buyer@example.com",
+        "parent": {"subscription_details": {"subscription": "sub_1"}},
+    }
+)
+
+
+@dataclass
+class StripeWorld:
+    config: StripeBillingConfig = field(default_factory=config)
+    now: datetime = DAY_ZERO
+
+    def __post_init__(self) -> None:
+        self.stub = StripeStub(now=seconds(self.now))
+        self.stub.prices = {price.price_id: price_document(price) for price in CATALOG.prices}
+        self.stub.add(portal_document())
+        self.provider = StripeBillingProvider(
+            self.config, clock=lambda: self.now, http_client=StubTransport(self.stub)
+        )
+        self.signed_payload, self.signature = signed(INVOICE_EVENT)
+        self.event = ProviderEvent(
+            event_id="evt_1",
+            event_type="invoice.paid",
+            livemode=False,
+            created_at=DAY_ZERO,
+            provider_customer_id="cus_1",
+            provider_subscription_id="sub_1",
+        )
+
+    async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
+        paid = InvoiceState.PAID
+        facts = subscription(
+            invoice(0, paid, first=True, period_end=0.5, settled=0),
+            invoice(1, paid, period_end=30, settled=0.5),
+        )
+        return self.seed(provider_customer_id, facts)
+
+    async def checkout_is_expired(self, session_id: str) -> bool:
+        return await self.provider.read_checkout(session_id) is CheckoutState.EXPIRED
+
+    async def scheduled_plan_change(
+        self, provider_subscription_id: str
+    ) -> PlanChangeRequest | None:
+        stored = self.stub.objects[provider_subscription_id]
+        schedule = self.stub.objects.get(stored["schedule"] or "")
+        if schedule is None or len(schedule["phases"]) < 2:
+            return None
+        _, upcoming = schedule["phases"]
+        price = CATALOG.known(upcoming["items"][0]["price"])
+        return PlanChangeRequest(
+            provider_customer_id=stored["customer"],
+            provider_subscription_id=provider_subscription_id,
+            target_plan_version_id=price.plan_version_id,
+            effective_at=datetime.fromtimestamp(upcoming["start_date"], UTC),
+        )
+
+    def seed(self, customer: str, facts: SubscriptionFacts) -> SubscriptionFacts:
+        price = CATALOG.offered(facts.plan_version_id, facts.interval, facts.currency)
+        facts = facts.model_copy(update={"price_id": price.price_id})
+        ends = [seconds(item.period_end) for item in facts.invoices]
+        ended = None if facts.ended_at is None else seconds(facts.ended_at)
+        reason = None if facts.end_reason is None else END_REASONS[facts.end_reason]
+        start = seconds(facts.created_at)
+        self.stub.add(
+            {
+                "id": facts.subscription_id,
+                "object": "subscription",
+                "customer": customer,
+                "status": "active" if ended is None else "canceled",
+                "created": start,
+                "currency": facts.currency.value.lower(),
+                "cancel_at": None,
+                "cancel_at_period_end": False,
+                "canceled_at": ended,
+                "ended_at": ended,
+                "cancellation_details": {"reason": reason},
+                "schedule": None,
+                "metadata": {"tenant_id": "tenant-1"},
+                "default_payment_method": "pm_1",
+                "items": {
+                    "object": "list",
+                    "has_more": False,
+                    "data": [
+                        {
+                            "id": f"si_{facts.subscription_id}",
+                            "object": "subscription_item",
+                            "quantity": 1,
+                            "price": self.stub.prices[price.price_id],
+                            "current_period_start": start,
+                            "current_period_end": max(ends, default=start + 1),
+                        }
+                    ],
+                },
+            }
+        )
+        for number, item in enumerate(facts.invoices):
+            self.seed_invoice(customer, facts.subscription_id, item, created=start + number)
+        return facts
+
+    def seed_invoice(
+        self, customer: str, owner: str, facts: InvoiceFacts, *, created: int
+    ) -> Document:
+        settled = None if facts.settled_at is None else seconds(facts.settled_at)
+        payment = f"pi_{facts.invoice_id}"
+        due = facts.due_at
+        if facts.attempt_failed:
+            self.stub.add(
+                {
+                    "id": f"ch_{facts.invoice_id}",
+                    "object": "charge",
+                    "customer": customer,
+                    "payment_intent": payment,
+                    "status": "failed",
+                }
+            )
+        self.stub.add(
+            {
+                "id": payment,
+                "object": "payment_intent",
+                "customer": customer,
+                "status": _intent_status(facts),
+                "next_action": None,
+                "last_payment_error": None,
+            }
+        )
+        return self.stub.add(
+            {
+                "id": facts.invoice_id,
+                "object": "invoice",
+                "customer": customer,
+                "created": created,
+                "status": STATUS[facts.state],
+                "billing_reason": (
+                    "subscription_create" if facts.is_first else "subscription_cycle"
+                ),
+                "attempted": (
+                    facts.attempt_failed or facts.settling or facts.state is InvoiceState.PAID
+                ),
+                "attempt_count": 1,
+                "due_date": None if due is None else seconds(due),
+                "period_end": created,
+                "status_transitions": {
+                    "paid_at": settled if facts.state is InvoiceState.PAID else None,
+                    "voided_at": settled if facts.state is InvoiceState.VOID else None,
+                },
+                "parent": {"subscription_details": {"subscription": owner}},
+                "lines": _lines(facts, created),
+                "payments": [_payment(facts, payment)],
+            }
+        )
+
+
+def _intent_status(facts: InvoiceFacts) -> str:
+    if facts.settling:
+        return "processing"
+    if facts.state is InvoiceState.PAID:
+        return "succeeded"
+    return "canceled" if facts.state is InvoiceState.VOID else "requires_payment_method"
+
+
+def _payment(facts: InvoiceFacts, intent: str) -> Document:
+    return {
+        "id": f"inpay_{facts.invoice_id}",
+        "object": "invoice_payment",
+        "status": {InvoiceState.PAID: "paid", InvoiceState.VOID: "canceled"}.get(
+            facts.state, "open"
+        ),
+        "payment": {"type": "payment_intent", "payment_intent": intent},
+    }
+
+
+def _lines(facts: InvoiceFacts, created: int) -> list[Document]:
+    last = seconds(facts.period_end)
+    ends = (min(created, last), min(created, last), last)
+    return [
+        {
+            "id": f"il_{facts.invoice_id}_{number}",
+            "object": "line_item",
+            "period": {"start": created, "end": end},
+        }
+        for number, end in enumerate(ends)
+    ]
