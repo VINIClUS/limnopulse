@@ -302,6 +302,7 @@ def _processor() -> IngestMessageProcessor:
         metrics=unused,
         clock=lambda: RECEIVED,
         provider=unused,
+        suspension=unused,
     )
 
 

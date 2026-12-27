@@ -1359,6 +1359,8 @@ EXPECTED_METRICS = {
     "ingress_sequence_events_total": {"event": {item.value for item in SequenceEvent}},
     "ingress_write_failures_total": {"retryable": {"true", "false"}},
     "ingress_normalization_duration_seconds": {},
+    "ingress_suspension_dropped_total": {},
+    "ingress_suspension_would_drop_total": {},
     "ingress_dead_lettered_total": {"category": {item.value for item in IngressFailureCategory}},
     "ingress_dead_letter_write_failures_total": {
         "category": {item.value for item in IngressFailureCategory}

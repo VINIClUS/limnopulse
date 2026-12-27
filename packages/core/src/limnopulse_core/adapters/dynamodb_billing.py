@@ -193,6 +193,12 @@ def entitlement_snapshot_from_item(item: Mapping[str, Any]) -> EntitlementSnapsh
     return EntitlementSnapshot.model_validate(_with_listed_facts(item, SNAPSHOT_FIELDS))
 
 
+def billing_facts_from_item(item: Mapping[str, Any]) -> BillingFacts:
+    if item.get("schema_version", 1) != 1:
+        raise ValueError("the snapshot schema is unknown")
+    return BillingFacts.model_validate(listed_values(item["facts"], FACT_FIELDS))
+
+
 def event_receipt_to_item(receipt: ExternalProviderEventReceipt) -> Item:
     values = closed_values(ExternalProviderEventReceipt, receipt, RECEIPT_FIELDS)
     return {

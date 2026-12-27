@@ -25,6 +25,7 @@ REMOVED_INGRESS_FIELDS = frozenset(
 )
 WORKER_ONLY_EXCEPTIONS = {
     "app_env",
+    "billing_enforcement",
     "aws_region",
     "dynamodb_domain_table",
     "dynamodb_endpoint_url",

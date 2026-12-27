@@ -123,6 +123,7 @@ services:
       S3_ENDPOINT_URL: http://s3-emulator:5000
       TELEMETRY_STREAM_ARN: arn:aws:kinesis:us-east-1:000000000000:stream/lp-local-telemetry
       TELEMETRY_ARCHIVE_BUCKET: limnopulse-local-telemetry-archive
+      BILLING_ENFORCEMENT: audit
       INFLUXDB_URL: http://influxdb:8086
       INFLUXDB_TOKEN: local-dev-token
       INFLUXDB_ORG: limnopulse

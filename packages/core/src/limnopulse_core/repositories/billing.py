@@ -6,6 +6,7 @@ from typing import Protocol, runtime_checkable
 from limnopulse_core.domain.billing import (
     BillingAccount,
     BillingCurrency,
+    BillingFacts,
     BillingInterval,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
@@ -105,6 +106,13 @@ class EntitlementReader(Protocol):
     async def get_entitlement_snapshot(
         self, tenant_id: str, *, consistent: bool = False
     ) -> EntitlementSnapshot | None: ...
+
+
+@runtime_checkable
+class BillingFactsReader(Protocol):
+    async def get_billing_facts(
+        self, tenant_id: str, *, consistent: bool = False
+    ) -> BillingFacts | None: ...
 
 
 @runtime_checkable

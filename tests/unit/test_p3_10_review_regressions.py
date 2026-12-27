@@ -120,7 +120,7 @@ def test_the_composition_hands_every_client_to_the_resources_it_is_given() -> No
         )
         assert closed == []
 
-    assert sorted(closed) == ["dynamodb", "influxdb", "s3"]
+    assert sorted(closed) == ["dynamodb", "dynamodb", "influxdb", "s3"]
 
 
 def test_seed_script_hard_codes_no_aws_access_keys() -> None:

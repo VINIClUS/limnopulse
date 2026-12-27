@@ -40,7 +40,12 @@ from limnopulse_workers.services.provisioning_messages import (
     ConnectionEventProcessor,
     RetrySchedule,
 )
-from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
+from limnopulse_workers.settings import (
+    WorkerSettings,
+    dynamodb_client_kwargs,
+    invalid_setting_names,
+    sqs_client_kwargs,
+)
 
 if TYPE_CHECKING:
     from types_boto3_iot.client import IoTClient
@@ -320,7 +325,9 @@ def main(argv: Sequence[str] = ()) -> int:
         settings = ProvisioningWorkerSettings()
     except ValidationError as error:
         logger.error(
-            "provisioning worker refused to start: %d invalid settings", error.error_count()
+            "provisioning worker refused to start: %d invalid settings: %s",
+            error.error_count(),
+            ", ".join(invalid_setting_names(error)),
         )
         return EXIT_CONFIG
     missing = missing_settings(settings)

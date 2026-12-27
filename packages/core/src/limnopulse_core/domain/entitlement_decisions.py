@@ -6,6 +6,7 @@ from types import MappingProxyType
 
 from limnopulse_core.domain.billing import (
     LAUNCH_PERIODS,
+    BillingFacts,
     BillingPeriods,
     BillingStatus,
     EnforcementMode,
@@ -232,6 +233,31 @@ def decide_action(
     status = effective_status(lookup.snapshot.facts, at, periods)
     verdict, reason = _status_ruling(action, status, lookup.plan.entitlements)
     return EntitlementDecision(action, verdict, applied, reason, status)
+
+
+def decide_ingestion(
+    standing: BillingFacts | SnapshotGap,
+    mode: EnforcementMode,
+    received_at: datetime | None,
+    at: datetime,
+    periods: BillingPeriods = LAUNCH_PERIODS,
+) -> EntitlementDecision:
+    action = EntitlementAction.INGEST_TELEMETRY
+    applied = is_applied(action, mode)
+    if isinstance(standing, SnapshotGap):
+        return EntitlementDecision(
+            action, GAP_VERDICTS[action][standing], applied, GAP_REASONS[standing]
+        )
+    status = effective_status(standing, at, periods)
+    stopped_at = standing.stopped_at
+    if (
+        ACTION_TABLE[action][status] is Rule.DENY
+        and stopped_at is not None
+        and received_at is not None
+        and received_at >= stopped_at
+    ):
+        return EntitlementDecision(action, Verdict.DENY, applied, ReasonCode.BILLING_STATUS, status)
+    return EntitlementDecision(action, Verdict.ALLOW, applied, ReasonCode.ALLOWED, status)
 
 
 def decide_history_read(

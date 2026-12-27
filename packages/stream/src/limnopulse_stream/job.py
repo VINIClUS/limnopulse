@@ -15,7 +15,7 @@ from limnopulse_stream.checkpoints import prune_other_jobs
 from limnopulse_stream.function import IngestRecordFunction
 from limnopulse_stream.liveness import liveness_path, mark
 from limnopulse_stream.options import job_options, source_options
-from limnopulse_stream.settings import StreamSettings
+from limnopulse_stream.settings import StreamSettings, invalid_settings
 from limnopulse_workers.services.keyed_retry import record_key
 from limnopulse_workers.settings import WorkerSettings
 
@@ -71,8 +71,8 @@ def main() -> int:
     try:
         settings = StreamSettings()
         WorkerSettings()
-    except ValidationError:
-        logger.error("telemetry stream settings are invalid")
+    except ValidationError as error:
+        logger.error("telemetry stream settings are invalid: %s", invalid_settings(error))
         return EXIT_CONFIG
     if not settings.telemetry_stream_arn:
         logger.error("telemetry stream settings are invalid: no stream ARN")

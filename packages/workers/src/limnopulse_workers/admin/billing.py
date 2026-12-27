@@ -53,7 +53,7 @@ from limnopulse_workers.services.billing_recount import (
     UsageStore,
     compare_usage,
 )
-from limnopulse_workers.settings import dynamodb_client_kwargs
+from limnopulse_workers.settings import dynamodb_client_kwargs, invalid_setting_names
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -453,12 +453,18 @@ def main(
     settings: BillingWorkerSettings | None = None,
     dynamodb_client: Any = None,
     out: TextIO | None = None,
+    err: TextIO | None = None,
     clock: Clock = utc_now,
 ) -> int:
-    out = out or sys.stdout
+    out, err = out or sys.stdout, err or sys.stderr
     try:
         settings = settings or BillingWorkerSettings()
         client = dynamodb_client or boto3.client("dynamodb", **dynamodb_client_kwargs(settings))
+    except ValidationError as error:
+        out.write('{"error":"settings"}\n')
+        names = {"invalid_settings": invalid_setting_names(error)}
+        err.write(json.dumps(names, separators=(",", ":")) + "\n")
+        return EXIT_ERROR
     except Exception:
         out.write('{"error":"settings"}\n')
         return EXIT_ERROR

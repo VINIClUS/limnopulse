@@ -11,11 +11,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from limnopulse_stream import entry, liveness
 from limnopulse_stream.checkpoints import latest_checkpoint, latest_checkpoint_of, prune_other_jobs
 from limnopulse_stream.options import job_options, source_options
-from limnopulse_stream.settings import StreamSettings
+from limnopulse_stream.settings import StreamSettings, invalid_settings
+from limnopulse_workers.settings import WorkerSettings
 
 ARN = "arn:aws:kinesis:us-east-2:123456789012:stream/limnopulse-telemetry"
 
@@ -414,3 +416,58 @@ def test_any_other_invocation_runs_the_job(
     monkeypatch.setitem(sys.modules, "limnopulse_stream.job", job)
 
     assert entry.run(argv) == 7
+
+
+@pytest.mark.parametrize(
+    ("model", "overrides", "names"),
+    [
+        (WorkerSettings, {"billing_enforcement": "enforced"}, "BILLING_ENFORCEMENT"),
+        (StreamSettings, {"telemetry_stream_arn": "enforced"}, "TELEMETRY_STREAM_ARN"),
+        (StreamSettings, {"telemetry_stream_stall_after_seconds": 30}, "stall threshold"),
+    ],
+    ids=["enforcement", "arn", "whole-model"],
+)
+def test_the_refusal_of_a_setting_names_it_and_never_its_value(
+    model: type[WorkerSettings] | type[StreamSettings], overrides: dict[str, Any], names: str
+) -> None:
+    if "telemetry_stream_stall_after_seconds" in overrides:
+        overrides = {**overrides, "telemetry_stream_status_poll_seconds": 60}
+    with pytest.raises(ValidationError) as raised:
+        model(_env_file=None, **overrides)
+
+    message = invalid_settings(raised.value)
+
+    assert names in message
+    assert "enforced" not in message
+    assert "\n" not in message
+
+
+SUPPLIED = st.uuids().map(lambda value: f"supplied-{value}")
+LOCATIONS = st.lists(
+    st.from_regex(r"[a-z][a-z_]{0,20}", fullmatch=True) | st.integers(0, 99), max_size=4
+).map(tuple)
+KINDS = st.sampled_from(["int_parsing", "string_type", "missing", "bool_parsing"]) | st.from_regex(
+    r"[a-z][a-z ]{0,30}", fullmatch=True
+).map(lambda message: PydanticCustomError("refused", message))
+REFUSALS = st.lists(
+    st.builds(InitErrorDetails, type=KINDS, loc=LOCATIONS, input=SUPPLIED), min_size=1, max_size=6
+)
+
+
+@given(refusals=REFUSALS)
+def test_a_refusal_names_every_location_and_never_a_supplied_value(
+    refusals: list[InitErrorDetails],
+) -> None:
+    error = ValidationError.from_exception_data("Settings", refusals)
+
+    message = invalid_settings(error)
+
+    assert message == invalid_settings(ValidationError.from_exception_data("Settings", refusals))
+    parts = message.split("; ")
+    assert len(parts) == len(refusals)
+    for part, refusal, found in zip(parts, refusals, error.errors(), strict=True):
+        name = ".".join(str(step) for step in refusal["loc"]).upper()
+        assert part == (f"{name}: {found['msg']}" if name else found["msg"])
+    assert "supplied-" not in message
+    assert all(refusal["input"] not in message for refusal in refusals)
+    assert "\n" not in message

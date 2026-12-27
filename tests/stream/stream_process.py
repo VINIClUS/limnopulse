@@ -103,12 +103,13 @@ def job_environment(
     scratch: Path,
     initial_position: str,
     retry_attempts: int = 3,
+    enforcement: str = "",
 ) -> dict[str, str]:
     influx = influx_settings()
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("TELEMETRY_", "AWS_", "INFLUX", "DYNAMODB_", "SQS_"))
+        if not key.startswith(("TELEMETRY_", "AWS_", "INFLUX", "DYNAMODB_", "SQS_", "BILLING_"))
     }
     environment.update(
         {
@@ -134,6 +135,7 @@ def job_environment(
             "TELEMETRY_INGEST_RETRY_BASE_SECONDS": "1",
             "TELEMETRY_INGEST_RETRY_CAP_SECONDS": "2",
             "TELEMETRY_INGEST_RETRY_ATTEMPTS": str(retry_attempts),
+            "BILLING_ENFORCEMENT": enforcement,
             "INFLUXDB_URL": influx.url,
             "INFLUXDB_TOKEN": influx.token,
             "INFLUXDB_ORG": influx.org,

@@ -86,6 +86,7 @@ from tests.support.provider_ingress_world import (
     payload_bytes,
     provider_body,
 )
+from tests.support.suspension_world import open_gate
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 from tests.unit.test_trusted_mapping import with_mapping
 
@@ -183,6 +184,7 @@ class Stack:
                     capacity=1_000, per_minute=60_000, max_keys=100
                 ),
             ),
+            suspension=open_gate(),
             retry=RetryPolicy(),
         )
         return KeyedRetryQueue(

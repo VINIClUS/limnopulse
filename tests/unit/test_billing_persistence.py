@@ -73,7 +73,7 @@ from tests.support.billing_dynamo_kits import (
     DynamoWorld,
     subscribed,
 )
-from tests.support.billing_strategies import TENANT, day, days
+from tests.support.billing_strategies import TENANT, billing_facts, day, days
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 
 KEYS = BillingKeyBuilder()
@@ -818,3 +818,11 @@ async def test_a_changed_contract_plan_is_refused_on_read() -> None:
 async def test_a_page_of_tenants_needs_a_limit() -> None:
     with pytest.raises(ValueError):
         await _world().store().list_billed_tenants(cursor=None, limit=0)
+
+
+@given(billing_facts())
+def test_the_facts_of_a_stored_snapshot_round_trip(facts: BillingFacts) -> None:
+    snapshot = SNAPSHOT.model_copy(update={"facts": facts})
+    item = _through_dynamodb(adapter.entitlement_snapshot_to_item(snapshot))
+
+    assert adapter.billing_facts_from_item(item) == facts

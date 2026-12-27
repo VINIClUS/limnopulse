@@ -54,7 +54,12 @@ from limnopulse_workers.services.billing_reconciler import (
     TenantReconciler,
 )
 from limnopulse_workers.services.billing_recount import AuditOrigin, UsageRecounter
-from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
+from limnopulse_workers.settings import (
+    WorkerSettings,
+    dynamodb_client_kwargs,
+    invalid_setting_names,
+    sqs_client_kwargs,
+)
 
 logger = logging.getLogger("limnopulse.billing")
 
@@ -320,7 +325,11 @@ def main(argv: Sequence[str] = ()) -> int:
     try:
         settings = BillingWorkerSettings()
     except ValidationError as error:
-        logger.error("billing worker refused to start: %d invalid settings", error.error_count())
+        logger.error(
+            "billing worker refused to start: %d invalid settings: %s",
+            error.error_count(),
+            ", ".join(invalid_setting_names(error)),
+        )
         return EXIT_CONFIG
     if settings.app_env not in LOCAL_ENVIRONMENTS and not _has_own_credentials():
         logger.error("billing worker refused to start: its AWS credentials are empty")

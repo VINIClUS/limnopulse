@@ -36,7 +36,11 @@ from limnopulse_core.repositories.ingestion import (
 )
 from limnopulse_workers.adapters.dynamodb_ingest_state import DynamoIngestStateRepository
 from limnopulse_workers.adapters.dynamodb_quarantine import DynamoQuarantineRepository
-from limnopulse_workers.settings import WorkerSettings, kinesis_client_kwargs
+from limnopulse_workers.settings import (
+    WorkerSettings,
+    invalid_setting_names,
+    kinesis_client_kwargs,
+)
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -385,8 +389,9 @@ def main(
     err = err or sys.stderr
     try:
         settings = settings or WorkerSettings()
-    except ValidationError:
+    except ValidationError as error:
         _emit(out, {"error": "settings"})
+        _emit(err, {"invalid_settings": invalid_setting_names(error)})
         return EXIT_ERROR
     clock = clock or utc_now
     try:

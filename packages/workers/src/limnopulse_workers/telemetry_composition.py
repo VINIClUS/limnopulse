@@ -10,6 +10,7 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_entitlements import DynamoEntitlementReader
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -29,6 +30,7 @@ from limnopulse_workers.services.ingest_processor import (
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
 from limnopulse_workers.services.keyed_retry import KeyedRetryQueue
+from limnopulse_workers.services.suspension_gate import SuspensionGate
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_workers.settings import (
@@ -44,6 +46,7 @@ DYNAMODB_TOTAL_ATTEMPTS = 2
 S3_READ_TIMEOUT_SECONDS = 10
 S3_TOTAL_ATTEMPTS = 3
 INFLUX_TIMEOUT_SECONDS = 10
+SNAPSHOT_TIMEOUT_SECONDS = 1
 
 
 def build_ingest_queue(
@@ -87,6 +90,16 @@ def build_ingest_queue(
         bucket=settings.influxdb_bucket_raw,
         org=settings.influxdb_org,
     )
+    snapshots = client_factory(
+        "dynamodb",
+        **dynamodb_client_kwargs(settings),
+        config=Config(
+            connect_timeout=SNAPSHOT_TIMEOUT_SECONDS,
+            read_timeout=SNAPSHOT_TIMEOUT_SECONDS,
+            retries={"mode": "standard", "total_max_attempts": DYNAMODB_TOTAL_ATTEMPTS},
+        ),
+    )
+    _own(resources, snapshots)
     table = settings.dynamodb_domain_table
     devices = DynamoDeviceComponentRepository(table, dynamodb)
     integrations = DynamoIntegrationRepository(table, dynamodb)
@@ -126,6 +139,10 @@ def build_ingest_queue(
                 bindings=state,
             ),
             limiter=provider_integration_limiter(),
+        ),
+        suspension=SuspensionGate(
+            entitlements=DynamoEntitlementReader(table, snapshots),
+            mode=settings.billing_enforcement,
         ),
     )
     return KeyedRetryQueue(

@@ -1,9 +1,10 @@
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
+from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
@@ -29,6 +30,7 @@ class WorkerSettings(BaseSettings):
     telemetry_ingest_retry_base_seconds: int = Field(default=30, ge=1, le=900)
     telemetry_ingest_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
     telemetry_ingest_retry_attempts: int = Field(default=8, ge=1, le=32)
+    billing_enforcement: EnforcementMode = EnforcementMode.AUDIT
     telemetry_archive_bucket: str = ""
     telemetry_dead_letter_prefix: str = Field(default="deadletter/", pattern=r"^[a-z0-9-]+/$")
     telemetry_archive_prefix: str = Field(default="raw/", pattern=r"^[a-z0-9-]+/$")
@@ -49,6 +51,13 @@ class WorkerSettings(BaseSettings):
     )
     aws_iot_reconcile_interval_seconds: int = Field(default=3_600, ge=300, le=86_400)
     aws_iot_reconcile_deadline_seconds: int = Field(default=300, ge=30, le=3_600)
+
+    @field_validator("billing_enforcement", mode="before")
+    @classmethod
+    def read_blank_enforcement_as_audit(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or EnforcementMode.AUDIT
+        return value
 
     @model_validator(mode="after")
     def validate_retry_base_within_cap(self) -> "WorkerSettings":
@@ -84,6 +93,14 @@ class WorkerSettings(BaseSettings):
         if self.app_env == "prod" and self.environment_name == "local":
             raise ValueError("ENVIRONMENT_NAME must name the deployment environment in prod")
         return self
+
+
+def invalid_setting_names(error: ValidationError) -> list[str]:
+    names = {
+        str(found["loc"][0]).upper() if found["loc"] else found["msg"].removeprefix("Value error, ")
+        for found in error.errors()
+    }
+    return sorted(names)
 
 
 def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:

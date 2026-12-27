@@ -392,6 +392,17 @@ def test_main_refuses_unknown_arguments_and_invalid_settings(
     assert entrypoint.main([]) == entrypoint.EXIT_CONFIG
 
 
+def test_the_refusal_to_start_names_the_invalid_setting_and_not_its_value(
+    isolated: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    isolated.setenv("BILLING_ENFORCEMENT", "Zq9-never-echoed")
+
+    assert entrypoint.main([]) == entrypoint.EXIT_CONFIG
+
+    assert "1 invalid settings: BILLING_ENFORCEMENT" in caplog.text
+    assert "Zq9-never-echoed" not in caplog.text
+
+
 def test_main_refuses_production_without_its_own_credentials(
     isolated: pytest.MonkeyPatch,
 ) -> None:

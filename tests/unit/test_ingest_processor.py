@@ -102,6 +102,7 @@ from tests.support.provider_ingress_world import (
     provider_body,
 )
 from tests.support.provider_ingress_world import reading as provider_reading
+from tests.support.suspension_world import open_gate
 
 pytestmark = pytest.mark.asyncio
 
@@ -314,6 +315,7 @@ async def make_world(
             limiter=DeviceIntegrationRateLimiter(capacity=1_000, per_minute=60_000, max_keys=100),
             monotonic=SteppingClock(),
         ),
+        suspension=open_gate(),
         retry=RetryPolicy(base=BASE, cap=CAP, random=random),
     )
     return World(subject, repos, writer, pipeline, metrics, processor, events)
