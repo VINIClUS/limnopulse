@@ -899,6 +899,32 @@ async def test_an_operator_settles_a_payment_on_an_expired_subscription(
     assert await _only(world, customer) == healthy
 
 
+@given(
+    pay=st.sampled_from(EXPIRED_PAYMENTS),
+    other=st.dictionaries(
+        st.text(min_size=1, max_size=40).filter(lambda key: key != "billing_settled"),
+        st.text(max_size=20),
+        max_size=3,
+    ),
+    mark=st.none() | st.sampled_from(["", " ", "\t\n"]) | st.text(max_size=20),
+)
+def test_only_a_mark_that_is_not_blank_settles_a_payment(
+    pay: Callable[[StripeWorld, str], str], other: dict[str, str], mark: str | None
+) -> None:
+    async def read() -> bool:
+        world = StripeWorld()
+        customer, healthy = await _expired_beside_a_healthy_one(world)
+        paid = world.stub.objects[pay(world, customer)]
+        paid["metadata"] = other if mark is None else {**other, "billing_settled": mark}
+        try:
+            return await _only(world, customer) == healthy
+        except BillingProviderError as error:
+            assert error.code is BillingProviderErrorCode.PAYMENT_ON_EXPIRED_SUBSCRIPTION
+            return False
+
+    assert asyncio.run(read()) is bool(mark and mark.strip())
+
+
 @pytest.mark.parametrize("marked", ["pi_in_sub_b_0", "pi_b_2", "in_sub_b_0"])
 @pytest.mark.asyncio
 async def test_an_unsettled_payment_beside_a_settled_one_is_never_hidden(
