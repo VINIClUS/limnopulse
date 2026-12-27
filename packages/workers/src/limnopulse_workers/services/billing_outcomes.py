@@ -32,7 +32,7 @@ class RecountResult(StrEnum):
 
 class EventCategory(StrEnum):
     PROCESSED = "processed"
-    DUPLICATE = "duplicate"
+    ALREADY_PROCESSED = "already_processed"
     UNMAPPED = "unmapped"
     INCONSISTENT = "inconsistent"
     PROVIDER_REFUSED = "provider_refused"

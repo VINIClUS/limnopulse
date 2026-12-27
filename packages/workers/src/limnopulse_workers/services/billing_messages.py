@@ -118,7 +118,7 @@ class BillingEventProcessor:
     async def _handle(self, event: BillingEvent, receive_count: int) -> MessageDecision:
         receipt = await self._receive(event)
         if receipt.status is ProviderEventStatus.PROCESSED:
-            return delete(EventCategory.DUPLICATE)
+            return delete(EventCategory.ALREADY_PROCESSED)
         if event.customer_id is None:
             return await self._fail(receipt, "customer_missing", EventCategory.UNMAPPED)
         tenant_id = await self._customers.find_customer_tenant(

@@ -72,7 +72,7 @@ async def test_a_processed_event_is_deleted_without_a_retrieval() -> None:
 
     decision = await deliver(current, receive_count=2)
 
-    assert decision == MessageDecision(DELETED, EventCategory.DUPLICATE)
+    assert decision == MessageDecision(DELETED, EventCategory.ALREADY_PROCESSED)
     assert (current.probe.calls, current.account.version) == (calls, version)
 
 
