@@ -326,3 +326,39 @@ def test_redacted_validation_route_drops_input_and_context() -> None:
     detail = response.json()["detail"]
     assert {item["type"] for item in detail} == {"int_parsing", "extra_forbidden"}
     assert all("input" not in item and "ctx" not in item for item in detail)
+
+
+class _Inner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = 0
+
+
+class _Outer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inner: _Inner
+    items: list[_Inner]
+
+
+def test_redacted_validation_route_hides_unknown_fields_at_any_depth() -> None:
+    router = APIRouter(route_class=_RedactedValidationRoute)
+
+    @router.post("/nested")
+    def nested(body: _Outer) -> None:
+        return None
+
+    app = FastAPI()
+    app.include_router(router)
+
+    response = TestClient(app).post(
+        "/nested",
+        json={"inner": {"cus_nested": "zq9x"}, "items": [{}, {"cus_listed": "zq9x"}]},
+    )
+
+    assert response.status_code == 422
+    assert "cus_" not in response.text and "zq9x" not in response.text
+    assert [item["loc"] for item in response.json()["detail"]] == [
+        ["body", "inner"],
+        ["body", "items", 1],
+    ]

@@ -134,6 +134,38 @@ def test_the_client_cannot_choose_a_price_a_customer_or_an_address(
     assert world.provider.opened == []
 
 
+@pytest.mark.parametrize("operation", ["checkout", "plan_change_preview", "plan_change"])
+def test_the_name_of_an_unknown_field_is_not_echoed(operation: str, world: BillingWorld) -> None:
+    path, body = MUTATIONS[operation]
+
+    status, answer = world.ask("POST", path, {**body, "cus_SENTINEL": 1})
+
+    assert status == 422
+    assert [error["loc"] for error in answer["detail"]] == [["body"]]
+    assert "cus_SENTINEL" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize(
+    ("operation", "field"),
+    [
+        ("checkout", "plan_key"),
+        ("checkout", "success_path"),
+        ("plan_change_preview", "plan_key"),
+        ("plan_change", "plan_key"),
+    ],
+)
+def test_a_wrong_value_names_its_field_and_is_not_echoed(
+    operation: str, field: str, world: BillingWorld
+) -> None:
+    path, body = MUTATIONS[operation]
+
+    status, answer = world.ask("POST", path, {**body, field: "SENTINEL"})
+
+    assert status == 422
+    assert [error["loc"] for error in answer["detail"]] == [["body", field]]
+    assert "SENTINEL" not in json.dumps(answer)
+
+
 @pytest.mark.parametrize("code", list(BillingProviderErrorCode))
 def test_a_provider_failure_never_shows_its_text(
     code: BillingProviderErrorCode, world: BillingWorld

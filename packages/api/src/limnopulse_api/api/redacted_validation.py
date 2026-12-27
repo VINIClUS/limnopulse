@@ -20,6 +20,9 @@ class _RedactedValidationRoute(APIRoute):
                     {key: value for key, value in error.items() if key not in {"input", "ctx"}}
                     for error in exc.errors()
                 ]
+                for error in errors:
+                    if error["type"] == "extra_forbidden":
+                        error["loc"] = error["loc"][:-1]
                 raise RequestValidationError(errors) from None
 
         return redacted_handler
