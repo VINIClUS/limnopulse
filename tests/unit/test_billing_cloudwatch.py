@@ -17,6 +17,7 @@ from limnopulse_workers import billing as entrypoint
 from limnopulse_workers.billing_cloudwatch import MetricsNamespace, PassMetricsPublisher
 from limnopulse_workers.billing_metrics import StructuredLogBillingMetrics
 from limnopulse_workers.services.billing_outcomes import PassResult
+from tests.support.billing_notice_stages import InMemoryNoticeOutbox
 from tests.support.billing_strategies import TENANT, invoice, subscription
 from tests.support.billing_worker_world import BillingWorkerWorld, billing_event, queue_message
 
@@ -150,6 +151,57 @@ def test_the_client_has_short_timeouts_and_two_attempts(world: BillingWorkerWorl
     config = configs["cloudwatch"]
     assert (config.connect_timeout, config.read_timeout) == (3, 5)
     assert config.retries == {"mode": "standard", "total_max_attempts": 2}
+
+
+def test_the_client_uses_the_region_of_the_settings_and_no_endpoint(
+    world: BillingWorkerWorld,
+) -> None:
+    asked: dict[str, dict[str, Any]] = {}
+
+    def factory(service: str, **options: Any) -> Any:
+        asked[service] = options
+        return local_client(service)
+
+    entrypoint.build_worker(
+        settings(billing_metrics_namespace="Limnopulse/Workers", aws_region="eu-west-3"),
+        provider=None,
+        client_factory=factory,
+    )
+
+    assert asked["cloudwatch"]["region_name"] == "eu-west-3"
+    assert "endpoint_url" not in asked["cloudwatch"]
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_reaches_nobody_goes_out_with_the_pass(
+    world: BillingWorkerWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        entrypoint, "DynamoBillingNoticeOutbox", lambda *_, **__: InMemoryNoticeOutbox()
+    )
+    world.show(
+        subscription(
+            invoice(0, InvoiceState.PAID, first=True, period_end=30, settled=1),
+            invoice(1, failed=True, period_end=60, due=30),
+        )
+    )
+    world.at_day(31)
+    cloudwatch = CloudWatch()
+
+    def factory(service: str, **options: Any) -> Any:
+        return cloudwatch if service == "cloudwatch" else local_client(service)
+
+    worker = entrypoint.build_worker(
+        settings(billing_metrics_namespace="Limnopulse/Workers", billing_enforcement="enforce"),
+        provider=world.provider,
+        client_factory=factory,
+        clock=world.clock,
+    )
+
+    assert await worker._run_pass() is PassResult.COMPLETED
+    await sent_calls(cloudwatch, 1)
+
+    assert cloudwatch.sent()[("BillingNoticesUndelivered", None)] == 1
 
 
 @pytest.mark.asyncio
