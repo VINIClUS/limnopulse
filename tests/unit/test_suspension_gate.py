@@ -95,6 +95,7 @@ def assert_no_trace(world: ProviderWorld) -> None:
     assert store.component_states == {}
     assert store.device_states == {}
     assert store.connector_health == {}
+    assert store.resolution_horizons == {}
 
 
 async def gate_admission(
@@ -264,6 +265,31 @@ async def test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_onc
     assert accepted.category is IngressFailureCategory.PROCESSED
     assert repeated.category is IngressFailureCategory.DUPLICATE
     assert counters(world) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_reading_stays_a_duplicate_during_a_stop() -> None:
+    world = await world_of(ENFORCE)
+    record = ingress_record(body())
+    accepted = await world.processor.process(record)
+    world.entitlements.snapshot = standing(BillingStatus.SUSPENDED, RECEIVED)
+    repeated = await world.processor.process(record)
+
+    assert accepted.category is IngressFailureCategory.PROCESSED
+    assert repeated.category is IngressFailureCategory.DUPLICATE
+    assert counters(world) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_that_the_fence_refuses_never_reaches_the_gate() -> None:
+    world = await world_of(ENFORCE, standing(BillingStatus.SUSPENDED, RECEIVED))
+    replay = envelope(replay=True, provider_key="mqtt_direct", external_identity_hash="0" * 64)
+
+    decision = await world.processor.process(ingress_record(replay.to_json()))
+
+    assert decision.category is not IngressFailureCategory.REJECTED
+    assert world.entitlements.reads == []
+    assert counters(world) == (0, 0)
 
 
 @pytest.mark.asyncio
@@ -439,6 +465,7 @@ def test_the_composition_hands_the_enforcement_setting_to_the_gate(mode: Enforce
     assert isinstance(queue.processor, IngestMessageProcessor)
     gate = queue.processor.suspension
     assert gate.mode is mode
+    assert 0 < gate.read_seconds <= 2.0
     assert isinstance(gate.entitlements, DynamoEntitlementReader)
 
 

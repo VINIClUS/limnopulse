@@ -26,6 +26,15 @@ from limnopulse_stream.options import job_options
 from limnopulse_stream.settings import StreamSettings
 from limnopulse_workers.services.keyed_retry import record_key
 from limnopulse_workers.services.suspension_gate import Admission, SuspensionGate
+from tests.support.ingestion_contract_kits import RECEIVED, envelope
+from tests.support.provider_ingress_world import (
+    MQTT_IDENTITY_HASH,
+    NOW,
+    ingress_record,
+    make_provider_world,
+    provider_body,
+    reading,
+)
 from tests.support.suspension_world import FakeEntitlements, standing
 
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
@@ -554,6 +563,42 @@ def test_a_failed_read_takes_the_retry_of_the_spec_and_a_missing_snapshot_admits
 
     assert asyncio.run(admission(FakeEntitlements(error=RuntimeError()))) is Admission.RETRY
     assert asyncio.run(admission(FakeEntitlements())) is Admission.ADMIT
+
+
+@pytest.mark.parametrize("request_name", sorted(SPEC_RECEIVED_AT))
+def test_the_processor_drops_retries_and_writes_as_the_spec_says(request_name: str) -> None:
+    match = re.search(r"^StopInstant == (\d+)$", spec_text(), flags=re.MULTILINE)
+    assert match is not None
+    stop, received = int(match.group(1)), SPEC_RECEIVED_AT[request_name]
+
+    async def run() -> None:
+        body = provider_body({"observations": [reading(sequence=1)]})
+        failed = await make_provider_world(enforcement=EnforcementMode.ENFORCE)
+        failed.entitlements.error = RuntimeError()
+        retried = await failed.processor.process(ingress_record(body))
+        assert retried.action is IngressRecordAction.RETRY
+        assert failed.writer.points == [] and failed.store.completions == {}
+
+        world = await make_provider_world(enforcement=EnforcementMode.ENFORCE)
+        world.clock[0] = NOW + timedelta(days=2)
+        world.entitlements.snapshot = standing(
+            BillingStatus.SUSPENDED, RECEIVED + timedelta(seconds=stop - received)
+        )
+        decided = await world.processor.process(ingress_record(body))
+        assert decided.action is IngressRecordAction.DONE
+        assert bool(world.writer.points) == (received < stop)
+        assert bool(world.store.completions) == (received < stop)
+
+        replay = envelope(
+            replay=True, provider_key="mqtt_direct", external_identity_hash=MQTT_IDENTITY_HASH
+        )
+        world.entitlements.snapshot = standing(
+            BillingStatus.SUSPENDED, RECEIVED + timedelta(seconds=stop - received)
+        )
+        replayed = await world.processor.process(ingress_record(replay.to_json()))
+        assert (replayed.category is IngressFailureCategory.REJECTED) == (received >= stop)
+
+    asyncio.run(run())
 
 
 def test_the_drop_precedes_every_write_of_the_processor() -> None:
