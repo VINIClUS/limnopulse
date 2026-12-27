@@ -8,8 +8,8 @@ from urllib.parse import urlsplit
 import pytest
 import stripe
 
-from limnopulse_core.adapters.stripe_billing import CheckoutState, StripeBillingProvider
-from limnopulse_core.repositories.billing import PlanChangeRequest
+from limnopulse_core.adapters.stripe_billing import StripeBillingProvider
+from limnopulse_core.repositories.billing import CheckoutState, PlanChangeRequest
 from tests.support.billing_contract_kits import BILLING_PROVIDER_CONTRACT
 from tests.support.billing_strategies import DAY_ZERO, day, invoice
 from tests.support.stripe_stub import API_VERSION, StripeStub, StubTransport, route_of
