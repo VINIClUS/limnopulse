@@ -36,6 +36,7 @@ WORKER_ONLY_EXCEPTIONS = {
     "sqs_endpoint_url",
     "environment_name",
     "provisioning_commands_queue_url",
+    "billing_events_queue_url",
 }
 
 
