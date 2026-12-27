@@ -131,7 +131,8 @@ the practices, and each runs as a blocking job in `verify.yml`.
   TLC runner `scripts/dev/tlc.sh`. Every `formal/tla/expect-fail` config must
   produce exactly the violation named on its first line. It then runs
   `tests/formal`: TLA+ conformance tests and the z3 device-policy proof. TLC
-  needs Java on `PATH`.
+  needs Java on `PATH`. `TLC_JOBS` sets how many configs run at once: 1 by
+  default, 4 in CI.
 
 
 Leave rollout variables unset for the normal test command so each test can

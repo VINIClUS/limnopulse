@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import stat
 import subprocess
+import time
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +150,7 @@ def test_formal_job_blocks_and_caches_the_pinned_tla2tools_jar() -> None:
         assert "continue-on-error" not in step
     assert _actions(job) == FORMAL_JOB_ACTIONS
     assert [step["run"] for step in job["steps"] if "run" in step] == ["make formal"]
+    assert job["env"] == {"TLC_JOBS": "4"}
 
     java = _step(job, "actions/setup-java")["with"]
     assert java["distribution"] == "temurin"
@@ -370,6 +375,227 @@ def test_tlc_runner_requires_a_clean_completion_for_passing_configs(
 
     assert result.returncode != 0
     assert "Spec.Variant" in result.stderr
+
+
+def _verdicts(result: subprocess.CompletedProcess[str]) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return sorted(line for line in lines if line.startswith(("tlc: PASS", "tlc: FAIL")))
+
+
+@pytest.mark.parametrize("jobs", ["1", "2", "4", "99"])
+def test_tlc_runner_judges_every_config_whatever_the_number_of_jobs(
+    tmp_path: Path, jobs: str
+) -> None:
+    cfgs = {
+        "Spec.Slow.cfg": ("", CLEAN_RUN),
+        "Spec.Broken.cfg": ("", INVARIANT_VIOLATED),
+        "expect-fail/Spec.Small.cfg": ("\\* expect: Small\n", INVARIANT_VIOLATED),
+        "expect-fail/Spec.Reaches.cfg": ("\\* expect: Reaches\n", ACTION_VIOLATED),
+        "expect-fail/Spec.Broken.cfg": ("", CLEAN_RUN),
+    }
+    tla_dir = _scripted_tlc(tmp_path, cfgs)
+
+    result = _run_tlc(tla_dir, {**_scripted_toolchain(tmp_path), "TLC_JOBS": jobs})
+
+    assert result.returncode == 1
+    assert [verdict.split(" (")[0] for verdict in _verdicts(result)] == [
+        "tlc: FAIL Spec.Broken",
+        "tlc: FAIL expect-fail.Spec.Broken",
+        "tlc: FAIL expect-fail.Spec.Reaches",
+        "tlc: PASS Spec",
+        "tlc: PASS Spec.Slow",
+        "tlc: PASS expect-fail.Spec.Small",
+    ]
+    assert "tlc: 3 config(s) failed:" in result.stderr
+
+
+@pytest.mark.parametrize(("jobs", "together"), [(None, 1), ("1", 1), ("3", 3)])
+def test_tlc_runner_runs_as_many_configs_at_once_as_it_is_told(
+    tmp_path: Path, jobs: str | None, together: int
+) -> None:
+    names = [f"Spec.V{number}.cfg" for number in range(5)]
+    tla_dir = _scripted_tlc(tmp_path, dict.fromkeys(names, ("", CLEAN_RUN)))
+    env = _scripted_toolchain(tmp_path)
+    env.pop("TLC_JOBS", None)
+    running, seen = tmp_path / "running", tmp_path / "seen"
+    running.mkdir()
+    (tmp_path / "bin/java").write_text(
+        FAKE_JAVA.replace(
+            'cat "${cfg}.out"',
+            f'mark="{running}/$$"\n: > "$mark"\nsleep 0.3\nls "{running}" | wc -l >> "{seen}"\n'
+            'sleep 0.1\nrm "$mark"\ncat "${cfg}.out"',
+        ),
+        encoding="utf-8",
+    )
+
+    result = _run_tlc(tla_dir, env if jobs is None else {**env, "TLC_JOBS": jobs})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "tlc: all 6 config(s) passed" in result.stdout
+    assert max(int(count) for count in seen.read_text(encoding="utf-8").split()) == together
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "two", "1 2", "100"])
+def test_tlc_runner_refuses_a_wrong_number_of_jobs(tmp_path: Path, jobs: str) -> None:
+    env, calls = _fake_toolchain(tmp_path)
+    tla_dir = _scripted_tlc(tmp_path, {})
+
+    result = _run_tlc(tla_dir, {**env, "TLC_JOBS": jobs})
+
+    assert result.returncode == 1
+    assert "TLC_JOBS" in result.stderr
+    assert not calls.exists()
+
+
+@contextlib.contextmanager
+def _tlc_in_its_own_group(
+    tla_dir: Path, env: dict[str, str], stdout: int = subprocess.DEVNULL
+) -> Iterator[subprocess.Popen[bytes]]:
+    runner = subprocess.Popen(
+        ["bash", str(TLC_SCRIPT), str(tla_dir)],
+        cwd=ROOT,
+        env=env,
+        stdout=stdout,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        yield runner
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(runner.pid, signal.SIGKILL)
+        runner.wait()
+        if runner.stdout is not None:
+            runner.stdout.close()
+
+
+def _alive_in_group(group: int) -> list[int]:
+    alive = []
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = entry.read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        if int(fields[2]) == group and fields[0] not in ("Z", "X"):
+            alive.append(int(entry.parent.name))
+    return alive
+
+
+def test_tlc_runner_fails_a_killed_model_checker_and_judges_the_others(tmp_path: Path) -> None:
+    names = ["expect-fail/Spec.Early.cfg", "expect-fail/Spec.Killed.cfg"]
+    tla_dir = _scripted_tlc(tmp_path, dict.fromkeys(names, ("", INVARIANT_VIOLATED)))
+    env = {**_scripted_toolchain(tmp_path), "TLC_JOBS": "4"}
+    dying, judging = tmp_path / "dying", tmp_path / "judging"
+    (tmp_path / "bin/java").write_text(
+        FAKE_JAVA.replace(
+            'cat "${cfg}.out"',
+            f'case "$cfg" in *Killed*)\n  echo $$ > "{dying}"\n'
+            f'  tries=0\n  while [ ! -e "{judging}" ] && [ "$tries" -lt 250 ]; do\n'
+            "    tries=$((tries + 1))\n    sleep 0.02\n  done\n  kill -KILL $$;;\nesac\n"
+            'cat "${cfg}.out"',
+        ),
+        encoding="utf-8",
+    )
+    logs = tmp_path / "logs"
+    (tmp_path / "bin/cat").write_text(
+        f'#!/bin/sh\ncase "$1" in *.log) echo >> "{logs}";; esac\n'
+        f'case "$1:$(wc -l < "{logs}" 2>/dev/null)" in *.log:2)\n  : > "{judging}"\n  tries=0\n'
+        f'  while [ ! -s "{dying}" ] || [ -e "/proc/$(/bin/cat "{dying}")" ]; do\n'
+        '    tries=$((tries + 1))\n    [ "$tries" -lt 250 ] || break\n    sleep 0.02\n  done;;\n'
+        'esac\nexec /bin/cat "$@"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "bin/cat").chmod(0o755)
+
+    result = _run_tlc(tla_dir, env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert [verdict.split(" (")[0] for verdict in _verdicts(result)] == [
+        "tlc: FAIL expect-fail.Spec.Killed",
+        "tlc: PASS Spec",
+        "tlc: PASS expect-fail.Spec.Early",
+    ]
+    assert "tlc: FAIL expect-fail.Spec.Killed (exit 137, " in result.stderr
+    assert "tlc: 1 config(s) failed: expect-fail.Spec.Killed\n" in result.stderr
+
+
+def test_tlc_runner_names_every_failure_and_prints_the_log_of_tlc(tmp_path: Path) -> None:
+    broken = ("", (12, "Error: Invariant OnlyInTheLog is violated.\n"))
+    tla_dir = _scripted_tlc(tmp_path, {"Spec.Broken.cfg": broken, "Spec.Wrong.cfg": broken})
+
+    result = _run_tlc(tla_dir, _scripted_toolchain(tmp_path))
+
+    assert result.returncode == 1
+    assert "tlc: 2 config(s) failed: Spec.Broken Spec.Wrong\n" in result.stderr
+    assert result.stdout.count("Error: Invariant OnlyInTheLog is violated.") == 2
+
+
+def test_tlc_runner_removes_its_run_directory(tmp_path: Path) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {})
+    run_root = tmp_path / "run-root"
+
+    result = _run_tlc(tla_dir, {**_scripted_toolchain(tmp_path), "RUNNER_TEMP": str(run_root)})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list(run_root.iterdir())
+
+
+def test_tlc_runner_runs_four_configs_at_once(tmp_path: Path) -> None:
+    names = [f"Spec.V{number}.cfg" for number in range(3)]
+    tla_dir = _scripted_tlc(tmp_path, dict.fromkeys(names, ("", CLEAN_RUN)))
+    env = {**_scripted_toolchain(tmp_path), "TLC_JOBS": "4"}
+    running = tmp_path / "running"
+    running.mkdir()
+    (tmp_path / "bin/java").write_text(
+        FAKE_JAVA.replace(
+            'cat "${cfg}.out"',
+            f': > "{running}/$$"\ntries=0\nwhile [ "$(ls "{running}" | wc -l)" -lt 4 ]; do\n'
+            '  tries=$((tries + 1))\n  [ "$tries" -lt 200 ] || exit 1\n  sleep 0.05\ndone\n'
+            'cat "${cfg}.out"',
+        ),
+        encoding="utf-8",
+    )
+
+    result = _run_tlc(tla_dir, env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_tlc_runner_stopped_right_after_a_launch_ends_and_cleans_up(tmp_path: Path) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"Spec.Variant.cfg": ("", CLEAN_RUN)})
+    run_root = tmp_path / "run-root"
+    env = {**_scripted_toolchain(tmp_path), "TLC_JOBS": "2", "RUNNER_TEMP": str(run_root)}
+    (tmp_path / "bin/java").write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+
+    for delay in [0, 0.0002, 0.0005, 0.001, 0.002, 0.003, 0.005] * 3:
+        with _tlc_in_its_own_group(tla_dir, env, stdout=subprocess.PIPE) as runner:
+            assert runner.stdout is not None
+            assert runner.stdout.readline().startswith(b"tlc: START ")
+            time.sleep(delay)
+            runner.terminate()
+            assert runner.wait(timeout=10) != 0
+            assert not _alive_in_group(runner.pid)
+            assert not list(run_root.iterdir())
+
+
+def test_a_stopped_tlc_runner_leaves_no_model_checker_behind(tmp_path: Path) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"Spec.Variant.cfg": ("", CLEAN_RUN)})
+    env = {**_scripted_toolchain(tmp_path), "TLC_JOBS": "2"}
+    started = tmp_path / "started"
+    (tmp_path / "bin/java").write_text(
+        f'#!/bin/sh\necho $$ >> "{started}"\nexec sleep 30\n', encoding="utf-8"
+    )
+    with _tlc_in_its_own_group(tla_dir, env) as runner:
+        deadline = time.monotonic() + 20
+        while not started.exists() or len(started.read_text(encoding="utf-8").split()) < 2:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        runner.terminate()
+        runner.wait(timeout=10)
+
+    pids = [int(pid) for pid in started.read_text(encoding="utf-8").split()]
+    assert runner.returncode != 0
+    assert not [pid for pid in pids if Path(f"/proc/{pid}").exists()]
 
 
 @pytest.mark.parametrize("header", ["\\* expect:\n", "\\* expect: Not-An-Identifier\n"])
