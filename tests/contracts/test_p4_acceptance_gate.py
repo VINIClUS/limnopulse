@@ -237,6 +237,13 @@ def test_the_deferred_clauses_name_who_owns_the_rest() -> None:
         assert rule in owners
 
 
+def test_a_proof_in_another_repository_names_its_file() -> None:
+    outside = [clause.also_proven_in for clause in ALL_CLAUSES if clause.also_proven_in]
+    assert outside
+    for proof in outside:
+        assert re.fullmatch(r"limnopulse-(infra|gitops): tests/[\w/]+\.py", proof)
+
+
 def test_the_gates_that_run_the_proofs_are_required() -> None:
     workflow: dict[str, Any] = yaml.load(
         (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8"),
