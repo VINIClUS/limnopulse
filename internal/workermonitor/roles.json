@@ -202,6 +202,45 @@
         "strategy": "Recreate",
         "termination_grace_seconds": 90
       }
+    },
+    {
+      "alarms": [
+        "queue-age",
+        "queue-depth",
+        "queue-dlq"
+      ],
+      "enable_variable": "billing_worker_enabled",
+      "entrypoint": "python -m limnopulse_workers.billing",
+      "iam_principal": "billing_worker",
+      "lifecycle": "python",
+      "liveness_file": "/tmp/limnopulse-billing.liveness",
+      "name": "billing-worker",
+      "queues": [
+        {
+          "access": "consume",
+          "queue": "billing_events"
+        }
+      ],
+      "unit_health": "none",
+      "unit_health_reason": "the Deployment probe and the billing-events queue age, depth and DLQ alarms observe this role",
+      "work": "billing provider events and the periodic reconciliation \u2192 billing facts and usage counters",
+      "workload": {
+        "command": [
+          "python",
+          "-m",
+          "limnopulse_workers.billing"
+        ],
+        "healthcheck": [
+          "python",
+          "-m",
+          "limnopulse_workers.billing",
+          "healthcheck"
+        ],
+        "image": "python-workers",
+        "kind": "Deployment",
+        "strategy": "Recreate",
+        "termination_grace_seconds": 90
+      }
     }
   ],
   "schema_version": 1,

@@ -3,6 +3,7 @@ import re
 
 import pytest
 
+from limnopulse_workers import billing_liveness
 from tests.support.worker_roles import (
     ADR_ROLES,
     EXIT_CODES,
@@ -83,13 +84,20 @@ def test_the_evaluator_and_relay_are_every_minute_cronjobs(table):
 
 
 @pytest.mark.parametrize(
-    ("name", "module", "image", "grace"),
+    ("name", "module", "image", "grace", "stamp"),
     (
-        ("telemetry-stream", "limnopulse_stream", "telemetry-stream", 60),
-        ("aws-iot-provisioning", "limnopulse_workers.aws_iot_provisioning", "python-workers", 90),
+        ("telemetry-stream", "limnopulse_stream", "telemetry-stream", 60, "telemetry-stream"),
+        (
+            "aws-iot-provisioning",
+            "limnopulse_workers.aws_iot_provisioning",
+            "python-workers",
+            90,
+            "aws-iot-provisioning",
+        ),
+        ("billing-worker", "limnopulse_workers.billing", "python-workers", 90, "billing"),
     ),
 )
-def test_the_python_roles_are_recreate_deployments(table, name, module, image, grace):
+def test_the_python_roles_are_recreate_deployments(table, name, module, image, grace, stamp):
     role = roles_by_name(table)[name]
     command = ["python", "-m", module]
     assert role["entrypoint"] == " ".join(command)
@@ -101,8 +109,23 @@ def test_the_python_roles_are_recreate_deployments(table, name, module, image, g
         "termination_grace_seconds": grace,
         "strategy": "Recreate",
     }
-    assert role["liveness_file"] == f"/tmp/limnopulse-{name}.liveness"
+    assert role["liveness_file"] == f"/tmp/limnopulse-{stamp}.liveness"
     assert role["unit_health"] == "none"
+
+
+def test_the_billing_worker_consumes_only_its_queue_under_its_own_principal(table):
+    role = roles_by_name(table)["billing-worker"]
+
+    assert role["iam_principal"] == "billing_worker"
+    assert role["enable_variable"] == "billing_worker_enabled"
+    assert role["queues"] == [{"queue": "billing_events", "access": "consume"}]
+    assert role["alarms"] == ["queue-age", "queue-depth", "queue-dlq"]
+
+
+def test_the_billing_worker_stamps_the_liveness_file_of_its_role(table):
+    role = roles_by_name(table)["billing-worker"]
+
+    assert role["liveness_file"] == f"/tmp/{billing_liveness.LIVENESS_FILE_NAME}"
 
 
 def test_the_cli_role_has_no_workload(table):

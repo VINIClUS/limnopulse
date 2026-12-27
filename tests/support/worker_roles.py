@@ -17,6 +17,7 @@ ADR_ROLES = (
     "limnopulse-admin",
     "telemetry-stream",
     "aws-iot-provisioning",
+    "billing-worker",
 )
 EXIT_CODES = {
     "success": 0,
