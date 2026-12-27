@@ -4,7 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, status
 
 from limnopulse_api.api.dependencies import require_tenant_role
 from limnopulse_api.api.v2.dependencies import SiteAssetRepositoryDep
-from limnopulse_api.api.v2.schemas.common import V2_ERROR_RESPONSES, IdempotencyKeyHeader
+from limnopulse_api.api.v2.schemas.common import (
+    V2_ERROR_RESPONSES,
+    V2_QUOTA_RESPONSES,
+    IdempotencyKeyHeader,
+)
 from limnopulse_api.api.v2.schemas.sites import (
     SITE_ID_PATTERN,
     SiteCreate,
@@ -36,7 +40,7 @@ async def list_sites(
     "",
     response_model=SiteResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=V2_ERROR_RESPONSES,
+    responses={**V2_QUOTA_RESPONSES, **V2_ERROR_RESPONSES},
 )
 async def create_site(
     tenant_id: str,

@@ -27,6 +27,7 @@ from limnopulse_core.domain.telemetry_v2 import (
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT, flux_string_literal
 from limnopulse_core.domain.v2_common import format_utc_timestamp
 from limnopulse_core.repositories.telemetry_v2 import (
+    SUMMARY_PERIODS,
     MetricSummaryStatistics,
     ObservationSelector,
     ObservationSummary,
@@ -38,7 +39,6 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _NANOSECONDS_PER_MICROSECOND = 1000
 _SELECTOR_TAGS = {"asset": "asset_id", "component": "component_id", "device": "device_id"}
 _SUMMARY_INTERVALS = {"24h": "5m", "7d": "1h", "30d": "1h"}
-_SUMMARY_PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
 _SUMMARY_STATISTICS = ("mean", "min", "max")
 _PIVOT = '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")'
 _WITHOUT_REPLAY = f"""  |> filter(fn: (r) => r["quality_flags_json"] !~ /"{QualityFlag.REPLAY}"/)"""
@@ -185,7 +185,7 @@ class InfluxObservationReader:
         require_canonical_id(asset_id, "ast")
         scope = _summary_scope(metric_keys)
         interval = _SUMMARY_INTERVALS[period]
-        start = now - _SUMMARY_PERIODS[period]
+        start = now - SUMMARY_PERIODS[period]
         lines = [
             f"data = from(bucket: {flux_string_literal(self.bucket)})",
             f"  |> range(start: {_flux_time(start)}, stop: {_flux_time(now)})",

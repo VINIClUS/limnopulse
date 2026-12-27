@@ -21,7 +21,7 @@ from limnopulse_api.adapters.novu import (
 from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
-from limnopulse_api.main import _COGNITO_CONFIG, create_app
+from limnopulse_api.main import _COGNITO_CONFIG, _DYNAMODB_CONFIG, create_app
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
@@ -188,6 +188,7 @@ def test_app_lifespan_wires_runtime_dependencies(monkeypatch) -> None:
             {
                 "service_name": "dynamodb",
                 "region_name": "us-east-1",
+                "config": _DYNAMODB_CONFIG,
                 "endpoint_url": "http://localhost:8000",
                 "aws_access_key_id": "local",
                 "aws_secret_access_key": "local",
@@ -374,6 +375,7 @@ def test_app_lifespan_uses_dev_identity_verifier_without_cognito_client(monkeypa
             {
                 "service_name": "dynamodb",
                 "region_name": "us-east-1",
+                "config": _DYNAMODB_CONFIG,
                 "endpoint_url": "http://localhost:8000",
                 "aws_access_key_id": "local",
                 "aws_secret_access_key": "local",

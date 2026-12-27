@@ -5,6 +5,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs, aws_client_kwargs
+from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     telemetry_max_limit: int = Field(default=1_000, ge=1, le=10_000)
     jwks_cache_ttl_seconds: int = Field(default=43_200, ge=21_600, le=86_400)
     membership_cache_ttl_seconds: int = Field(default=120, ge=60, le=300)
+    billing_enforcement: EnforcementMode = EnforcementMode.AUDIT
     novu_secret_key: SecretStr | None = None
     novu_application_identifier: str | None = None
 
@@ -44,6 +46,13 @@ class Settings(BaseSettings):
     def strip_blank_notification_settings(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip() or None
+        return value
+
+    @field_validator("billing_enforcement", mode="before")
+    @classmethod
+    def read_blank_enforcement_as_audit(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or EnforcementMode.AUDIT
         return value
 
     @model_validator(mode="after")

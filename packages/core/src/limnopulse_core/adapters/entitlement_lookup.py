@@ -3,8 +3,6 @@ import logging
 from collections.abc import Sequence
 from typing import Protocol
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from limnopulse_core.domain.billing import EnforcementMode, UsageCounter
 from limnopulse_core.domain.entitlement_decisions import (
     EntitlementDecision,
@@ -21,7 +19,6 @@ from limnopulse_core.repositories.billing import (
 )
 
 LOOKUP_SECONDS = 2.0
-UNREADABLE = (BotoCoreError, ClientError, KeyError, TypeError, ValueError, TimeoutError)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +27,10 @@ class EntitlementStore(EntitlementReader, PlanVersionRepository, Protocol): ...
 
 
 class QuotaStore(EntitlementStore, UsageCounterRepository, Protocol): ...
+
+
+def _log_unreadable(tenant_id: str, exc: Exception) -> None:
+    _LOGGER.warning("entitlements unreadable tenant=%s error=%s", tenant_id, type(exc).__name__)
 
 
 async def _tenant_entitlements(
@@ -48,7 +49,8 @@ async def look_up_entitlements(
     try:
         async with asyncio.timeout(LOOKUP_SECONDS):
             return await _tenant_entitlements(store, tenant_id, consistent=consistent)
-    except UNREADABLE:
+    except Exception as exc:
+        _log_unreadable(tenant_id, exc)
         return SnapshotGap.UNAVAILABLE
 
 
@@ -64,7 +66,8 @@ async def look_up_usage(
                 dimension: await store.get_usage_counter(tenant_id, dimension)
                 for dimension in dimensions
             }
-    except UNREADABLE:
+    except Exception as exc:
+        _log_unreadable(tenant_id, exc)
         return SnapshotGap.UNAVAILABLE, {}
 
 
