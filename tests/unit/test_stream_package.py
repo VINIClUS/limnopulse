@@ -15,7 +15,8 @@ from pydantic import ValidationError
 from limnopulse_stream import entry, liveness
 from limnopulse_stream.checkpoints import latest_checkpoint, latest_checkpoint_of, prune_other_jobs
 from limnopulse_stream.options import job_options, source_options
-from limnopulse_stream.settings import StreamSettings
+from limnopulse_stream.settings import StreamSettings, invalid_settings
+from limnopulse_workers.settings import WorkerSettings
 
 ARN = "arn:aws:kinesis:us-east-2:123456789012:stream/limnopulse-telemetry"
 
@@ -414,3 +415,27 @@ def test_any_other_invocation_runs_the_job(
     monkeypatch.setitem(sys.modules, "limnopulse_stream.job", job)
 
     assert entry.run(argv) == 7
+
+
+@pytest.mark.parametrize(
+    ("model", "overrides", "names"),
+    [
+        (WorkerSettings, {"billing_enforcement": "enforced"}, "BILLING_ENFORCEMENT"),
+        (StreamSettings, {"telemetry_stream_arn": "enforced"}, "TELEMETRY_STREAM_ARN"),
+        (StreamSettings, {"telemetry_stream_stall_after_seconds": 30}, "stall threshold"),
+    ],
+    ids=["enforcement", "arn", "whole-model"],
+)
+def test_the_refusal_of_a_setting_names_it_and_never_its_value(
+    model: type[WorkerSettings] | type[StreamSettings], overrides: dict[str, Any], names: str
+) -> None:
+    if "telemetry_stream_stall_after_seconds" in overrides:
+        overrides = {**overrides, "telemetry_stream_status_poll_seconds": 60}
+    with pytest.raises(ValidationError) as raised:
+        model(_env_file=None, **overrides)
+
+    message = invalid_settings(raised.value)
+
+    assert names in message
+    assert "enforced" not in message
+    assert "\n" not in message

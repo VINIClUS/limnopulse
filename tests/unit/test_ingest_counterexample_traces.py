@@ -60,6 +60,7 @@ from tests.support.provider_ingress_world import (
     provider_body,
 )
 from tests.support.provider_ingress_world import reading as provider_reading
+from tests.support.suspension_world import open_gate
 
 pytestmark = pytest.mark.asyncio
 
@@ -144,6 +145,7 @@ async def fake_world() -> TraceWorld:
     writer = RecordingWriter()
     processor = IngestMessageProcessor(
         provider=build_provider_ingress(subject, repos),
+        suspension=open_gate(),
         mapping=subject.mapping,
         pipeline=TelemetryPipeline(
             normalizer=TelemetryNormalizer(components=repos, deployments=repos, clock=lambda: NOW),
@@ -195,6 +197,7 @@ async def dynamo_world() -> TraceWorld:
     writer = RecordingWriter()
     processor = IngestMessageProcessor(
         provider=build_provider_ingress(subject, repos),
+        suspension=open_gate(),
         mapping=subject.mapping,
         pipeline=TelemetryPipeline(
             normalizer=TelemetryNormalizer(

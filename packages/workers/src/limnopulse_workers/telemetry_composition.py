@@ -10,6 +10,7 @@ from influxdb_client.client.write_api import SYNCHRONOUS
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
 from limnopulse_core.adapters.dynamodb_deployments import DynamoDeploymentRepository
 from limnopulse_core.adapters.dynamodb_devices_v2 import DynamoDeviceComponentRepository
+from limnopulse_core.adapters.dynamodb_entitlements import DynamoEntitlementReader
 from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepository
 from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
@@ -29,6 +30,7 @@ from limnopulse_workers.services.ingest_processor import (
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
 from limnopulse_workers.services.keyed_retry import KeyedRetryQueue
+from limnopulse_workers.services.suspension_gate import SuspensionGate
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_workers.settings import (
@@ -126,6 +128,10 @@ def build_ingest_queue(
                 bindings=state,
             ),
             limiter=provider_integration_limiter(),
+        ),
+        suspension=SuspensionGate(
+            entitlements=DynamoEntitlementReader(table, dynamodb),
+            mode=settings.billing_enforcement,
         ),
     )
     return KeyedRetryQueue(

@@ -50,6 +50,7 @@ from limnopulse_core.repositories.ingestion import (
     TrustedMapping,
 )
 from limnopulse_workers.services.ingest_state import RecordedOutcome
+from limnopulse_workers.services.suspension_gate import Admission, SuspensionGate
 from limnopulse_workers.services.telemetry_pipeline import PipelineOutcome
 
 logger = logging.getLogger("limnopulse.telemetry.ingest")
@@ -176,6 +177,7 @@ class IngestMessageProcessor:
         metrics: TelemetryMetrics,
         clock: Callable[[], datetime],
         provider: ProviderIngress,
+        suspension: SuspensionGate,
         retry: RetryPolicy | None = None,
     ) -> None:
         self.mapping = mapping
@@ -186,6 +188,7 @@ class IngestMessageProcessor:
         self.clock = clock
         self.retry = retry or RetryPolicy()
         self.provider = provider
+        self.suspension = suspension
 
     async def process(self, record: IngressRecord) -> RecordDecision:
         verdict = await self._categorize(record)
@@ -306,6 +309,14 @@ class IngestMessageProcessor:
         attempt: int,
         certificate: CertificateGuard | None,
     ) -> _Verdict:
+        admission = await self.suspension.admission(
+            trusted.context.tenant_id, received_at=envelope.received_at, at=self.clock()
+        )
+        if admission is Admission.DROP:
+            self._increment("ingress_suspension_dropped_total")
+            return _Verdict(_Category.REJECTED)
+        if admission is Admission.RETRY:
+            return _Verdict(_Category.STORE_UNAVAILABLE)
         await self.state.advance_horizons(envelope)
         started = self.clock()
         try:
@@ -321,6 +332,8 @@ class IngestMessageProcessor:
         )
         if recorded.result is IngressAcceptanceResult.ACCEPTED:
             self._emit_processed(outcome, recorded.events, duration)
+            if admission is Admission.WOULD_DROP:
+                self._increment("ingress_suspension_would_drop_total")
             return _Verdict(_Category.PROCESSED)
         if recorded.result is IngressAcceptanceResult.ALREADY_COMPLETED:
             return _Verdict(_Category.DUPLICATE)

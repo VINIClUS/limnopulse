@@ -4,9 +4,12 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from limnopulse_core.adapters.aws_clients import aws_client_kwargs
+from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_workers.admin import telemetry_quarantine, telemetry_replay
 from limnopulse_workers.settings import WorkerSettings, dynamodb_client_kwargs, sqs_client_kwargs
 
@@ -28,6 +31,7 @@ WORKER_FIELDS: dict[str, tuple[Any, int | None, int | None]] = {
     "telemetry_ingest_retry_base_seconds": (30, 1, 900),
     "telemetry_ingest_retry_cap_seconds": (900, 1, 43_200),
     "telemetry_ingest_retry_attempts": (8, 1, 32),
+    "billing_enforcement": (EnforcementMode.AUDIT, None, None),
     "telemetry_archive_bucket": ("", None, None),
     "telemetry_dead_letter_prefix": ("deadletter/", None, None),
     "telemetry_archive_prefix": ("raw/", None, None),
@@ -104,6 +108,7 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
             "telemetry_archive_prefix": ("archive-raw/", "archive-raw/"),
         }.get(name, ("value-from-env", "value-from-env")),
         type(None): ("http://127.0.0.1:1", "http://127.0.0.1:1"),
+        EnforcementMode: ("enforce", EnforcementMode.ENFORCE),
     }[type(default)]
     if name == "telemetry_ingest_retry_cap_seconds":
         monkeypatch.setenv("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "7")
@@ -124,6 +129,22 @@ def test_fields_read_their_exact_env_names(monkeypatch: pytest.MonkeyPatch, name
     monkeypatch.setenv(name.upper(), raw)
 
     assert getattr(_settings(), name) == expected
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "audit"])
+def test_an_unset_or_blank_enforcement_is_audit(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("BILLING_ENFORCEMENT", value)
+
+    assert _settings().billing_enforcement is EnforcementMode.AUDIT
+
+
+@given(st.text().filter(lambda text: text.strip() not in {"", "audit", "enforce"}))
+def test_an_unknown_enforcement_is_refused_and_never_means_enforce(value: str) -> None:
+    with pytest.raises(ValidationError, match="billing_enforcement"):
+        _settings(billing_enforcement=value)
 
 
 def test_app_env_accepts_only_the_known_environments() -> None:

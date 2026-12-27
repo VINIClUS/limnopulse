@@ -1274,6 +1274,8 @@ INGEST_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
     "ingress_sequence_events_total": {"event": _values(SequenceEvent)},
     "ingress_write_failures_total": {"retryable": frozenset({"true", "false"})},
     "ingress_normalization_duration_seconds": {},
+    "ingress_suspension_dropped_total": {},
+    "ingress_suspension_would_drop_total": {},
     "ingress_dead_lettered_total": {"category": _values(IngressFailureCategory)},
     "ingress_dead_letter_write_failures_total": {"category": _values(IngressFailureCategory)},
     "ingress_replayed_total": {"result": frozenset({"replayed", "skipped", "failed"})},

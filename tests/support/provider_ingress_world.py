@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from limnopulse_core.adapters.aws_iot_naming import AwsIotThingNaming
+from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.domain.device_credentials import CredentialStatus
 from limnopulse_core.domain.ingestion import (
     MQTT_DIRECT_PROVIDER_KEY,
@@ -27,6 +28,7 @@ from limnopulse_workers.services.ingest_processor import (
     RetryPolicy,
 )
 from limnopulse_workers.services.ingest_state import IngestStateService
+from limnopulse_workers.services.suspension_gate import SuspensionGate
 from limnopulse_workers.services.telemetry_normalizer import TelemetryNormalizer
 from limnopulse_workers.services.telemetry_pipeline import TelemetryPipeline
 from limnopulse_workers.telemetry_ingest_limits import DeviceIntegrationRateLimiter
@@ -54,6 +56,7 @@ from tests.support.ingestion_fakes import (
     KitSubject,
     RecordingTelemetryMetrics,
 )
+from tests.support.suspension_world import FakeEntitlements
 
 ENVIRONMENT = "test"
 NAMING = AwsIotThingNaming(ENVIRONMENT)
@@ -186,6 +189,7 @@ class ProviderWorld:
     mapping: ProviderIngressMapping
     processor: IngestMessageProcessor
     monotonic: SteppingClock
+    entitlements: FakeEntitlements
     clock: list[datetime] = field(default_factory=lambda: [NOW])
 
     @property
@@ -250,7 +254,9 @@ async def make_provider_world(
     per_minute: int = 60_000,
     with_binding: bool = True,
     production_fence: bool = False,
+    enforcement: EnforcementMode = EnforcementMode.AUDIT,
 ) -> ProviderWorld:
+    entitlements = FakeEntitlements()
     subject = KitSubject(
         mapping=lambda s: FakeTrustedMapping(s.store),
         quarantine=lambda s: FakeQuarantineRepository(s.store),
@@ -304,9 +310,12 @@ async def make_provider_world(
             ),
             monotonic=monotonic,
         ),
+        suspension=SuspensionGate(entitlements, enforcement),
         retry=RetryPolicy(base=30, cap=900, random=random),
     )
-    world = ProviderWorld(subject, repos, writer, metrics, mapping, processor, monotonic, clock)
+    world = ProviderWorld(
+        subject, repos, writer, metrics, mapping, processor, monotonic, entitlements, clock
+    )
     if with_binding:
         world.set_binding()
     return world
