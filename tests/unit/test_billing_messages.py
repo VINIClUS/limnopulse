@@ -20,7 +20,7 @@ from limnopulse_workers.services.billing_messages import (
     MessageDecision,
     RetrySchedule,
 )
-from limnopulse_workers.services.billing_outcomes import EventCategory
+from limnopulse_workers.services.billing_outcomes import EventCategory, EvidenceUnavailable
 from tests.support.billing_strategies import TENANT, day, invoice, subscription
 from tests.support.billing_worker_world import BillingWorkerWorld, billing_event, queue_message
 
@@ -244,3 +244,70 @@ def test_a_retry_waits_within_its_cap(receive_count: int, chance: float) -> None
     decision = schedule.retry(EventCategory.CONFLICT, receive_count)
 
     assert 1 <= decision.seconds <= min(900, 30 * 2 ** (receive_count - 1))
+
+
+@pytest.mark.parametrize(
+    ("error", "category", "result"),
+    [
+        (RuntimeError("boom"), EventCategory.UNEXPECTED, "failed"),
+        (
+            EvidenceUnavailable("outage", retryable=True),
+            EventCategory.PROVIDER_UNAVAILABLE,
+            "provider_retryable",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_failure_that_is_not_permanent_keeps_the_message(
+    error: Exception, category: EventCategory, result: str
+) -> None:
+    current = world()
+    before = current.account
+
+    def fail() -> None:
+        raise error
+
+    current.probe.before = fail
+
+    decision = await deliver(current)
+    await current.billing_pass().run()
+
+    assert (decision.action, decision.category) == (MessageAction.RETRY, category)
+    assert receipt(current).status is ProviderEventStatus.RECEIVED
+    assert current.metrics.labelled("billing_tenants_reconciled_total", "result") == [result]
+    assert current.account == before
+
+
+@pytest.mark.asyncio
+async def test_an_event_older_than_the_recorded_retrieval_stays_in_the_queue() -> None:
+    current = world()
+    await deliver(current)
+    current.advance(minutes=-2)
+
+    decision = await deliver(current, 2)
+
+    assert (decision.action, decision.category) == (MessageAction.RETRY, EventCategory.CONFLICT)
+    assert receipt(current, 2).status is ProviderEventStatus.RECEIVED
+
+    current.advance(minutes=4)
+    assert (await deliver(current, 2)).category is EventCategory.PROCESSED
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_that_is_contended_and_still_open_keeps_the_message() -> None:
+    current = world()
+    settle = current.store.settle_event_receipt
+    failures = [ConflictError("another write holds the same item")]
+
+    async def contended(wanted: ExternalProviderEventReceipt) -> None:
+        if failures:
+            raise failures.pop()
+        await settle(wanted)
+
+    current.store.settle_event_receipt = contended  # type: ignore[method-assign]
+
+    decision = await deliver(current)
+
+    assert (decision.action, decision.category) == (MessageAction.RETRY, EventCategory.CONFLICT)
+    assert receipt(current).status is ProviderEventStatus.RECEIVED
+    assert (await deliver(current, receive_count=2)).category is EventCategory.PROCESSED

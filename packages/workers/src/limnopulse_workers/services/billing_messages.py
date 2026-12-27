@@ -94,6 +94,10 @@ class BillingEventProcessor:
         self._metrics.record("billing_events_total", category=decision.category.value)
         return decision
 
+    def abandon(self, receive_count: int) -> MessageDecision:
+        self._metrics.record("billing_events_total", category=EventCategory.UNEXPECTED.value)
+        return self.retry.retry(EventCategory.UNEXPECTED, receive_count)
+
     async def _decide(self, message: WorkQueueMessage) -> MessageDecision:
         try:
             event = parse_billing_event(message.body)
@@ -133,6 +137,8 @@ class BillingEventProcessor:
             if failure.retryable:
                 return self.retry.retry(EventCategory.PROVIDER_UNAVAILABLE, receive_count)
             return await self._fail(receipt, failure.code, EventCategory.PROVIDER_REFUSED)
+        if outcome.result is TenantResult.SUPERSEDED:
+            return self.retry.retry(EventCategory.CONFLICT, receive_count)
         code = INCONSISTENT_RESULTS.get(outcome.result)
         if code is not None or outcome.account is None:
             return await self._fail(receipt, code or "account_missing", EventCategory.INCONSISTENT)

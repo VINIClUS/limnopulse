@@ -70,6 +70,7 @@ class BillingPass:
         self._page_size = page_size
         self._cursor: str | None = None
         self._oldest: datetime | None = None
+        self._unread = 0
 
     async def run(self) -> PassResult:
         try:
@@ -101,8 +102,10 @@ class BillingPass:
         if self._oldest is not None:
             age = max((self._clock() - self._oldest).total_seconds(), 0.0)
         self._metrics.record("billing_oldest_reconciliation_age_seconds", age)
+        self._metrics.record("billing_unread_accounts", self._unread)
         self._cursor = None
         self._oldest = None
+        self._unread = 0
 
     async def _visit(self, tenant_id: str) -> None:
         outcome = await self._reconcile(tenant_id)
@@ -132,6 +135,7 @@ class BillingPass:
             try:
                 account = await self._accounts.get_billing_account(tenant_id)
             except Exception as error:
+                self._unread += 1
                 logger.warning(
                     "billing account not read: tenant_id=%s (%s)", tenant_id, type(error).__name__
                 )

@@ -31,6 +31,7 @@ BILLING_METRICS: Mapping[str, Mapping[str, frozenset[str]]] = {
     "billing_duplicate_subscriptions_total": {},
     "billing_passes_total": {"result": _values(PassResult)},
     "billing_oldest_reconciliation_age_seconds": {},
+    "billing_unread_accounts": {},
 }
 
 

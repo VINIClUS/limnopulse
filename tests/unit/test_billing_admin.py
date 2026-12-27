@@ -91,7 +91,7 @@ async def test_a_backfill_is_a_dry_run_unless_it_is_applied(tmp_path: Path) -> N
     assert code == 0
     assert snapshot_of(store) == ({}, {}, {}, {})
     assert [line["result"] for line in lines[:2]] == ["opened", "opened"]
-    assert lines[-1]["apply"] is False
+    assert {line["apply"] for line in lines} == {False}
 
 
 @pytest.mark.asyncio
@@ -111,6 +111,8 @@ async def test_an_applied_backfill_opens_grandfathered_accounts_and_counts(tmp_p
     assert len(store.counters) == 2 * len(COUNTED_DIMENSIONS)
     actors = {(event.actor_type.value, event.actor_id) for event in store.audits.values()}
     assert actors == {("operator", "ana")}
+    opened = [e.tenant_id for e in store.audits.values() if e.action == "billing.account_opened"]
+    assert sorted(opened) == ["a", "b"]
 
 
 @pytest.mark.asyncio
@@ -169,7 +171,12 @@ async def test_a_tenant_that_does_not_exist_is_not_billed(tmp_path: Path) -> Non
 
     assert code == billing.EXIT_PARTIAL
     assert set(store.accounts) == {"a"}
-    assert lines[1] == {"tenant_id": "typo", "result": "unknown_tenant", "usage": {}}
+    assert lines[1] == {
+        "tenant_id": "typo",
+        "apply": True,
+        "result": "unknown_tenant",
+        "usage": {},
+    }
 
 
 @pytest.mark.asyncio
@@ -523,3 +530,70 @@ def test_the_entry_point_reads_the_tables_of_the_settings(tmp_path: Path) -> Non
     assert code == billing.EXIT_PARTIAL
     first, *_ = (json.loads(line) for line in out.getvalue().splitlines())
     assert first["failures"][:3] == ["missing_registration", "missing_account", "missing_snapshot"]
+
+
+@pytest.mark.asyncio
+async def test_a_counter_that_never_settles_fails_the_backfill(tmp_path: Path) -> None:
+    store, path = store_with("a"), inventory(tmp_path, "a")
+    measure = store.measure_usage
+
+    async def move(tenant_id: str, dimension: QuotaDimension) -> UsageMeasurement:
+        measured = await measure(tenant_id, dimension)
+        if dimension is DEVICES:
+            await store.change(tenant_id, dimension, 1)
+        return measured
+
+    store.measure_usage = move  # type: ignore[method-assign]
+
+    code, lines = await backfill(store, path, "--apply")
+
+    assert lines[0]["usage"][DEVICES.value] == "conflict"
+    assert (code, lines[0]["result"], lines[-1]["failed"]) == (billing.EXIT_PARTIAL, "failed", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_counter_that_never_settles_fails_the_preflight(tmp_path: Path) -> None:
+    store, path = await ready(tmp_path, "a")
+    measure = store.measure_usage
+
+    async def move(tenant_id: str, dimension: QuotaDimension) -> UsageMeasurement:
+        measured = await measure(tenant_id, dimension)
+        if dimension is DEVICES:
+            await store.change(tenant_id, dimension, 1)
+            return UsageMeasurement(measured.counter, 99)
+        return measured
+
+    store.measure_usage = move  # type: ignore[method-assign]
+
+    _, lines = await preflight(store, path)
+
+    assert lines[0]["failures"] == ["devices_unstable"]
+
+
+@pytest.mark.asyncio
+async def test_a_preflight_reads_every_page_of_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = await ready(tmp_path, "a", "b", "c")
+    monkeypatch.setattr(billing, "REGISTRY_PAGE_SIZE", 1)
+
+    _, lines = await preflight(store, inventory(tmp_path, "a", "b"))
+
+    assert [line["tenant_id"] for line in lines[:-1]] == ["a", "b", "c"]
+    assert [line["failures"] for line in lines[:-1]] == [[], [], []]
+    assert lines[-1]["not_in_inventory"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_in_grace_would_lose_service(tmp_path: Path) -> None:
+    store, path = await ready(tmp_path, "a")
+    paid = invoice(0, InvoiceState.PAID, first=True, period_end=3, settled=0)
+    owed = invoice(1, failed=True, period_end=33, due=3)
+    account = trial_account()
+    for number, invoices in ((0, (paid,)), (3, (paid, owed))):
+        account = reconcile(account, evidence(number, subscription(*invoices)), day(number))
+    store.add_account(account.model_copy(update={"tenant_id": "a"}))
+
+    _, lines = await preflight(store, path)
+
+    assert (lines[0]["status"], lines[0]["would_lose_service"]) == ("grace", ["grace"])

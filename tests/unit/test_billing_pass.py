@@ -1,3 +1,6 @@
+import asyncio
+from typing import Any
+
 import pytest
 
 from limnopulse_core.domain.billing import (
@@ -16,6 +19,7 @@ from tests.support.billing_worker_world import BillingWorkerWorld
 PAID = subscription(invoice(0, InvoiceState.PAID, first=True, period_end=30, settled=1))
 RESULTS = "billing_tenants_reconciled_total"
 AGE = "billing_oldest_reconciliation_age_seconds"
+UNREAD = "billing_unread_accounts"
 
 
 def tenant(name: str, customer: str | None = None) -> BillingAccount:
@@ -155,3 +159,64 @@ async def test_a_stop_in_a_pass_uses_objects_of_that_pass() -> None:
 
     assert [found.retrieved_at for found in seen] == [day(40)]
     assert world.account.facts.stopped_at == day(40)
+
+
+@pytest.mark.parametrize("hangs", ["retrieve_evidence", "measure_usage"])
+@pytest.mark.asyncio
+async def test_a_tenant_that_hangs_does_not_hold_the_pass(hangs: str) -> None:
+    world = crowd("tenant-2")
+    target = world.probe if hangs == "retrieve_evidence" else world.store
+    real = getattr(target, hangs)
+
+    async def first_tenant_hangs(*args: Any) -> Any:
+        if args[0] in (CUSTOMER, TENANT):
+            await asyncio.sleep(60)
+        return await real(*args)
+
+    setattr(target, hangs, first_tenant_hangs)
+
+    async with asyncio.timeout(20):
+        result = await world.billing_pass(tenant_deadline_seconds=0.5).run()
+
+    assert result is PassResult.COMPLETED
+    assert ("tenant-2", QuotaDimension.DEVICES) in world.store.counters
+
+
+@pytest.mark.asyncio
+async def test_the_age_starts_again_in_each_round() -> None:
+    world = crowd()
+    current = world.billing_pass()
+    await current.run()
+    customers = dict(world.provider.customers)
+    world.provider.customers.clear()
+    world.at_day(9)
+    await current.run()
+    world.provider.customers.update(customers)
+    world.at_day(10)
+
+    await current.run()
+
+    assert world.metrics.values(AGE) == [0, 7 * 86_400, 0]
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_cannot_be_read_is_counted_and_hides_no_age() -> None:
+    world = crowd("tenant-2", "tenant-3")
+    current = world.billing_pass()
+    await current.run()
+    world.provider.customers.clear()
+    world.at_day(9)
+    read, broken = world.store.get_billing_account, {"tenant-2", "tenant-3"}
+
+    async def fail(tenant_id: str) -> BillingAccount | None:
+        if tenant_id in broken:
+            raise RuntimeError("the record is broken")
+        return await read(tenant_id)
+
+    world.store.get_billing_account = fail  # type: ignore[method-assign]
+    await current.run()
+    broken.clear()
+    await current.run()
+
+    assert world.metrics.values(AGE) == [0, 7 * 86_400, 7 * 86_400]
+    assert world.metrics.values(UNREAD) == [0, 2, 0]

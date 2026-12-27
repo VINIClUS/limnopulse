@@ -224,7 +224,9 @@ async def _backfill(args: argparse.Namespace, context: _Context) -> int:
         if RecountResult.CONFLICT.value in usage.values():
             result = "failed"
         counts[result] += 1
-        context.emit({"tenant_id": tenant_id, "result": result, "usage": usage})
+        context.emit(
+            {"tenant_id": tenant_id, "apply": args.apply, "result": result, "usage": usage}
+        )
     context.emit({"command": "backfill", "apply": args.apply, "tenants": len(tenants), **counts})
     return EXIT_PARTIAL if counts["failed"] or counts["unknown_tenant"] else EXIT_OK
 

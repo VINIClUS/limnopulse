@@ -13,9 +13,10 @@ from typing import Any
 
 import boto3
 import pytest
+from pydantic import ValidationError
 
 from limnopulse_core.core.errors import WorkQueueError
-from limnopulse_core.domain.billing import InvoiceState
+from limnopulse_core.domain.billing import InvoiceState, ProviderEvidence
 from limnopulse_core.domain.work_queue import WorkQueueMessage
 from limnopulse_workers import billing as entrypoint
 from limnopulse_workers import billing_liveness
@@ -23,16 +24,21 @@ from limnopulse_workers.aws_iot_provisioning_liveness import EXIT_UNHEALTHY, Liv
 from limnopulse_workers.billing_loop import BillingLoopConfig, BillingWorkerLoop, EventLane
 from limnopulse_workers.billing_metrics import BILLING_METRICS, StructuredLogBillingMetrics
 from limnopulse_workers.services.billing_messages import (
+    BillingEventProcessor,
     MessageDecision,
     RetrySchedule,
     delete,
     park,
 )
 from limnopulse_workers.services.billing_outcomes import EventCategory, PassResult
-from limnopulse_workers.services.billing_reconciler import SAVE_ALLOWANCE, SAVE_TIMEOUT_SECONDS
+from limnopulse_workers.services.billing_reconciler import (
+    EVIDENCE_MAX_AGE,
+    SAVE_ALLOWANCE,
+    SAVE_TIMEOUT_SECONDS,
+)
 from limnopulse_workers.settings import WorkerSettings
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
-from tests.support.billing_worker_world import BillingWorkerWorld, billing_event
+from tests.support.billing_worker_world import BillingWorkerWorld, billing_event, queue_message
 
 ROOT = Path(__file__).resolve().parents[2]
 RETRY = RetrySchedule(base=30, cap=900, random=lambda: 1.0)
@@ -104,6 +110,11 @@ class Scripted:
     def __init__(self, decide: Callable[[WorkQueueMessage], Awaitable[MessageDecision]]) -> None:
         self.retry = RETRY
         self.process = decide
+        self.abandoned = 0
+
+    def abandon(self, receive_count: int) -> MessageDecision:
+        self.abandoned += 1
+        return self.retry.retry(EventCategory.UNEXPECTED, receive_count)
 
 
 async def processed(_: WorkQueueMessage) -> MessageDecision:
@@ -293,6 +304,7 @@ async def test_a_partial_pass_continues_at_once_and_a_complete_one_waits() -> No
         {"visibility_seconds": 0},
         {"drain_seconds": 0},
         {"pass_interval_seconds": 0},
+        {"catch_up_seconds": 0},
     ],
 )
 def test_a_wrong_loop_configuration_is_refused(overrides: dict[str, float]) -> None:
@@ -515,3 +527,178 @@ def test_a_complete_configuration_turns_the_provider_and_the_events_on(
     assert seen == [(True, False)]
     assert "provider=on events=on" in caplog.text
     assert "sk_test_worker" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_stop_lets_a_short_message_finish() -> None:
+    queue, started, stop = Queue("short"), asyncio.Event(), asyncio.Event()
+
+    async def short(_: WorkQueueMessage) -> MessageDecision:
+        started.set()
+        await asyncio.sleep(0.05)
+        return delete(EventCategory.PROCESSED)
+
+    running = asyncio.ensure_future(loop(queue, short, config=config(drain_seconds=2.0)).run(stop))
+    await started.wait()
+    stop.set()
+    await asyncio.wait_for(running, 3)
+
+    assert queue.deleted == ["short"]
+
+
+@pytest.mark.parametrize(("event_seconds", "handled"), [(0.0, 12), (25.0, 3)])
+@pytest.mark.asyncio
+async def test_a_partial_pass_lets_the_events_catch_up(event_seconds: float, handled: int) -> None:
+    clock, before_each_pass = [0.0], []
+    queue = Queue(*(f"event-{number}" for number in range(12)))
+
+    async def slice_of_a_pass() -> PassResult:
+        before_each_pass.append(len(queue.deleted))
+        clock[0] += 300.0
+        return PassResult.PARTIAL
+
+    async def event(_: WorkQueueMessage) -> MessageDecision:
+        clock[0] += event_seconds
+        return delete(EventCategory.PROCESSED)
+
+    worker = loop(
+        queue,
+        event,
+        run_pass=slice_of_a_pass,
+        monotonic=lambda: clock[0],
+        config=config(max_messages=1),
+    )
+    await run_until(worker, lambda: len(before_each_pass) >= 3)
+
+    assert before_each_pass[:2] == [0, handled]
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_hits_the_deadline_is_counted() -> None:
+    world = BillingWorkerWorld()
+
+    class Hanging:
+        async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
+            await asyncio.sleep(60)
+            raise AssertionError("unreachable")
+
+    world.source = Hanging()
+    queue = Queue(billing_event().to_json())
+    worker = BillingWorkerLoop(
+        lane=EventLane(queue, world.processor()),
+        run_pass=completed,
+        config=config(processing_deadline_seconds=0.05, drain_seconds=2.0),
+    )
+
+    await run_until(worker, lambda: len(queue.hidden) >= 1)
+
+    counted = world.metrics.labelled("billing_events_total", "category")
+    retried = [seconds for _, seconds in queue.hidden if seconds > 0]
+    assert retried
+    assert counted == ["unexpected"] * len(retried)
+
+
+@pytest.mark.parametrize(
+    "name", ["billing_processing_deadline_seconds", "billing_tenant_deadline_seconds"]
+)
+def test_a_deadline_ends_before_its_evidence_is_too_old(name: str) -> None:
+    longest = int((EVIDENCE_MAX_AGE - SAVE_ALLOWANCE).total_seconds())
+
+    assert getattr(settings(**{name: longest}), name) == 240
+    with pytest.raises(ValidationError):
+        settings(**{name: longest + 1})
+
+
+@pytest.mark.asyncio
+async def test_the_event_lane_is_composed_from_the_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = BillingWorkerWorld()
+    monkeypatch.setattr(entrypoint, "DynamoBillingRepository", lambda *_, **__: world.store)
+    worker = entrypoint.build_worker(
+        settings(
+            billing_events_queue_url="http://q",
+            billing_retry_base_seconds=7,
+            billing_retry_cap_seconds=70,
+            billing_visibility_seconds=150,
+        ),
+        provider=world.provider,
+        client_factory=client,
+        clock=world.clock,
+    )
+    world.at_day(15)
+
+    assert worker.lane is not None
+    assert isinstance(worker.lane.processor, BillingEventProcessor)
+    retry = worker.lane.processor.retry
+    assert (retry.base, retry.cap) == (7, 70)
+    assert worker.config.visibility_seconds == 150
+    await worker.lane.processor.process(queue_message(billing_event().to_json()))
+    (audit,) = world.store.audits.values()
+    assert audit.source == "billing_worker.event"
+
+
+def test_a_loop_that_stops_marking_is_cancelled_by_the_watchdog(
+    isolated: pytest.MonkeyPatch,
+) -> None:
+    cancelled: list[bool] = []
+    build = entrypoint.build_worker
+
+    def build_stalled(*args: Any, **options: Any) -> BillingWorkerLoop:
+        worker = build(*args, **options, client_factory=client)
+
+        async def hang(stop: asyncio.Event) -> None:
+            try:
+                await asyncio.wait_for(stop.wait(), 2)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        isolated.setattr(worker, "run", hang)
+        return worker
+
+    isolated.setattr(entrypoint, "build_worker", build_stalled)
+    isolated.setattr(entrypoint, "stall_after_seconds", lambda _: 0.05)
+    isolated.setattr(entrypoint, "_WATCHDOG_CHECK_SECONDS", 0.01)
+    isolated.setattr(entrypoint, "_force_exit", lambda _: None)
+
+    assert entrypoint.main([]) == entrypoint.EXIT_FAILURE
+    assert cancelled == [True]
+
+
+def test_a_worker_that_cannot_start_leaves_no_old_stamp(
+    isolated: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stamp = tmp_path / "stamp"
+    stamp.write_text("old", encoding="utf-8")
+    isolated.setenv("BILLING_MAX_MESSAGES", "0")
+
+    assert entrypoint.main([]) == entrypoint.EXIT_CONFIG
+    assert not stamp.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_catch_up_receives_nothing_more() -> None:
+    queue, stop = Queue("first", "second"), asyncio.Event()
+    receive, receives = queue.receive, []
+
+    async def count(**options: int) -> list[WorkQueueMessage]:
+        receives.append(1)
+        return await receive(**options)
+
+    async def partial() -> PassResult:
+        return PassResult.PARTIAL
+
+    async def stopping(_: WorkQueueMessage) -> MessageDecision:
+        stop.set()
+        await asyncio.sleep(0.01)
+        return delete(EventCategory.PROCESSED)
+
+    queue.receive = count  # type: ignore[method-assign, assignment]
+    worker = loop(
+        queue, stopping, run_pass=partial, config=config(max_messages=1, drain_seconds=2.0)
+    )
+
+    await asyncio.wait_for(worker.run(stop), 5)
+
+    assert (queue.deleted, len(receives)) == (["first"], 1)

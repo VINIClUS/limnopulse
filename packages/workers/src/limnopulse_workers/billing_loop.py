@@ -9,9 +9,8 @@ from limnopulse_core.domain.work_queue import MAX_VISIBILITY_SECONDS, WorkQueueM
 from limnopulse_workers.services.billing_messages import (
     MessageAction,
     MessageDecision,
-    RetrySchedule,
 )
-from limnopulse_workers.services.billing_outcomes import EventCategory, PassResult
+from limnopulse_workers.services.billing_outcomes import PassResult
 
 logger = logging.getLogger("limnopulse.billing")
 
@@ -37,8 +36,7 @@ class EventConsumer(Protocol):
 
 
 class EventProcessor(Protocol):
-    @property
-    def retry(self) -> RetrySchedule: ...
+    def abandon(self, receive_count: int) -> MessageDecision: ...
 
     async def process(self, message: WorkQueueMessage) -> MessageDecision: ...
 
@@ -57,6 +55,7 @@ class BillingLoopConfig:
     processing_deadline_seconds: float = 90.0
     drain_seconds: float = 30.0
     pass_interval_seconds: float = 3_600.0
+    catch_up_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_messages <= 10 or not 0 <= self.wait_seconds <= 20:
@@ -67,6 +66,8 @@ class BillingLoopConfig:
             raise ValueError("the processing deadline and the drain must be positive")
         if self.pass_interval_seconds <= 0:
             raise ValueError("the pass interval must be positive")
+        if self.catch_up_seconds <= 0:
+            raise ValueError("the catch up must be positive")
 
 
 class BillingWorkerLoop:
@@ -98,6 +99,10 @@ class BillingWorkerLoop:
                     result = await self._pass(stopped)
                     if result is not PassResult.PARTIAL:
                         next_pass = self._monotonic() + self.config.pass_interval_seconds
+                    elif self.lane is not None:
+                        await self._catch_up(self.lane, stopped)
+                        self.mark_alive()
+                        continue
                     self.mark_alive()
                 if stop.is_set():
                     break
@@ -132,15 +137,22 @@ class BillingWorkerLoop:
             return PassResult.FAILED
         return task.result()
 
-    async def _consume(self, lane: EventLane, stopped: asyncio.Task[Literal[True]]) -> None:
+    async def _catch_up(self, lane: EventLane, stopped: asyncio.Task[Literal[True]]) -> None:
+        ends_at = self._monotonic() + self.config.catch_up_seconds
+        while not stopped.done() and self._monotonic() < ends_at:
+            self.mark_alive()
+            if not await self._consume(lane, stopped):
+                return
+
+    async def _consume(self, lane: EventLane, stopped: asyncio.Task[Literal[True]]) -> int:
         messages = await self._receive(lane, stopped)
         self.mark_alive()
         if stopped.done():
             for message in messages:
                 await self._change_visibility(lane, message, 0)
-            return
+            return 0
         if not messages:
-            return
+            return 0
         handled = asyncio.ensure_future(self._handle_all(lane, messages))
         await asyncio.wait({handled, stopped}, return_when=asyncio.FIRST_COMPLETED)
         if not handled.done():
@@ -148,10 +160,11 @@ class BillingWorkerLoop:
         if not handled.done():
             handled.cancel()
             await asyncio.wait({handled})
-            return
+            return 0
         for outcome in handled.result():
             if isinstance(outcome, BaseException):
                 logger.error("billing handler failed (%s)", type(outcome).__name__)
+        return len(messages)
 
     async def _handle_all(
         self, lane: EventLane, messages: list[WorkQueueMessage]
@@ -205,7 +218,7 @@ class BillingWorkerLoop:
                 return await lane.processor.process(message)
         except Exception as error:
             logger.warning("billing event not processed (%s)", type(error).__name__)
-            return lane.processor.retry.retry(EventCategory.UNEXPECTED, message.receive_count)
+            return lane.processor.abandon(message.receive_count)
 
     async def _heartbeat(self, lane: EventLane, message: WorkQueueMessage) -> None:
         while True:

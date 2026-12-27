@@ -164,7 +164,13 @@ class BillingWorkerWorld:
             clock=self.clock,
         )
 
-    def billing_pass(self, *, budget_seconds: float = 300.0, page_size: int = 2) -> BillingPass:
+    def billing_pass(
+        self,
+        *,
+        budget_seconds: float = 300.0,
+        page_size: int = 2,
+        tenant_deadline_seconds: float = 5.0,
+    ) -> BillingPass:
         def mark() -> None:
             self.marks += 1
 
@@ -178,7 +184,7 @@ class BillingWorkerWorld:
             monotonic=lambda: self.monotonic,
             liveness=mark,
             budget_seconds=budget_seconds,
-            tenant_deadline_seconds=5.0,
+            tenant_deadline_seconds=tenant_deadline_seconds,
             page_size=page_size,
         )
 
