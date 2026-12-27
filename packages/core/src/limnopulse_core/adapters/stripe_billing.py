@@ -59,9 +59,12 @@ SIGNATURE_TOLERANCE_SECONDS = 300
 MAX_WEBHOOK_SECRETS = 2
 PAGE_LIMIT = 100
 CLOCK_SKEW = timedelta(minutes=1)
+_SUCCESS = range(200, 300)
 _CONFLICT = 409
 _SERVER_ERROR = 500
 _KEY_PATTERN = re.compile(r"(?:sk|rk|rkcs)_(test|live)_[A-Za-z0-9_]+")
+_WEBHOOK_SECRET_PATTERN = re.compile(r"whsec_\S+")
+_OWED_STATUSES: tuple[Literal["open", "uncollectible"], ...] = ("open", "uncollectible")
 _LIVE_STATUSES = frozenset({"incomplete", "trialing", "active", "past_due", "unpaid", "paused"})
 _IN_FLIGHT = frozenset({"processing", "succeeded"})
 _VOUCHERS = frozenset({"boleto_display_details", "pix_display_qr_code"})
@@ -170,7 +173,7 @@ class StripeBillingConfig:
         if key_mode(self.secret_key) is not self.mode:
             raise ValueError("the secret key does not belong to the configured mode")
         if len(self.webhook_secrets) > MAX_WEBHOOK_SECRETS or not all(
-            secret.startswith("whsec_") for secret in self.webhook_secrets
+            _WEBHOOK_SECRET_PATTERN.fullmatch(secret) for secret in self.webhook_secrets
         ):
             raise ValueError("one or two webhook signing secrets are accepted")
 
@@ -223,6 +226,8 @@ class StripeBillingProvider:
         http_client: stripe.HTTPClient | None = None,
     ) -> None:
         logging.getLogger("stripe").setLevel(logging.WARNING)
+        stripe.log = None
+        setattr(stripe._util, "STRIPE_LOG", None)  # noqa: B010
         self._config = config
         self._clock = clock
         self._stripe = stripe.StripeClient(
@@ -260,12 +265,19 @@ class StripeBillingProvider:
                     "line_items": [{"price": price.price_id, "quantity": 1}],
                     "subscription_data": {"metadata": {"tenant_id": request.tenant_id}},
                     "adaptive_pricing": {"enabled": False},
+                    "excluded_payment_method_types": ["pix"],
                     "success_url": request.success_url,
                     "cancel_url": request.cancel_url,
                 },
-                {"idempotency_key": _derived_key("checkout", request.idempotency_key)},
+                {
+                    "idempotency_key": _derived_key(
+                        "checkout", json.dumps([request.tenant_id, request.idempotency_key])
+                    )
+                },
             )
-            self._require_mode(session.livemode)
+            session, state = self._checkout_session(session.id)
+            if state is not CheckoutState.OPEN:
+                raise ConflictError("the checkout session is no longer open")
             if session.url is None:
                 raise _unexpected(BillingProviderErrorCode.MISSING_CHECKOUT_URL)
             return OpenCheckout(
@@ -417,20 +429,27 @@ class StripeBillingProvider:
             raise _unexpected(BillingProviderErrorCode.MODE_MISMATCH)
 
     def _checkout_state(self, session_id: str) -> CheckoutState:
+        return self._checkout_session(session_id)[1]
+
+    def _checkout_session(self, session_id: str) -> tuple[stripe.checkout.Session, CheckoutState]:
         session = self._stripe.v1.checkout.sessions.retrieve(session_id)
         self._require_mode(session.livemode)
         if session.status not in tuple(CheckoutState):
             raise _unexpected(BillingProviderErrorCode.UNKNOWN_CHECKOUT_STATUS)
-        return CheckoutState(session.status)
+        return session, CheckoutState(session.status)
 
     def _evidence(self, customer_id: str) -> ProviderEvidence:
         retrieved_at = self._clock()
-        self._stripe.v1.customers.retrieve(customer_id)
+        customer = self._stripe.v1.customers.retrieve(customer_id)
+        if getattr(customer, "deleted", None):
+            raise _unexpected(BillingProviderErrorCode.CUSTOMER_DELETED)
+        self._require_mode(customer.livemode)
         subscriptions = {
             subscription.id: subscription
             for subscription in self._stripe.v1.subscriptions.list(
                 {"customer": customer_id, "status": "all", "limit": PAGE_LIMIT}
             ).auto_paging_iter()
+            if subscription.status != "incomplete_expired"
         }
         invoices = {
             invoice.id: invoice
@@ -512,6 +531,19 @@ class StripeBillingProvider:
         if stored.unit_amount < item.price.unit_amount:
             raise ConflictError("a cheaper plan starts at the end of the period")
 
+    def _require_nothing_owed(self, request: PlanChangeRequest) -> None:
+        for status in _OWED_STATUSES:
+            owed = self._stripe.v1.invoices.list(
+                {
+                    "customer": request.provider_customer_id,
+                    "subscription": request.provider_subscription_id,
+                    "status": status,
+                    "limit": 1,
+                }
+            )
+            if owed.data:
+                raise ConflictError("a dearer plan waits until the subscription owes nothing")
+
     def _invoice_facts(self, invoice: stripe.Invoice, payments: _Payments) -> InvoiceFacts:
         state = _INVOICE_STATES.get(invoice.status)
         if state is None:
@@ -588,7 +620,10 @@ class StripeBillingProvider:
         self._require_mode(subscription.livemode)
         if _identifier(subscription.customer) != request.provider_customer_id:
             raise NotFoundError("the provider customer has no such subscription")
-        if _subscription_end(subscription)[0] is not None or subscription.status == "incomplete":
+        if (
+            subscription.status in ("incomplete", "incomplete_expired")
+            or _subscription_end(subscription)[0] is not None
+        ):
             raise ConflictError("the subscription is not in service")
         if subscription.cancel_at is not None or subscription.cancel_at_period_end:
             raise ConflictError("the subscription is set to end")
@@ -609,6 +644,7 @@ class StripeBillingProvider:
             raise ConflictError("the billing period does not match the plan change")
         if not at_period_end and target.price_id != current.price_id:
             self._require_no_downgrade(item, target)
+            self._require_nothing_owed(request)
         return _PlanChange(subscription, item, current, target, effective_at, not at_period_end)
 
     def _attached_schedule(self, change: _PlanChange) -> stripe.SubscriptionSchedule | None:
@@ -690,6 +726,8 @@ def _guarded[T](operation: str, call: Callable[[], T]) -> T:
     failure: LimnopulseError
     try:
         return call()
+    except LimnopulseError as error:
+        failure = error
     except stripe.StripeError as error:
         failure = _classified(operation, error)
     except (ValueError, AttributeError, KeyError):
@@ -698,6 +736,7 @@ def _guarded[T](operation: str, call: Callable[[], T]) -> T:
             retryable=False,
             code=BillingProviderErrorCode.INVALID_FACTS,
         )
+    failure.__context__ = None
     raise failure
 
 
@@ -727,7 +766,7 @@ def _failure(error: stripe.StripeError, status: int) -> tuple[BillingProviderErr
         return BillingProviderErrorCode.RATE_LIMITED, True
     if status == _CONFLICT:
         return BillingProviderErrorCode.REQUEST_IN_PROGRESS, True
-    if status >= _SERVER_ERROR:
+    if status in _SUCCESS or status >= _SERVER_ERROR:
         return BillingProviderErrorCode.PROVIDER_UNAVAILABLE, True
     if isinstance(error, (stripe.AuthenticationError, stripe.PermissionError)):
         return BillingProviderErrorCode.CREDENTIALS_REFUSED, False
@@ -794,13 +833,11 @@ def _subscription_end(
 ) -> tuple[datetime | None, SubscriptionEnd | None]:
     if subscription.status in _LIVE_STATUSES:
         return None, None
-    if subscription.status not in ("canceled", "incomplete_expired"):
+    if subscription.status != "canceled":
         raise _unexpected(BillingProviderErrorCode.UNKNOWN_SUBSCRIPTION_STATUS)
     ended_at = subscription.ended_at or subscription.canceled_at
     if ended_at is None:
         raise _unexpected(BillingProviderErrorCode.MISSING_END_INSTANT)
-    if subscription.status == "incomplete_expired":
-        return _instant(ended_at), SubscriptionEnd.NON_PAYMENT
     details = subscription.cancellation_details
     reason = None if details is None else details.reason
     if reason not in _END_REASONS:

@@ -109,6 +109,7 @@ async def test_the_specification_accepts_the_other_requests() -> None:
     world.now = day(1) + timedelta(minutes=5)
     await world.provider.schedule_plan_change(down, idempotency_key="c1")
     await world.provider.schedule_plan_change(keep, idempotency_key="c2")
+    stored["status"] = "void"
     await world.provider.preview_plan_change(up)
     await world.provider.schedule_plan_change(up, idempotency_key="c3")
 

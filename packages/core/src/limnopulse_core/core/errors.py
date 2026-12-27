@@ -71,6 +71,7 @@ class BillingProviderErrorCode(StrEnum):
     PAYMENT_FAILED = "payment_failed"
     PAYMENT_NEEDS_CUSTOMER = "payment_needs_customer"
     OBJECT_MISSING = "object_missing"
+    CUSTOMER_DELETED = "customer_deleted"
     INVALID_FACTS = "invalid_facts"
     MODE_MISMATCH = "mode_mismatch"
     CURRENCY_MISMATCH = "currency_mismatch"

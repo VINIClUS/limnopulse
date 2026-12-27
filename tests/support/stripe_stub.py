@@ -238,7 +238,13 @@ class StripeStub:
         return subscription
 
     def list_invoices(self, params: Document) -> Document:
-        page = self._page("/v1/invoices", self._of_customer("invoice", params), params)
+        found = [
+            item
+            for item in self._of_customer("invoice", params)
+            if params.get("status") in (None, item["status"])
+            and params.get("subscription") in (None, _owner(item))
+        ]
+        page = self._page("/v1/invoices", found, params)
         return {**page, "data": [self._shown(item, params) for item in page["data"]]}
 
     def _shown(self, invoice: Document, params: Document) -> Document:
@@ -351,6 +357,10 @@ class StripeStub:
         self.objects[schedule["subscription"]]["schedule"] = None
         schedule.update(status="released", subscription=None)
         return schedule
+
+
+def _owner(invoice: Document) -> object:
+    return ((invoice["parent"] or {}).get("subscription_details") or {}).get("subscription")
 
 
 def _phase(values: Document, price: str) -> Document:
