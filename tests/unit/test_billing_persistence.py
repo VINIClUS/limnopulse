@@ -36,6 +36,7 @@ from limnopulse_core.domain.billing import (
     BillingCurrency,
     BillingFacts,
     BillingInterval,
+    BillingStatus,
     EnforcementMode,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
@@ -561,6 +562,11 @@ async def test_one_transaction_checks_the_snapshot_once_and_last() -> None:
     actions = store.usage.change_within_limits(TENANT, changes, farm)
 
     assert [next(iter(action)) for action in actions] == ["Update", "Update", "ConditionCheck"]
+    for net in (0, -1):
+        mixed = [UsageChange(QuotaDimension.SITES, net), UsageChange(QuotaDimension.DEVICES, 1)]
+        built = store.usage.change_within_limits(TENANT, mixed, farm)
+        assert built[-1] == actions[-1]
+        assert [next(iter(action)) for action in built[:-1]] == ["Update", "Update"]
     releases = [UsageChange(QuotaDimension.SITES, -1), UsageChange(QuotaDimension.DEVICES, 0)]
     released = store.usage.change_within_limits(TENANT, releases, farm)
     assert [next(iter(action)) for action in released] == ["Update", "Update"]
@@ -674,6 +680,89 @@ async def test_an_account_write_refuses_a_snapshot_or_a_customer_that_is_not_its
     with pytest.raises(ConflictError):
         await store.save_billing_account(ACCOUNT, SNAPSHOT, expected_version=2)
     assert (await store.save_billing_account(linked, SNAPSHOT, expected_version=2)).version == 3
+
+
+STOPPED = BillingFacts(
+    basis=BillingBasis.TRIAL,
+    trial_started_at=day(0),
+    stopped_at=day(1),
+    stop_kind=StopKind.SUSPENDED,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"tenant_id": "tenant-2"}, {"facts": STOPPED}])
+async def test_an_account_is_only_written_with_its_own_snapshot(change: dict[str, object]) -> None:
+    store = _world().store()
+    wrong = SNAPSHOT.model_copy(update={"snapshot_version": 5, **change})
+
+    with pytest.raises(ValueError, match="does not describe"):
+        await store.create_billing_account(ACCOUNT, wrong)
+    assert await store.get_billing_account(TENANT) is None
+
+    await store.create_billing_account(ACCOUNT, SNAPSHOT)
+    with pytest.raises(ValueError, match="does not describe"):
+        await store.save_billing_account(ACCOUNT, wrong, expected_version=1)
+    assert await store.get_billing_account(TENANT) == ACCOUNT
+    assert await store.get_entitlement_snapshot(TENANT, consistent=True) == SNAPSHOT
+    assert await store.get_entitlement_snapshot("tenant-2", consistent=True) is None
+
+
+@pytest.mark.asyncio
+async def test_a_new_account_has_no_provider_customer() -> None:
+    store = _world().store()
+    linked = ACCOUNT.model_copy(update={"provider_customer_id": "cus_1"})
+
+    with pytest.raises(ValueError, match="provider customer"):
+        store.new_account_actions(linked, SNAPSHOT)
+    with pytest.raises(ValueError, match="provider customer"):
+        await store.create_billing_account(linked, SNAPSHOT)
+
+    assert await store.get_billing_account(TENANT) is None
+    await store.create_billing_account(ACCOUNT, SNAPSHOT)
+    await store.link_provider_customer(TENANT, "provider", "cus_1", expected_version=1)
+    assert await store.find_customer_tenant("provider", "cus_1") == TENANT
+
+
+AUDIT_STATES = (
+    st.sampled_from([status.value for status in BillingStatus])
+    | PLAN_IDS
+    | st.integers(-999_999, 999_999).map(str)
+)
+
+
+@given(st.none() | AUDIT_STATES, st.none() | AUDIT_STATES)
+def test_an_audit_state_is_a_status_a_plan_or_a_count(
+    before: str | None, after: str | None
+) -> None:
+    item = adapter.billing_audit_to_item(audit_event(before_status=before, after_status=after))
+
+    assert (item.get("before_status"), item.get("after_status")) == (before, after)
+
+
+@pytest.mark.parametrize("field", ["before_status", "after_status"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "john.doe@example.com",
+        "john",
+        "John",
+        "11999999999",
+        "+5511999999999",
+        "123.456.789-09",
+        "1000000",
+        "-1000000",
+        "-0",
+        "01",
+        "1\n",
+        "unknown@1",
+        "",
+        11999999999,
+    ],
+)
+def test_an_audit_state_holds_no_personal_data(field: str, state: object) -> None:
+    with pytest.raises(ValidationError):
+        audit_event(**{field: state})
 
 
 @pytest.mark.asyncio

@@ -5,15 +5,17 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from limnopulse_core.domain.billing import Instant, ProviderObjectId
+from limnopulse_core.domain.billing import BillingStatus, Instant, ProviderObjectId
+from limnopulse_core.domain.plans import PlanVersionId
 from limnopulse_core.domain.v2_common import SafeId
 
 BILLING_AUDIT_RETENTION = timedelta(days=90)
 AUDIT_NAME_PATTERN = r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$"
-AUDIT_STATE_PATTERN = r"^[a-z0-9_@.-]{1,64}$"
+AUDIT_COUNT_PATTERN = r"^(?:0|-?[1-9][0-9]{0,5})$"
 
 AuditName = Annotated[str, Field(pattern=AUDIT_NAME_PATTERN, max_length=64)]
-AuditState = Annotated[str, Field(pattern=AUDIT_STATE_PATTERN)]
+AuditCount = Annotated[str, Field(pattern=AUDIT_COUNT_PATTERN)]
+AuditState = BillingStatus | PlanVersionId | AuditCount
 
 
 class BillingAuditActor(StrEnum):

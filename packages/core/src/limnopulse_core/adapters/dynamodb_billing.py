@@ -346,6 +346,10 @@ class DynamoBillingRepository(DynamoV2RepositoryBase):
         audit: BillingAuditEvent | None = None,
     ) -> list[dict[str, Any]]:
         _require_pair(account, snapshot)
+        if account.provider_customer_id is not None:
+            raise ValueError(
+                "a new account has no provider customer; link it through link_provider_customer"
+            )
         registered = {
             **_KEYS.billed_tenant(account.tenant_id),
             "entity_type": "billed_tenant",
