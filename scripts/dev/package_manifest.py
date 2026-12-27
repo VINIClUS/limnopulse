@@ -152,6 +152,7 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.domain.audit": Package.CORE,
         "limnopulse_core.domain.billing": Package.CORE,
         "limnopulse_core.domain.billing_audit": Package.CORE,
+        "limnopulse_core.domain.billing_events": Package.CORE,
         "limnopulse_core.domain.calibrations": Package.CORE,
         "limnopulse_core.domain.certificate_requests": Package.CORE,
         "limnopulse_core.domain.counted_resources": Package.CORE,
