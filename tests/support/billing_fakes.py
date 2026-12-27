@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -14,20 +15,24 @@ from limnopulse_core.domain.billing import (
     new_usage_counters,
     recount_usage,
 )
+from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.plans import (
     EnterprisePlanVersion,
     PlanVersion,
     catalog_plan_version,
 )
 from limnopulse_core.domain.sms_budget import (
+    SMS_RESERVATION_TRANSITIONS,
     SmsBudgetPeriod,
     SmsDenial,
     SmsLedger,
     SmsRequest,
     SmsReservation,
+    SmsReservationState,
     align_sms_budget_period,
     new_sms_budget_period,
     reserve_sms,
+    start_provider_call,
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_core.repositories.billing import (
@@ -64,6 +69,7 @@ class InMemoryBillingStore:
     async def create_billing_account(
         self, account: BillingAccount, snapshot: EntitlementSnapshot
     ) -> None:
+        await asyncio.sleep(0)
         if account.tenant_id in self.accounts:
             raise ConflictError("the tenant already has a billing account")
         self.accounts[account.tenant_id] = account
@@ -72,6 +78,7 @@ class InMemoryBillingStore:
     async def save_billing_account(
         self, account: BillingAccount, snapshot: EntitlementSnapshot, *, expected_version: int
     ) -> BillingAccount:
+        await asyncio.sleep(0)
         self._require_version(account.tenant_id, expected_version)
         saved = account.model_copy(update={"version": expected_version + 1})
         self.accounts[account.tenant_id] = saved
@@ -91,6 +98,7 @@ class InMemoryBillingStore:
         read_version: int | None,
         counted: int,
     ) -> UsageCounter:
+        await asyncio.sleep(0)
         key = (tenant_id, dimension)
         self.counters[key] = recount_usage(
             self.counters.get(key), tenant_id, dimension, read_version=read_version, counted=counted
@@ -101,11 +109,13 @@ class InMemoryBillingStore:
         for counter in new_usage_counters(tenant_id):
             self.counters[(tenant_id, counter.dimension)] = counter
 
-    def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+    async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None:
+        await asyncio.sleep(0)
         key = (tenant_id, dimension)
         self.counters[key] = change_usage(self.counters.get(key), tenant_id, dimension, net)
 
     async def record_event_receipt(self, receipt: ExternalProviderEventReceipt) -> bool:
+        await asyncio.sleep(0)
         key = (receipt.provider, receipt.event_id)
         if key in self.receipts:
             return False
@@ -126,6 +136,7 @@ class InMemoryBillingStore:
     async def link_provider_customer(
         self, tenant_id: str, provider: str, provider_customer_id: str, *, expected_version: int
     ) -> BillingAccount:
+        await asyncio.sleep(0)
         account = self._require_version(tenant_id, expected_version)
         key = (provider, provider_customer_id)
         if account.provider_customer_id is not None or key in self.customers:
@@ -145,6 +156,7 @@ class InMemoryBillingStore:
         return TenantPage(page, page[-1] if len(remaining) > limit else None)
 
     async def create_enterprise_plan_version(self, plan: EnterprisePlanVersion) -> None:
+        await asyncio.sleep(0)
         if plan.plan_version_id in self.plans:
             raise ConflictError("a PlanVersion is written once")
         self.plans[plan.plan_version_id] = plan
@@ -158,6 +170,7 @@ class InMemoryBillingStore:
     async def replace_open_checkout(
         self, checkout: OpenCheckout, *, expected_session_id: str | None
     ) -> None:
+        await asyncio.sleep(0)
         current = self.checkouts.get(checkout.tenant_id)
         if (None if current is None else current.session_id) != expected_session_id:
             raise ConflictError("another checkout session is open")
@@ -168,19 +181,36 @@ class InMemoryBillingStore:
         tenant_id: str,
         period: str,
         reservation_id: str,
-        plan: PlanVersion,
+        entitlements: TenantEntitlements,
         request: SmsRequest,
+        *,
+        at: datetime,
     ) -> SmsLedger | SmsDenial:
+        await asyncio.sleep(0)
         existing = await self.get_sms_ledger(tenant_id, period, reservation_id)
         if existing is not None:
             return existing
-        stored = self.sms_periods.get((tenant_id, period))
+        self._require_snapshot(tenant_id, entitlements)
+        stored = await self.get_sms_budget_period(tenant_id, period)
         current = (
-            new_sms_budget_period(tenant_id, period, plan)
+            new_sms_budget_period(period, entitlements)
             if stored is None
-            else align_sms_budget_period(stored, plan)
+            else self._aligned(stored, entitlements)
         )
-        result = reserve_sms(current, reservation_id, request)
+        result = reserve_sms(current, reservation_id, request, entitlements, at)
+        if isinstance(result, SmsLedger):
+            self._store_sms(result)
+        elif stored is not None:
+            self.sms_periods[(tenant_id, period)] = current
+        return result
+
+    async def start_sms_call(
+        self, expected: SmsLedger, entitlements: TenantEntitlements, *, at: datetime
+    ) -> SmsLedger | SmsDenial:
+        await asyncio.sleep(0)
+        await self._require_ledger(expected)
+        self._require_snapshot(expected.reservation.tenant_id, entitlements)
+        result = start_provider_call(expected, entitlements, at)
         if isinstance(result, SmsLedger):
             self._store_sms(result)
         return result
@@ -198,13 +228,37 @@ class InMemoryBillingStore:
         return SmsLedger(budget, reservation)
 
     async def save_sms_ledger(self, ledger: SmsLedger, *, expected: SmsLedger) -> None:
+        await asyncio.sleep(0)
+        await self._require_ledger(expected)
+        current, target = expected.reservation.state, ledger.reservation.state
+        listed = SMS_RESERVATION_TRANSITIONS.get(current, frozenset())
+        saved = listed - {SmsReservationState.PROVIDER_CALL_STARTED}
+        allowed = ledger == expected if target is current else target in saved
+        if not allowed or _identity(ledger) != _identity(expected):
+            raise ConflictError("a general save does not make this change")
+        self._store_sms(ledger)
+
+    async def _require_ledger(self, expected: SmsLedger) -> None:
         reservation = expected.reservation
         stored = await self.get_sms_ledger(
             reservation.tenant_id, reservation.period, reservation.reservation_id
         )
         if stored != expected:
             raise ConflictError("the SMS budget changed")
-        self._store_sms(ledger)
+
+    def _aligned(
+        self, stored: SmsBudgetPeriod, entitlements: TenantEntitlements
+    ) -> SmsBudgetPeriod:
+        return align_sms_budget_period(stored, entitlements)
+
+    def _require_snapshot(self, tenant_id: str, entitlements: TenantEntitlements) -> None:
+        stored = self.snapshots.get(tenant_id)
+        used = entitlements.snapshot
+        if stored is None or (stored.tenant_id, stored.snapshot_version) != (
+            used.tenant_id,
+            used.snapshot_version,
+        ):
+            raise ConflictError("the entitlement snapshot changed")
 
     def _store_sms(self, ledger: SmsLedger) -> None:
         owner = (ledger.period.tenant_id, ledger.period.period)
@@ -216,6 +270,16 @@ class InMemoryBillingStore:
         if account is None or account.version != expected_version:
             raise ConflictError("the billing account changed")
         return account
+
+
+def _identity(ledger: SmsLedger) -> tuple[str, str, str, str, str]:
+    return (
+        ledger.period.tenant_id,
+        ledger.period.period,
+        ledger.reservation.tenant_id,
+        ledger.reservation.period,
+        ledger.reservation.reservation_id,
+    )
 
 
 def _require_https(url: str) -> None:

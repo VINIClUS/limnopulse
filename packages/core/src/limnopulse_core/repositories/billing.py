@@ -11,6 +11,7 @@ from limnopulse_core.domain.billing import (
     ProviderEvidence,
     UsageCounter,
 )
+from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.plans import EnterprisePlanVersion, PlanVersion
 from limnopulse_core.domain.sms_budget import (
     SmsBudgetPeriod,
@@ -170,8 +171,14 @@ class SmsBudgetRepository(Protocol):
         tenant_id: str,
         period: str,
         reservation_id: str,
-        plan: PlanVersion,
+        entitlements: TenantEntitlements,
         request: SmsRequest,
+        *,
+        at: datetime,
+    ) -> SmsLedger | SmsDenial: ...
+
+    async def start_sms_call(
+        self, expected: SmsLedger, entitlements: TenantEntitlements, *, at: datetime
     ) -> SmsLedger | SmsDenial: ...
 
     async def get_sms_budget_period(

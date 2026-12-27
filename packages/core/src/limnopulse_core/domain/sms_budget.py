@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, Literal
@@ -7,7 +8,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from limnopulse_core.core.errors import ConflictError
-from limnopulse_core.domain.plans import PlanVersion, PlanVersionId
+from limnopulse_core.domain.billing import EnforcementMode
+from limnopulse_core.domain.entitlement_decisions import (
+    EntitlementAction,
+    TenantEntitlements,
+    Verdict,
+    decide_action,
+)
+from limnopulse_core.domain.plans import PlanVersionId
 from limnopulse_core.domain.v2_common import SafeId
 
 PERIOD_PATTERN = r"^[0-9]{4}-(?:0[1-9]|1[0-2])$"
@@ -67,12 +75,16 @@ SMS_RESERVATION_TRANSITIONS: Mapping[SmsReservationState, frozenset[SmsReservati
 )
 
 
+SUPERSEDING = frozenset({SmsReservationState.SETTLED})
+
+
 class SmsBudgetPeriod(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     tenant_id: SafeId
     period: SmsPeriod
     plan_version_id: PlanVersionId
+    snapshot_version: int = Field(ge=1)
     currency: Literal["USD"]
     message_limit: Count
     monetary_limit_minor: MinorUnits
@@ -98,7 +110,6 @@ class SmsReservation(BaseModel):
 
 @dataclass(frozen=True)
 class SmsRequest:
-    entitled: bool
     destination_country: str
     ready_countries: frozenset[SmsCountry]
     price_minor: int
@@ -110,12 +121,13 @@ class SmsLedger:
     reservation: SmsReservation
 
 
-def new_sms_budget_period(tenant_id: str, period: str, plan: PlanVersion) -> SmsBudgetPeriod:
-    sms = plan.entitlements.sms
+def new_sms_budget_period(period: str, entitlements: TenantEntitlements) -> SmsBudgetPeriod:
+    sms = entitlements.plan.entitlements.sms
     return SmsBudgetPeriod(
-        tenant_id=tenant_id,
+        tenant_id=entitlements.snapshot.tenant_id,
         period=period,
-        plan_version_id=plan.plan_version_id,
+        plan_version_id=entitlements.plan.plan_version_id,
+        snapshot_version=entitlements.snapshot.snapshot_version,
         currency=sms.monthly_budget_currency,
         message_limit=sms.monthly_messages_max,
         monetary_limit_minor=sms.monthly_budget_minor,
@@ -129,19 +141,34 @@ def new_sms_budget_period(tenant_id: str, period: str, plan: PlanVersion) -> Sms
     )
 
 
-def align_sms_budget_period(period: SmsBudgetPeriod, plan: PlanVersion) -> SmsBudgetPeriod:
-    fresh = new_sms_budget_period(period.tenant_id, period.period, plan)
-    return _changed(
+def align_sms_budget_period(
+    period: SmsBudgetPeriod, entitlements: TenantEntitlements
+) -> SmsBudgetPeriod:
+    _require_tenant(period.tenant_id, entitlements)
+    if entitlements.snapshot.snapshot_version < period.snapshot_version:
+        raise ConflictError("the SMS budget period follows a newer entitlement snapshot")
+    fresh = new_sms_budget_period(period.period, entitlements)
+    aligned = _changed(
         period,
         plan_version_id=fresh.plan_version_id,
+        snapshot_version=fresh.snapshot_version,
         message_limit=fresh.message_limit,
         monetary_limit_minor=fresh.monetary_limit_minor,
         max_price_per_message_minor=fresh.max_price_per_message_minor,
     )
+    return period if aligned == period else _bumped(aligned)
 
 
-def check_sms(period: SmsBudgetPeriod, request: SmsRequest) -> SmsDenial | None:
-    if not request.entitled:
+def check_sms(
+    period: SmsBudgetPeriod,
+    request: SmsRequest,
+    entitlements: TenantEntitlements,
+    at: datetime,
+) -> SmsDenial | None:
+    _require_tenant(period.tenant_id, entitlements)
+    if period.snapshot_version != entitlements.snapshot.snapshot_version:
+        raise ConflictError("the SMS budget period is not aligned with the entitlement snapshot")
+    if not _is_entitled(entitlements, at):
         return SmsDenial.NOT_ENTITLED
     if request.destination_country not in request.ready_countries:
         return SmsDenial.COUNTRY_NOT_READY
@@ -156,9 +183,13 @@ def check_sms(period: SmsBudgetPeriod, request: SmsRequest) -> SmsDenial | None:
 
 
 def reserve_sms(
-    period: SmsBudgetPeriod, reservation_id: str, request: SmsRequest
+    period: SmsBudgetPeriod,
+    reservation_id: str,
+    request: SmsRequest,
+    entitlements: TenantEntitlements,
+    at: datetime,
 ) -> SmsLedger | SmsDenial:
-    denial = check_sms(period, request)
+    denial = check_sms(period, request, entitlements, at)
     if denial is not None:
         return denial
     return SmsLedger(
@@ -191,10 +222,15 @@ def release_before_call(ledger: SmsLedger) -> SmsLedger:
     )
 
 
-def start_provider_call(ledger: SmsLedger) -> SmsLedger:
+def start_provider_call(
+    ledger: SmsLedger, entitlements: TenantEntitlements, at: datetime
+) -> SmsLedger | SmsDenial:
     target = SmsReservationState.PROVIDER_CALL_STARTED
     if _is_repeat(ledger, target):
         raise ConflictError("the provider call of this reservation already started")
+    _require_tenant(ledger.period.tenant_id, entitlements)
+    if not _is_entitled(entitlements, at):
+        return SmsDenial.NOT_ENTITLED
     return _advanced(
         ledger,
         target,
@@ -205,12 +241,12 @@ def start_provider_call(ledger: SmsLedger) -> SmsLedger:
 
 def record_accepted(ledger: SmsLedger) -> SmsLedger:
     target = SmsReservationState.ACCEPTED
-    return ledger if _is_repeat(ledger, target) else _advanced(ledger, target)
+    return ledger if _is_repeat(ledger, target, SUPERSEDING) else _advanced(ledger, target)
 
 
 def record_ambiguous(ledger: SmsLedger) -> SmsLedger:
     target = SmsReservationState.AMBIGUOUS
-    return ledger if _is_repeat(ledger, target) else _advanced(ledger, target)
+    return ledger if _is_repeat(ledger, target, SUPERSEDING) else _advanced(ledger, target)
 
 
 def record_not_charged(ledger: SmsLedger) -> SmsLedger:
@@ -252,12 +288,28 @@ def settle_cost(ledger: SmsLedger, actual_minor: int) -> SmsLedger:
     )
 
 
-def _is_repeat(ledger: SmsLedger, target: SmsReservationState) -> bool:
+def _is_entitled(entitlements: TenantEntitlements, at: datetime) -> bool:
+    decision = decide_action(
+        EntitlementAction.CRITICAL_SMS, entitlements, EnforcementMode.ENFORCE, at
+    )
+    return decision.verdict is Verdict.ALLOW
+
+
+def _require_tenant(tenant_id: str, entitlements: TenantEntitlements) -> None:
+    if entitlements.snapshot.tenant_id != tenant_id:
+        raise ConflictError("the entitlements belong to another tenant")
+
+
+def _is_repeat(
+    ledger: SmsLedger,
+    target: SmsReservationState,
+    superseded_by: frozenset[SmsReservationState] = frozenset(),
+) -> bool:
     reservation = ledger.reservation
     owner = (ledger.period.tenant_id, ledger.period.period)
     if (reservation.tenant_id, reservation.period) != owner:
         raise ConflictError("the reservation belongs to another budget period")
-    if reservation.state is target:
+    if reservation.state is target or reservation.state in superseded_by:
         return True
     if target not in SMS_RESERVATION_TRANSITIONS.get(reservation.state, frozenset()):
         raise ConflictError(f"a reservation cannot go from {reservation.state} to {target}")

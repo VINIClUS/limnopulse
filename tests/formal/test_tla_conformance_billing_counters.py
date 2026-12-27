@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import re
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from limnopulse_core.domain.billing import (
     BillingFacts,
     EnforcementMode,
     EntitlementSnapshot,
+    StopKind,
     UsageCounter,
     change_usage,
     recount_usage,
@@ -41,6 +43,7 @@ from limnopulse_core.domain.sms_budget import (
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
 from tests.formal.test_tla_conformance_credentials import FORMAL, spec_text
+from tests.support.billing_fakes import InMemoryBillingStore
 from tests.support.billing_strategies import TENANT, day
 
 State = dict[str, object]
@@ -49,6 +52,7 @@ States = SmsReservationState
 
 DEVICES = QuotaDimension.DEVICES
 PRICE = 2
+AT = day(2)
 SMS_TOTALS = {
     "callsReserved": "calls_reserved",
     "callsStarted": "calls_started",
@@ -205,9 +209,30 @@ def test_a_planted_change_of_the_quota_spec_is_noticed(
     assert _counter_differences(text.replace(original, planted)) == {action}
 
 
-def _period(totals: State) -> SmsBudgetPeriod:
+def _entitlements(entitled: bool = True, version: int = 1) -> TenantEntitlements:
     plan = _farm()
-    return new_sms_budget_period(TENANT, "2027-01", plan).model_copy(
+    facts = (
+        BillingFacts(basis=BillingBasis.INTERNAL, plan_assigned_at=day(0))
+        if entitled
+        else BillingFacts(
+            basis=BillingBasis.TRIAL,
+            trial_started_at=day(0),
+            stopped_at=day(1),
+            stop_kind=StopKind.SUSPENDED,
+        )
+    )
+    snapshot = EntitlementSnapshot(
+        tenant_id=TENANT,
+        snapshot_version=version,
+        plan_version_id=plan.plan_version_id,
+        facts=facts,
+        updated_at=day(0),
+    )
+    return TenantEntitlements(snapshot, plan)
+
+
+def _period(totals: State) -> SmsBudgetPeriod:
+    return new_sms_budget_period("2027-01", _entitlements()).model_copy(
         update={
             "message_limit": 3,
             "monetary_limit_minor": 9,
@@ -221,6 +246,12 @@ def _totals(period: SmsBudgetPeriod) -> State:
     return {name: getattr(period, field) for name, field in SMS_TOTALS.items()}
 
 
+def _start(ledger: SmsLedger) -> SmsLedger:
+    started = start_provider_call(ledger, _entitlements(), AT)
+    assert isinstance(started, SmsLedger)
+    return started
+
+
 def _sms_steps(cost: int) -> list[tuple[str, States, str | None, Step]]:
     started = States.PROVIDER_CALL_STARTED
     settled = [
@@ -228,7 +259,7 @@ def _sms_steps(cost: int) -> list[tuple[str, States, str | None, Step]]:
         for state in (started, States.ACCEPTED, States.AMBIGUOUS)
     ]
     return [
-        ("Start", States.RESERVED, None, start_provider_call),
+        ("Start", States.RESERVED, None, _start),
         ("Release", States.RESERVED, None, release_before_call),
         ("Record", started, "accepted", record_accepted),
         ("Record", started, "ambiguous", record_ambiguous),
@@ -237,13 +268,138 @@ def _sms_steps(cost: int) -> list[tuple[str, States, str | None, Step]]:
     ]
 
 
-def _sms_differences(text: str) -> set[str]:
+def _conditions(text: str, name: str) -> list[str]:
+    lines = re.findall(r"^ {4}/\\ (.+)$", _action(text, name), re.MULTILINE)
+    return [
+        line
+        for line in lines
+        if "'" not in line and not line.startswith(("UNCHANGED", "Read(", "Forget("))
+    ]
+
+
+def _holds(text: str, name: str, scope: State, about: str = "") -> bool:
+    return all(_evaluate(line, scope) for line in _conditions(text, name) if about in line)
+
+
+def _ledger(period: SmsBudgetPeriod, state: States) -> SmsLedger:
+    return SmsLedger(
+        period,
+        SmsReservation(
+            reservation_id="reservation",
+            tenant_id=TENANT,
+            period="2027-01",
+            amount_minor=PRICE,
+            state=state,
+        ),
+    )
+
+
+def _entitlement_differences(text: str, period: SmsBudgetPeriod, request: SmsRequest) -> set[str]:
     found: set[str] = set()
+    fits = check_sms(period, request, _entitlements(), AT) is None
+    for entitled in (True, False):
+        entitlements = _entitlements(entitled)
+        checking: State = {
+            "step": {None: "idle"},
+            "w": None,
+            "entitled": entitled,
+            "Fits": fits,
+        }
+        if (check_sms(period, request, entitlements, AT) is None) != _holds(
+            text, "Check", checking
+        ):
+            found.add("Check")
+        starting: State = {
+            "step": {None: "holding"},
+            "state": {None: "reserved"},
+            "r": None,
+            "w": None,
+            "version": 1,
+            "seenVersion": {None: 1},
+            "seenEntitled": {None: entitled},
+        }
+        held = _ledger(
+            period.model_copy(update={"calls_reserved": 1, "monetary_reserved_minor": PRICE}),
+            States.RESERVED,
+        )
+        started = start_provider_call(held, entitlements, AT)
+        if isinstance(started, SmsLedger) != _holds(text, "Start", starting):
+            found.add("Start")
+    return found
+
+
+async def _fenced(stored_version: int) -> tuple[bool, bool]:
+    store = InMemoryBillingStore()
+    read = _entitlements()
+    request = SmsRequest("BR", frozenset({SmsCountry.BR}), PRICE)
+    store.snapshots[TENANT] = read.snapshot
+    held = await store.reserve_sms_budget(TENANT, "2027-01", "r1", read, request, at=AT)
+    assert isinstance(held, SmsLedger)
+    store.snapshots[TENANT] = _entitlements(version=stored_version).snapshot
+    admitted = []
+    try:
+        await store.start_sms_call(held, read, at=AT)
+        admitted.append(True)
+    except ConflictError:
+        admitted.append(False)
+    try:
+        await store.reserve_sms_budget(TENANT, "2027-01", "r2", read, request, at=AT)
+        admitted.append(True)
+    except ConflictError:
+        admitted.append(False)
+    return admitted[0], admitted[1]
+
+
+def _fence_differences(text: str) -> set[str]:
+    found: set[str] = set()
+    for version in (1, 2):
+        start, reservation = asyncio.run(_fenced(version))
+        scope: State = {"w": None, "version": version, "seenVersion": {None: 1}}
+        if start != _holds(text, "Start", scope, "seenVersion"):
+            found.add("Start")
+        if reservation != _holds(text, "Reserve", scope, "seenVersion"):
+            found.add("Reserve")
+    return found
+
+
+def _late_differences(text: str, period: SmsBudgetPeriod) -> set[str]:
+    found: set[str] = set()
+    condition = _line(text, "Record", r"IF (state\[r\].+)$")
+    used = period.model_copy(update={"calls_started": 1, "monetary_settled_minor": 1})
+    before = _ledger(used, States.SETTLED)
+    applies = _evaluate(condition, {"state": {None: "settled"}, "r": None})
+    for record in (record_accepted, record_ambiguous):
+        try:
+            unchanged = record(before) == before
+        except ConflictError:
+            unchanged = False
+        if unchanged == applies:
+            found.add("LateRecord")
+    return found
+
+
+def _resolve_differences(text: str, period: SmsBudgetPeriod, scope: State) -> set[str]:
+    found: set[str] = set()
+    chosen = _line(text, "Resolve", r"LET next == (.+) IN$")
+    frees = _definition(text, "FreesMoney")
+    for outcome, record in (("charged", record_accepted), ("refused", record_not_charged)):
+        taken: State = {**scope, "outcome": {None: outcome}}
+        taken["next"] = _evaluate(chosen, taken)
+        taken["FreesMoney"] = lambda _, taken=taken: _evaluate(frees, taken)
+        expected = _after(text, "Resolve", taken, set(SMS_TOTALS))
+        if _totals(record(_ledger(period, States.AMBIGUOUS)).period) != expected:
+            found.add("Resolve")
+    return found
+
+
+def _sms_differences(text: str) -> set[str]:
+    found = _fence_differences(text)
     fits = [
         part.strip() for part in re.split(r"^ {4}/\\", _action(text, "Fits"), flags=re.MULTILINE)
     ]
     frees = _definition(text, "FreesMoney")
-    request = SmsRequest(True, "BR", frozenset({SmsCountry.BR}), PRICE)
+    entitlements = _entitlements()
+    request = SmsRequest("BR", frozenset({SmsCountry.BR}), PRICE)
     for reserved, started, settled, cost in itertools.product(
         range(3), range(3), (0, 3, 5), range(4)
     ):
@@ -254,16 +410,20 @@ def _sms_differences(text: str) -> set[str]:
             "moneySettled": settled,
             "moneyReleased": 1,
             "Price": PRICE,
-            "CallLimit": 3,
+            "limit": 3,
             "MoneyLimit": 9,
             "cost": {None: cost},
             "r": None,
         }
         period = _period(scope)
         admitted = all(_evaluate(part, scope) for part in fits if part)
-        if (check_sms(period, request) is None) != admitted:
+        if (check_sms(period, request, entitlements, AT) is None) != admitted:
             found.add("Fits")
-        ledger = reserve_sms(period, "reservation", request)
+        found |= _entitlement_differences(text, period, request)
+        found |= _late_differences(text, period)
+        if started:
+            found |= _resolve_differences(text, period, scope)
+        ledger = reserve_sms(period, "reservation", request, entitlements, AT)
         if isinstance(ledger, SmsLedger) and _totals(ledger.period) != _after(
             text, "Reserve", scope, set(SMS_TOTALS)
         ):
@@ -271,20 +431,10 @@ def _sms_differences(text: str) -> set[str]:
         for action, state, answer, step in _sms_steps(cost):
             if (reserved if state is States.RESERVED else started) == 0:
                 continue
-            before = SmsLedger(
-                period,
-                SmsReservation(
-                    reservation_id="reservation",
-                    tenant_id=TENANT,
-                    period="2027-01",
-                    amount_minor=PRICE,
-                    state=state,
-                ),
-            )
             taken: State = {**scope, "next": answer}
             taken["FreesMoney"] = lambda _, taken=taken: _evaluate(frees, taken)
             expected = _after(text, action, taken, set(SMS_TOTALS))
-            if _totals(step(before).period) != expected:
+            if _totals(step(_ledger(period, state)).period) != expected:
                 found.add(action)
     return found
 
@@ -300,27 +450,45 @@ def test_the_sms_budget_follows_the_spec() -> None:
 
 
 @pytest.mark.parametrize(
-    ("original", "planted", "action"),
+    ("original", "planted", "actions"),
     [
-        ("Fits ==\n    /\\ callsReserved + callsStarted", "Fits ==\n    /\\ callsReserved", "Fits"),
-        ("Price <= MoneyLimit\n\n", "Price < MoneyLimit\n\n", "Fits"),
-        ("moneyReserved' = moneyReserved + Price", "moneyReserved' = moneyReserved", "Reserve"),
-        ("callsStarted' = callsStarted + 1", "callsStarted' = callsStarted", "Start"),
-        ("moneyReleased' = moneyReleased + Price\n", "moneyReleased' = moneyReleased\n", "Release"),
-        ("~CallCountGuard THEN", "CallCountGuard THEN", "Record"),
-        ('FreesMoney(next) == next = "not_charged"', "FreesMoney(next) == FALSE", "Record"),
+        (
+            "Fits ==\n    /\\ callsReserved + callsStarted",
+            "Fits ==\n    /\\ callsReserved",
+            {"Fits"},
+        ),
+        ("Price <= MoneyLimit\n\n", "Price < MoneyLimit\n\n", {"Fits"}),
+        ("moneyReserved' = moneyReserved + Price", "moneyReserved' = moneyReserved", {"Reserve"}),
+        ("callsStarted' = callsStarted + 1", "callsStarted' = callsStarted", {"Start"}),
+        (
+            "moneyReleased' = moneyReleased + Price\n",
+            "moneyReleased' = moneyReleased\n",
+            {"Release"},
+        ),
+        ("~CallCountGuard THEN", "CallCountGuard THEN", {"Record"}),
+        (
+            'FreesMoney(next) == next = "not_charged"',
+            "FreesMoney(next) == FALSE",
+            {"Record", "Resolve"},
+        ),
         (
             "moneySettled' = moneySettled + cost[r]",
             "moneySettled' = moneySettled + Price",
-            "Settle",
+            {"Settle"},
         ),
-        ("THEN Price - cost[r] ELSE 0", "THEN 0 ELSE 0", "Settle"),
+        ("THEN Price - cost[r] ELSE 0", "THEN 0 ELSE 0", {"Settle"}),
+        ("    /\\ ReservationEntitlementGuard => entitled\n", "", {"Check"}),
+        ("    /\\ StartEntitlementGuard => seenEntitled[w]\n", "", {"Start"}),
+        ("    /\\ ReservationSnapshotGuard => seenVersion[w] = version\n", "", {"Reserve"}),
+        ("    /\\ StartSnapshotGuard => seenVersion[w] = version\n", "", {"Start"}),
+        ('IF state[r] = "provider_call_started"', 'IF state[r] # "released"', {"LateRecord"}),
+        ('THEN "accepted" ELSE "not_charged"', 'THEN "not_charged" ELSE "accepted"', {"Resolve"}),
     ],
 )
 def test_a_planted_change_of_the_sms_spec_is_noticed(
-    original: str, planted: str, action: str
+    original: str, planted: str, actions: set[str]
 ) -> None:
     text = spec_text(FORMAL / "SmsBudget.tla")
     assert text.count(original) == 1, original
 
-    assert _sms_differences(text.replace(original, planted)) == {action}
+    assert _sms_differences(text.replace(original, planted)) == actions
