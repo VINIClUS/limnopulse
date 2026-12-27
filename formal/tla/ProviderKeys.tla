@@ -8,7 +8,9 @@ CONSTANTS
     KeepGuard,
     AdvanceGuard,
     CompareGuard,
-    DropGuard
+    DropGuard,
+    StoreGuard,
+    ExpireGuard
 
 Steps == {"idle", "send", "advance", "store", "drop", "done"}
 Failures == {
@@ -70,7 +72,7 @@ Read(w) ==
             /\ handed' = handed \cup {stored}
             /\ UNCHANGED <<open, key, replaced>>
        ELSE /\ Go(w, "send")
-            /\ open' = open \ {stored}
+            /\ open' = IF ExpireGuard THEN open \ {stored} ELSE open
             /\ key' = [key EXCEPT ![w] = attempt]
             /\ replaced' = [replaced EXCEPT ![w] = stored]
             /\ UNCHANGED handed
@@ -120,7 +122,7 @@ Advance(w) ==
 
 Store(w) ==
     /\ step[w] = "store"
-    /\ IF stored = replaced[w]
+    /\ IF ~StoreGuard \/ stored = replaced[w]
        THEN /\ stored' = object[w]
             /\ handed' = handed \cup {object[w]}
             /\ Go(w, "done")

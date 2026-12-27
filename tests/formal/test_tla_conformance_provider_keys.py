@@ -24,7 +24,7 @@ from tests.support.billing_request_kits import a_spent_provider_key_is_advanced_
 from tests.support.ingestion_dynamo_fake import IngestionDynamoClient
 
 SPEC = FORMAL / "ProviderKeys.tla"
-GUARDS = {"KeepGuard", "AdvanceGuard", "CompareGuard", "DropGuard"}
+GUARDS = {"KeepGuard", "AdvanceGuard", "CompareGuard", "DropGuard", "StoreGuard", "ExpireGuard"}
 WITNESSES = {"NeverReplayed", "NeverAdvancedTwice"}
 ORDER = CheckoutOrder(
     "farm@1",
