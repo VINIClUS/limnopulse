@@ -87,6 +87,25 @@ export const createNotificationSession = (
     method: "POST",
     signal,
   });
+type HealthReason = {
+  code: string;
+  metric_key: string | null;
+  last_at: string | null;
+};
+export type DeviceHealth = {
+  state: string;
+  dimensions: { dimension: string; status: string }[];
+  reasons: HealthReason[];
+  components: { reasons: HealthReason[] }[];
+};
+export const getDeviceHealth = (
+  tenantId: string,
+  deviceId: string,
+  signal?: AbortSignal,
+) =>
+  v2<DeviceHealth>(`/tenants/${tenantId}/devices/${deviceId}/health`, {
+    signal,
+  });
 export type Tenant = {
   tenant_id: string;
   name: string;

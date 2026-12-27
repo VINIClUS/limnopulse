@@ -31,6 +31,7 @@ import {
 } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Brand, Button, ErrorNotice, Empty } from "../components/ui";
+import { DeviceSection } from "../components/DeviceSection";
 import { NotificationCenter } from "../components/NotificationCenter";
 import {
   WaterChart,
@@ -339,7 +340,7 @@ function TenantOverview({
             <div>
               <h3>Dispositivos</h3>
               <strong>{devices.data?.items.length ?? "—"}</strong>
-              <p>Conexão não informada</p>
+              <p>Veja a situação na lista de dispositivos</p>
             </div>
             <ArrowRight size={17} />
           </a>
@@ -623,19 +624,10 @@ function TenantOverview({
           </div>
         )}
         <div className="operation-details">
-          <details className="card" id="devices">
-            <summary>
-              Dispositivos ({devices.data?.items.length ?? "—"})
-            </summary>
-            <p>A API informa o cadastro, mas não a conexão online.</p>
-            {devices.data?.items.map((d) => (
-              <p key={d.device_id}>
-                <strong>{d.name}</strong> ·{" "}
-                {d.status === "active" ? "Cadastro ativo" : d.status} · Conexão
-                não informada
-              </p>
-            ))}
-          </details>
+          <DeviceSection
+            tenantId={tenant.tenant_id}
+            devices={devices.data?.items}
+          />
           <details className="card" id="alerts">
             <summary>
               Alertas da operação (

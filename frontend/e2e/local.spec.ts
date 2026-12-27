@@ -35,7 +35,7 @@ test("real API: sign in, onboarding, back navigation, dashboard and logout", asy
   await expect(page.getByRole("table")).toContainText("Viveiro E2E");
   await expect(page.getByText("Sem telemetria neste período.")).toBeVisible();
   await expect(
-    page.getByText("Conexão não informada", { exact: true }),
+    page.getByText("Veja a situação na lista de dispositivos", { exact: true }),
   ).toBeVisible();
   const response = await request.get("/v1/tenants", {
     headers: { "X-Dev-User-Sub": "local-user" },
