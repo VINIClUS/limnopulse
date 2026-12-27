@@ -30,7 +30,7 @@ The API derives health when it is asked, with a pure function in `limnopulse_cor
 - Each health request costs two observation queries. A list of many Devices needs a different read path before it can show health for all of them.
 - There is no health history. A past state can be recomputed only while its observations and marks are available.
 - A reading that a Device sends again in a new message replaces the stored point and counts as received again. Good readings sent again after bad ones can therefore end a finding early.
-- A Device with many Components costs more to read. A query that passes its time limit counts as a failed observation store, so the answer is never `healthy`.
+- A Device with many Components costs more to read, and one late reading makes the query cover the whole time since that reading for all of them. A query that passes its time limit counts as a failed observation store, so the answer is never `healthy`.
 - A reading dated more than seven days before it was received is missed once a newer reading arrives, because the queries do not read the whole history.
 - When the observation store fails, the API still answers from the durable rows, and the affected dimensions are `unknown`.
 - Changing a limit is a new policy version, not an edit of `health-policy@1`.
