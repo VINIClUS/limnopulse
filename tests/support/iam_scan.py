@@ -1723,17 +1723,18 @@ def _api_queue_required(modules: tuple[tuple[str, str], ...]) -> set[Grant]:
             for position in (node.func, *node.args)
         }
         for node in nodes:
-            if not isinstance(node, ast.Attribute) or node.attr in sources.functions:
+            if not isinstance(node, ast.Attribute):
+                continue
+            on_a_client = ast.unparse(node.value) in CLIENT_RECEIVERS
+            if not on_a_client and node.attr in sources.functions:
                 continue
             for action in _client_operations().get(node.attr, frozenset()):
                 if not action.startswith("sqs:"):
                     continue
                 where = f"{module}::{function.qualname if function else '<module>'} {action}"
-                assert (
-                    function is not None
-                    and id(node) in calls
-                    and ast.unparse(node.value) in CLIENT_RECEIVERS
-                ), f"{where}: a queue call that the scan cannot see"
+                assert function is not None and id(node) in calls and on_a_client, (
+                    f"{where}: a queue call that the scan cannot see"
+                )
                 required |= _queue_grants(
                     sources,
                     calls[id(node)],

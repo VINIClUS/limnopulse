@@ -1584,6 +1584,15 @@ def test_the_api_sends_to_exactly_two_queues() -> None:
         ),
         pytest.param(
             _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def delete_message(self) -> None:\n"
+            "        self.client.delete_message(QueueUrl=self.queue_url)\n\n"
+            "    async def publish(",
+            ("sqs:DeleteMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+            id="method-named-like-the-call",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
             "self.client.send_message,",
             "self.sender.send_message,",
             "a queue call that the scan cannot see",
