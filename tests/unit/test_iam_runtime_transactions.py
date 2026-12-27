@@ -53,6 +53,7 @@ from tests.support import go_sources
 from tests.support.iam_scan import (
     _GO_TABLE_NAMES,
     _GO_TABLE_SOURCES,
+    API_ENTRY,
     API_SETTINGS,
     AWS_IOT_PROVISIONING_ENTRY,
     BILLING_WORKER_ENTRY,
@@ -65,6 +66,7 @@ from tests.support.iam_scan import (
     WORKERS_PACKAGE,
     Grant,
     _api_modules,
+    _api_queue_required,
     _api_sources,
     _api_writes,
     _assert_never_run,
@@ -1556,6 +1558,86 @@ def test_a_new_billing_call_is_derived_or_fails_the_scan(
             _python_principal_required(tuple(modules.items()))
         return
     assert expected in _python_principal_required(tuple(modules.items()))
+
+
+_API_MAIN = "packages/api/src/limnopulse_api/main.py"
+_API_BILLING = "packages/api/src/limnopulse_api/adapters/stripe_composition.py"
+_API_BILLING_EVENTS = "packages/api/src/limnopulse_api/adapters/sqs_billing_events.py"
+
+
+def test_the_api_sends_to_exactly_two_queues() -> None:
+    assert _api_queue_required(_closure_modules(API_ENTRY)) == {
+        ("sqs:SendMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+        ("sqs:SendMessage", f"{SETTING_RESOURCE}PROVISIONING_COMMANDS_QUEUE_URL", ()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "expected"),
+    [
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "self.client.send_message,",
+            "self.client.delete_message,",
+            ("sqs:DeleteMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+            id="another-queue-call",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "self.client.send_message,",
+            "self.sender.send_message,",
+            "a queue call that the scan cannot see",
+            id="unseen-client",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "QueueUrl=self.queue_url,",
+            "",
+            "the queue is not a QueueUrl keyword",
+            id="no-queue",
+        ),
+        pytest.param(
+            _API_BILLING,
+            "settings.billing_events_queue_url.strip()",
+            '"https://sqs.example.test/queue"',
+            "cannot resolve the queue",
+            id="queue-not-from-a-setting",
+        ),
+        pytest.param(
+            _API_BILLING,
+            "settings.billing_events_queue_url.strip()",
+            "settings.device_connection_events_queue_url.strip()",
+            "cannot resolve the queue",
+            id="setting-of-another-package",
+        ),
+        pytest.param(
+            _API_MAIN,
+            "queue_url=composed.events_queue_url",
+            "queue_url=composed.unknown_queue_url",
+            "cannot resolve the queue",
+            id="unknown-field",
+        ),
+        pytest.param(
+            _API_MAIN,
+            "queue_url=composed.events_queue_url",
+            "queue_url=composed.gateway",
+            "cannot resolve the queue",
+            id="another-field",
+        ),
+    ],
+)
+def test_a_new_queue_call_of_the_api_is_derived_or_fails_the_scan(
+    module: str, old: str, new: str, expected: Grant | str
+) -> None:
+    modules = dict(_closure_modules(API_ENTRY))
+    assert modules[module].count(old) == 1
+    modules[module] = modules[module].replace(old, new)
+
+    if isinstance(expected, str):
+        with pytest.raises(AssertionError, match=re.escape(expected)):
+            _api_queue_required(tuple(modules.items()))
+        return
+    assert expected in _api_queue_required(tuple(modules.items()))
 
 
 def test_the_writes_of_the_workers_alone_are_not_exported_for_the_api() -> None:

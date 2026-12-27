@@ -1454,6 +1454,7 @@ def _go_role(name: str) -> _GoRole:
 
 AWS_IOT_PROVISIONING_ENTRY = "limnopulse_workers.aws_iot_provisioning"
 BILLING_WORKER_ENTRY = "limnopulse_workers.billing"
+API_ENTRY = "limnopulse_api.main"
 AWS_CLIENT_SERVICES = ("cloudwatch", "dynamodb", "iot", "sqs", "s3", "kinesis")
 KINESIS_RESOURCE = "kinesis/stream"
 KINESIS_CONSUMER_ACTIONS = (
@@ -1518,19 +1519,46 @@ def _aws_services() -> frozenset[str]:
     return frozenset(botocore.session.get_session().get_available_services())
 
 
+def _annotated_fields(node: ast.ClassDef) -> tuple[str, ...]:
+    return tuple(
+        item.target.id
+        for item in node.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    )
+
+
+def _setting_fields(path: Path, name: str) -> frozenset[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    (settings,) = [
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == name
+    ]
+    return frozenset(_annotated_fields(settings))
+
+
 @functools.cache
 def _worker_setting_fields() -> frozenset[str]:
-    tree = ast.parse((WORKERS_PACKAGE / "settings.py").read_text(encoding="utf-8"))
-    (settings,) = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "WorkerSettings"
-    ]
-    return frozenset(
-        node.target.id
-        for node in settings.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    return _setting_fields(WORKERS_PACKAGE / "settings.py", "WorkerSettings")
+
+
+@functools.cache
+def _api_setting_fields() -> frozenset[str]:
+    return _setting_fields(API_SETTINGS, "Settings")
+
+
+def _is_dataclass(node: ast.ClassDef) -> bool:
+    return any(
+        _name_of(found.func if isinstance(found, ast.Call) else found) == "dataclass"
+        for found in node.decorator_list
     )
+
+
+def _dataclass_fields(modules: Iterable[tuple[str, str]]) -> dict[str, tuple[str, ...]]:
+    return {
+        node.name: _annotated_fields(node)
+        for _, text in modules
+        for node in ast.parse(text).body
+        if isinstance(node, ast.ClassDef) and _is_dataclass(node)
+    }
 
 
 def _body_nodes(root: ast.AST) -> Iterator[ast.AST]:
@@ -1639,19 +1667,111 @@ def _constructed(
     return found
 
 
+def _record_values(
+    sources: _PythonSources,
+    owner: str,
+    fields: tuple[str, ...],
+    name: str,
+    depth: int,
+    resolve: Callable[[ast.expr, _Scope, int], set[str]],
+) -> set[str]:
+    constructions = sources.calls.get(owner, [])
+    assert constructions, f"nothing constructs {owner}"
+    found: set[str] = set()
+    for call, caller in constructions:
+        assert not any(isinstance(argument, ast.Starred) for argument in call.args)
+        bound: dict[str | None, ast.expr] = dict(zip(fields, call.args, strict=False))
+        bound.update((keyword.arg, keyword.value) for keyword in call.keywords)
+        assert name in bound, f"{ast.unparse(call)} leaves {name} unbound"
+        found |= resolve(bound[name], _Scope(caller), depth + 1)
+    return found
+
+
+def _queue_grants(
+    sources: _PythonSources,
+    call: ast.Call,
+    scope: _Scope,
+    action: str,
+    where: str,
+    settings: frozenset[str],
+    records: Mapping[str, tuple[str, ...]],
+) -> set[Grant]:
+    urls = [keyword.value for keyword in call.keywords if keyword.arg == "QueueUrl"]
+    assert len(urls) == 1, f"{where}: the queue is not a QueueUrl keyword"
+    found = _queue_settings(sources, urls[0], scope, settings=settings, records=records)
+    return {(action, f"{SETTING_RESOURCE}{setting}", ()) for setting in found}
+
+
+def _api_queue_required(modules: tuple[tuple[str, str], ...]) -> set[Grant]:
+    sources = _PythonSources(list(modules))
+    records = _dataclass_fields(modules)
+    roots: list[tuple[str, _Function | None, ast.AST]] = [
+        (module, None, ast.parse(text)) for module, text in modules
+    ]
+    roots += [
+        (function.module, function, function.node)
+        for functions in sources.functions.values()
+        for function in functions
+    ]
+    required: set[Grant] = set()
+    for module, function, root in roots:
+        nodes = list(_body_nodes(root))
+        calls = {
+            id(position): node
+            for node in nodes
+            if isinstance(node, ast.Call)
+            for position in (node.func, *node.args)
+        }
+        for node in nodes:
+            if not isinstance(node, ast.Attribute) or node.attr in sources.functions:
+                continue
+            for action in _client_operations().get(node.attr, frozenset()):
+                if not action.startswith("sqs:"):
+                    continue
+                where = f"{module}::{function.qualname if function else '<module>'} {action}"
+                assert (
+                    function is not None
+                    and id(node) in calls
+                    and ast.unparse(node.value) in CLIENT_RECEIVERS
+                ), f"{where}: a queue call that the scan cannot see"
+                required |= _queue_grants(
+                    sources,
+                    calls[id(node)],
+                    _Scope(function),
+                    action,
+                    where,
+                    _api_setting_fields(),
+                    records,
+                )
+    return required
+
+
 def _queue_settings(
-    sources: _PythonSources, expr: ast.expr, scope: _Scope, depth: int = 0
+    sources: _PythonSources,
+    expr: ast.expr,
+    scope: _Scope,
+    depth: int = 0,
+    *,
+    settings: frozenset[str],
+    records: Mapping[str, tuple[str, ...]],
 ) -> set[str]:
     sources._guard(expr, depth)
-    resolve = functools.partial(_queue_settings, sources)
+    resolve = functools.partial(_queue_settings, sources, settings=settings, records=records)
+    if isinstance(expr, ast.Call) and ast.unparse(expr).endswith(".strip()"):
+        assert isinstance(expr.func, ast.Attribute)
+        return resolve(expr.func.value, scope, depth + 1)
     if isinstance(expr, ast.Attribute) and ast.unparse(expr.value) == "self" and scope.function:
         return _constructed(sources, scope.function, expr.attr, depth, resolve)
     if (
         isinstance(expr, ast.Attribute)
-        and expr.attr in _worker_setting_fields()
+        and expr.attr in settings
         and expr.attr.endswith("_queue_url")
     ):
         return {expr.attr.upper()}
+    if isinstance(expr, ast.Attribute):
+        owners = [name for name, fields in records.items() if expr.attr in fields]
+        if len(owners) == 1:
+            return _record_values(sources, owners[0], records[owners[0]], expr.attr, depth, resolve)
     if isinstance(expr, ast.Name):
         return sources._name(expr.id, scope, depth, resolve)
     raise AssertionError(f"cannot resolve the queue {ast.unparse(expr)}")
@@ -1690,10 +1810,9 @@ def _python_principal_required(
         elif action.startswith("kinesis:"):
             raise AssertionError(f"{where}: a Kinesis client call outside the stream source")
         elif action.startswith("sqs:"):
-            urls = [keyword.value for keyword in call.keywords if keyword.arg == "QueueUrl"]
-            assert len(urls) == 1, f"{where}: the queue is not a QueueUrl keyword"
-            for setting in _queue_settings(sources, urls[0], scope):
-                required.add((action, f"{SETTING_RESOURCE}{setting}", ()))
+            required |= _queue_grants(
+                sources, call, scope, action, where, _worker_setting_fields(), {}
+            )
         elif action not in DYNAMODB_ITEM_SCANNED:
             for _, requests, table in sources._write_parts(call, {node.attr: action}):
                 tables = (
@@ -1779,6 +1898,7 @@ def contract() -> dict[str, object]:
             for name in GO_ROLE_NAMES
             for role in (_go_role(name),)
         },
+        "api": _grant_entries(_api_queue_required(_closure_modules(API_ENTRY))),
         "aws_iot_provisioning": _grant_entries(_aws_iot_provisioning_required()),
         "billing_worker": _grant_entries(_billing_worker_required()),
         "telemetry_stream": _grant_entries(_telemetry_stream_required()),
