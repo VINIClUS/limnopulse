@@ -810,6 +810,28 @@ def test_an_upgrade_in_the_first_second_of_a_period_charges_nothing(world: Billi
     assert world.plan() == "pro@1"
 
 
+@pytest.mark.parametrize("late", [timedelta(0), timedelta(milliseconds=900), timedelta(seconds=1)])
+def test_an_upgrade_at_the_end_of_an_unrenewed_period_is_not_stored(
+    late: timedelta, world: BillingWorld
+) -> None:
+    world.provider.now = day(30) + late
+
+    assert world.preview("pro") == OUTDATED
+    assert world.change("pro", KEY) == OUTDATED
+
+    assert (world.plan(), world.scheduled()) == ("farm@1", None)
+    assert not world.provider.sent
+    assert world.held() is None
+    assert set(world.actions()) == {
+        ("billing.plan_change_preview.allowed", OWNER),
+        ("billing.plan_change.allowed", OWNER),
+    }
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.wait(seconds=2)
+    assert world.change("pro", KEY)[0] == 200
+    assert world.plan() == "pro@1"
+
+
 def test_an_upgrade_that_became_a_keep_removes_nothing(world: BillingWorld) -> None:
     assert world.preview("pro")[1]["timing"] == "now"
     assert world.change("pro")[0] == 200

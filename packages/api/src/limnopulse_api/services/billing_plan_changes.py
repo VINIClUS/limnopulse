@@ -252,6 +252,8 @@ class BillingPlanChangeService:
             plan_version_id = plan.plan_version_id
             self._gateway.require_offer(plan_version_id, state.interval, state.currency)
         now = self._clock().replace(microsecond=0)
+        if timing is PlanChangeTiming.NOW and now >= state.period_end:
+            raise BillingRefused(BillingDetail.PLAN_CHANGE_OUTDATED)
         return PlanProposal(
             request=PlanChangeRequest(
                 provider_customer_id=customer,
