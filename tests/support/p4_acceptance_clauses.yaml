@@ -399,7 +399,7 @@ records:
           - events::test_no_fact_comes_from_the_event
           - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
   - path: docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md
-    digest: 037356af73551faf19f8c9218e1d8b6955f6ab318a1155338fbd2eabfe496951
+    digest: 406ee46d9291df57fe9e66c5624cd60f4abbf9979481ac0f03883fa6be4cb0b8
     context:
       - reason: 'a heading, or the date of the decision'
         text:
@@ -453,7 +453,7 @@ records:
           - status::test_an_open_debt_stops_the_service_after_21_days
           - status::test_an_end_that_the_customer_did_not_ask_for_restricts_after_the_paid_period
       - text:
-          - '| `suspended` | the recorded stop | a confirmed payment'
+          - '| `suspended` | the recorded stop | a confirmed payment,'
         tests:
           - status::test_a_partial_payment_does_not_clear_the_stop
           - status::test_a_void_clears_a_stop_only_while_the_subscription_is_live

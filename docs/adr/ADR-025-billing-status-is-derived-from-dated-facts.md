@@ -24,8 +24,8 @@ These facts constrain the answer:
 | `active` | a subscription whose first invoice is paid, or an internal plan without a provider | `grace` when something is unpaid; the stop, after a cancellation the customer asked for; `restricted`, after any other end of the subscription |
 | `grace` | the unpaid date | `restricted` after 7 days |
 | `restricted` | end of `grace`; end of `trial`; end of the last paid period, when the subscription ended for any other reason | the stop is due after 14 days |
-| `suspended` | the recorded stop | a confirmed payment that leaves nothing unpaid, a void on a live subscription, or an operator assignment |
-| `canceled` | the recorded stop, when it comes straight from a cancellation the customer asked for, with no debt | a payment that would not be followed at once by the same cancellation, a new subscription whose first invoice is paid, or an operator assignment |
+| `suspended` | the recorded stop | a confirmed payment, or a void on a live subscription, that leaves nothing unpaid on the current subscription, a new subscription whose first invoice is paid, or an operator assignment |
+| `canceled` | the recorded stop, when it comes straight from a cancellation the customer asked for, with no debt | a payment that leaves nothing unpaid on the current subscription and would not be followed at once by the same cancellation, a new subscription whose first invoice is paid, or an operator assignment |
 
 **No passage of time stops a pond.** The service stops only when the worker records the stop instant, once, in a write that meets all of these conditions:
 
