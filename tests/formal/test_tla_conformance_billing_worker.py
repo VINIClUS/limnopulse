@@ -499,3 +499,35 @@ def test_old_evidence_that_is_written_is_noticed(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(AssertionError, match="old evidence"):
         explore(1000)
+
+
+async def _step_to(system: System, worker: int, operation: str) -> None:
+    for _ in range(MAX_STEPS):
+        if system.parked[worker].operation == operation:
+            return
+        await system.step(worker)
+    raise AssertionError(f"the worker never reaches {operation}")
+
+
+async def _conflict_with_a_pass(system: System) -> None:
+    for event in (*OWING, "event:0"):
+        await system.apply(event)
+    system.queue.clear()
+    await system.begin(0, "pass")
+    await _step_to(system, 0, "use_evidence")
+    system.change("pay:0")
+    await system.begin(1, str(len(system.queue) - 1))
+    await _step_to(system, 1, "use_evidence")
+    await _step_to(system, 0, "save_billing_account")
+    await system.step(0)
+    await system.finish()
+    await system.recover()
+
+
+def test_a_conflicting_consumer_keeps_its_event() -> None:
+    system = System()
+
+    asyncio.run(_conflict_with_a_pass(system))
+
+    assert system.reached["conflict"] >= 1
+    assert system.base.account.facts.unpaid_at is None

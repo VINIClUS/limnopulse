@@ -430,3 +430,40 @@ async def test_an_assigned_plan_survives_the_reconciliation_of_its_old_subscript
         assert await reconcile_on(world, number) is TenantResult.SAVED
         assert world.account.plan_version_id == "business@1"
         assert world.account.reconciled_at == day(number)
+
+
+def test_no_evidence_older_than_five_minutes_is_ever_accepted() -> None:
+    assert EVIDENCE_MAX_AGE == timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_a_change_of_facts_without_a_change_of_status_is_audited() -> None:
+    world = BillingWorkerWorld(live())
+    await reconcile_on(world, 2)
+    world.show(live(invoice(1, InvoiceState.PAID, period_end=60, due=30, settled=30)))
+
+    await reconcile_on(world, 31)
+
+    assert world.account.facts.paid_through == day(60)
+    assert world.audits()[-1] == ("billing.facts_changed", "active", "active")
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_was_issued_slowly_is_recorded_and_not_issued_again() -> None:
+    notices = IssuingNotices()
+    world = BillingWorkerWorld(live(), notices=notices)
+    await reconcile_on(world, 2)
+    world.show(live(FAILED))
+    await reconcile_on(world, 31)
+    issue = notices.issue_stop_notice
+
+    async def slowly(notice: StopNotice) -> bool:
+        world.advance(minutes=30)
+        return await issue(notice)
+
+    notices.issue_stop_notice = slowly  # type: ignore[method-assign]
+
+    await reconcile_on(world, 50)
+
+    assert len(notices.issued) == 1
+    assert world.account.facts.notice_at == day(50) + timedelta(minutes=30)
