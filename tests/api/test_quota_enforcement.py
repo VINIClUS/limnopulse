@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -124,6 +124,83 @@ def test_the_default_site_of_a_pond_is_checked_with_it(trial: Farm) -> None:
     denied = trial.call("POST", PONDS, {"name": "West"})
 
     assert (denied.status_code, denied.json()) == (402, FULL)
+    assert trial.dynamo.items == before
+
+
+def interposed(farm: Farm, monkeypatch: pytest.MonkeyPatch, other: Callable[[], Any]) -> list[Any]:
+    read = farm.dynamo.get_item
+    raced: list[Any] = []
+
+    def interrupted(**request: Any) -> Any:
+        if request["Key"]["SK"] == {"S": "BILLING#ENTITLEMENTS"} and request.get("ConsistentRead"):
+            monkeypatch.setattr(farm.dynamo, "get_item", read)
+            raced.append(other())
+        return read(**request)
+
+    monkeypatch.setattr(farm.dynamo, "get_item", interrupted)
+    return raced
+
+
+def test_a_first_pond_that_lost_the_default_site_is_planned_again(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raced = interposed(trial, monkeypatch, lambda: trial.call("POST", PONDS, {"name": "A"}))
+
+    outer = trial.call("POST", PONDS, {"name": "B"})
+
+    assert [response.status_code for response in raced] == [201]
+    assert outer.status_code == 201, outer.text
+    assert trial.usage()["sites"] == (1, True)
+
+
+def test_a_rename_that_lost_the_default_site_is_planned_again(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ponds = [trial.made(PONDS, {"name": name}) for name in ("A", "B")]
+    partition = f"TENANT#{trial.tenant_id}"
+    for key in list(trial.dynamo.items):
+        if key[1].startswith(("SITE#", "ASSET#")) or key[0].startswith("ASSET#"):
+            del trial.dynamo.items[key]
+        elif key[1].startswith("POND#"):
+            links = {"v2_site_id", "v2_asset_id", "v2_projection_version"}
+            row = trial.dynamo.items[key]
+            trial.dynamo.items[key] = {n: v for n, v in row.items() if n not in links}
+    counter = (partition, "USAGE#sites")
+    trial.dynamo.items[counter] = {**trial.dynamo.items[counter], "used": 0}
+    assert trial.usage()["sites"] == (0, True)
+
+    def rename(pond: dict[str, Any]) -> Any:
+        body = {"expected_version": 1, "name": f"{pond['name']}2"}
+        return trial.call("PATCH", f"{PONDS}/{pond['pond_id']}", body)
+
+    raced = interposed(trial, monkeypatch, lambda: rename(ponds[0]))
+
+    outer = rename(ponds[1])
+
+    assert [response.status_code for response in raced] == [200]
+    assert outer.status_code == 200, outer.text
+    assert trial.usage()["sites"] == (1, True)
+
+
+def test_a_denial_that_outlives_the_second_plan_is_raised(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trial.made(SITES, {"name": "North"})
+    before = dict(trial.dynamo.items)
+    read = trial.dynamo.get_item
+    snapshots: list[Any] = []
+
+    def counted(**request: Any) -> Any:
+        if request["Key"]["SK"] == {"S": "BILLING#ENTITLEMENTS"}:
+            snapshots.append(request)
+        return read(**request)
+
+    monkeypatch.setattr(trial.dynamo, "get_item", counted)
+
+    denied = trial.call("POST", PONDS, {"name": "West"})
+
+    assert (denied.status_code, denied.json()) == (402, FULL)
+    assert len(snapshots) == 2
     assert trial.dynamo.items == before
 
 

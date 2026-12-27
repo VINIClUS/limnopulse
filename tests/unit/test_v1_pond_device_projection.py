@@ -4,6 +4,7 @@ import re
 import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock
 
 import pytest
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
@@ -41,9 +42,9 @@ from limnopulse_core.adapters.dynamodb_devices_v2 import (
     device_v2_to_item,
 )
 from limnopulse_core.adapters.dynamodb_quota import ConflictBudget, QuotaWriter
-from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder
+from limnopulse_core.adapters.dynamodb_v2 import DynamoConditionalConflict, DynamoV2KeyBuilder
 from limnopulse_core.adapters.transaction_retry import CONFLICT_ATTEMPTS
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.assets import (
     Asset,
     AssetStatus,
@@ -736,6 +737,36 @@ async def test_no_plan_is_made_again_after_the_deadline(monkeypatch: pytest.Monk
     with pytest.raises(ConflictError, match="concurrent projection update"):
         await projection(client).create_pond(TENANT, "pond_west", "West", None)
     assert len(client.transactions) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seconds", "outcomes"),
+    [
+        (0, [QuotaDeniedError("quota_exceeded")]),
+        (
+            10,
+            [
+                DynamoConditionalConflict((0,)),
+                DynamoConditionalConflict((0,)),
+                QuotaDeniedError("quota_exceeded"),
+            ],
+        ),
+    ],
+    ids=["deadline", "attempts"],
+)
+async def test_a_denial_without_time_or_attempts_left_is_raised(
+    seconds: float, outcomes: list[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budget = ConflictBudget(seconds=seconds)
+    monkeypatch.setattr(projection_module, "ConflictBudget", lambda: budget)
+    repository = projection(store())
+    write = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(repository, "counted_write", write)
+
+    with pytest.raises(QuotaDeniedError):
+        await repository.create_pond(TENANT, "pond_west", "West", None)
+    assert write.await_count == len(outcomes)
 
 
 @pytest.mark.asyncio

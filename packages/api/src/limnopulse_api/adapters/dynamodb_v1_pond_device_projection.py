@@ -80,7 +80,7 @@ from limnopulse_core.adapters.dynamodb_v2 import (
     parse_canonical_timestamp,
     utc_now,
 )
-from limnopulse_core.core.errors import ConflictError, NotFoundError
+from limnopulse_core.core.errors import ConflictError, NotFoundError, QuotaDeniedError
 from limnopulse_core.domain.assets import AssetStatus, SiteStatus
 from limnopulse_core.domain.deployments import Deployment, DeploymentStatus
 from limnopulse_core.domain.devices_v2 import ComponentStatus, DeviceComponent, DeviceStatus
@@ -945,6 +945,7 @@ class DynamoV1PondDeviceProjection(CountedRepositoryBase):
         self, tenant_id: str, build: Callable[[_Plan], Awaitable[T]]
     ) -> T:
         budget = ConflictBudget()
+        replanned_denial = False
         for attempt in range(1, MAX_ATTEMPTS + 1):
             plan = _Plan()
             try:
@@ -967,6 +968,10 @@ class DynamoV1PondDeviceProjection(CountedRepositoryBase):
                 if attempt == MAX_ATTEMPTS or budget.expired:
                     raise ConflictError("concurrent projection update") from exc
                 await self._retry_sleep(attempt)
+            except QuotaDeniedError:
+                if replanned_denial or attempt == MAX_ATTEMPTS or budget.expired:
+                    raise
+                replanned_denial = True
             else:
                 return result
         raise AssertionError("unreachable")  # pragma: no cover
