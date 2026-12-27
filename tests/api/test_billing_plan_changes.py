@@ -797,6 +797,19 @@ def test_a_downgrade_shown_before_a_renewal_waits_for_the_next_one(world: Billin
     assert (world.plan(), world.scheduled()) == ("farm@1", "starter@1")
 
 
+def test_an_upgrade_in_the_first_second_of_a_period_charges_nothing(world: BillingWorld) -> None:
+    world.provider.start_next_period("cus_1", "sub_a")
+    world.provider.now = day(30) + timedelta(milliseconds=500)
+
+    assert world.change("pro", KEY) == _refused("billing_provider_refused")
+
+    assert world.plan() == "farm@1"
+    assert not _is_open(world)
+    world.wait(seconds=1)
+    assert world.change("pro")[0] == 200
+    assert world.plan() == "pro@1"
+
+
 def test_an_upgrade_that_became_a_keep_removes_nothing(world: BillingWorld) -> None:
     assert world.preview("pro")[1]["timing"] == "now"
     assert world.change("pro")[0] == 200
