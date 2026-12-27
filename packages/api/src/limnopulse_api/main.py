@@ -35,7 +35,7 @@ from limnopulse_api.core.config import (
     get_settings,
     sqs_client_kwargs,
 )
-from limnopulse_api.services.billing_events import BillingEventIntake
+from limnopulse_api.services.billing_events import BillingEventIntake, print_billing_metrics
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.aws_clients import AwsClientKwargs
@@ -115,6 +115,7 @@ async def _handle_quota_denied(request: Request, exc: Exception) -> JSONResponse
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
+    print_billing_metrics()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

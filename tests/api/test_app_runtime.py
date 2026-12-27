@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -22,6 +25,7 @@ from limnopulse_api.adapters.redis import RedisCacheRepository
 from limnopulse_api.auth.cognito import CognitoJwtAuthProvider
 from limnopulse_api.core.config import Settings
 from limnopulse_api.main import _COGNITO_CONFIG, _DYNAMODB_CONFIG, create_app
+from limnopulse_api.services.billing_events import EventIntakeResult
 from limnopulse_api.services.cognito_identity import CognitoIdentityVerifier, DevIdentityVerifier
 from limnopulse_api.services.memberships import MembershipService
 from limnopulse_core.adapters.dynamodb_calibrations import DynamoCalibrationRepository
@@ -447,6 +451,24 @@ def test_billing_is_wired_only_with_its_whole_configuration(
     services.clear()
     with TestClient(create_app(Settings(_env_file=None, app_env="test", auth_mode="dev"))):
         assert configured - services.count("sqs") == (1 if missing is None else 0)
+
+
+def test_every_webhook_result_reaches_the_output_of_the_process_once() -> None:
+    script = (
+        "from limnopulse_api.core.config import Settings\n"
+        "from limnopulse_api.main import create_app\n"
+        "from limnopulse_api.services.billing_events import EventIntakeResult, count_event\n"
+        "for _ in range(2):\n"
+        "    create_app(Settings(_env_file=None, app_env='test', auth_mode='dev'))\n"
+        "for result in EventIntakeResult:\n"
+        "    count_event(result)\n"
+    )
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60
+    )
+    lines = [line for line in done.stderr.splitlines() if line.startswith('{"metric"')]
+    counted = [json.loads(line)["labels"]["result"] for line in lines]
+    assert counted == [result.value for result in EventIntakeResult]
 
 
 @pytest.mark.parametrize(

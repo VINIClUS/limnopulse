@@ -69,6 +69,12 @@ class BillingEventPublisher(Protocol):
     async def publish(self, event: BillingEvent) -> None: ...
 
 
+def print_billing_metrics() -> None:
+    _METRICS.setLevel(logging.INFO)
+    if not _METRICS.handlers:
+        _METRICS.addHandler(logging.StreamHandler())
+
+
 def count_event(result: EventIntakeResult) -> None:
     level = logging.INFO if result in EXPECTED_RESULTS else logging.WARNING
     _METRICS.log(
