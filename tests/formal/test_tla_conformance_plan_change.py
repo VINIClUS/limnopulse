@@ -355,12 +355,14 @@ async def _follow_across_the_boundary(
     return answers[-1] if client.crossed else None
 
 
-@pytest.mark.parametrize("crossing", range(10))
+@pytest.mark.parametrize("loss", LOSSES)
 @pytest.mark.asyncio
-async def test_every_order_across_the_boundary_keeps_the_invariants(crossing: int) -> None:
-    reached = {
-        await _follow_across_the_boundary(order, crossing, loss)
-        for order in itertools.permutations(("down", "keep", "up", "reused", "again"), 2)
-        for loss in LOSSES
-    }
-    assert {"done", "refuse"} <= reached
+async def test_every_order_across_the_boundary_keeps_the_invariants(loss: Loss | None) -> None:
+    reached: dict[int, set[str | None]] = {}
+    for crossing in range(20):
+        reached[crossing] = {
+            await _follow_across_the_boundary(order, crossing, loss)
+            for order in itertools.permutations(("down", "keep", "up", "reused", "again"), 2)
+        }
+    assert {"done", "refuse"} <= set.union(*reached.values())
+    assert reached[max(reached)] == {None}
