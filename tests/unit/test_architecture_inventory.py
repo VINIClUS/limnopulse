@@ -96,6 +96,7 @@ EXPECTED_ADR_FILES = (
     "ADR-022-iot-core-is-the-only-device-ingress.md",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md",
     "ADR-024-novu-cloud-delivers-notifications.md",
+    "ADR-026-health-is-derived-from-received-evidence.md",
 )
 EXPECTED_ADR_TITLES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": (
@@ -179,6 +180,9 @@ EXPECTED_ADR_TITLES = {
         "# ADR-024 — Novu Cloud delivers notifications; LimnoPulse decides who is notified "
         "and when."
     ),
+    "ADR-026-health-is-derived-from-received-evidence.md": (
+        "# ADR-026 — Health is derived on read from received evidence."
+    ),
 }
 EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-001-aws-iot-is-an-integration-adapter.md": "Phase 1 contract; Phase 5 adapter",
@@ -209,10 +213,14 @@ EXPECTED_ADR_ENTRY_PHASES = {
     "ADR-022-iot-core-is-the-only-device-ingress.md": "After the Phase 5 AWS IoT cutover",
     "ADR-023-telemetry-streams-through-kinesis-and-flink.md": "After the ADR-022 cutover",
     "ADR-024-novu-cloud-delivers-notifications.md": "Before notifications run in production",
+    "ADR-026-health-is-derived-from-received-evidence.md": "Phase 6",
 }
 ADR_STREAMING = "ADR-023-telemetry-streams-through-kinesis-and-flink.md"
 ADR_NOVU = "ADR-024-novu-cloud-delivers-notifications.md"
+ADR_HEALTH = "ADR-026-health-is-derived-from-received-evidence.md"
 ADR_STATUS_AMENDMENTS = {
+    "ADR-004-effective-capability-is-derived.md": (ADR_HEALTH,),
+    "ADR-006-telemetry-has-three-timestamps.md": (ADR_HEALTH,),
     "ADR-013-v1-remains-compatible-v2-is-generalized.md": (ADR_NOVU,),
     "ADR-016-eventbridge-is-selective-sqs-is-durable.md": (ADR_STREAMING, ADR_NOVU),
     "ADR-019-redis-valkey-is-optional-acceleration.md": (ADR_NOVU,),

@@ -1,6 +1,6 @@
 # ADR-004 — Effective capability is provider/model/instance/runtime-derived.
 
-**Status:** Accepted
+**Status:** Accepted. [ADR-026](ADR-026-health-is-derived-from-received-evidence.md) exempts Device offline from the hysteresis of the implementation gate, because one durable timestamp decides it; the Device still cannot return to `healthy` on one receipt.
 
 ## Context
 

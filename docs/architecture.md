@@ -20,6 +20,7 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 | Phase 3A | Current | Alert Rule configuration, optimistic updates, replacement idempotency, transactional audit, TTL |
 | Phase 3B | Current | one-shot Go evaluator, 64-bucket due index, InfluxDB windows, durable Alert Events and notification outboxes |
 | Phase 3C | Current | one-shot outbox relay with one Novu trigger per active member, run confirmation, notification session for the panel Inbox (ADR-024) |
+| Phase 6 | Current | Device, Component and Connector health derived on read, calibration records, Device health in the panel (ADR-026) |
 
 “Current” means implemented in this repository. “Target” is architectural direction and must not be interpreted as a deployed capability.
 
@@ -196,7 +197,7 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 ## V4 P3 telemetry ingest worker
 
-Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, had 60 tenant routes (24 `/v1`, 36 `/v2`), with `/v1` and its OpenAPI golden unchanged. ADR-024 later removed the five `/v1` preference and Telegram binding routes and added one `/v2` route, which leaves 56 (19 `/v1`, 37 `/v2`).
+Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, had 60 tenant routes (24 `/v1`, 36 `/v2`), with `/v1` and its OpenAPI golden unchanged. ADR-024 later removed the five `/v1` preference and Telegram binding routes and added one `/v2` route, which leaves 56 (19 `/v1`, 37 `/v2`); P6 adds five `/v2` routes, for 61 (19 `/v1`, 42 `/v2`).
 
 Job (ADR-020, ADR-023): `python -m limnopulse_stream` runs from its own image (`limnopulse_stream` in `packages/stream`, with its own lock, `Dockerfile.telemetry-stream`, `ghcr.io/viniclus/limnopulse/telemetry-stream`), as the `telemetry-stream` compose service in profile `ingestion` locally and as the `telemetry-stream` Deployment in production. It starts a PyFlink job in a local Flink mini-cluster with parallelism 1: the connector's `KinesisStreamsSource`, built through the PyFlink gateway, reads the stream; records are keyed by DeviceIntegration; and a keyed process function delegates every record and timer to `KeyedRetryQueue`, which holds each key's pending records in order in Flink state. `build_ingest_queue(settings)` composes the DynamoDB and S3 clients (finite botocore timeouts), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories and `IngestMessageProcessor`; it never calls `create_app`. Checkpoints go to the pod's volume every 60 s, are retained on cancellation, and a start restores the newest one. `main()` exits 78 (a configuration error) unless the stream ARN is set, and a missing archive bucket fails the Flink job when its function opens; SIGTERM cancels the job and exits 0, and a failed job exits 1. The supervisor marks a liveness stamp while the job runs, and the `healthcheck` subcommand answers from the stamp alone. In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
@@ -219,6 +220,38 @@ P5 `LimnopulseDomain` keys (no Scan, no GSI):
 | Provisioning state | `DEVICE_INTEGRATION#<device_integration_id>` | `PROVISIONING#STATE` |
 | Certificate binding | `CERT#<provider_key>#<certificate_fingerprint>` | `META` |
 | Public key claim | `PUBLIC_KEY#<public_key_sha256>` | `META` |
+
+## V4 P6 health and calibration
+
+Health is derived when it is asked ([ADR-026](adr/ADR-026-health-is-derived-from-received-evidence.md)). No workload computes it and no row stores it. The pure rules are in `limnopulse_core.domain.health` under the versioned policy `health-policy@1`, and `formal/tla/HealthTransitions.tla` models their clock and hysteresis. Changing a limit is a new policy version.
+
+```text
+GET      /v2/tenants/{tenant_id}/components/{component_id}/health
+GET      /v2/tenants/{tenant_id}/devices/{device_id}/health
+GET      /v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health
+GET|POST /v2/tenants/{tenant_id}/components/{component_id}/calibrations
+```
+
+Every member role reads; owner and admin record calibrations. For one Component or Device request, the API reads the ingest marks and the current Deployments first, then the calibration records, then makes two observation queries: the readings received in the last 2 hours, and the latest reading of each metric in the last 7 days. The order matters: a mark that is newer than every reading means that evidence is missing. When the observation store fails, the answer comes from the marks alone and the affected dimensions are `inconclusive`, never `ok`.
+
+| State | Meaning |
+|---|---|
+| `healthy` | freshness, range and change have enough recent evidence and no finding |
+| `warning` | repeated jumps, an overdue calibration, a Component of the Device in `warning`, or some refused traffic of an account |
+| `unknown` | evidence is missing, truncated, unavailable or inconclusive, the item is not in service, or an active account is silent |
+| `degraded` | a metric stopped or has just come back after a gap, or a Component of the Device is degraded or worse |
+| `unreliable` | the last run of readings is out of range |
+| `failed` | a Component silent for the whole window, Device offline, an account in error, or an account with recent traffic and all of it refused |
+
+Battery, signal, firmware, reboots, command reachability, noise, redundant probes and message sequence gaps are reported as `not_evaluated`. Calibration is reported beside the state as `unknown`, `current` or `overdue`. An unknown calibration does not change the state, and an overdue one is a warning; it is what an operator recorded, not a certificate of accuracy (ADR-008). Health writes no `quality_state`, so the alert evaluator selects the same points as before, and nothing that writes telemetry imports the health rules (`tests/unit/test_health_stays_out_of_ingestion.py`).
+
+P6 `LimnopulseDomain` key (no Scan, no GSI, append-only):
+
+| Entity | PK | SK |
+|---|---|---|
+| Calibration record | `COMPONENT#<component_id>` | `CALIBRATION#<performed_at>#<recorded_at>#<calibration_id>` |
+
+The record, its idempotency receipt and one `LimnopulseAudit` row commit in one transaction, fenced by the Component version.
 
 ## Authentication and tenant authorization
 
