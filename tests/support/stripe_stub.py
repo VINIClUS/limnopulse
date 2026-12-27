@@ -235,6 +235,7 @@ class StripeStub:
         (item,) = subscription["items"]["data"]
         assert change["id"] == item["id"]
         item["price"] = deepcopy(self.prices[change["price"]])
+        item["quantity"] = int(change.get("quantity", 1))
         return subscription
 
     def list_invoices(self, params: Document) -> Document:
@@ -337,6 +338,8 @@ class StripeStub:
 
     def update_schedule(self, params: Document, name: str) -> Document:
         schedule = self._get("subscription_schedule", name)
+        if schedule["status"] != "active":
+            raise StubError(400, "")
         phases = []
         start = int(params["phases"][0]["start_date"])
         assert start == schedule["current_phase"]["start_date"]
@@ -345,7 +348,8 @@ class StripeStub:
             assert ("end_date" in sent) != ("duration" in sent)
             end = int(sent["end_date"]) if "end_date" in sent else start + 30 * 86_400
             window = {"start_date": start, "end_date": end}
-            phases.append(_phase({**sent, **window}, item["price"]))
+            tax = {"enabled": sent.get("automatic_tax", {}).get("enabled") == "true"}
+            phases.append({**_phase({**sent, **window}, item["price"]), "automatic_tax": tax})
             start = end
         schedule.update(phases=phases, end_behavior=params["end_behavior"])
         return schedule
@@ -355,7 +359,7 @@ class StripeStub:
         if schedule["status"] != "active":
             raise StubError(400, "")
         self.objects[schedule["subscription"]]["schedule"] = None
-        schedule.update(status="released", subscription=None)
+        schedule.update(status="released", subscription=None, current_phase=None)
         return schedule
 
 

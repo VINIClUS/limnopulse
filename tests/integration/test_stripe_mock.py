@@ -182,12 +182,14 @@ READ_FIELDS = {
             "parent.subscription_details.subscription",
             "lines.has_more",
             "lines.data.0.period.end",
+            "lines.data.0.parent.type",
+            "lines.data.0.parent.invoice_item_details",
             "payments.has_more",
             "payments.data.0.status",
             "payments.data.0.payment.type",
         )
     ),
-    "invoices/in_1/lines": ("has_more", "data.0.period.end"),
+    "invoices/in_1/lines": ("has_more", "data.0.period.end", "data.0.parent.type"),
     "invoice_payments?invoice=in_1": ("data.0.status", "data.0.payment.type"),
     "payment_intents?customer=cus_1": (
         "data.0.id",

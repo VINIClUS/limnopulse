@@ -359,6 +359,11 @@ def _lines(facts: InvoiceFacts, created: int) -> list[Document]:
         {
             "id": f"il_{facts.invoice_id}_{number}",
             "object": "line_item",
+            "parent": {
+                "type": "subscription_item_details",
+                "subscription_item_details": {"proration": False},
+                "invoice_item_details": None,
+            },
             "period": {"start": created, "end": end},
         }
         for number, end in enumerate(ends)

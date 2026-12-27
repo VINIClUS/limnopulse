@@ -207,6 +207,10 @@ class _PlanChange:
     effective_at: int
     immediate: bool
 
+    @property
+    def quantity(self) -> int:
+        return self.item.quantity or 1
+
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
@@ -349,7 +353,13 @@ class StripeBillingProvider:
         def call() -> PlanChangePreview:
             change = self._plan_change(request)
             details: InvoiceCreatePreviewParamsSubscriptionDetails = {
-                "items": [{"id": change.item.id, "price": change.target.price_id}],
+                "items": [
+                    {
+                        "id": change.item.id,
+                        "price": change.target.price_id,
+                        "quantity": change.quantity,
+                    }
+                ],
                 "proration_behavior": "none",
             }
             if change.immediate:
@@ -608,7 +618,8 @@ class StripeBillingProvider:
             lines = self._stripe.v1.invoices.line_items.list(
                 invoice.id, {"limit": PAGE_LIMIT}
             ).auto_paging_iter()
-        return max((line.period.end for line in lines), default=invoice.period_end)
+        ends = (line.period.end for line in lines if _bills_the_subscription(line))
+        return max(ends, default=invoice.period_end)
 
     def _plan_change(self, request: PlanChangeRequest) -> _PlanChange:
         subscription = self._stripe.v1.subscriptions.retrieve(request.provider_subscription_id)
@@ -657,7 +668,13 @@ class StripeBillingProvider:
         self._stripe.v1.subscriptions.update(
             change.subscription.id,
             {
-                "items": [{"id": change.item.id, "price": change.target.price_id}],
+                "items": [
+                    {
+                        "id": change.item.id,
+                        "price": change.target.price_id,
+                        "quantity": change.quantity,
+                    }
+                ],
                 "payment_behavior": "error_if_incomplete",
                 "proration_behavior": "always_invoice",
                 "proration_date": change.effective_at,
@@ -823,6 +840,16 @@ def _invoice_subscription(invoice: stripe.Invoice) -> str | None:
     return None if details is None else _identifier(details.subscription)
 
 
+def _bills_the_subscription(line: stripe.InvoiceLineItem) -> bool:
+    parent = line.parent
+    if parent is None:
+        return False
+    if parent.type == "subscription_item_details":
+        return True
+    details = parent.invoice_item_details
+    return details is not None and details.proration
+
+
 def _subscription_end(
     subscription: stripe.Subscription,
 ) -> tuple[datetime | None, SubscriptionEnd | None]:
@@ -864,11 +891,10 @@ def _phases(
     schedule: stripe.SubscriptionSchedule, change: _PlanChange
 ) -> list[SubscriptionScheduleUpdateParamsPhase]:
     phase = _current_phase(schedule)
-    quantity = change.item.quantity or 1
-    current = _carried(phase, change.current.price_id, quantity)
+    current = _carried(phase, change.current.price_id, change.quantity)
     current["start_date"] = phase.start_date
     current["end_date"] = change.effective_at
-    target = _carried(phase, change.target.price_id, quantity)
+    target = _carried(phase, change.target.price_id, change.quantity)
     target["proration_behavior"] = "none"
     target["duration"] = {"interval": change.current.interval.value, "interval_count": 1}
     return [current, target]

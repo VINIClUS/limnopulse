@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -527,6 +528,27 @@ async def test_long_payment_and_line_lists_are_read_to_the_end(world: StripeWorl
     assert (seen.settling, seen.attempt_failed, seen.period_end) == (True, False, day(60))
 
 
+@pytest.mark.parametrize(
+    ("parent", "end"),
+    [
+        ({"type": "invoice_item_details", "invoice_item_details": {"proration": False}}, 60),
+        ({"type": "invoice_item_details", "invoice_item_details": {"proration": True}}, 365),
+        ({"type": "subscription_item_details", "subscription_item_details": {}}, 365),
+        (None, 60),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_one_off_line_does_not_extend_the_paid_service(
+    world: StripeWorld, parent: Document | None, end: int
+) -> None:
+    renewal = invoice(1, PAID, period_end=60, settled=30)
+    customer, _ = await _subscribed(world, renewal)
+    lines = world.stub.objects[renewal.invoice_id]["lines"]
+    period = {"start": seconds(day(30)), "end": seconds(day(365))}
+    lines.append({**lines[0], "id": "il_extra", "parent": parent, "period": period})
+    assert (await _only(world, customer)).invoices[1].period_end == day(end)
+
+
 def _intent_change(world: StripeWorld, facts: InvoiceFacts, **changes: object) -> None:
     world.stub.objects[f"pi_{facts.invoice_id}"].update(changes)
     world.stub.objects[facts.invoice_id]["attempted"] = True
@@ -753,7 +775,7 @@ async def test_an_upgrade_bills_the_previewed_proration(world: StripeWorld) -> N
     await world.provider.schedule_plan_change(change, idempotency_key="c1")
     sent = world.stub.writes()[-1].params
     assert sent == {
-        "items": [{"id": "si_sub_a", "price": "price_pro_month"}],
+        "items": [{"id": "si_sub_a", "price": "price_pro_month", "quantity": "1"}],
         "payment_behavior": "error_if_incomplete",
         "proration_behavior": "always_invoice",
         "proration_date": str(seconds(day(10))),
@@ -766,6 +788,21 @@ async def test_an_upgrade_bills_the_previewed_proration(world: StripeWorld) -> N
         await world.provider.schedule_plan_change(
             replace(change, target_plan_version_id="starter@1"), idempotency_key="c1"
         )
+
+
+@pytest.mark.asyncio
+async def test_a_plan_change_keeps_the_quantity(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    stored["items"]["data"][0]["quantity"] = 3
+    upgrade = _change(customer, "pro@1", DAY_ZERO)
+    await world.provider.preview_plan_change(upgrade)
+    (previewed,) = world.stub.calls[-1].params["subscription_details"]["items"]
+    await world.provider.schedule_plan_change(upgrade, idempotency_key="c1")
+    assert (previewed["quantity"], stored["items"]["data"][0]["quantity"]) == ("3", 3)
+
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c2")
+    phases = world.stub.writes()[-1].params["phases"]
+    assert {phase["items"][0]["quantity"] for phase in phases} == {"3"}
 
 
 @pytest.mark.asyncio
@@ -1120,6 +1157,41 @@ async def test_every_object_read_belongs_to_the_mode(world: StripeWorld) -> None
         with pytest.raises(BillingProviderError) as caught:
             await create()
         assert caught.value.code == "mode_mismatch", create.__name__
+
+
+CALLER_KEYS = st.tuples(st.text(max_size=12), st.text(max_size=12))
+
+
+async def _checkout_key(tenant: str, key: str) -> str:
+    world = StripeWorld()
+    world.stub.add({"id": "cus_1", "object": "customer"})
+    await world.provider.open_checkout(_checkout("cus_1", tenant_id=tenant, idempotency_key=key))
+    return world.stub.writes()[-1].headers["Idempotency-Key"]
+
+
+@given(CALLER_KEYS, CALLER_KEYS)
+def test_a_checkout_key_is_one_to_one_with_the_tenant_and_the_caller_key(
+    first: tuple[str, str], second: tuple[str, str]
+) -> None:
+    seen, other = asyncio.run(_checkout_key(*first)), asyncio.run(_checkout_key(*second))
+    assert (seen == other) == (first == second)
+    assert re.fullmatch(r"checkout-[0-9a-f]{64}", seen)
+
+
+async def _plan_change_keys(key: str) -> list[str]:
+    world = StripeWorld()
+    customer = await world.provider.create_customer("tenant-1", idempotency_key=key)
+    world.seed(customer, subscription(FIRST))
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key=key)
+    return [call.headers["Idempotency-Key"] for call in world.stub.writes()]
+
+
+@given(st.text(max_size=12), st.text(max_size=12))
+def test_one_caller_key_gives_a_stable_key_for_each_purpose(first: str, second: str) -> None:
+    seen, other = asyncio.run(_plan_change_keys(first)), asyncio.run(_plan_change_keys(second))
+    assert len(set(seen)) == len(seen) == 3
+    assert (seen == other) == (first == second)
+    assert set(seen).isdisjoint(other) or first == second
 
 
 @pytest.mark.asyncio
