@@ -345,8 +345,12 @@ def test_a_device_clock_ahead_is_still_complete_evidence() -> None:
         (timedelta(0), "unreliable", "complete"),
         (timedelta(hours=3), "unreliable", "complete"),
         (timedelta(hours=30), "unreliable", "complete"),
-        (CURRENT_HEALTH_POLICY.metric_memory - CADENCE * READINGS, "unreliable", "complete"),
-        (CURRENT_HEALTH_POLICY.metric_memory + CADENCE, "unknown", "truncated"),
+        (CURRENT_HEALTH_POLICY.metric_memory - CADENCE, "unreliable", "complete"),
+        (
+            CURRENT_HEALTH_POLICY.metric_memory + CURRENT_HEALTH_POLICY.evidence_window + CADENCE,
+            "unknown",
+            "truncated",
+        ),
     ],
 )
 def test_a_clock_set_back_never_hides_bad_readings(
@@ -450,9 +454,10 @@ def test_only_the_truncated_component_is_truncated(world: HealthWorld) -> None:
     }
 
 
-def test_a_stopped_metric_dated_ahead_is_stale(world: HealthWorld) -> None:
+@pytest.mark.parametrize("days_ahead", [1, 3, 400])
+def test_a_stopped_metric_dated_ahead_is_stale(world: HealthWorld, days_ahead: int) -> None:
     stopped = reading(timedelta(hours=3), metric_key=SALINITY)
-    world.observe([with_observed_at(stopped, NOW + timedelta(days=1))])
+    world.observe([with_observed_at(stopped, NOW + timedelta(days=days_ahead))])
 
     body = ok(world, COMPONENT_HEALTH)
 

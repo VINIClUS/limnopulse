@@ -287,13 +287,12 @@ class HealthService:
             return ObservationEvidence(EvidenceCompleteness.UNAVAILABLE, {})
         limit = window_row_limit(len(component_ids), self.policy)
         received_since = now - self.policy.evidence_window
-        start, stop = now - self.policy.metric_memory, now + DEVICE_CLOCK_AHEAD
         try:
             window, latest = await asyncio.gather(
                 self.observations.query_received_observations(
                     tenant_id=tenant_id,
                     selector=selector,
-                    start=start,
+                    start=received_since - self.policy.metric_memory,
                     stop=MAX_TELEMETRY_TIME,
                     received_since=received_since,
                     limit=limit,
@@ -301,8 +300,8 @@ class HealthService:
                 self.observations.query_latest_live_observations(
                     tenant_id=tenant_id,
                     selector=selector,
-                    start=start,
-                    stop=stop,
+                    start=now - self.policy.metric_memory,
+                    stop=MAX_TELEMETRY_TIME,
                 ),
             )
         except TelemetryQueryError:
@@ -317,6 +316,7 @@ class HealthService:
             too_far_ahead=frozenset(
                 item.component_id
                 for item in window
-                if item.observed_at >= stop and QualityFlag.REPLAY not in item.quality_flags
+                if item.observed_at >= now + DEVICE_CLOCK_AHEAD
+                and QualityFlag.REPLAY not in item.quality_flags
             ),
         )

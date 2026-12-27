@@ -252,6 +252,23 @@ async def the_latest_live_reading_may_sit_on_a_bound(subject: LiveObservationSub
     )
 
 
+async def the_latest_live_reading_may_be_dated_far_ahead(
+    subject: LiveObservationSubject,
+) -> None:
+    far_ahead = _point(-timedelta(days=400), received_age=timedelta(hours=3))
+    at_the_end = _point(
+        NOW - MAX_TELEMETRY_TIME + timedelta(microseconds=1), received_age=MINUTE, probe=1
+    )
+    older = [_point(timedelta(hours=5), probe=probe) for probe in (0, 1)]
+    await subject.seed([far_ahead, at_the_end, *older])
+
+    found = await subject.latest(_device(), NOW - WEEK, MAX_TELEMETRY_TIME)
+
+    assert found == sorted(
+        [stored_for(far_ahead), stored_for(at_the_end)], key=lambda item: item.component_id
+    )
+
+
 async def a_shared_time_never_brings_back_an_older_reading(
     subject: LiveObservationSubject,
 ) -> None:
@@ -287,6 +304,7 @@ LIVE_OBSERVATION_CONTRACT: tuple[LiveObservationCase, ...] = (
     the_window_finds_a_receipt_of_any_age,
     a_window_without_receipts_is_empty,
     the_latest_live_reading_may_sit_on_a_bound,
+    the_latest_live_reading_may_be_dated_far_ahead,
     a_shared_time_never_brings_back_an_older_reading,
     another_tenant_is_never_read,
 )
