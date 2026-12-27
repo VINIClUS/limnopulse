@@ -42,8 +42,11 @@ class InMemoryBillingRequestStore:
         expected = (1, 1) if replaces is None else (replaces.version + 1, replaces.attempt + 1)
         if (change.version, change.attempt) != expected:
             raise ValueError("a new plan change follows the one that it replaces")
+        self._require_own(change.tenant_id, audit)
         if self.changes.get(change.tenant_id) != replaces:
             raise ConflictError("the plan change was replaced")
+        if (change.tenant_id, change.request_hash) in self.answers:
+            raise ConflictError("the request is already answered")
         self._record(change.tenant_id, audit)
         self.changes[change.tenant_id] = change
 
@@ -57,16 +60,26 @@ class InMemoryBillingRequestStore:
         self, change: PlanChange, *, audit: BillingAuditEvent | None = None
     ) -> PlanChangeAnswer:
         answer = answer_of(change, change.request_hash)
+        self._require_own(change.tenant_id, audit)
         self._require_open(change)
-        if (change.tenant_id, change.request_hash) in self.answers:
-            raise ConflictError("the request is already answered")
         self._record(change.tenant_id, audit)
         self.changes[change.tenant_id] = change
-        self.answers[(change.tenant_id, change.request_hash)] = answer
-        return answer
+        return self.answers.setdefault((change.tenant_id, change.request_hash), answer)
+
+    async def plant_answer(self, answer: PlanChangeAnswer) -> None:
+        self.answers[(answer.tenant_id, answer.request_hash)] = answer
 
     async def record_plan_change_answer(self, answer: PlanChangeAnswer) -> PlanChangeAnswer:
-        return self.answers.setdefault((answer.tenant_id, answer.request_hash), answer)
+        key = (answer.tenant_id, answer.request_hash)
+        held = self.changes.get(answer.tenant_id)
+        if (
+            key not in self.answers
+            and held is not None
+            and held.state is PlanChangeState.OPEN
+            and held.request_hash == answer.request_hash
+        ):
+            raise ConflictError("the plan change of the request is open")
+        return self.answers.setdefault(key, answer)
 
     async def get_key_attempt(self, tenant_id: str, purpose: ProviderKeyPurpose) -> int:
         return self.attempts.get((tenant_id, purpose), 1)
@@ -89,9 +102,12 @@ class InMemoryBillingRequestStore:
         ):
             raise ConflictError("the plan change moved")
 
+    def _require_own(self, tenant_id: str, audit: BillingAuditEvent | None) -> None:
+        if audit is not None and audit.tenant_id != tenant_id:
+            raise ValueError("the audit event belongs to another tenant")
+
     def _record(self, tenant_id: str, audit: BillingAuditEvent | None) -> None:
         if audit is None:
             return
-        if audit.tenant_id != tenant_id:
-            raise ValueError("the audit event belongs to another tenant")
+        self._require_own(tenant_id, audit)
         self.decisions.append(audit)

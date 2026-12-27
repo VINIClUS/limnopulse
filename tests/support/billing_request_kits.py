@@ -13,6 +13,7 @@ from limnopulse_core.domain.billing_audit import (
 )
 from limnopulse_core.domain.plan_change_requests import (
     PlanChange,
+    PlanChangeAnswer,
     PlanChangeFailure,
     PlanChangeState,
     PlanChangeTiming,
@@ -37,6 +38,7 @@ class BillingRequestStore(
     PlanChangeRepository, ProviderKeyAttemptRepository, BillingDecisionLog, Protocol
 ):
     async def audit_events(self, tenant_id: str) -> tuple[BillingAuditEvent, ...]: ...
+    async def plant_answer(self, answer: PlanChangeAnswer) -> None: ...
 
 
 type Scenario = Callable[[BillingRequestStore], Awaitable[None]]
@@ -199,6 +201,98 @@ async def wrong_writes_are_value_errors(store: BillingRequestStore) -> None:
     with pytest.raises(ValueError):
         await store.open_plan_change(change, replaces=None, audit=decision("audit_1", "tenant-2"))
     assert await store.get_plan_change("tenant-1") is None
+    await store.open_plan_change(change, replaces=None)
+    with pytest.raises(ValueError):
+        await store.open_plan_change(
+            plan_change(request_hash=HASH_B),
+            replaces=None,
+            audit=decision("audit_2", "tenant-2"),
+        )
+    with pytest.raises(ValueError):
+        await store.settle_plan_change(
+            settle(plan_change(version=5), None, AT), audit=decision("audit_3", "tenant-2")
+        )
+
+
+def _declined(request_hash: str) -> PlanChangeAnswer:
+    closed = settle(plan_change(), PlanChangeFailure.PAYMENT_FAILED, AT)
+    return answer_of(closed, request_hash)
+
+
+async def an_answered_request_is_never_opened(store: BillingRequestStore) -> None:
+    await store.record_plan_change_answer(_declined(HASH_A))
+    with pytest.raises(ConflictError):
+        await store.open_plan_change(plan_change(), replaces=None, audit=decision("audit_1"))
+    assert await store.get_plan_change("tenant-1") is None
+    assert await store.audit_events("tenant-1") == ()
+    done = await _settled(store, request_hash=HASH_B)
+    with pytest.raises(ConflictError):
+        await store.open_plan_change(
+            plan_change(attempt=2, version=done.version + 1),
+            replaces=done,
+            audit=decision("audit_2"),
+        )
+    assert await store.get_plan_change("tenant-1") == done
+    assert await store.audit_events("tenant-1") == ()
+
+
+async def settling_an_answered_request_keeps_the_first_answer(
+    store: BillingRequestStore,
+) -> None:
+    change = plan_change()
+    await store.open_plan_change(change, replaces=None)
+    first = _declined(HASH_A)
+    await store.plant_answer(first)
+    done = settle(change, None, AT)
+    assert await store.settle_plan_change(done, audit=decision("audit_1")) == first
+    assert await store.get_plan_change("tenant-1") == done
+    assert await store.get_plan_change_answer("tenant-1", HASH_A) == first
+    events = await store.audit_events("tenant-1")
+    assert [event.event_id for event in events] == ["audit_1"]
+
+
+async def a_stale_settle_of_an_answered_request_writes_nothing(
+    store: BillingRequestStore,
+) -> None:
+    change = plan_change()
+    await store.open_plan_change(change, replaces=None)
+    sending = start_sending(change, AT)
+    await store.save_plan_change(sending)
+    first = _declined(HASH_A)
+    await store.plant_answer(first)
+    other_attempt = plan_change(attempt=2, version=sending.version)
+    for stale in (change, other_attempt):
+        with pytest.raises(ConflictError):
+            await store.settle_plan_change(settle(stale, None, AT), audit=decision("audit_1"))
+    assert await store.get_plan_change("tenant-1") == sending
+    assert await store.get_plan_change_answer("tenant-1", HASH_A) == first
+    assert await store.audit_events("tenant-1") == ()
+
+
+async def no_answer_is_recorded_while_its_change_is_open(store: BillingRequestStore) -> None:
+    change = plan_change()
+    await store.open_plan_change(change, replaces=None)
+    with pytest.raises(ConflictError):
+        await store.record_plan_change_answer(_declined(HASH_A))
+    assert await store.get_plan_change_answer("tenant-1", HASH_A) is None
+    assert await store.get_plan_change("tenant-1") == change
+    other = _declined(HASH_B)
+    assert await store.record_plan_change_answer(other) == other
+    assert await store.get_plan_change_answer("tenant-1", HASH_B) == other
+    done = settle(change, None, AT)
+    first = await store.settle_plan_change(done)
+    assert await store.record_plan_change_answer(_declined(HASH_A)) == first
+    assert await store.get_plan_change_answer("tenant-1", HASH_A) == first
+
+
+async def a_stored_answer_is_returned_while_its_change_is_open(
+    store: BillingRequestStore,
+) -> None:
+    await store.open_plan_change(plan_change(), replaces=None)
+    first = _declined(HASH_A)
+    await store.plant_answer(first)
+    later = first.model_copy(update={"target_plan_version_id": "farm@1"})
+    assert await store.record_plan_change_answer(later) == first
 
 
 async def changes_and_decisions_are_audited(store: BillingRequestStore) -> None:
@@ -237,6 +331,11 @@ BILLING_REQUEST_CONTRACT: tuple[Scenario, ...] = (
     only_one_of_two_workers_gets_the_lease,
     an_answer_is_written_once,
     a_joined_request_keeps_the_first_answer,
+    an_answered_request_is_never_opened,
+    settling_an_answered_request_keeps_the_first_answer,
+    a_stale_settle_of_an_answered_request_writes_nothing,
+    no_answer_is_recorded_while_its_change_is_open,
+    a_stored_answer_is_returned_while_its_change_is_open,
     wrong_writes_are_value_errors,
     changes_and_decisions_are_audited,
     a_spent_provider_key_is_advanced_once,

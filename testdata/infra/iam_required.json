@@ -536,8 +536,26 @@
       },
       {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.open_plan_change",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.open_plan_change",
         "operation": "Put",
         "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.record_plan_change_answer",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
         "tables": [
           "domain"
         ],

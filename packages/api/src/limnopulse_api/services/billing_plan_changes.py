@@ -150,6 +150,9 @@ class BillingPlanChangeService:
     ) -> PlanChangeAnswer:
         for _ in range(OPEN_ATTEMPTS):
             held = await self._store.get_plan_change(author.tenant_id)
+            answered = await self._store.get_plan_change_answer(author.tenant_id, request_hash)
+            if answered is not None:
+                return answered
             if held is not None and held.request_hash == request_hash and not held.asks_for(target):
                 raise BillingRefused(BillingDetail.IDEMPOTENCY_KEY_REUSED)
             if held is not None and held.request_hash == request_hash and held.settled_at:
@@ -193,9 +196,13 @@ class BillingPlanChangeService:
             answer = await self._send(sending, author)
         if answer.request_hash == request_hash:
             return answer
-        return await self._store.record_plan_change_answer(
-            answer.model_copy(update={"request_hash": request_hash})
-        )
+        return await self._record_answer(answer.model_copy(update={"request_hash": request_hash}))
+
+    async def _record_answer(self, answer: PlanChangeAnswer) -> PlanChangeAnswer:
+        try:
+            return await self._store.record_plan_change_answer(answer)
+        except ConflictError:
+            raise BillingRefused(BillingDetail.PLAN_CHANGE_RUNNING) from None
 
     async def _free_subscription(
         self, held: PlanChange | None, author: BillingAuthor
@@ -290,7 +297,7 @@ class BillingPlanChangeService:
         self, proposal: PlanProposal, request_hash: str, tenant_id: str
     ) -> PlanChangeAnswer:
         at = self._clock()
-        return await self._store.record_plan_change_answer(
+        return await self._record_answer(
             PlanChangeAnswer(
                 tenant_id=tenant_id,
                 request_hash=request_hash,
@@ -311,6 +318,8 @@ class BillingPlanChangeService:
             effective_at=change.effective_at,
         )
         try:
+            if change.timing is PlanChangeTiming.KEEP and self._clock() >= change.effective_at:
+                raise ConflictError("the billing period of the plan change has passed")
             await self._provider.schedule_plan_change(request, idempotency_key=change.provider_key)
         except (ConflictError, NotFoundError, BillingProviderError) as error:
             return await self._after_failure(change, error, author)

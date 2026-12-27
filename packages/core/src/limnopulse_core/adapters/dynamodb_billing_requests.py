@@ -120,7 +120,17 @@ class DynamoBillingRequestRepository(DynamoBillingRepository):
             put = self.put_versioned_request(item, replaces.version)
         if (change.version, change.attempt) != expected:
             raise ValueError("a new plan change follows the one that it replaces")
-        await self._commit([{"Put": put}, *self._audit_actions(change.tenant_id, audit)])
+        unanswered = self.condition_check_request(
+            _KEYS.plan_change_answer(change.tenant_id, change.request_hash),
+            condition="attribute_not_exists(PK)",
+        )
+        await self._commit(
+            [
+                {"Put": put},
+                {"ConditionCheck": unanswered},
+                *self._audit_actions(change.tenant_id, audit),
+            ]
+        )
 
     async def save_plan_change(self, change: PlanChange) -> None:
         if change.state is not PlanChangeState.OPEN:
@@ -131,18 +141,38 @@ class DynamoBillingRequestRepository(DynamoBillingRepository):
         self, change: PlanChange, *, audit: BillingAuditEvent | None = None
     ) -> PlanChangeAnswer:
         answer = answer_of(change, change.request_hash)
-        await self._commit(
-            [
-                {"Put": self._open_change_put(change)},
-                {"Put": self.put_new_request(plan_change_answer_to_item(answer))},
-                *self._audit_actions(change.tenant_id, audit),
-            ]
-        )
+        close = {"Put": self._open_change_put(change)}
+        audits = self._audit_actions(change.tenant_id, audit)
+        try:
+            await self._commit(
+                [
+                    close,
+                    {"Put": self.put_new_request(plan_change_answer_to_item(answer))},
+                    *audits,
+                ]
+            )
+        except DynamoConditionalConflict:
+            stored = await self.get_plan_change_answer(change.tenant_id, change.request_hash)
+            if stored is None:
+                raise
+            await self._commit([close, *audits])
+            return stored
         return answer
 
     async def record_plan_change_answer(self, answer: PlanChangeAnswer) -> PlanChangeAnswer:
+        not_open_for_it = self.condition_check_request(
+            _KEYS.plan_change(answer.tenant_id),
+            condition="attribute_not_exists(PK) OR #hash <> :hash OR #state <> :open",
+            names={"#hash": "request_hash", "#state": "state"},
+            values={":hash": answer.request_hash, ":open": PlanChangeState.OPEN.value},
+        )
         try:
-            await self._commit([{"Put": self.put_new_request(plan_change_answer_to_item(answer))}])
+            await self._commit(
+                [
+                    {"Put": self.put_new_request(plan_change_answer_to_item(answer))},
+                    {"ConditionCheck": not_open_for_it},
+                ]
+            )
         except DynamoConditionalConflict:
             stored = await self.get_plan_change_answer(answer.tenant_id, answer.request_hash)
             if stored is None:
