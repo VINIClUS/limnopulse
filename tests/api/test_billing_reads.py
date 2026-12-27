@@ -239,11 +239,18 @@ def test_a_provider_that_is_down_is_not_read_as_nothing_scheduled(
     assert "billing provider call failed" in caplog.text
 
 
-def test_the_polled_reads_never_ask_the_provider(world: BillingWorld) -> None:
+def test_the_polled_reads_never_ask_the_provider(
+    world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     world.subscribe()
     asked: list[str] = []
-    calls = ("retrieve_evidence", "read_plan_state", "read_checkout")
-    world.provider.before = {call: lambda call=call: asked.append(call) for call in calls}
+    enter = world.provider._enter
+
+    async def record(operation: str) -> None:
+        asked.append(operation)
+        await enter(operation)
+
+    monkeypatch.setattr(world.provider, "_enter", record)
     for path in (SUMMARY, ENTITLEMENTS, PLANS):
         assert world.ask("GET", path)[0] == 200
     assert asked == []

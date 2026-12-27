@@ -46,8 +46,11 @@ def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
 
 
-def test_a_complete_configuration_offers_only_the_plans_on_sale() -> None:
+def test_a_complete_configuration_offers_only_the_plans_on_sale(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     composed = compose_billing(_settings())
+    assert caplog.records == []
     assert composed is not None
     assert composed.gateway.offers == (
         BillingOffer("farm@1", BillingInterval.MONTH, BillingCurrency.BRL),
@@ -68,6 +71,16 @@ def test_no_configuration_is_off_and_warned_once(
     assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
         (logging.WARNING, "billing provider is off: it has no configuration")
     ]
+
+
+def test_an_api_without_billing_warns_once_for_each_start(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with TestClient(create_app(Settings(_env_file=None, app_env="test"))) as client:
+        for _ in range(2):
+            client.get("/readyz")
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines.count("billing provider is off: it has no configuration") == 1
 
 
 @pytest.mark.parametrize("missing", COMPLETE)

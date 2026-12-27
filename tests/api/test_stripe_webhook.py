@@ -17,7 +17,7 @@ from limnopulse_core.domain.billing_events import parse_billing_event
 from tests.support.stripe_world import INVOICE_EVENT, SECRETS, StripeWorld, event_document, signed
 
 PATH = "/webhooks/stripe"
-PRIVATE = ("buyer@example.com", "whsec", "t=", "v1=")
+PRIVATE = ("buyer@example.com", "whsec", "t=", "v1=", '"object"', "cus_1", "sub_1")
 
 
 def _off_the_loop() -> None:
