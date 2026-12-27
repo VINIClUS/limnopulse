@@ -37,6 +37,11 @@ SENT_BY_THE_QUOTA_WRITER = {
     f"{API}/adapters/dynamodb.py::DynamoDomainRepository._commit.send",
     f"{API}/migrations/default_site_asset.py::DefaultSiteAssetMigrator._write_counted",
 }
+CALLS_THE_QUOTA_WRITER = {
+    f"{API}/adapters/alert_rules.py::DynamoAlertRuleRepository._transact",
+    f"{API}/adapters/alert_rules.py::DynamoAlertRuleRepository.replace_rule",
+    f"{API}/adapters/dynamodb.py::DynamoDomainRepository._commit",
+}
 KEEPS_THE_COUNTED_STATE = {
     f"{API}/adapters/dynamodb.py::DynamoDomainRepository.update_device",
     f"{API}/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository.update_site",
@@ -140,6 +145,7 @@ CALLS_A_SENDER = {
     for name in names
 }
 SEVERAL_CALLS = {
+    f"{CORE}/dynamodb_quota.py::CountedRepositoryBase.counted_write": 2,
     f"{CORE}/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.reserve_sms_budget": 2,
     f"{WORKERS}/dynamodb_ingest_state.py::DynamoIngestStateRepository.apply_ingest_marks": 9,
 }
@@ -159,6 +165,7 @@ def test_every_write_that_skips_the_quota_writer_is_known() -> None:
     known = (
         PRIMITIVES
         | SENT_BY_THE_QUOTA_WRITER
+        | CALLS_THE_QUOTA_WRITER
         | KEEPS_THE_COUNTED_STATE
         | WRITES_NO_COUNTED_ROW
         | CALLS_A_SENDER
@@ -197,7 +204,14 @@ def test_a_planted_caller_of_a_sender_is_found(sender: str, tmp_path: Path) -> N
     assert python_write_sites(tmp_path, "src") == {"src/devices.py::Devices.retire": 1}
 
 
-@pytest.mark.parametrize("second", ["self.client.delete_item(Key=key)", "self._commit(actions)"])
+@pytest.mark.parametrize(
+    "second",
+    [
+        "self.client.delete_item(Key=key)",
+        "self._commit(actions)",
+        "self.quotas.commit(tenant_id, actions, send)",
+    ],
+)
 def test_a_second_write_in_a_known_function_is_found(second: str, tmp_path: Path) -> None:
     module = tmp_path / "src" / "devices.py"
     module.parent.mkdir()
