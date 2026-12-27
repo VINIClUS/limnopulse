@@ -232,8 +232,9 @@ keys, and every other environment only test keys.
    invoice.voided
    ```
 
-6. **Settings.** Write all the settings to the SSM paths of the API and of the worker. The paths are in the
-   README of `limnopulse-infra`. No secret goes into a `.tf` file, a command argument or a log.
+6. **Settings.** Write the settings of the API to `/limnopulse/cloud/api/env/` in SSM, and those of the
+   worker to `/limnopulse/cloud/billing-worker/env/`. No secret goes into a `.tf` file, a command argument
+   or a log.
 7. **Start the worker, then the API.** The worker logs `provider=on events=on`. The API logs no
    `billing provider is off`.
 8. **Verify.** Send a test event from Stripe: the answer is 200, and `billing_events_total` moves. Then
@@ -269,7 +270,7 @@ A pass visits every billed tenant, reads its objects from Stripe, updates the fa
 and recounts five counters. It runs at start and then every 12 hours. A webhook event does the same for
 one tenant at once, so a lost event costs at most one interval.
 
-The alarms are described in the README of `limnopulse-infra`, under "Billing worker". Each one fires on the
+The alarms are described in the [README of `limnopulse-infra`][infra]. Each one fires on the
 values of a pass, so it can stay on for a day after the cause is gone.
 
 | Alarm | What it means | Action |
@@ -282,7 +283,8 @@ values of a pass, so it can stay on for a day after the cause is gone.
 | `billing-worker-silent` | No pass finished in 24 hours. | Check the pod. Exit 78 is a wrong setting; the log names it. |
 | `billing-events-*` | Events wait or went to the dead-letter queue. | See [Stuck or poisoned event](#stuck-or-poisoned-event). |
 
-A worker that is down stops no pond. It delays the stops and the counts.
+A due stop is recorded 12 to 24 hours after its date, two passes later. A worker that is down stops no
+pond. It delays the stops and the counts.
 
 | Code | Action |
 |---|---|
@@ -332,7 +334,7 @@ For a message in the dead-letter queue:
 2. Fix the cause.
 3. Wait for the next pass, or restart the worker to start one. Then delete the message.
 
-A redrive is denied on purpose. The README of `limnopulse-infra` says how to allow one.
+A redrive is denied on purpose. The [README of `limnopulse-infra`][infra] says how to allow one.
 
 If Stripe shows failed deliveries, read the answer of the webhook:
 
@@ -399,8 +401,9 @@ the InfluxDB bucket in production accepts old points was not checked.
   customer with a subscription is then neither noticed nor stopped, and keeps paying in Stripe.
 - **Roll back the release:** an image without `limnopulse_workers.billing` needs the `count` of the worker
   at 0, or its manifest removed, in the same pull request. No check stops such a promotion.
-- **Roll back the infrastructure:** follow the order in the README of `limnopulse-infra`. The queue and
-  the user of the worker go last.
+- **Roll back the infrastructure:** follow the order in
+  [limnopulse-infra#12](https://github.com/VINIClUS/limnopulse-infra/pull/12). The queue and the user of the
+  worker go last.
 - **Relay:** once `enforce` has written notices, read the
   [rollback of the notifications](notifications-novu.md#rollback) first.
 
@@ -431,4 +434,10 @@ Two limits on how far a release can go back:
   `canceled` where `suspended` was expected, or the reverse.
 - **An upgrade in the first second of a period** is refused with `billing_provider_refused`. Nothing is
   charged, and a new request works.
+- **Slow writes.** When DynamoDB does not answer, the write of a create can take up to about 43 seconds,
+  after its reads. The timeout of the production proxy was not checked.
+- **A step twice.** A member can also receive a step twice when a round passed its date with an attempt still
+  unanswered.
 - **Second tenant.** Each tenant of one user gets its own trial. The preflight shows them.
+
+[infra]: https://github.com/VINIClUS/limnopulse-infra/blob/main/opentofu/README.md#billing-worker
