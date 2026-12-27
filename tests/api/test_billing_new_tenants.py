@@ -18,7 +18,7 @@ def farms(monkeypatch: pytest.MonkeyPatch, mode: EnforcementMode) -> Iterator[Fa
 
 
 def account_of(farm: Farm) -> BillingAccount:
-    account = asyncio.run(farm.store.get_billing_account(farm.tenant_id))
+    account: BillingAccount | None = asyncio.run(farm.store.get_billing_account(farm.tenant_id))
     assert account is not None
     return account
 

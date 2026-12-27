@@ -92,7 +92,11 @@ def audited_pass(dynamo: IngestionDynamoClient) -> PassResult:
         provider=None,
         client_factory=lambda *_, **__: dynamo,
     )
-    return asyncio.run(worker._run_pass())
+
+    async def one_pass() -> PassResult:
+        return await worker._run_pass()
+
+    return asyncio.run(one_pass())
 
 
 def test_a_return_to_audit_serves_a_stopped_tenant_and_deletes_no_record(

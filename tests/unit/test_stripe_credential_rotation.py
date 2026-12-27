@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from pydantic import SecretStr
 
 from limnopulse_api.adapters.stripe_composition import compose_billing
 from limnopulse_api.core.config import Settings
@@ -59,8 +60,8 @@ def test_the_api_accepts_each_secret_that_it_was_given_during_a_rotation(step: s
         Settings(
             _env_file=None,
             app_env="test",
-            stripe_secret_key=key,
-            stripe_webhook_secrets=",".join(secrets),
+            stripe_secret_key=SecretStr(key),
+            stripe_webhook_secrets=SecretStr(",".join(secrets)),
             stripe_mode="test",
             stripe_portal_configuration_id="bpc_1",
             billing_price_catalog=json.dumps([price]),
