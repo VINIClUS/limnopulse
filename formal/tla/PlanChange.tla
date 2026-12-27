@@ -13,6 +13,7 @@ CONSTANTS
     RunningGuard,
     EffectGuard,
     KeepGuard,
+    PassedGuard,
     Recovery
 
 Plans == {"base", "cheap", "middle", "dear"}
@@ -31,6 +32,9 @@ FirstSteps == {
     <<"now, nothing attached", "charge">>,
     <<"late, date of the last period", "refuse">>,
     <<"late, in effect", "done">>,
+    <<"late, boundary passed", "refuse">>
+}
+UnguardedSteps == {
     <<"late, cheaper", "refuse">>,
     <<"late, owes", "refuse">>,
     <<"late, attached", "release">>,
@@ -105,7 +109,8 @@ Lookup(table, name) == (CHOOSE pair \in table : pair[1] = name)[2]
 Upcoming == IF attached = "none" THEN "none" ELSE upcoming[attached]
 LateSituation(r) ==
     IF Now(r) THEN "late, date of the last period"
-    ELSE IF EffectGuard /\ plan = Target(r) THEN "late, in effect"
+    ELSE IF EffectGuard /\ plan = Target(r) /\ Upcoming = "none" THEN "late, in effect"
+    ELSE IF PassedGuard THEN "late, boundary passed"
     ELSE IF Price(Target(r)) < Price(plan) THEN "late, cheaper"
     ELSE IF DebtGuard /\ owed /\ plan # Target(r) THEN "late, owes"
     ELSE IF attached # "none" THEN "late, attached"
@@ -135,7 +140,7 @@ Answer(r, next) ==
     \/ Lose(r)
 
 Start(r) ==
-    LET first == Lookup(FirstSteps, Situation(r)) IN
+    LET first == Lookup(FirstSteps \cup UnguardedSteps, Situation(r)) IN
     /\ Waiting(r)
     /\ Serialized => \A other \in Requests : ~Running(other)
     /\ step' = [step EXCEPT ![r] = first]
@@ -299,6 +304,8 @@ AChangeInEffectIsNotRefused ==
         Refuses(r) /\ ~Now(r) /\ r \in applied /\ step[r] # "release" => ~InEffect(r)']_vars
 NoUpgradeInDebt == plan = "dear" => ~owed
 NoScheduledChangeIsDropped == ~dropped
+
+NoRequestForThePeriodEndIsCharged == \A r \in Requests : step[r] = "charge" => Now(r)
 ADeclinedUpgradeChangesNothing ==
     \A k \in Keys : savedCharge[k] = "declined" => plan # Target(k)
 

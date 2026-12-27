@@ -3,7 +3,7 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 import pytest
@@ -37,9 +37,9 @@ class Request:
 REQUESTS = {
     "down": Request("starter@1", day(30), "down"),
     "keep": Request("farm@1", day(30), "keep"),
-    "up": Request("pro@1", DAY_ZERO, "up"),
+    "up": Request("pro@1", DAY_ZERO + timedelta(seconds=1), "up"),
     "reused": Request("pro@1", day(30), "down"),
-    "again": Request("starter@1", day(30), "again"),
+    "again": Request("pro@1", day(30), "again"),
 }
 
 
@@ -181,10 +181,7 @@ SITUATIONS: dict[str, tuple[Callable[[Client], Awaitable[None]], bool, str]] = {
     "now, nothing attached": (_nothing, False, "up"),
     "late, date of the last period": (_crossed, False, "up"),
     "late, in effect": (_changed_by_the_boundary, False, "down"),
-    "late, cheaper": (_crossed, False, "down"),
-    "late, owes": (_changed_by_the_boundary, True, "keep"),
-    "late, attached": (_changed_by_the_boundary, False, "keep"),
-    "late, nothing attached": (_crossed, False, "reused"),
+    "late, boundary passed": (_changed_by_the_boundary, False, "keep"),
 }
 
 
@@ -249,7 +246,7 @@ async def test_an_outdated_release_key_refuses_and_keeps_the_newer_change() -> N
         await client.ask("keep"),
     ]
     assert kept == ["done", "lost", "done", "refuse"]
-    assert await client.upcoming() == "starter@1"
+    assert await client.upcoming() == "pro@1"
 
     client = await _client()
     upgraded = [
@@ -345,8 +342,10 @@ async def _follow_across_the_boundary(
     client.crossing = crossing
     answers = []
     for name, planned in ((order[0], loss), (order[1], None), (order[0], None)):
+        charged = len(_charges(client))
         answer = await client.ask(name, planned)
         after = await client.in_effect(name)
+        assert name == "up" or len(_charges(client)) == charged, (order, crossing, loss)
         if answer == "done":
             assert after, (order, crossing, loss, answers)
         if answer == "refuse" and name != "up" and client.applied(name):
