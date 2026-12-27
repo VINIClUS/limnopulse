@@ -526,6 +526,51 @@
         "standalone": false
       },
       {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.advance_key_attempt",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.open_plan_change",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.record_plan_change_answer",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.save_plan_change",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing_requests.py::DynamoBillingRequestRepository.settle_plan_change",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py::DynamoCalibrationRepository.create_calibration",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",
