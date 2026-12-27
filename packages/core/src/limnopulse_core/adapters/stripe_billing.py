@@ -475,6 +475,7 @@ class StripeBillingProvider:
 
     def _evidence(self, customer_id: str, wanted: Callable[[], None]) -> ProviderEvidence:
         retrieved_at = self._clock()
+        wanted()
         customer = self._stripe.v1.customers.retrieve(customer_id)
         if getattr(customer, "deleted", None):
             raise _unexpected(BillingProviderErrorCode.CUSTOMER_DELETED)

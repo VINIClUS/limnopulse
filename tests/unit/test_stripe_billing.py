@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -22,6 +22,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from stripe._api_version import _ApiVersion
 
+from limnopulse_core.adapters import stripe_billing
 from limnopulse_core.adapters.stripe_billing import (
     PINNED_API_VERSION,
     CatalogPrice,
@@ -1640,53 +1641,126 @@ async def _with_many_pages(world: StripeWorld) -> str:
     return customer
 
 
-async def _abandoned_at(position: int, *, by_scope: bool) -> list[str]:
+def _finish_signal(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    finished = threading.Event()
+    guarded = stripe_billing._guarded
+
+    def signalling(operation: str, call: Callable[[], object]) -> object:
+        try:
+            return guarded(operation, call)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(stripe_billing, "_guarded", signalling)
+    return finished
+
+
+async def _until(event: threading.Event) -> None:
+    async with asyncio.timeout(30):
+        while not event.is_set():
+            await asyncio.sleep(0.001)
+
+
+async def _abandoned_after(
+    requests: int, *, by_scope: bool, monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
     world = StripeWorld()
     customer = await _with_many_pages(world)
     reached, resumed = threading.Event(), threading.Event()
 
-    def hold(_: Call) -> None:
-        if len(world.stub.calls) == position + 1:
+    def hold_after(sent: int) -> None:
+        if sent == requests:
             reached.set()
-            assert resumed.wait(10)
+            assert resumed.wait(30)
 
-    world.stub.before = hold
-    if by_scope:
-        with anyio.CancelScope() as scope:
-            async with anyio.create_task_group() as group:
-                group.start_soon(world.provider.retrieve_evidence, customer)
-                while not reached.is_set():
-                    await asyncio.sleep(0.001)
-                threading.Timer(1, resumed.set).start()
-                scope.cancel()
-    else:
-        waiting = asyncio.create_task(world.provider.retrieve_evidence(customer))
-        while not reached.is_set():
-            await asyncio.sleep(0.001)
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-    held = not resumed.is_set()
-    resumed.set()
+    def held_clock() -> datetime:
+        hold_after(0)
+        return world.now()
+
+    world.stub.before = lambda _: hold_after(len(world.stub.calls))
+    provider = StripeBillingProvider(
+        world.config, clock=held_clock, http_client=StubTransport(world.stub)
+    )
+    with monkeypatch.context() as patched:
+        finished = _finish_signal(patched)
+        if by_scope:
+            with anyio.CancelScope() as scope:
+                async with anyio.create_task_group() as group:
+                    group.start_soon(provider.retrieve_evidence, customer)
+                    await _until(reached)
+                    scope.cancel()
+        else:
+            waiting = asyncio.create_task(provider.retrieve_evidence(customer))
+            await _until(reached)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        held = not finished.is_set()
+        resumed.set()
+        await _until(finished)
     assert held
-    before = -1
-    while before != len(world.stub.calls):
-        before = len(world.stub.calls)
-        await asyncio.sleep(0.03)
     return [call.path for call in world.stub.calls]
 
 
 @pytest.mark.parametrize("by_scope", [False, True])
 @pytest.mark.asyncio
-async def test_an_abandoned_retrieval_sends_no_further_request(by_scope: bool) -> None:
+async def test_an_abandoned_retrieval_sends_no_further_request(
+    by_scope: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     world = StripeWorld()
     customer = await _with_many_pages(world)
     await world.provider.retrieve_evidence(customer)
     paths = [call.path for call in world.stub.calls]
     assert max(paths.count(path) for path in paths) > 1
-    for position in range(len(paths)):
-        seen = await _abandoned_at(position, by_scope=by_scope)
-        assert seen == paths[: position + 1]
+    for requests in range(len(paths) + 1):
+        seen = await _abandoned_after(requests, by_scope=by_scope, monkeypatch=monkeypatch)
+        assert seen == paths[:requests]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda provider, customer: provider.schedule_plan_change(
+            _change(customer), idempotency_key="c1"
+        ),
+        lambda provider, customer: provider.preview_plan_change(_change(customer)),
+        lambda provider, customer: provider.read_plan_state(customer, "sub_a"),
+    ],
+    ids=["schedule_plan_change", "preview_plan_change", "read_plan_state"],
+)
+@pytest.mark.asyncio
+async def test_any_other_operation_finishes_before_its_cancellation_is_seen(
+    operation: Callable[[StripeBillingProvider, str], Awaitable[object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    untouched, world = StripeWorld(), StripeWorld()
+    expected_customer, _ = await _subscribed(untouched)
+    customer, _ = await _subscribed(world)
+    await operation(untouched.provider, expected_customer)
+    finished = _finish_signal(monkeypatch)
+    reached, resumed = threading.Event(), threading.Event()
+
+    def hold(_: Call) -> None:
+        reached.set()
+        assert resumed.wait(30)
+
+    async def run() -> None:
+        await operation(world.provider, customer)
+
+    world.stub.before = hold
+    with anyio.CancelScope() as scope:
+        async with anyio.create_task_group() as group:
+            group.start_soon(run)
+            await _until(reached)
+            threading.Timer(0.1, resumed.set).start()
+            scope.cancel()
+    completed = finished.is_set()
+    resumed.set()
+    await _until(finished)
+    assert completed
+    assert [(call.method, call.path) for call in world.stub.calls] == [
+        (call.method, call.path) for call in untouched.stub.calls
+    ]
 
 
 @pytest.mark.asyncio
