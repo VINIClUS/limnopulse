@@ -14,6 +14,7 @@ import yaml
 
 from limnopulse_api.core.config import Settings
 from limnopulse_stream.settings import StreamSettings
+from limnopulse_workers.billing import BillingWorkerSettings
 from limnopulse_workers.settings import WorkerSettings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +22,7 @@ COMPOSE = ROOT / "compose.yaml"
 ENV_EXAMPLE = ROOT / ".env.example"
 WORKER = "telemetry-stream"
 PROVISIONING_WORKER = "aws-iot-provisioning-worker"
+BILLING_WORKER = "billing-worker"
 PROFILE = "ingestion"
 RUNBOOK_LINK = "docs/runbooks/telemetry-ingest.md"
 REMOVED_FLAG = "INGEST_V2_ENABLED"
@@ -178,7 +180,9 @@ def test_local_compose_only_adds_the_workers_and_the_stream_emulators() -> None:
     services = _services(COMPOSE)
 
     expected = (
-        LOCAL_SERVICES_BESIDES_THE_WORKER | {WORKER, PROVISIONING_WORKER} | set(STREAM_EMULATORS)
+        LOCAL_SERVICES_BESIDES_THE_WORKER
+        | {WORKER, PROVISIONING_WORKER, BILLING_WORKER}
+        | set(STREAM_EMULATORS)
     )
     assert set(services) == expected
     for name, service in services.items():
@@ -186,6 +190,19 @@ def test_local_compose_only_adds_the_workers_and_the_stream_emulators() -> None:
             assert PROFILE not in (service.get("profiles") or []), name
     for name in (WORKER, *STREAM_EMULATORS):
         assert services[name]["profiles"] == [PROFILE], name
+
+
+def test_the_local_billing_worker_starts_only_with_its_profile_and_reads_its_own_queue() -> None:
+    service = _services(COMPOSE)[BILLING_WORKER]
+    environment = service["environment"]
+    known = {name.upper() for name in BillingWorkerSettings.model_fields}
+
+    assert service["profiles"] == ["billing"]
+    assert service["entrypoint"] == ["python", "-m", "limnopulse_workers.billing"]
+    assert set(environment) - AWS_SDK_VARIABLES <= known
+    assert environment["BILLING_EVENTS_QUEUE_URL"].endswith("/limnopulse-billing-events")
+    for name in ("STRIPE_SECRET_KEY", "STRIPE_MODE", "BILLING_PRICE_CATALOG"):
+        assert environment[name] == f"${{{name}:-}}"
 
 
 def test_local_emulator_images_are_pinned_by_digest_and_bound_to_loopback() -> None:

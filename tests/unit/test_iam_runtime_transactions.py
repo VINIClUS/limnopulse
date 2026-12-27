@@ -55,11 +55,13 @@ from tests.support.iam_scan import (
     _GO_TABLE_SOURCES,
     API_SETTINGS,
     AWS_IOT_PROVISIONING_ENTRY,
+    BILLING_WORKER_ENTRY,
     GO_ROLE_NAMES,
     GO_ROLE_UNRUN_FILES,
     IOT_ACTION_RESOURCES,
     ROOT,
     SETTING_RESOURCE,
+    WORKER_ONLY_CORE_WRITES,
     WORKERS_PACKAGE,
     Grant,
     _api_modules,
@@ -67,6 +69,7 @@ from tests.support.iam_scan import (
     _api_writes,
     _assert_never_run,
     _aws_iot_provisioning_required,
+    _billing_worker_required,
     _closure_modules,
     _derive_go_role,
     _dynamic_sites,
@@ -87,6 +90,7 @@ from tests.support.iam_scan import (
     _telemetry_stream_writes,
     _worker_writes,
     _Write,
+    _writes_outside_the_api,
 )
 from tests.support.worker_roles import load_roles, roles_by_name
 
@@ -451,6 +455,7 @@ const url = "http://example.test/types.Update{"
 OPERATOR_MODULES = frozenset(
     {
         "packages/workers/src/limnopulse_workers/admin/__init__.py",
+        "packages/workers/src/limnopulse_workers/admin/billing.py",
         "packages/workers/src/limnopulse_workers/admin/telemetry_quarantine.py",
         "packages/workers/src/limnopulse_workers/admin/telemetry_replay.py",
     }
@@ -517,6 +522,19 @@ AWS_IOT_PROVISIONING_MODULES = frozenset(
         "packages/workers/src/limnopulse_workers/services/provisioning_messages.py",
     }
 )
+BILLING_WORKER_MODULES = frozenset(
+    {
+        "packages/workers/src/limnopulse_workers/billing.py",
+        "packages/workers/src/limnopulse_workers/billing_liveness.py",
+        "packages/workers/src/limnopulse_workers/billing_loop.py",
+        "packages/workers/src/limnopulse_workers/billing_metrics.py",
+        "packages/workers/src/limnopulse_workers/services/billing_messages.py",
+        "packages/workers/src/limnopulse_workers/services/billing_outcomes.py",
+        "packages/workers/src/limnopulse_workers/services/billing_pass.py",
+        "packages/workers/src/limnopulse_workers/services/billing_reconciler.py",
+        "packages/workers/src/limnopulse_workers/services/billing_recount.py",
+    }
+)
 
 
 def test_telemetry_stream_scan_covers_every_worker_module_and_fails_closed() -> None:
@@ -529,9 +547,14 @@ def test_telemetry_stream_scan_covers_every_worker_module_and_fails_closed() -> 
     assert OPERATOR_MODULES <= workers
     assert AWS_IOT_PROVISIONING_MODULES <= workers
     assert OPERATOR_MODULES.isdisjoint(AWS_IOT_PROVISIONING_MODULES)
-    assert workers - OPERATOR_MODULES - AWS_IOT_PROVISIONING_MODULES <= set(modules)
+    assert BILLING_WORKER_MODULES <= workers
+    assert BILLING_WORKER_MODULES.isdisjoint(OPERATOR_MODULES | AWS_IOT_PROVISIONING_MODULES)
+    assert workers - OPERATOR_MODULES - AWS_IOT_PROVISIONING_MODULES - BILLING_WORKER_MODULES <= (
+        set(modules)
+    )
     assert OPERATOR_MODULES.isdisjoint(modules)
     assert AWS_IOT_PROVISIONING_MODULES.isdisjoint(modules)
+    assert BILLING_WORKER_MODULES.isdisjoint(modules)
     assert sources.stray_operations == []
     assert sources.unclassified_access == []
     assert sources.table_mutations == []
@@ -1400,3 +1423,110 @@ def test_a_new_provisioning_call_is_derived_or_fails_the_scan(
         return
     derived = _python_principal_required(tuple(modules.items()))
     assert expected in derived - _aws_iot_provisioning_required()
+
+
+BILLING_QUEUE = f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL"
+BILLING_WORKER_GRANTS = {
+    ("dynamodb:GetItem", "table", ()),
+    ("dynamodb:PutItem", "audit", ()),
+    ("dynamodb:PutItem", "table", ()),
+    ("dynamodb:Query", "table", ()),
+    *((action, BILLING_QUEUE, ()) for action in SQS_CONSUME_ACTIONS),
+}
+_BILLING_REPOSITORY = "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py"
+_BILLING_WORKER = "packages/workers/src/limnopulse_workers/billing.py"
+BILLING_WORKER_REACHED = {
+    (_BILLING_WORKER, "main"),
+    (_BILLING_WORKER, "build_worker"),
+    (_SQS_ADAPTER, "SqsWorkQueue.receive"),
+    (_BILLING_REPOSITORY, "DynamoBillingRepository.list_billed_tenants"),
+    (_BILLING_REPOSITORY, "DynamoBillingRepository.measure_usage"),
+    (_BILLING_REPOSITORY, "DynamoBillingRepository.save_billing_account"),
+    (_BILLING_REPOSITORY, "DynamoBillingRepository.save_recount"),
+    (_BILLING_REPOSITORY, "DynamoBillingRepository.settle_event_receipt"),
+}
+BILLING_OPERATOR_WRITES = {
+    "DynamoBillingRepository.create_billing_account",
+    "DynamoBillingRepository.create_enterprise_plan_version",
+    "DynamoBillingRepository.link_provider_customer",
+}
+
+
+def test_the_billing_worker_needs_exactly_these_grants() -> None:
+    modules = _closure_modules(BILLING_WORKER_ENTRY)
+    reached = {
+        (function.module, function.qualname)
+        for function in _reached(_PythonSources(list(modules)), modules)
+    }
+
+    assert reached >= BILLING_WORKER_REACHED
+    assert not {qualname for _, qualname in reached} & BILLING_OPERATOR_WRITES
+    assert _billing_worker_required() == BILLING_WORKER_GRANTS
+
+
+def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
+    modules = dict(_closure_modules(BILLING_WORKER_ENTRY))
+    sources = _PythonSources(list(modules.items()))
+    workers = {module for module in modules if module.startswith("packages/workers/")}
+
+    assert workers - BILLING_WORKER_MODULES == {
+        "packages/workers/src/limnopulse_workers/__init__.py",
+        "packages/workers/src/limnopulse_workers/aws_iot_provisioning_liveness.py",
+        "packages/workers/src/limnopulse_workers/settings.py",
+    }
+    assert workers >= BILLING_WORKER_MODULES
+    assert sources.stray_operations == []
+    assert sources.unclassified_access == []
+    assert sources.table_mutations == []
+    assert _dynamic_sites(modules.items()) == DYNAMIC_ATTRIBUTE_SITES
+    assert modules[_BILLING_WORKER].count("settings.dynamodb_audit_table") == 1
+    assert "audit_table_name=settings.dynamodb_audit_table" in modules[_BILLING_WORKER]
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "expected"),
+    [
+        pytest.param(
+            _BILLING_WORKER,
+            "queue_url=settings.billing_events_queue_url",
+            'queue_url="https://sqs.example.test/queue"',
+            "cannot resolve the queue",
+            id="queue-not-from-a-setting",
+        ),
+        pytest.param(
+            _BILLING_WORKER,
+            "    lane: EventLane | None = None\n",
+            "    lane: EventLane | None = None\n    write = store.usage.change\n",
+            ("dynamodb:UpdateItem", "table", ()),
+            id="counter-update",
+        ),
+    ],
+)
+def test_a_new_billing_call_is_derived_or_fails_the_scan(
+    module: str, old: str, new: str, expected: Grant | str
+) -> None:
+    modules = dict(_closure_modules(BILLING_WORKER_ENTRY))
+    assert modules[module].count(old) == 1
+    modules[module] = modules[module].replace(old, new)
+
+    if isinstance(expected, str):
+        with pytest.raises(AssertionError, match=re.escape(expected)):
+            _python_principal_required(tuple(modules.items()))
+        return
+    assert expected in _python_principal_required(tuple(modules.items()))
+
+
+def test_the_writes_of_the_workers_alone_are_not_exported_for_the_api() -> None:
+    exported = {write.site.split("::")[1] for write in _api_writes()}
+    every = {write.site.split("::")[1] for write in _api_sources().writes()}
+
+    assert every - exported == WORKER_ONLY_CORE_WRITES
+
+
+def test_a_worker_write_that_the_api_starts_to_name_fails_the_scan() -> None:
+    planted = [("packages/api/src/limnopulse_api/planted.py", "write = store.save_recount\n")]
+
+    with pytest.raises(AssertionError, match=r"planted\.py names .*save_recount"):
+        _writes_outside_the_api(planted, _api_sources().writes(), WORKER_ONLY_CORE_WRITES)
+    with pytest.raises(AssertionError, match="no longer a write"):
+        _writes_outside_the_api([], _api_sources().writes(), frozenset({"Store.gone"}))

@@ -164,6 +164,36 @@ services:
     stop_grace_period: 90s
     restart: "no"
 
+  billing-worker:
+    profiles: ["billing"]
+    build:
+      context: .
+      dockerfile: Dockerfile.python-workers
+    entrypoint: ["python", "-m", "limnopulse_workers.billing"]
+    depends_on:
+      elasticmq:
+        condition: service_healthy
+      dynamodb-local:
+        condition: service_started
+    environment:
+      APP_ENV: local
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_REGION: us-east-1
+      ENVIRONMENT_NAME: local
+      DYNAMODB_DOMAIN_TABLE: LimnopulseDomain
+      DYNAMODB_AUDIT_TABLE: LimnopulseAudit
+      DYNAMODB_ENDPOINT_URL: http://dynamodb-local:8000
+      SQS_ENDPOINT_URL: http://elasticmq:9324
+      BILLING_EVENTS_QUEUE_URL: http://elasticmq:9324/000000000000/limnopulse-billing-events
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_MODE: ${STRIPE_MODE:-}
+      BILLING_PRICE_CATALOG: ${BILLING_PRICE_CATALOG:-}
+    init: true
+    stop_grace_period: 90s
+    restart: "no"
+
 volumes:
   dynamodb_data:
   influxdb_data:

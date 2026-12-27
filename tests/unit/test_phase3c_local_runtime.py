@@ -17,9 +17,10 @@ QUEUE_DEFAULTS = (
     "defaultVisibilityTimeout = 60 seconds",
     "delay = 0 seconds",
 )
-PROVISIONING_QUEUES = {
+WORKER_QUEUES = {
     "limnopulse-provisioning-commands": "limnopulse-provisioning-commands-dlq",
     "limnopulse-device-connection-events": "limnopulse-device-connection-events-dlq",
+    "limnopulse-billing-events": "limnopulse-billing-events-dlq",
 }
 
 
@@ -56,7 +57,7 @@ def _elasticmq_queue_lines(config: str, queue: str) -> list[str]:
     return [line.strip() for line in body.splitlines() if line.strip()]
 
 
-def test_elasticmq_defines_only_redriven_provisioning_queues() -> None:
+def test_elasticmq_defines_only_redriven_worker_queues() -> None:
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     service = compose["services"]["elasticmq"]
     config = (ROOT / "compose" / "elasticmq" / "elasticmq.conf").read_text(encoding="utf-8")
@@ -68,8 +69,8 @@ def test_elasticmq_defines_only_redriven_provisioning_queues() -> None:
     assert "healthcheck" in service
     assert "Action=ListQueues" in " ".join(service["healthcheck"]["test"])
     declared = re.findall(r'^\s*"([^"]+)"\s*\{', _elasticmq_queues_block(config), re.MULTILINE)
-    assert sorted(declared) == sorted([*PROVISIONING_QUEUES, *PROVISIONING_QUEUES.values()])
-    for queue, dlq in PROVISIONING_QUEUES.items():
+    assert sorted(declared) == sorted([*WORKER_QUEUES, *WORKER_QUEUES.values()])
+    for queue, dlq in WORKER_QUEUES.items():
         lines = _elasticmq_queue_lines(config, queue)
         assert lines[-4:] == [
             "deadLettersQueue {",
@@ -79,7 +80,7 @@ def test_elasticmq_defines_only_redriven_provisioning_queues() -> None:
         ], queue
         assert sum("deadLettersQueue" in line for line in lines) == 1, queue
         assert "deadLettersQueue" not in " ".join(_elasticmq_queue_lines(config, dlq)), dlq
-    assert config.count("maxReceiveCount = 8") == len(PROVISIONING_QUEUES)
+    assert config.count("maxReceiveCount = 8") == len(WORKER_QUEUES)
 
 
 def test_elasticmq_defines_no_telemetry_queue() -> None:
@@ -90,8 +91,8 @@ def test_elasticmq_defines_no_telemetry_queue() -> None:
     assert "redrive-allow" not in config.lower()
 
 
-@pytest.mark.parametrize(("queue", "dlq"), sorted(PROVISIONING_QUEUES.items()))
-def test_elasticmq_defines_each_provisioning_queue_and_dlq_exactly(queue: str, dlq: str) -> None:
+@pytest.mark.parametrize(("queue", "dlq"), sorted(WORKER_QUEUES.items()))
+def test_elasticmq_defines_each_worker_queue_and_dlq_exactly(queue: str, dlq: str) -> None:
     config = ELASTICMQ_CONF.read_text(encoding="utf-8")
 
     assert _elasticmq_queue_lines(config, dlq) == [

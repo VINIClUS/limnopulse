@@ -196,6 +196,7 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_workers.adapters.dynamodb_ingest_state": Package.WORKERS,
         "limnopulse_workers.adapters.dynamodb_quarantine": Package.WORKERS,
         "limnopulse_workers.admin": Package.WORKERS,
+        "limnopulse_workers.admin.billing": Package.WORKERS,
         "limnopulse_workers.admin.telemetry_quarantine": Package.WORKERS,
         "limnopulse_workers.billing": Package.WORKERS,
         "limnopulse_workers.billing_liveness": Package.WORKERS,
