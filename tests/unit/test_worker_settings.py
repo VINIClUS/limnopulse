@@ -1,16 +1,19 @@
 import io
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
+from pydantic_core import InitErrorDetails
 
 from limnopulse_core.adapters.aws_clients import aws_client_kwargs
 from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_workers.admin import billing, telemetry_quarantine, telemetry_replay
+from limnopulse_workers.billing import BillingWorkerSettings
 from limnopulse_workers.settings import (
     WorkerSettings,
     dynamodb_client_kwargs,
@@ -359,26 +362,133 @@ def test_operator_tools_explain_a_refusal_of_combined_settings(
 
     assert main(argv, out=out, err=err) == 1
     assert out.getvalue() == '{"error":"settings"}\n'
-    assert json.loads(err.getvalue()) == {"invalid_settings": ["(combined settings)"]}
+    assert json.loads(err.getvalue()) == {
+        "invalid_settings": [
+            "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed TELEMETRY_INGEST_RETRY_CAP_SECONDS"
+        ]
+    }
 
 
-@given(
-    st.dictionaries(
-        st.sampled_from(sorted(WORKER_FIELDS)), st.from_regex(r"#[0-9]{8}#", fullmatch=True)
-    )
+REFUSED_VALUES = st.dictionaries(
+    st.sampled_from(sorted(WORKER_FIELDS)), st.from_regex(r"#[0-9]{8}#", fullmatch=True)
 )
+
+
+@given(REFUSED_VALUES, REFUSED_VALUES, st.sets(st.from_regex(r"[A-Z_ ]{1,40}", fullmatch=True)))
 def test_the_invalid_setting_names_are_the_refused_fields_and_nothing_else(
-    refused: dict[str, str],
+    missing: dict[str, str], rejected: dict[str, str], combined: set[str]
 ) -> None:
+    located: list[InitErrorDetails] = [
+        {"type": "missing", "loc": (name,), "input": value} for name, value in missing.items()
+    ]
+    located += [
+        {
+            "type": "value_error",
+            "loc": (name,),
+            "input": value,
+            "ctx": {"error": ValueError(f"refused {value}")},
+        }
+        for name, value in rejected.items()
+    ]
+    model_level: list[InitErrorDetails] = [
+        {"type": "value_error", "loc": (), "input": {}, "ctx": {"error": ValueError(message)}}
+        for message in combined
+    ]
     error = ValidationError.from_exception_data(
-        "WorkerSettings",
-        [
-            {"type": "missing", "loc": (name,), "input": value}
-            for name, value in [*refused.items(), *refused.items()]
-        ],
+        "WorkerSettings", [*located, *model_level, *located, *model_level]
     )
 
     names = invalid_setting_names(error)
 
-    assert names == (sorted(name.upper() for name in refused) or ["(combined settings)"])
-    assert all(value not in name for value in refused.values() for name in names)
+    assert names == sorted({name.upper() for name in {**missing, **rejected}} | combined)
+    refused = [*missing.values(), *rejected.values()]
+    assert all(value not in name for value in refused for name in names)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    supplied: dict[str, str | int]
+    settings: tuple[str, ...]
+    message: str
+    named_by_the_rule: tuple[str, ...] = ()
+
+
+MODEL_REFUSALS = {
+    "validate_retry_base_within_cap": Refusal(
+        supplied={
+            "telemetry_ingest_retry_base_seconds": 877,
+            "telemetry_ingest_retry_cap_seconds": 653,
+        },
+        settings=("TELEMETRY_INGEST_RETRY_BASE_SECONDS", "TELEMETRY_INGEST_RETRY_CAP_SECONDS"),
+        message=(
+            "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed TELEMETRY_INGEST_RETRY_CAP_SECONDS"
+        ),
+    ),
+    "validate_provisioning_retry_base_within_cap": Refusal(
+        supplied={
+            "aws_iot_provisioning_retry_base_seconds": 859,
+            "aws_iot_provisioning_retry_cap_seconds": 641,
+        },
+        settings=(
+            "AWS_IOT_PROVISIONING_RETRY_BASE_SECONDS",
+            "AWS_IOT_PROVISIONING_RETRY_CAP_SECONDS",
+        ),
+        message=(
+            "AWS_IOT_PROVISIONING_RETRY_BASE_SECONDS must not exceed "
+            "AWS_IOT_PROVISIONING_RETRY_CAP_SECONDS"
+        ),
+    ),
+    "validate_distinct_archive_prefixes": Refusal(
+        supplied={
+            "telemetry_dead_letter_prefix": "zq9-never-echoed/",
+            "telemetry_archive_prefix": "zq9-never-echoed/",
+        },
+        settings=("TELEMETRY_DEAD_LETTER_PREFIX", "TELEMETRY_ARCHIVE_PREFIX"),
+        message="TELEMETRY_DEAD_LETTER_PREFIX must differ from TELEMETRY_ARCHIVE_PREFIX",
+    ),
+    "validate_environment_name_in_prod": Refusal(
+        supplied={"app_env": "prod", "environment_name": "local"},
+        settings=("ENVIRONMENT_NAME",),
+        message="ENVIRONMENT_NAME must name the deployment environment in prod",
+        named_by_the_rule=("prod",),
+    ),
+    "validate_billing_retry_base_within_cap": Refusal(
+        supplied={"billing_retry_base_seconds": 883, "billing_retry_cap_seconds": 661},
+        settings=("BILLING_RETRY_BASE_SECONDS", "BILLING_RETRY_CAP_SECONDS"),
+        message="BILLING_RETRY_BASE_SECONDS must not exceed BILLING_RETRY_CAP_SECONDS",
+    ),
+}
+SETTINGS_CLASSES: tuple[type[WorkerSettings], ...] = (WorkerSettings, BillingWorkerSettings)
+MODEL_VALIDATORS = [
+    (settings_class, validator)
+    for settings_class in SETTINGS_CLASSES
+    for validator in settings_class.__pydantic_decorators__.model_validators
+]
+
+
+def test_every_model_validator_has_a_refusal_case() -> None:
+    assert {validator for _, validator in MODEL_VALIDATORS} == set(MODEL_REFUSALS)
+
+
+@pytest.mark.parametrize(
+    ("settings_class", "validator"),
+    MODEL_VALIDATORS,
+    ids=[f"{cls.__name__}-{validator}" for cls, validator in MODEL_VALIDATORS],
+)
+def test_a_model_validator_refusal_names_the_settings_and_no_value(
+    settings_class: type[WorkerSettings], validator: str
+) -> None:
+    refusal = MODEL_REFUSALS[validator]
+
+    with pytest.raises(ValidationError) as raised:
+        settings_class(_env_file=None, **refusal.supplied)  # type: ignore[arg-type]
+
+    names = invalid_setting_names(raised.value)
+    assert names == [refusal.message]
+    output = ", ".join(names)
+    assert all(setting in output for setting in refusal.settings)
+    assert all(
+        str(value) not in output
+        for value in refusal.supplied.values()
+        if value not in refusal.named_by_the_rule
+    )

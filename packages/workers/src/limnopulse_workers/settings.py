@@ -8,7 +8,6 @@ from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
 
 AppEnv = Literal["local", "test", "staging", "prod"]
-COMBINED_SETTINGS = "(combined settings)"
 
 
 class WorkerSettings(BaseSettings):
@@ -97,8 +96,11 @@ class WorkerSettings(BaseSettings):
 
 
 def invalid_setting_names(error: ValidationError) -> list[str]:
-    names = {str(found["loc"][0]).upper() for found in error.errors() if found["loc"]}
-    return sorted(names) or [COMBINED_SETTINGS]
+    names = {
+        str(found["loc"][0]).upper() if found["loc"] else found["msg"].removeprefix("Value error, ")
+        for found in error.errors()
+    }
+    return sorted(names)
 
 
 def dynamodb_client_kwargs(settings: WorkerSettings) -> AwsClientKwargs:

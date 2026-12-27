@@ -714,7 +714,10 @@ async def test_the_composed_worker_settles_an_enrollment_end_to_end() -> None:
                 "TELEMETRY_INGEST_RETRY_BASE_SECONDS": "600",
                 "TELEMETRY_INGEST_RETRY_CAP_SECONDS": "300",
             },
-            "(combined settings)",
+            (
+                "TELEMETRY_INGEST_RETRY_BASE_SECONDS must not exceed "
+                "TELEMETRY_INGEST_RETRY_CAP_SECONDS"
+            ),
         ),
     ],
     ids=["one-setting", "combined-settings"],
