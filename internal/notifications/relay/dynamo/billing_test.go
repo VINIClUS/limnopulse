@@ -19,8 +19,13 @@ import (
 )
 
 type billingRecord struct {
-	Name   string         `json:"name"`
-	Record map[string]any `json:"record"`
+	Name    string         `json:"name"`
+	Record  map[string]any `json:"record"`
+	Trigger struct {
+		Payload struct {
+			Date string `json:"date"`
+		} `json:"payload"`
+	} `json:"trigger"`
 }
 
 func billingRecords(t *testing.T) []billingRecord {
@@ -61,12 +66,17 @@ func reloadRow(t *testing.T, row map[string]any, kind notifications.WorkKind) (r
 func billingWork(t *testing.T) (map[string]any, relay.Work) {
 	t.Helper()
 	row := billingRecords(t)[0].Record
+	return row, reloadedIntent(t, row)
+}
+
+func reloadedIntent(t *testing.T, row map[string]any) relay.Work {
+	t.Helper()
 	work, current, err := reloadRow(t, row, notifications.WorkKindIntent)
 	if err != nil || !current {
 		t.Fatalf("reload = %t, %v", current, err)
 	}
 	work.LeaseOwner, work.LeaseEpoch = "run_1", 1
-	return row, work
+	return work
 }
 
 func TestReloadReadsEveryBillingRecordOfTheSharedVectors(t *testing.T) {
@@ -167,6 +177,29 @@ func TestTheAttributesOfADeliveryDependOnItsKind(t *testing.T) {
 	}
 }
 
+func TestAnAlertDeliveryCarriesTheValuesOfItsWork(t *testing.T) {
+	at := time.Date(2026, 7, 16, 12, 30, 0, 0, time.UTC)
+	work := openingWork(t, at)
+	work.Evaluation.WindowStart = at.Add(-5 * time.Minute)
+	work.Evaluation.WindowEnd = at.Add(-3 * time.Minute)
+	work.Evaluation.EvaluatedAt = at.Add(-2 * time.Minute)
+	work.CreatedAt = at.Add(-time.Minute)
+	client := expandOneMember(t, work, at)
+	values := updateValues(t, client.transactInputs[0].TransactItems[0].Update)
+	for name, want := range map[string]string{
+		"evaluation_window_start": work.Evaluation.WindowStart.Format(fixedUTCLayout),
+		"evaluation_window_end":   work.Evaluation.WindowEnd.Format(fixedUTCLayout),
+		"evaluated_at":            work.Evaluation.EvaluatedAt.Format(fixedUTCLayout),
+		"intent_created_at":       work.CreatedAt.Format(fixedUTCLayout),
+		"event_id":                work.EventID,
+		"rule_id":                 work.RuleID,
+	} {
+		if got := values[":"+name]; got != want {
+			t.Errorf("%s = %v, want %s", name, got, want)
+		}
+	}
+}
+
 func TestASilencedNoticeClosesWithoutReadingTheMembers(t *testing.T) {
 	_, work := billingWork(t)
 	cancelled := work
@@ -196,7 +229,14 @@ func TestASilencedNoticeClosesWithoutReadingTheMembers(t *testing.T) {
 
 func billingDelivery(t *testing.T) (*tableClient, map[string]any, relay.Work) {
 	t.Helper()
-	row, work := billingWork(t)
+	row := billingRecords(t)[0].Record
+	client, work := billingDeliveryOf(t, row)
+	return client, row, work
+}
+
+func billingDeliveryOf(t *testing.T, row map[string]any) (*tableClient, relay.Work) {
+	t.Helper()
+	work := reloadedIntent(t, row)
 	deliveryID, err := notifications.NewDeliveryID(work.OutboxID, notifications.NotificationKindBilling, "sub_1")
 	if err != nil {
 		t.Fatal(err)
@@ -207,12 +247,23 @@ func billingDelivery(t *testing.T) (*tableClient, map[string]any, relay.Work) {
 	client := &tableClient{items: map[[2]string]map[string]any{}}
 	client.put(row)
 	client.put(member(work.CreatedAt, "sub_1"))
-	return client, row, work
+	return client, work
 }
 
 func planAt(client *tableClient, work relay.Work, now time.Time) (relay.HandoffPlan, error) {
 	store := Store{Table: "domain", Client: client, Links: notifications.WebLinks{BaseURL: "https://limnopulse.com"}}
 	return store.PlanHandoff(context.Background(), work, now)
+}
+
+func TestABillingPlanShowsTheDateOfEverySharedVector(t *testing.T) {
+	for _, vector := range billingRecords(t) {
+		client, work := billingDeliveryOf(t, vector.Record)
+		plan, err := planAt(client, work, work.CreatedAt)
+		if err != nil || plan.Handoff.Billing.Date != vector.Trigger.Payload.Date {
+			t.Errorf("%s: date = %q, want %q, %v",
+				vector.Name, plan.Handoff.Billing.Date, vector.Trigger.Payload.Date, err)
+		}
+	}
 }
 
 func TestABillingPlanReadsTheNoticeAgainAndTheMembershipLast(t *testing.T) {
