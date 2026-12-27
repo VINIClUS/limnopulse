@@ -20,12 +20,27 @@ PATH = "/webhooks/stripe"
 PRIVATE = ("buyer@example.com", "whsec", "t=", "v1=")
 
 
+def _off_the_loop() -> None:
+    with pytest.raises(RuntimeError):
+        asyncio.get_running_loop()
+
+
+class Verifier:
+    def __init__(self) -> None:
+        self.inner = StripeWorld().provider
+
+    def verify_event(self, payload: bytes, signature: str) -> Any:
+        _off_the_loop()
+        return self.inner.verify_event(payload, signature)
+
+
 class Queue:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
         self.failure: Exception | None = None
 
     def send_message(self, **request: Any) -> dict[str, str]:
+        _off_the_loop()
         if self.failure is not None:
             raise self.failure
         self.sent.append(request)
@@ -42,12 +57,16 @@ def http(queue: Queue, caplog: pytest.LogCaptureFixture) -> Iterator[TestClient]
     caplog.set_level(logging.DEBUG)
     app = create_app(Settings(_env_file=None, app_env="test"))
     app.state.billing_event_intake = BillingEventIntake(
-        StripeWorld().provider,
+        Verifier(),
         SqsBillingEventPublisher(client=queue, queue_url="https://queue"),  # type: ignore[arg-type]
     )
     with TestClient(app) as client:
         yield client
-    text = caplog.text
+    text = "\n".join(
+        caplog.handler.format(record)
+        for when in ("setup", "call")
+        for record in caplog.get_records(when)
+    )
     assert not any(secret in text for secret in PRIVATE)
 
 

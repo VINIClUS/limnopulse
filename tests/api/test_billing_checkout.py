@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -242,3 +243,42 @@ def test_a_checkout_key_names_one_request(
     other: tuple[CheckoutOrder, str, str | None, int],
 ) -> None:
     assert (checkout_key(*one) == checkout_key(*other)) is (one == other)
+
+
+def test_a_wrong_write_of_the_store_is_not_retried(
+    world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    async def wrong(*_: object, **__: object) -> None:
+        calls.append(1)
+        raise ValueError("wrong write")
+
+    monkeypatch.setattr(world.state.billing_store, "link_provider_customer", wrong)
+    with pytest.raises(ValueError, match="wrong write"):
+        world.checkout()
+    assert len(calls) == 1
+
+
+def test_the_key_changes_after_a_lost_write_of_a_session_that_closed(
+    world: BillingWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.link()
+    store = type(world.store)
+    real = store.replace_open_checkout
+    calls: list[int] = []
+
+    async def once(self: object, *args: Any, **kwargs: Any) -> None:
+        if not calls:
+            calls.append(1)
+            raise RuntimeError("process died")
+        await real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "replace_open_checkout", once)
+    with pytest.raises(RuntimeError, match="process died"):
+        world.checkout()
+    asyncio.run(world.provider.expire_checkout("cs_1"))
+
+    status, answer = world.checkout()
+
+    assert (status, answer["url"]) == (201, "https://checkout.example/cs_2")

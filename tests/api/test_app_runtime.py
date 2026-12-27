@@ -35,6 +35,7 @@ from limnopulse_core.adapters.dynamodb_integrations import DynamoIntegrationRepo
 from limnopulse_core.adapters.influxdb_v2_writer import InfluxObservationWriter
 from limnopulse_core.auth.models import Principal
 from limnopulse_core.services.telemetry_v2_writes import ObservationWriteService
+from tests.support.stripe_world import INVOICE_EVENT, signed
 
 TEST_ISSUER = "https://cognito-idp.us-east-1.amazonaws.com/pool_1"
 M1_REPOSITORY_TYPES = {
@@ -709,3 +710,24 @@ def test_an_absent_or_complete_notification_configuration_is_silent(
 def test_the_dynamodb_client_gives_up_within_the_published_limits() -> None:
     assert (_DYNAMODB_CONFIG.connect_timeout, _DYNAMODB_CONFIG.read_timeout) == (1, 5)
     assert _DYNAMODB_CONFIG.retries == {"mode": "standard", "total_max_attempts": 4}
+
+
+def test_a_webhook_event_goes_to_the_billing_queue(monkeypatch) -> None:
+    sent: list[dict[str, object]] = []
+
+    class Client:
+        def send_message(self, **request: object) -> dict[str, str]:
+            sent.append(request)
+            return {"MessageId": "1"}
+
+    monkeypatch.setattr("limnopulse_api.main.boto3.client", lambda *_, **__: Client())
+    app = create_app(Settings(_env_file=None, app_env="test", auth_mode="dev", **STRIPE))
+    payload, signature = signed(INVOICE_EVENT, "whsec_1")
+
+    with TestClient(app) as http:
+        response = http.post(
+            "/webhooks/stripe", content=payload, headers={"Stripe-Signature": signature}
+        )
+
+    assert response.status_code == 200
+    assert [request["QueueUrl"] for request in sent] == [STRIPE["billing_events_queue_url"]]
