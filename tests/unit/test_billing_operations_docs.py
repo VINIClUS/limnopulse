@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from limnopulse_api.core.config import Settings
+from limnopulse_api.services.billing import BillingDetail
 from limnopulse_api.services.billing_events import QUEUED_EVENT_TYPES
 from limnopulse_core.adapters.billing_keys import BillingKeyBuilder
 from limnopulse_core.adapters.stripe_billing import PINNED_API_VERSION
@@ -135,6 +136,13 @@ def test_the_metrics_and_reasons_exist() -> None:
     assert metrics <= set(BILLING_METRICS) | set(INGEST_METRICS)
     reasons = _named(_first_cells(_section("Reading the audit decisions")))
     assert reasons - {"reason"} <= {reason.value for reason in ReasonCode}
+
+
+def test_the_answers_in_the_known_limits_exist() -> None:
+    named = _named([_section("Known limits")])
+    answers = {name for name in named if name.startswith(("billing_", "plan_change_"))}
+    assert answers
+    assert answers <= {detail.value for detail in BillingDetail}
 
 
 def test_the_price_catalog_example_is_json() -> None:

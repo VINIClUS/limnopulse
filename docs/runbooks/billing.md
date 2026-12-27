@@ -427,8 +427,13 @@ Two limits on how far a release can go back:
   clear the stop. Assign a plan instead.
 - **The name of a stop.** When invoices of several subscriptions are settled late, a stop can be recorded as
   `canceled` where `suspended` was expected, or the reverse.
-- **An upgrade in the first second of a period** is refused with `billing_provider_refused`. Nothing is
-  charged, and a new request works.
+- **A plan change around a renewal.** Between the end of a period and its renewal in Stripe, every new
+  plan change answers 409 `plan_change_outdated`. Nothing is sent. In the first second after the renewal,
+  an upgrade is refused with `billing_provider_refused`. Nothing is charged, and a new request works a
+  second later.
+- **A Checkout that Stripe does not find.** When a session was created and Stripe does not find it on the
+  read-back, the answer is 503 `billing_provider_unavailable`. A repeated request finds the same session
+  and opens no second one.
 - **A step twice.** A member can also receive a step twice when a round passed its date with an attempt still
   unanswered.
 - **Second tenant.** Each tenant of one user gets its own trial. The preflight shows them.
