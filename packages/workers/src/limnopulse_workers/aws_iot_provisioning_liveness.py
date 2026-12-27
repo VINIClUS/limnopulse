@@ -16,6 +16,7 @@ LIVENESS_FILE_NAME = "limnopulse-aws-iot-provisioning.liveness"
 EXIT_HEALTHY = 0
 EXIT_UNHEALTHY = 1
 EXIT_STALLED = 1
+PROVISIONING_WORKER = "provisioning"
 
 
 def liveness_path() -> Path:
@@ -30,8 +31,10 @@ class LivenessStamp:
         stall_after_seconds: float,
         wall_clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        worker: str = PROVISIONING_WORKER,
     ) -> None:
         self.path = path
+        self.worker = worker
         self.stall_after_seconds = stall_after_seconds
         self._wall_clock = wall_clock
         self._monotonic = monotonic
@@ -49,7 +52,9 @@ class LivenessStamp:
             os.replace(temporary, self.path)
         except OSError as error:
             if not self._failing:
-                logger.warning("provisioning liveness stamp not written (%s)", type(error).__name__)
+                logger.warning(
+                    "%s liveness stamp not written (%s)", self.worker, type(error).__name__
+                )
             self._failing = True
         else:
             self._failing = False
@@ -58,22 +63,27 @@ class LivenessStamp:
         return self._monotonic() - self._last_mark
 
 
-def healthcheck(path: Path | None = None, *, wall_clock: Callable[[], float] = time.time) -> int:
+def healthcheck(
+    path: Path | None = None,
+    *,
+    wall_clock: Callable[[], float] = time.time,
+    worker: str = PROVISIONING_WORKER,
+) -> int:
     stamp_path = liveness_path() if path is None else path
     try:
         stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
         marked_at = float(stamp["marked_at"])
         stall_after = float(stamp["stall_after_seconds"])
     except FileNotFoundError:
-        print("provisioning worker unhealthy: no liveness stamp")
+        print(f"{worker} worker unhealthy: no liveness stamp")
         return EXIT_UNHEALTHY
     except (OSError, ValueError, TypeError, KeyError):
-        print("provisioning worker unhealthy: unreadable liveness stamp")
+        print(f"{worker} worker unhealthy: unreadable liveness stamp")
         return EXIT_UNHEALTHY
     age = wall_clock() - marked_at
     if not (math.isfinite(age) and age <= stall_after):
         print(
-            f"provisioning worker unhealthy: last liveness mark {age:.0f} s ago "
+            f"{worker} worker unhealthy: last liveness mark {age:.0f} s ago "
             f"(threshold {stall_after:.0f} s)"
         )
         return EXIT_UNHEALTHY
@@ -98,7 +108,7 @@ class LivenessWatchdog:
         self._disarmed = threading.Event()
         self._stalled = threading.Event()
         self._thread = threading.Thread(
-            target=self._watch, name="provisioning-liveness", daemon=True
+            target=self._watch, name=f"{stamp.worker}-liveness", daemon=True
         )
 
     @property
@@ -126,13 +136,13 @@ class LivenessWatchdog:
                 continue
             self._stalled.set()
             _say(
-                f"provisioning worker stalled: no liveness mark for {int(silent)} s "
+                f"{self._stamp.worker} worker stalled: no liveness mark for {int(silent)} s "
                 f"(threshold {int(self._stamp.stall_after_seconds)} s)"
             )
             with contextlib.suppress(Exception):
                 self._on_stall()
             time.sleep(self._exit_grace)
-            _say("provisioning worker did not exit after the stall; forcing exit 1")
+            _say(f"{self._stamp.worker} worker did not exit after the stall; forcing exit 1")
             self._force_exit(EXIT_STALLED)
             return
 

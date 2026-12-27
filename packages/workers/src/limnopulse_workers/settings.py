@@ -20,6 +20,7 @@ class WorkerSettings(BaseSettings):
     sqs_endpoint_url: str | None = None
     provisioning_commands_queue_url: str = ""
     device_connection_events_queue_url: str = ""
+    billing_events_queue_url: str = ""
     influxdb_url: str = "http://localhost:8086"
     influxdb_token: str = "local-dev-token"
     influxdb_org: str = "limnopulse"
