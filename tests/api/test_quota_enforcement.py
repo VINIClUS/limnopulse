@@ -533,7 +533,7 @@ def test_audit_counts_everything_and_denies_nothing(
     assert not any("sub_1" in message or "West" in message for message in denials)
 
 
-def test_every_full_dimension_of_a_create_is_logged(
+def test_a_full_second_dimension_of_a_create_is_logged(
     audited: Farm, caplog: pytest.LogCaptureFixture
 ) -> None:
     audited.save(plan="trial@1")
