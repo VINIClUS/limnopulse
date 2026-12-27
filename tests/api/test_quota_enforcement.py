@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -341,6 +342,43 @@ def test_a_twin_replacement_that_took_the_last_place_is_replayed(
     created = trial.made(path, replacement, "twin-key-1")
 
     assert twins == [created]
+    assert trial.usage()["active_alert_rules"] == (3, True)
+
+
+def test_a_twin_replacement_between_the_reads_of_a_denial_is_replayed(
+    trial: Farm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = rule_body(trial)
+    live = [trial.made(RULES, body) for _ in range(3)]
+    sleeping = trial.made(RULES, {**body, "enabled": False})
+    rules = RULES.replace("{t}", trial.tenant_id)
+    path = f"{rules}/{sleeping['rule_id']}/replace"
+    replacement = {**body, "expected_version": 1}
+    keyed = {**HEADERS, "Idempotency-Key": "twin-key-1"}
+    second = TestClient(trial.http.app)
+    read = trial.dynamo.get_item
+    twins: list[Any] = []
+    denied = False
+
+    def interrupted(**request: Any) -> Any:
+        nonlocal denied
+        key = request["Key"]["SK"]["S"]
+        denied = denied or key.startswith("USAGE#")
+        if denied and key.startswith("ALERT_RULE#"):
+            monkeypatch.setattr(trial.dynamo, "get_item", read)
+            release = {"expected_version": 1, "enabled": False}
+            released = f"{rules}/{live[0]['rule_id']}"
+            twins.append(second.patch(released, json=release, headers=HEADERS))
+            twins.append(second.post(path, json=replacement, headers=keyed))
+        return read(**request)
+
+    monkeypatch.setattr(trial.dynamo, "get_item", interrupted)
+
+    outer = trial.call("POST", path, replacement, "twin-key-1")
+
+    assert [twin.status_code for twin in twins] == [200, 201]
+    assert outer.status_code == 201, outer.text
+    assert outer.json() == twins[1].json()
     assert trial.usage()["active_alert_rules"] == (3, True)
 
 
