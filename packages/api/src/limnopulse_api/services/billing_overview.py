@@ -22,6 +22,7 @@ from limnopulse_core.domain.entitlement_decisions import (
     SnapshotGap,
     TenantEntitlements,
     decide_action,
+    decide_history_read,
 )
 from limnopulse_core.domain.plan_change_requests import PlanChange, PlanChangeState
 from limnopulse_core.domain.plans import PlanVersion
@@ -122,7 +123,10 @@ class BillingOverviewService:
             dates=dates,
             usage=usage,
             decisions=tuple(
-                decide_action(action, lookup, self._mode, at) for action in EntitlementAction
+                decide_history_read(at, lookup, self._mode, at)
+                if action is EntitlementAction.READ_HISTORY
+                else decide_action(action, lookup, self._mode, at)
+                for action in EntitlementAction
             ),
             account=account,
             open_change=(

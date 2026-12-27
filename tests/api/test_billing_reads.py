@@ -89,6 +89,25 @@ def test_monitoring_does_not_stop_in_audit_mode(audited: BillingWorld) -> None:
     assert verdicts["critical_sms"] == (False, True)
 
 
+@pytest.mark.parametrize("mode", list(EnforcementMode))
+def test_the_history_closes_in_the_overview_when_it_closes_in_the_routes(
+    mode: EnforcementMode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def shown(world: BillingWorld) -> tuple[bool, bool, str]:
+        actions = world.ask("GET", ENTITLEMENTS)[1]["actions"]
+        (history,) = [item for item in actions if item["action"] == "read_history"]
+        return history["allowed"], history["enforced"], history["reason"]
+
+    enforced = mode is EnforcementMode.ENFORCE
+    for world in open_world(monkeypatch, mode):
+        world.farm.save(facts=STOPPED)
+        closes = day(-10) + LAUNCH_PERIODS.history
+        world.provider.now = closes - timedelta(seconds=1)
+        assert shown(world) == (True, enforced, "allowed")
+        world.provider.now = closes
+        assert shown(world) == (False, enforced, "history_window_closed")
+
+
 def test_usage_that_is_not_initialized_is_said_and_not_shown(world: BillingWorld) -> None:
     partition = f"TENANT#{world.tenant_id}"
     world.farm.dynamo.items[(partition, "USAGE#devices")].update(initialized=False, used=-3)
