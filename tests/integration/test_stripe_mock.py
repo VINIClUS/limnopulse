@@ -209,6 +209,7 @@ READ_FIELDS = {
     "subscription_schedules/sub_sched_1": (
         "id",
         "current_phase.start_date",
+        "end_behavior",
         "phases.0.start_date",
         "phases.0.items.0.price",
         "phases.0.metadata",

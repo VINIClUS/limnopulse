@@ -167,7 +167,7 @@ class StripeStub:
             for document in self.objects.values()
             if document["object"] == kind and document.get("customer") == params["customer"]
         ]
-        return sorted(found, key=lambda item: (-item["created"], item["id"]))
+        return sorted(found, key=lambda item: (-(item["created"] or 0), item["id"]))
 
     def create_customer(self, params: Document) -> Document:
         return self.add({"id": self.next_id("cus"), "object": "customer", **params})
@@ -347,12 +347,20 @@ class StripeStub:
         for sent in params["phases"]:
             (item,) = sent["items"]
             assert ("end_date" in sent) != ("duration" in sent)
-            end = int(sent["end_date"]) if "end_date" in sent else start + 30 * 86_400
+            if "end_date" in sent:
+                end = int(sent["end_date"])
+            else:
+                length = {"month": 30, "year": 365}[sent["duration"]["interval"]]
+                end = start + length * int(sent["duration"]["interval_count"]) * 86_400
             window = {"start_date": start, "end_date": end}
             tax = {"enabled": sent.get("automatic_tax", {}).get("enabled") == "true"}
             phases.append({**_phase({**sent, **window}, item["price"]), "automatic_tax": tax})
             start = end
         schedule.update(phases=phases, end_behavior=params["end_behavior"])
+        (item,) = self.objects[schedule["subscription"]]["items"]["data"]
+        (running,) = params["phases"][0]["items"]
+        item["price"] = deepcopy(self.prices[running["price"]])
+        item["quantity"] = int(running["quantity"])
         return schedule
 
     def release_schedule(self, params: Document, name: str) -> Document:
