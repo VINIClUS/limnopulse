@@ -72,6 +72,10 @@ WRITES_NO_COUNTED_ROW = {
     f"{WORKERS}/dynamodb_ingest_state.py::DynamoIngestStateRepository.accept_ingress",
     f"{WORKERS}/dynamodb_quarantine.py::DynamoQuarantineRepository.put_quarantine_entries",
     f"{WORKERS}/dynamodb_quarantine.py::DynamoQuarantineRepository.transition_quarantine_entry",
+    "packages/workers/src/limnopulse_workers/billing_notice_outbox.py"
+    "::DynamoBillingNoticeOutbox.cancel_intent",
+    "packages/workers/src/limnopulse_workers/billing_notice_outbox.py"
+    "::DynamoBillingNoticeOutbox.write_intent",
     "scripts/dev/seed_ingest_local.py::seed",
 }
 CALLS_A_SENDER = {
