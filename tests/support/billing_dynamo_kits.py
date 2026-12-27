@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -81,9 +81,14 @@ class InterposedClient:
     page_size: int | None = None
     before_write: Callable[[], None] | None = None
     after_first_page: Callable[[], None] | None = None
+    before_snapshot_read: Callable[[], None] | None = None
     transactions: list[list[dict[str, Any]]] = field(default_factory=list)
 
     def get_item(self, **request: Any) -> Any:
+        if request["Key"]["SK"] == {"S": "BILLING#ENTITLEMENTS"}:
+            hook, self.before_snapshot_read = self.before_snapshot_read, None
+            if hook is not None:
+                hook()
         return self.inner.get_item(**request)
 
     def query(self, **request: Any) -> Any:
@@ -178,14 +183,16 @@ def _run(write: Callable[[], Awaitable[object]]) -> Callable[[], None]:
     return lambda: asyncio.run(commit())
 
 
-async def subscribed(store: DynamoBillingStore, plan: str = "farm@1") -> TenantEntitlements:
-    account = assign_plan(open_account(TENANT, EnforcementMode.ENFORCE, day(0)), plan, day(0))
+async def subscribed(
+    store: DynamoBillingStore, plan: str = "farm@1", tenant_id: str = TENANT
+) -> TenantEntitlements:
+    account = assign_plan(open_account(tenant_id, EnforcementMode.ENFORCE, day(0)), plan, day(0))
     await store.create_billing_account(account, project_snapshot(account, None, day(0)))
-    return await entitlements(store)
+    return await entitlements(store, tenant_id)
 
 
-async def entitlements(store: DynamoBillingStore) -> TenantEntitlements:
-    snapshot = await store.get_entitlement_snapshot(TENANT, consistent=True)
+async def entitlements(store: DynamoBillingStore, tenant_id: str = TENANT) -> TenantEntitlements:
+    snapshot = await store.get_entitlement_snapshot(tenant_id, consistent=True)
     assert snapshot is not None
     plan = await store.get_plan_version(snapshot.plan_version_id)
     assert plan is not None
@@ -300,6 +307,19 @@ async def concurrent_releases_all_succeed(world: DynamoWorld) -> None:
     assert await _device_usage(store) == (0, True, 0)
 
 
+async def a_repeated_seed_keeps_the_counters(world: DynamoWorld) -> None:
+    store = world.store()
+    store.seed_new_tenant(TENANT)
+    await _create_devices(store, 3)
+
+    with pytest.raises(ConflictError):
+        store.seed_new_tenant(TENANT)
+
+    counter = await store.get_usage_counter(TENANT, QuotaDimension.DEVICES)
+    assert counter is not None
+    assert (counter.used, counter.version) == (3, 4)
+
+
 async def a_create_loses_against_an_entitlement_change(world: DynamoWorld) -> None:
     outside = world.store()
     farm = await subscribed(outside)
@@ -366,33 +386,41 @@ async def the_audit_event_is_written_with_the_change_or_not_at_all(world: Dynamo
     store = world.store()
     account = assign_plan(open_account(TENANT, EnforcementMode.ENFORCE, day(0)), "farm@1", day(0))
     snapshot = project_snapshot(account, None, day(0))
-    await store.create_billing_account(account, snapshot, audit=audit_event())
-    with pytest.raises(ConflictError):
-        await store.create_billing_account(account, snapshot, audit=audit_event())
-    with pytest.raises(ConflictError):
-        await store.save_billing_account(account, snapshot, expected_version=7, audit=audit_event())
-    repair = audit_event(
+    created, saved, linked = audit_event(), audit_event(), audit_event()
+    recounted = audit_event(
         action="billing.usage_recounted",
         resource_type=BillingAuditResource.USAGE_COUNTER,
         resource_id="sites",
         before_status="-1",
         after_status="2",
     )
+    await store.create_billing_account(account, snapshot, audit=created)
+    with pytest.raises(ConflictError):
+        await store.create_billing_account(account, snapshot, audit=audit_event())
+    with pytest.raises(ConflictError):
+        await store.save_billing_account(account, snapshot, expected_version=7, audit=audit_event())
+    assert [row["event_id"] for row in world.audit_rows()] == [created.event_id]
+    await store.save_billing_account(account, snapshot, expected_version=1, audit=saved)
     await store.save_recount(
-        TENANT, QuotaDimension.SITES, read_version=None, counted=2, audit=repair
+        TENANT, QuotaDimension.SITES, read_version=None, counted=2, audit=recounted
     )
     await store.link_provider_customer(
-        TENANT, "provider", "cus_1", expected_version=1, audit=audit_event()
+        TENANT, "provider", "cus_1", expected_version=2, audit=linked
     )
 
-    rows = world.audit_rows()
-    assert len(rows) == 3
-    assert all(row["provider_evidence"] == ["sub_1", "in_1"] for row in rows)
-    assert {row["resource_type"] for row in rows} == {"billing_account", "usage_counter"}
+    rows = {row["event_id"]: row for row in world.audit_rows()}
+    assert set(rows) == {event.event_id for event in (created, saved, recounted, linked)}
+    assert rows[recounted.event_id]["resource_type"] == "usage_counter"
+    retained_until = int((day(1) + timedelta(days=90)).timestamp())
+    assert all(row["expires_at"] == retained_until for row in rows.values())
+    assert all(row["provider_evidence"] == ["sub_1", "in_1"] for row in rows.values())
 
 
-async def _reserved(store: DynamoBillingStore, held: TenantEntitlements, name: str) -> SmsLedger:
-    ledger = await store.reserve_sms_budget(TENANT, PERIOD, name, held, SMS, at=AT)
+async def _reserved(
+    store: DynamoBillingStore, held: TenantEntitlements, name: str, period: str = PERIOD
+) -> SmsLedger:
+    tenant_id = held.snapshot.tenant_id
+    ledger = await store.reserve_sms_budget(tenant_id, period, name, held, SMS, at=AT)
     assert isinstance(ledger, SmsLedger)
     return ledger
 
@@ -481,6 +509,56 @@ async def a_start_loses_against_a_suspension(world: DynamoWorld) -> None:
 
 async def a_start_loses_against_a_downgrade(world: DynamoWorld) -> None:
     await _lost_start(world, downgrade)
+
+
+async def a_duplicate_reservation_is_counted_once(world: DynamoWorld) -> None:
+    outside = world.store()
+    farm = await subscribed(outside)
+    await _reserved(outside, farm, "r0")
+    client = InterposedClient(
+        world.client, before_snapshot_read=_run(lambda: _reserved(outside, farm, "r1"))
+    )
+
+    with pytest.raises(ConflictError):
+        await _reserved(world.store(client), farm, "r1")
+
+    assert len(client.transactions) == 1
+    period = await outside.get_sms_budget_period(TENANT, PERIOD)
+    assert period is not None
+    assert (period.calls_reserved, period.monetary_reserved_minor, period.version) == (2, 10, 3)
+
+
+async def a_save_never_writes_another_ledger(world: DynamoWorld) -> None:
+    store = world.store()
+    farm = await subscribed(store)
+    other = await subscribed(store, tenant_id="tenant-2")
+    for held, period in ((farm, PERIOD), (farm, "2027-02"), (other, PERIOD)):
+        for name in ("r1", "r2"):
+            await _reserved(store, held, name, period)
+    expected = await store.get_sms_ledger(TENANT, PERIOD, "r1")
+    assert expected is not None
+
+    for key in ((TENANT, PERIOD, "r2"), (TENANT, "2027-02", "r1"), ("tenant-2", PERIOD, "r1")):
+        foreign = await store.get_sms_ledger(*key)
+        assert foreign is not None
+        assert foreign.period.version == expected.period.version
+        assert foreign.reservation.state is expected.reservation.state
+        with pytest.raises(ConflictError):
+            await store.save_sms_ledger(release_before_call(foreign), expected=expected)
+        assert await store.get_sms_ledger(*key) == foreign
+
+
+async def a_save_advances_the_period_by_one_version(world: DynamoWorld) -> None:
+    store = world.store()
+    expected = await _reserved(store, await subscribed(store), "r1")
+    released = release_before_call(expected)
+
+    for step in (0, 2):
+        version = expected.period.version + step
+        wrong = replace(released, period=released.period.model_copy(update={"version": version}))
+        with pytest.raises(ConflictError):
+            await store.save_sms_ledger(wrong, expected=expected)
+        assert await store.get_sms_ledger(TENANT, PERIOD, "r1") == expected
 
 
 async def a_denial_that_realigns_loses_against_a_release(world: DynamoWorld) -> None:
@@ -616,6 +694,7 @@ async def a_receipt_keeps_its_exact_expiry_and_a_numeric_ttl(world: DynamoWorld)
 DYNAMO_BILLING_CONTRACT: tuple[Callable[[DynamoWorld], Awaitable[None]], ...] = (
     concurrent_creates_stop_at_the_limit,
     concurrent_releases_all_succeed,
+    a_repeated_seed_keeps_the_counters,
     a_create_loses_against_an_entitlement_change,
     a_recount_refuses_a_replace_between_its_pages,
     a_stale_snapshot_version_is_not_reused,
@@ -625,6 +704,9 @@ DYNAMO_BILLING_CONTRACT: tuple[Callable[[DynamoWorld], Awaitable[None]], ...] = 
     a_reservation_loses_against_a_downgrade,
     a_start_loses_against_a_suspension,
     a_start_loses_against_a_downgrade,
+    a_duplicate_reservation_is_counted_once,
+    a_save_never_writes_another_ledger,
+    a_save_advances_the_period_by_one_version,
     a_denial_that_realigns_loses_against_a_release,
     a_stale_denial_is_a_conflict,
     every_sms_vector_holds_on_the_store,
