@@ -14,6 +14,7 @@ CONSTANTS
     NoticeTicks,
     SettlingTicks,
     PeriodTicks,
+    MaxCharges,
     FirstPaidGuard,
     SamePassGuard,
     DueGuard,
@@ -23,15 +24,21 @@ CONSTANTS
     VersionGuard,
     RecordedInstantGuard,
     EarlierStepGuard,
-    PeriodicGuard
+    PeriodicGuard,
+    OnlyAPaymentGuard,
+    LaterPaymentGuard,
+    RecordedDebtGuard,
+    EarnedRestrictionGuard
 
 Never == 1000
 Subscriptions == {"none", "live", "ended"}
 Reasons == {"none", "customer", "non_payment", "other"}
-Debts == {"none", "settling", "failed", "retrying"}
-UnpaidDebts == {"failed", "retrying"}
+Debts == {"none", "overdue", "settling", "failed", "retrying"}
+UnpaidDebts == {"overdue", "failed", "retrying"}
 SettlingDebts == {"settling", "retrying"}
 FirstPayments == {"none", "declined", "settling"}
+NewCharges == {"overdue", "settling", "failed"}
+ChargeFields == {"debt", "second"}
 Statuses == {"trial", "active", "grace", "restricted", "suspended", "canceled"}
 
 VARIABLES
@@ -48,6 +55,8 @@ VARIABLES
 
 workerVars == <<step, seen, valid>>
 vars == <<now, provider, account, noticeFor, up, outages, events, workerVars>>
+
+Charges(s) == {s.debt, s.second}
 
 Max(x, y) == IF x > y THEN x ELSE y
 Lower(x, y) == IF x < y THEN x ELSE y
@@ -104,9 +113,23 @@ Before(a, s) ==
     THEN [Observed(s) EXCEPT !.endedAt = Never, !.endReason = "none"]
     ELSE a
 
-FoldDebt(b, s, t) ==
+PaymentThatCounts(s) == IF OnlyAPaymentGuard THEN s.paidAt ELSE s.closedAt
+
+PaidSince(a, s) ==
+    IF LaterPaymentGuard THEN PaymentThatCounts(s) > a.unpaidAt
+    ELSE PaymentThatCounts(s) # Never
+
+Owes(a, s) ==
+    \/ \E charge \in Charges(s) : charge \in UnpaidDebts
+    \/ /\ RecordedDebtGuard => a.unpaidAt # Never
+       /\ "settling" \in Charges(s)
+       /\ ~PaidSince(a, s)
+
+FoldDebt(b, s, observed, t) ==
     LET extended == IF b.stoppedAt # Never THEN b
-                    ELSE [b EXCEPT !.paidThrough = s.paidThrough, !.settlements = s.settlements]
+                    ELSE [b EXCEPT
+                             !.paidThrough = s.paidThrough, !.payments = s.payments,
+                             !.settlements = s.settlements]
     IN
     IF b.unpaidAt # Never
     THEN [Observed(s) EXCEPT
@@ -114,25 +137,35 @@ FoldDebt(b, s, t) ==
               !.payments = IF b.stoppedAt = Never THEN @ ELSE b.payments]
     ELSE IF EarlierStepGuard /\ Status(extended, t) # "active"
     THEN extended
-    ELSE [Observed(s) EXCEPT !.unpaidAt = IF RecordedInstantGuard THEN t ELSE s.paidThrough]
+    ELSE [Observed(s) EXCEPT !.unpaidAt = IF RecordedInstantGuard THEN observed ELSE s.paidThrough]
 
 FoldEnd(b, s, t, first) ==
     LET paidAgain == s.payments > b.payments
         news == first \/ b.endedAt = Never \/ b.unpaidAt # Never \/ paidAgain
+        restored == [Observed(s) EXCEPT
+                         !.settledAt = IF s.settledLate /\ news THEN t ELSE b.settledAt, !.noticeAt = b.noticeAt]
+        earned == /\ EarnedRestrictionGuard
+                  /\ ~first
+                  /\ b.endedAt # Never
+                  /\ b.stoppedAt = Never
+                  /\ Status(b, t) \in {"grace", "restricted"}
+                  /\ StopDue(restored) # Never
+                  /\ StopKind(restored) = "canceled"
     IN
     IF b.stoppedAt # Never /\ ~paidAgain
     THEN [Observed(s) EXCEPT
               !.payments = b.payments, !.settledAt = b.settledAt, !.noticeAt = b.noticeAt,
               !.stoppedAt = b.stoppedAt, !.stopKind = b.stopKind]
-    ELSE [Observed(s) EXCEPT
-              !.settledAt = IF s.settledLate /\ news THEN t ELSE b.settledAt, !.noticeAt = b.noticeAt]
+    ELSE IF earned THEN [restored EXCEPT !.settledAt = Lower(t, RestrictedFrom(b))]
+    ELSE restored
 
-Fold(a, s, t) ==
+Fold(a, s, observed, t) ==
     LET b == Before(a, s)
-        folded == IF s.debt \in UnpaidDebts THEN FoldDebt(b, s, t)
+        folded == IF Owes(b, s) THEN FoldDebt(b, s, observed, t)
                   ELSE IF s.sub = "live" THEN Observed(s)
                   ELSE FoldEnd(b, s, t, s.generation > a.generation)
-        kept == StopDue(folded) = StopDue(b) /\ StopKind(folded) = StopKind(b)
+        kept == /\ StopDue(folded) = StopDue(b)
+                /\ StopDue(folded) = Never \/ StopKind(folded) = StopKind(b)
     IN
     IF s.generation = 0
     THEN IF ~FirstPaidGuard /\ s.first # "none"
@@ -142,8 +175,8 @@ Fold(a, s, t) ==
     THEN [folded EXCEPT !.noticeAt = Never]
     ELSE folded
 
-Settling(s) == s.first = "settling" \/ s.debt \in SettlingDebts
-Covered(s) == s.sub = "live" /\ s.debt \notin UnpaidDebts
+Settling(s) == s.first = "settling" \/ \E charge \in Charges(s) : charge \in SettlingDebts
+Covered(a, s) == s.sub = "live" /\ ~Owes(Before(a, s), s)
 
 Stop(a, s, observed, t) ==
     IF StopAllowed(a, observed, t, Settling(s))
@@ -152,13 +185,14 @@ Stop(a, s, observed, t) ==
 
 Pass(a, s, observed, t) ==
     IF SamePassGuard
-    THEN Stop(Fold(a, s, t), s, observed, t)
+    THEN Stop(Fold(a, s, observed, t), s, observed, t)
     ELSE LET stopped == Stop(a, s, observed, t)
-         IN IF stopped.stoppedAt # a.stoppedAt THEN stopped ELSE Fold(a, s, t)
+         IN IF stopped.stoppedAt # a.stoppedAt THEN stopped ELSE Fold(a, s, observed, t)
 
 NoProvider == [
     sub |-> "none", endReason |-> "none", endedAt |-> Never, debt |-> "none", first |-> "none",
-    paidThrough |-> Never, generation |-> 0, payments |-> 0, settlements |-> 0, settledLate |-> FALSE]
+    paidThrough |-> Never, generation |-> 0, payments |-> 0, settlements |-> 0, settledLate |-> FALSE,
+    second |-> "none", paidAt |-> Never, closedAt |-> Never]
 NoEvidence == [state |-> NoProvider, at |-> 0]
 
 Init ==
@@ -190,7 +224,8 @@ ConfirmFirstPayment ==
     /\ provider.settlements < MaxSettlements
     /\ Change([NoProvider EXCEPT
            !.sub = "live", !.paidThrough = now + PeriodTicks, !.generation = provider.generation + 1,
-           !.payments = provider.payments + 1, !.settlements = provider.settlements + 1])
+           !.payments = provider.payments + 1, !.settlements = provider.settlements + 1,
+           !.paidAt = now, !.closedAt = now])
 
 Renew(result) ==
     /\ provider.sub = "live"
@@ -198,40 +233,53 @@ Renew(result) ==
     /\ now >= provider.paidThrough
     /\ Change([provider EXCEPT !.debt = result])
 
-FailTheCharge ==
-    /\ provider.debt = "settling"
-    /\ Change([provider EXCEPT !.debt = "failed"])
-
-RetryTheCharge ==
-    /\ provider.debt = "failed"
-    /\ Change([provider EXCEPT !.debt = "retrying"])
-
-PayTheDebt ==
+AddSecondCharge(result) ==
+    /\ MaxCharges = 2
+    /\ provider.sub = "live"
     /\ provider.debt # "none"
-    /\ provider.settlements < MaxSettlements
-    /\ Change([provider EXCEPT
-           !.debt = "none", !.paidThrough = @ + PeriodTicks, !.payments = @ + 1,
-           !.settlements = @ + 1, !.settledLate = provider.sub = "ended"])
+    /\ provider.second = "none"
+    /\ Change([provider EXCEPT !.second = result])
 
-VoidTheDebt ==
-    /\ provider.debt # "none"
+Advance(charge, from, to) ==
+    /\ provider[charge] \in from
+    /\ Change([provider EXCEPT ![charge] = to])
+
+StartTheCharge(charge) == Advance(charge, {"overdue"}, "settling")
+FailTheCharge(charge) == Advance(charge, {"overdue", "settling"}, "failed")
+RetryTheCharge(charge) == Advance(charge, {"failed"}, "retrying")
+
+Without(charge) ==
+    IF charge = "debt" THEN [provider EXCEPT !.debt = provider.second, !.second = "none"]
+    ELSE [provider EXCEPT !.second = "none"]
+
+PayTheCharge(charge) ==
+    /\ provider[charge] # "none"
     /\ provider.settlements < MaxSettlements
-    /\ Change([provider EXCEPT
-           !.debt = "none", !.settlements = @ + 1, !.settledLate = provider.sub = "ended"])
+    /\ Change([Without(charge) EXCEPT
+           !.paidThrough = @ + PeriodTicks, !.payments = @ + 1, !.settlements = @ + 1,
+           !.settledLate = provider.sub = "ended", !.paidAt = now, !.closedAt = now])
+
+VoidTheCharge(charge) ==
+    /\ provider[charge] # "none"
+    /\ provider.settlements < MaxSettlements
+    /\ Change([Without(charge) EXCEPT
+           !.settlements = @ + 1, !.settledLate = provider.sub = "ended", !.closedAt = now])
 
 EndSubscription(reason) ==
     /\ provider.sub = "live"
-    /\ reason = "non_payment" => provider.debt \in UnpaidDebts
+    /\ reason = "non_payment" => \E charge \in Charges(provider) : charge \in UnpaidDebts
     /\ Change([provider EXCEPT !.sub = "ended", !.endReason = reason, !.endedAt = now])
 
 ProviderStep ==
     \/ \E result \in {"declined", "settling"} : AttemptFirstPayment(result)
     \/ ConfirmFirstPayment
-    \/ \E result \in {"settling", "failed"} : Renew(result)
-    \/ FailTheCharge
-    \/ RetryTheCharge
-    \/ PayTheDebt
-    \/ VoidTheDebt
+    \/ \E result \in NewCharges : Renew(result) \/ AddSecondCharge(result)
+    \/ \E charge \in ChargeFields :
+        \/ StartTheCharge(charge)
+        \/ FailTheCharge(charge)
+        \/ RetryTheCharge(charge)
+        \/ PayTheCharge(charge)
+        \/ VoidTheCharge(charge)
     \/ \E reason \in Reasons \ {"none"} : EndSubscription(reason)
 
 LoseEvent ==
@@ -328,6 +376,8 @@ TypeOK ==
     /\ provider.sub \in Subscriptions
     /\ provider.endReason \in Reasons
     /\ provider.debt \in Debts
+    /\ provider.second \in Debts
+    /\ provider.debt = "none" => provider.second = "none"
     /\ provider.first \in FirstPayments
     /\ Status(account, now) \in Statuses
     /\ step \in [Handlers -> {"idle", "retrieved"}]
@@ -340,7 +390,7 @@ RecordedBy(h) == step[h] = "retrieved" /\ step'[h] = "idle"
 Unstopped(a) == [a EXCEPT !.stoppedAt = Never, !.stopKind = "none"]
 
 NoStopAfterAConfirmedPayment ==
-    [][StopRecorded => \A h \in Handlers : RecordedBy(h) => ~Covered(seen[h].state)]_vars
+    [][StopRecorded => \A h \in Handlers : RecordedBy(h) => ~Covered(account, seen[h].state)]_vars
 TheEvidenceIsFromAfterTheDueInstant ==
     [][StopRecorded => \A h \in Handlers : RecordedBy(h) => seen[h].at >= StopDue(Unstopped(account'))]_vars
 EveryStopWasAnnounced ==
@@ -352,21 +402,44 @@ ASettlingPaymentPostponesTheStop ==
     [][StopRecorded => \A h \in Handlers :
         RecordedBy(h) /\ Settling(seen[h].state) =>
             seen[h].at >= StopDue(Unstopped(account')) + SettlingTicks]_vars
-OnlyASettlementMovesATenantBack ==
-    [][Rank(Status(account', now')) < Rank(Status(account, now)) =>
-        account'.settlements > account.settlements]_vars
-OlderEvidenceNeverOverwritesNewer == [][account'.settlements >= account.settlements]_vars
-TheGraceIsWhole ==
-    [][account'.unpaidAt # account.unpaidAt /\ account'.unpaidAt # Never => account'.unpaidAt = now]_vars
+MovesBack == Rank(Status(account', now')) < Rank(Status(account, now))
 
-APaidTenantIsServed == Covered(provider) ~> (~Covered(provider) \/ Status(account, now) = "active")
-AnUnpaidTenantIsRecorded ==
-    (provider.sub = "live" /\ provider.debt = "failed") ~>
-        (provider.sub # "live" \/ provider.debt # "failed" \/ account.unpaidAt # Never)
+OnlyASettlementMovesATenantBack ==
+    [][MovesBack => \E h \in Handlers :
+        /\ RecordedBy(h)
+        /\ IF account.unpaidAt # Never THEN seen[h].state.closedAt >= account.unpaidAt
+            ELSE account'.settlements > account.settlements]_vars
+AChargeInProcessIsClearedOnlyByALaterPayment ==
+    [][MovesBack => \A h \in Handlers :
+        RecordedBy(h) /\ "settling" \in Charges(seen[h].state) /\ Before(account, seen[h].state).unpaidAt # Never =>
+            seen[h].state.paidAt > Before(account, seen[h].state).unpaidAt]_vars
+OlderEvidenceNeverOverwritesNewer == [][account'.settlements >= account.settlements]_vars
+NoDebtIsRecordedWithoutAChargeDue ==
+    [][\A h \in Handlers :
+        /\ RecordedBy(h)
+        /\ seen[h].state.sub = "live"
+        /\ Charges(seen[h].state) \cap UnpaidDebts = {}
+        /\ account.unpaidAt = Never
+        => account'.unpaidAt = Never]_vars
+AnEndedAccountInArrearsIsNeverCanceled ==
+    [][/\ account.endedAt # Never
+       /\ account.stoppedAt = Never
+       /\ Status(account, now) \in {"grace", "restricted"}
+       /\ account'.generation = account.generation
+       => /\ account'.stopKind # "canceled"
+          /\ StopDue(account') = Never \/ StopKind(account') # "canceled"]_vars
+TheGraceIsWhole ==
+    [][account'.unpaidAt # account.unpaidAt /\ account'.unpaidAt # Never =>
+        \E h \in Handlers : RecordedBy(h) /\ account'.unpaidAt = seen[h].at]_vars
+
+APaidTenantIsServed ==
+    Covered(account, provider) ~> (~Covered(account, provider) \/ Status(account, now) = "active")
+ALiveDebtIsDue == provider.sub = "live" /\ \E charge \in Charges(provider) : charge \in {"overdue", "failed"}
+AnUnpaidTenantIsRecorded == ALiveDebtIsDue ~> (~ALiveDebtIsDue \/ account.unpaidAt # Never)
 
 NeverSuspended == account.stopKind # "suspended"
 NeverCanceled == account.stopKind # "canceled"
-NeverPaidInTheWindow == [][~(StopRecorded /\ Covered(provider))]_vars
+NeverPaidInTheWindow == [][~(StopRecorded /\ Covered(account, provider))]_vars
 NeverRestored == [][~(account.stoppedAt # Never /\ account'.stoppedAt = Never)]_vars
 NeverRestrictedAgain == ~(account.settledAt # Never /\ Status(account, now) = "restricted")
 NeverPostponed ==
@@ -378,4 +451,15 @@ NeverPostponed ==
 NeverLostTheVersion == ~\E h \in Handlers : step[h] = "retrieved" /\ ~valid[h]
 NeverPaidAfterTheDueInstant ==
     [][~(StopDue(account) # Never /\ now > StopDue(account) /\ account'.settlements > account.settlements)]_vars
+NeverSettledWhileDown ==
+    [][~(~up /\ provider.debt # "none" /\ provider'.settlements > provider.settlements)]_vars
+NeverSuspendedForARecordedDebt == ~(account.stopKind = "suspended" /\ account.unpaidAt # Never)
+NeverClearedWithoutANewSettlement ==
+    [][~\E h \in Handlers :
+        /\ RecordedBy(h)
+        /\ account.unpaidAt # Never
+        /\ account'.unpaidAt = Never
+        /\ account'.settlements = account.settlements
+        /\ "settling" \in Charges(seen[h].state)
+        /\ seen[h].at < seen[h].state.paidThrough]_vars
 =============================================================================
