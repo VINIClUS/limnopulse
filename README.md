@@ -145,7 +145,7 @@ GET/POST  /v2/tenants/{tenant_id}/deployments
 POST      /v2/tenants/{tenant_id}/deployments/{deployment_id}/end
 ```
 
-`/v2` also mounts the four P2 telemetry routes (see [P2 Canonical Telemetry](#p2-canonical-telemetry)) and the five device credential routes of the [AWS IoT direct adapter](#v4-p5-aws-iot-direct-adapter). There are no health, calibration, billing, notification-destination or device command routes.
+`/v2` also mounts the four P2 telemetry routes (see [P2 Canonical Telemetry](#p2-canonical-telemetry)) and the five device credential routes of the [AWS IoT direct adapter](#v4-p5-aws-iot-direct-adapter). It also mounts the health and calibration routes of P6. Billing is under `/v1` (see [Billing](#billing)). There are no notification-destination or device command routes.
 
 ## P2 Canonical Telemetry
 
@@ -177,7 +177,7 @@ Devices send telemetry only through AWS IoT Core ([ADR-022](docs/adr/ADR-022-iot
 | `TELEMETRY_STREAM_ARN` | empty | The telemetry stream the job reads. `KINESIS_ENDPOINT_URL` selects kinesis-mock locally. |
 | `TELEMETRY_ARCHIVE_BUCKET` | empty | The archive bucket. The job writes dead letters under `deadletter/`; the replay CLI reads `raw/`. `S3_ENDPOINT_URL` selects the S3 emulator locally. |
 
-The API mounts the two integration-lifecycle status routes (owner/admin) and never an `/ingest` route. With the five P5 device credential routes, it mounts 60 tenant routes in all (24 `/v1`, 36 `/v2`).
+The API mounts the two integration-lifecycle status routes (owner/admin) and never an `/ingest` route. With the five P5 device credential routes, and the later phases, it mounts 69 tenant routes in all (27 `/v1`, 42 `/v2`).
 
 **Job.** The `telemetry-stream` compose service (profile `ingestion`) runs its own image, `Dockerfile.telemetry-stream`, built from `packages/stream` (`limnopulse_stream`, with its own lock) with a Java 21 runtime and the checksummed Kinesis connector jar. Its entrypoint is `python -m limnopulse_stream`. The job runs in a local Flink mini-cluster with parallelism 1. It keys records by device integration, retries a failing device in order with backoff, and dead-letters a record once the retry budget is spent. It checkpoints every 60 s and only after the effects are durable, and resumes from its newest retained checkpoint on restart. It exits 78 (a configuration error) unless `TELEMETRY_STREAM_ARN` is set. It exits 0 after a stop signal and 1 when the Flink job fails or stops on its own (ADR-020 exit codes). In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, never the API keys.
 
@@ -223,6 +223,26 @@ The API never calls AWS IoT: it records each enrollment, rotation or decommissio
 | `PROVISIONING_COMMANDS_QUEUE_URL` | empty | Read by the API and the worker. Required under `APP_ENV=prod`; locally, an empty value makes the API answer `503` to credential requests before writing anything. Set it to the `provisioning_commands_queue_url` output. |
 | `DEVICE_CONNECTION_EVENTS_QUEUE_URL`, `AWS_IOT_DEVICE_POLICY_NAME`, `AWS_ACCOUNT_ID` | empty | The worker's presence queue, the device policy name and the account id, from the OpenTofu outputs. |
 | `AWS_IOT_PROVISIONING_AWS_ACCESS_KEY_ID`, `AWS_IOT_PROVISIONING_AWS_SECRET_ACCESS_KEY` | empty | The worker's own access key, interpolated into its environment only, never the API keys. |
+
+## Billing
+
+Billing starts in `audit` mode: usage is counted, each decision is logged, and nothing is denied
+([ADR-025](docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md)). Without Stripe settings, Checkout and
+the portal answer `503`, and the rest works.
+
+```text
+GET  /v1/tenants/{tenant_id}/billing/summary
+GET  /v1/tenants/{tenant_id}/billing/entitlements
+GET  /v1/tenants/{tenant_id}/billing/plans
+GET  /v1/tenants/{tenant_id}/billing/subscription
+POST /v1/tenants/{tenant_id}/billing/checkout-sessions
+POST /v1/tenants/{tenant_id}/billing/portal-sessions
+POST /v1/tenants/{tenant_id}/billing/plan-change-preview
+POST /v1/tenants/{tenant_id}/billing/plan-changes
+```
+
+`python -m limnopulse_workers.billing` runs the billing worker, also without any billing setting. Settings,
+activation, alarms, key rotation and rollback are in the [billing runbook](docs/runbooks/billing.md).
 
 ## Cloud Infrastructure
 

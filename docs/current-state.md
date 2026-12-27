@@ -25,3 +25,14 @@ The execution baseline above is the frozen approved V4 planning point. Issue #28
 **Notifications after the baseline:** [ADR-024](adr/ADR-024-novu-cloud-delivers-notifications.md) replaced the SES, EventBridge and Telegram delivery path that the baseline paragraphs describe. The `notification-relay` calls Novu Cloud directly; the email, SES feedback and Telegram workers, their queues, the Telegram webhook and the preference routes are removed. In the Billing/Push/SMS/commands row, Push and SMS would be Novu integrations, and both stay deferred.
 
 **Health and calibration after the baseline:** [ADR-026](adr/ADR-026-health-is-derived-from-received-evidence.md) derives Device, Component and Connector health on read, from the ingest marks and the stored observations, and adds append-only calibration records. It adds five `/v2` routes, no workload, no table and no new point `quality_state`. The condition keys for alert rules on health are frozen; the rules themselves are in #77.
+
+**Billing after the baseline:** [ADR-025](adr/ADR-025-billing-status-is-derived-from-dated-facts.md) derives the billing status from dated facts, and Stripe stays behind an adapter (ADR-010). It adds eight `/v1` billing routes, the Stripe webhook, usage counters in every write of a counted resource, and the `billing-worker` Deployment.
+
+**Billing in production since:** `<date>`, release `<release tag>`.
+
+- **On:** the billing worker, with `BILLING_ENFORCEMENT=audit`. It counts usage and reconciles each tenant every 12 hours. Every decision is logged and nothing is denied to a user. Every tenant has the plan `grandfathered@1`.
+- **Not active:** Stripe. No key is configured, so Checkout and the portal answer 503 and the webhook takes no event. No notice of billing was sent. The adapter is proven only against fakes and stripe-mock, and has never run against Stripe.
+- **Not built:** the billing screens and the message for a denied request (#226). Critical SMS (ADR-024), commands (#25) and Push destinations have entitlement rules and no runtime.
+- **Changed for every request:** the DynamoDB client of the API waits 1 second to connect and 5 seconds to read, and makes 4 attempts in all.
+
+In the Billing/Push/SMS/commands row, billing is no longer only planned. The conditions for `enforce` and for Stripe are in the [billing runbook](runbooks/billing.md).
