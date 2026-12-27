@@ -16,11 +16,13 @@ DOWNLOAD_DIR=""
 RUN_DIR=""
 
 cleanup() {
-  local running_pids
+  local running_pids pids
+  trap '' HUP INT TERM
   running_pids="$(jobs -pr)"
   if [[ -n "${running_pids}" ]]; then
-    xargs kill <<<"${running_pids}" || true
-    wait || true
+    mapfile -t pids <<<"${running_pids}"
+    kill -KILL "${pids[@]}" || true
+    wait "${pids[@]}" || true
   fi
   if [[ -n "${DOWNLOAD_DIR}" ]]; then rm -rf "${DOWNLOAD_DIR}"; fi
   if [[ -n "${RUN_DIR}" ]]; then rm -rf "${RUN_DIR}"; fi
@@ -104,6 +106,9 @@ if ! jar_verified "${JAR_PATH}"; then
   mv "${DOWNLOAD_DIR}/tla2tools.jar" "${JAR_PATH}"
 fi
 
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -p "${RUN_ROOT}"
 RUN_DIR="$(mktemp -d "${RUN_ROOT}/tlc-run.XXXXXX")"
 failures=()
@@ -161,7 +166,13 @@ judge_failing() {
 finish_one() {
   local pid cfg label
   TLC_STATUS=0
-  wait -n -p pid || TLC_STATUS=$?
+  wait -n -p pid "${!cfg_of[@]}" || TLC_STATUS=$?
+  if [[ -z "${pid:-}" ]]; then
+    local unreported=("${!cfg_of[@]}")
+    pid="${unreported[0]}"
+    TLC_STATUS=0
+    wait "${pid}" || TLC_STATUS=$?
+  fi
   cfg="${cfg_of[${pid}]}"
   label="${label_of[${pid}]}"
   unset "cfg_of[${pid}]" "label_of[${pid}]"
