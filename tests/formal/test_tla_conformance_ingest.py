@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from limnopulse_core.domain.billing import BillingStatus, EnforcementMode
 from limnopulse_core.domain.ingestion import (
     INGRESS_COMPLETION_TTL,
     INGRESS_FAILURE_TABLE,
@@ -23,6 +25,8 @@ from limnopulse_core.domain.provider_ingress import ProviderStream, provider_ing
 from limnopulse_stream.options import job_options
 from limnopulse_stream.settings import StreamSettings
 from limnopulse_workers.services.keyed_retry import record_key
+from limnopulse_workers.services.suspension_gate import Admission, SuspensionGate
+from tests.support.suspension_world import FakeEntitlements, standing
 
 FORMAL = Path(__file__).resolve().parents[2] / "formal" / "tla"
 SPEC = FORMAL / "IngestIdempotency.tla"
@@ -30,9 +34,12 @@ SAFETY_CFG = FORMAL / "IngestIdempotency.cfg"
 DUPLICATES_CFG = FORMAL / "IngestIdempotency.Duplicates.cfg"
 DEAD_LETTERS_CFG = FORMAL / "IngestIdempotency.DeadLetters.cfg"
 LIVENESS_CFG = FORMAL / "IngestIdempotency.Liveness.cfg"
+SUSPENSION_CFG = FORMAL / "IngestIdempotency.Suspension.cfg"
+SUSPENSION_LIVENESS_CFG = FORMAL / "IngestIdempotency.SuspensionLiveness.cfg"
 EXPECT_FAIL = FORMAL / "expect-fail"
 ROOT = FORMAL.parents[1]
 JOB = ROOT / "packages/stream/src/limnopulse_stream/job.py"
+PROCESSOR = ROOT / "packages/workers/src/limnopulse_workers/services/ingest_processor.py"
 STREAMS_VECTOR = ROOT / "testdata/infra/streams.json"
 
 NO_PREVIOUS = "none"
@@ -49,6 +56,9 @@ SAFETY_PROPERTIES = frozenset(
     }
 )
 LIVENESS_PROPERTIES = frozenset({"EveryAppendedRecordSettles", "PoisonLeavesTheQueue"})
+SUSPENSION_PROPERTIES = frozenset(
+    {"CompletedHasEffect", "DropNeedsStop", "DropSparesEarlier", "DropLeavesNoTrace"}
+)
 GUARDS = frozenset(
     {
         "CompletionLedger",
@@ -59,6 +69,9 @@ GUARDS = frozenset(
         "AttemptBudget",
         "KeyOrdering",
         "DeterministicIngressId",
+        "DropKeepsLedger",
+        "FailedReadRetries",
+        "StopSparesEarlier",
     }
 )
 
@@ -215,7 +228,9 @@ def test_the_spec_has_no_comments() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", [SAFETY_CFG, DUPLICATES_CFG, DEAD_LETTERS_CFG], ids=lambda path: path.name
+    "path",
+    [SAFETY_CFG, DUPLICATES_CFG, DEAD_LETTERS_CFG, SUSPENSION_CFG],
+    ids=lambda path: path.name,
 )
 def test_the_safety_configs_check_every_property_with_every_guard(path: Path) -> None:
     assert checked_names(path) >= SAFETY_PROPERTIES
@@ -235,7 +250,12 @@ def expect_fail_configs() -> list[Path]:
     return sorted(EXPECT_FAIL.glob("IngestIdempotency.*.cfg"))
 
 
-@pytest.mark.parametrize("prop", sorted(SAFETY_PROPERTIES | LIVENESS_PROPERTIES))
+@pytest.mark.parametrize(
+    "prop",
+    sorted(
+        SAFETY_PROPERTIES | LIVENESS_PROPERTIES | SUSPENSION_PROPERTIES | {"DroppedReadingReturns"}
+    ),
+)
 def test_every_property_has_a_mutation_that_drops_one_guard(prop: str) -> None:
     mutations = [
         path
@@ -319,6 +339,8 @@ def test_the_attempt_budget_in_the_configs_fits_the_python_budget() -> None:
         DUPLICATES_CFG,
         DEAD_LETTERS_CFG,
         LIVENESS_CFG,
+        SUSPENSION_CFG,
+        SUSPENSION_LIVENESS_CFG,
         *expect_fail_configs(),
     ]
     for path in configs:
@@ -347,6 +369,11 @@ def test_the_dead_letters_config_has_both_dead_letter_causes() -> None:
         ("NoArchiveUnsettled", "ArchiveBeforeTrim", "EveryAppendedRecordSettles"),
         ("NoDeadLetter", "AttemptBudget", "PoisonLeavesTheQueue"),
         ("UnorderedRetry", "KeyOrdering", "PerKeyOrder"),
+        ("DropWritesLedger", "DropKeepsLedger", "CompletedHasEffect"),
+        ("DropLeavesATrace", "DropKeepsLedger", "DropLeavesNoTrace"),
+        ("DropNeverReturns", "DropKeepsLedger", "DroppedReadingReturns"),
+        ("DropOnFailedRead", "FailedReadRetries", "DropNeedsStop"),
+        ("DropReceivedBefore", "StopSparesEarlier", "DropSparesEarlier"),
     ],
 )
 def test_each_transport_mutation_drops_exactly_its_guard(
@@ -454,3 +481,101 @@ def test_distinct_publishes_get_distinct_ingress_ids(
         assert base != provider_ingress_id(provider_key, second_integration, stream, first_payload)
     other_stream = next(item for item in ProviderStream if item is not stream)
     assert base != provider_ingress_id(provider_key, first_integration, other_stream, first_payload)
+
+
+def test_only_the_suspension_configs_stop_a_tenant() -> None:
+    suspended = {
+        path.name
+        for path in [*FORMAL.glob("IngestIdempotency*.cfg"), *expect_fail_configs()]
+        if constant_values(path)["MaxStops"] != "0"
+    }
+
+    assert suspended == {
+        "IngestIdempotency.Suspension.cfg",
+        "IngestIdempotency.SuspensionLiveness.cfg",
+        "IngestIdempotency.DropWritesLedger.cfg",
+        "IngestIdempotency.DropLeavesATrace.cfg",
+        "IngestIdempotency.DropNeverReturns.cfg",
+        "IngestIdempotency.DropOnFailedRead.cfg",
+        "IngestIdempotency.DropReceivedBefore.cfg",
+        "IngestIdempotency.ReachDropped.cfg",
+        "IngestIdempotency.ReachAcceptedAfterDrop.cfg",
+        "IngestIdempotency.ReachAcceptedWhileStopped.cfg",
+    }
+
+
+def test_the_suspension_configs_check_the_drop_and_the_return() -> None:
+    assert checked_names(SUSPENSION_CFG) >= SUSPENSION_PROPERTIES
+    assert cfg_entries(SUSPENSION_LIVENESS_CFG)["SPECIFICATION"] == ["SuspensionSpec"]
+    assert checked_names(SUSPENSION_LIVENESS_CFG) == {
+        "EveryAppendedRecordSettles",
+        "DroppedReadingReturns",
+    }
+    assert guard_values(SUSPENSION_LIVENESS_CFG) == dict.fromkeys(GUARDS, "TRUE")
+
+
+SPEC_RECEIVED_AT = {"rA": 2, "rB": 1}
+
+
+def spec_instant(number: int) -> datetime:
+    return PREVIOUS_AT + timedelta(seconds=number)
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["served", "stopped"])
+@pytest.mark.parametrize("request_name", sorted(SPEC_RECEIVED_AT))
+@pytest.mark.parametrize("status", [BillingStatus.SUSPENDED, BillingStatus.CANCELED])
+def test_the_gate_drops_exactly_when_the_spec_calls_a_reading_stopped(
+    status: BillingStatus, request_name: str, stopped: bool
+) -> None:
+    text = spec_text()
+    first = re.search(r"FirstReceivedAt == \[rA \|-> (\d+), rB \|-> (\d+)\]", text)
+    instant = re.search(r"^StopInstant == (\d+)$", text, flags=re.MULTILINE)
+    assert first is not None and instant is not None
+    assert dict(zip(("rA", "rB"), map(int, first.groups()), strict=True)) == SPEC_RECEIVED_AT
+    assert "stoppedAt # 0 /\\ (StopSparesEarlier => ReceivedAt(s) >= stoppedAt)" in text
+    stop_instant, received = int(instant.group(1)), SPEC_RECEIVED_AT[request_name]
+    snapshot = standing(
+        status if stopped else BillingStatus.ACTIVE, spec_instant(stop_instant), tenant_id=TENANT
+    )
+
+    admission = asyncio.run(
+        SuspensionGate(FakeEntitlements(snapshot), EnforcementMode.ENFORCE).admission(
+            TENANT, received_at=spec_instant(received), at=spec_instant(9)
+        )
+    )
+
+    assert (admission is Admission.DROP) == (stopped and received >= stop_instant)
+
+
+def test_a_failed_read_takes_the_retry_of_the_spec_and_a_missing_snapshot_admits() -> None:
+    async def admission(entitlements: FakeEntitlements) -> Admission:
+        gate = SuspensionGate(entitlements, EnforcementMode.ENFORCE)
+        return await gate.admission(TENANT, received_at=PREVIOUS_AT, at=PREVIOUS_AT)
+
+    assert asyncio.run(admission(FakeEntitlements(error=RuntimeError()))) is Admission.RETRY
+    assert asyncio.run(admission(FakeEntitlements())) is Admission.ADMIT
+
+
+def test_the_drop_precedes_every_write_of_the_processor() -> None:
+    tree = ast.parse(PROCESSOR.read_text(encoding="utf-8"))
+    (ingest,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_ingest"
+    ]
+    awaited = [
+        ast.unparse(node.value.func)
+        for node in sorted(
+            (node for node in ast.walk(ingest) if isinstance(node, ast.Await)),
+            key=lambda node: (node.lineno, node.col_offset),
+        )
+        if isinstance(node.value, ast.Call)
+    ]
+
+    assert awaited[:2] == ["self.suspension.admission", "self.state.advance_horizons"]
+
+
+def test_the_archive_outlives_the_ledger() -> None:
+    archive = json.loads(STREAMS_VECTOR.read_text(encoding="utf-8"))["telemetry"]["archive"]
+
+    assert timedelta(days=archive["expiration_days"]) > INGRESS_COMPLETION_TTL

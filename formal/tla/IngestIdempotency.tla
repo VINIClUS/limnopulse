@@ -17,7 +17,11 @@ CONSTANTS
     ArchiveBeforeTrim,
     AttemptBudget,
     KeyOrdering,
-    DeterministicIngressId
+    DeterministicIngressId,
+    MaxStops,
+    DropKeepsLedger,
+    FailedReadRetries,
+    StopSparesEarlier
 
 SequenceTruthTable ==
     { <<"none", "none", "first">>,
@@ -44,6 +48,7 @@ FirstReceivedAt == [rA |-> 2, rB |-> 1]
 MaxCopies == [rA |-> RuleCopies, rB |-> 1]
 Redeployed == "c1"
 RedeployAt == 2
+StopInstant == 2
 
 Keys == {"k1"}
 Key == [rA |-> "k1", rB |-> "k1"]
@@ -61,7 +66,7 @@ SequenceEvents == {row[3] : row \in SequenceTruthTable}
 PhaseStates == {"idle", "resolving", "written", "durable"}
 Sources == {"none", "stream", "queue"}
 DeploymentStates == {"d1Open", "d1Ended", "d2Open"}
-MaxLog == Cardinality(Slots) + MaxTrims + MaxReplays
+MaxLog == Cardinality(Slots) * (1 + MaxStops) + MaxTrims + MaxReplays
 
 ASSUME
     /\ Requests \subseteq {"rA", "rB"}
@@ -73,8 +78,10 @@ ASSUME
     /\ MaxFaults \in Nat
     /\ MaxTrims \in Nat
     /\ MaxReplays \in Nat
+    /\ MaxStops \in 0..1
     /\ {CompletionLedger, ResolutionHorizon, ConditionalMarks, CheckpointAfterDurable,
-        ArchiveBeforeTrim, AttemptBudget, KeyOrdering, DeterministicIngressId} \subseteq BOOLEAN
+        ArchiveBeforeTrim, AttemptBudget, KeyOrdering, DeterministicIngressId,
+        DropKeepsLedger, FailedReadRetries, StopSparesEarlier} \subseteq BOOLEAN
     /\ \A r \in Requests : \A p, q \in Body[r] : Component[p] = Component[q] => p = q
 
 LexLess(a, b) == a[1] < b[1] \/ (a[1] = b[1] /\ a[2] < b[2])
@@ -145,7 +152,10 @@ VARIABLES
     completed,
     integrationStatus,
     deployment,
-    faults
+    faults,
+    stoppedAt,
+    stops,
+    dropped
 
 stream == <<log, trimmed, archive, trims>>
 position == <<cursor, queues, attempts>>
@@ -153,7 +163,8 @@ current == <<pc, cslot, csrc, creprocess, coutcome, cquar, cevents>>
 outcomes == <<dead, replays>>
 marks == <<componentObserved, deviceReceived, connectorFenced, horizon>>
 durable == <<influx, quarantineRows, fencedRows, marks>>
-world == <<integrationStatus, deployment, faults>>
+billing == <<stoppedAt, stops, dropped>>
+world == <<integrationStatus, deployment, faults, billing>>
 vars == <<stream, position, snapshot, current, outcomes, restores, durable, completed, world>>
 
 SeqRange(q) == {q[i] : i \in 1..Len(q)}
@@ -195,6 +206,9 @@ TypeOK ==
     /\ integrationStatus \in {"active", "decommissioned"}
     /\ deployment \in DeploymentStates
     /\ faults \in 0..MaxFaults
+    /\ stoppedAt \in {0, StopInstant}
+    /\ stops \in 0..MaxStops
+    /\ dropped \subseteq Slots
 
 Init ==
     /\ log = <<>>
@@ -226,6 +240,9 @@ Init ==
     /\ integrationStatus = "active"
     /\ deployment = "d1Open"
     /\ faults = 0
+    /\ stoppedAt = 0
+    /\ stops = 0
+    /\ dropped = {}
 
 Fault == faults < MaxFaults /\ faults' = faults + 1
 
@@ -287,11 +304,14 @@ AdvancedHorizon(i) ==
                ObservedAt[CHOOSE o \in Body[i[1]] : Component[o] = Redeployed])
     ELSE horizon
 
-DeadLetter(s, src) ==
-    /\ dead' = dead \cup {s}
+Leave(s, src) ==
     /\ queues' = IF src = "queue" THEN [queues EXCEPT ![KeyOf(s)] = Tail(@)] ELSE queues
     /\ attempts' = IF src = "queue" THEN [attempts EXCEPT ![KeyOf(s)] = 0] ELSE attempts
     /\ ClearCurrent
+
+DeadLetter(s, src) ==
+    /\ dead' = dead \cup {s}
+    /\ Leave(s, src)
     /\ UNCHANGED replays
 
 Retry(s, src, consume) ==
@@ -306,6 +326,14 @@ Retry(s, src, consume) ==
             /\ ClearCurrent
             /\ UNCHANGED outcomes
 
+Stopped(s) == stoppedAt # 0 /\ (StopSparesEarlier => ReceivedAt(s) >= stoppedAt)
+
+Drop(s, src) ==
+    /\ dropped' = dropped \cup {s}
+    /\ completed' = IF DropKeepsLedger THEN completed ELSE completed \cup {IngressOf(s)}
+    /\ Leave(s, src)
+    /\ UNCHANGED outcomes
+
 Begin(s, src) ==
     LET i == IngressOf(s)
         reprocess == i \in completed
@@ -319,27 +347,35 @@ Begin(s, src) ==
             /\ cevents' = {}
     IN \/ /\ s[1] \in Permanent
           /\ DeadLetter(s, src)
-          /\ UNCHANGED <<horizon, faults>>
+          /\ UNCHANGED <<horizon, faults, completed, dropped>>
        \/ /\ s[1] \in Poisoned \ Permanent
           /\ Retry(s, src, TRUE)
-          /\ UNCHANGED <<horizon, faults>>
+          /\ UNCHANGED <<horizon, faults, completed, dropped>>
        \/ /\ s[1] \notin Poisoned \cup Permanent
           /\ \/ /\ CompletionLedger /\ reprocess
                 /\ Take("durable", "none")
                 /\ UNCHANGED horizon
              \/ /\ ~(CompletionLedger /\ reprocess)
                 /\ integrationStatus = "active"
+                /\ ~Stopped(s)
                 /\ Take("resolving", "trusted")
                 /\ horizon' = AdvancedHorizon(i)
              \/ /\ ~(CompletionLedger /\ reprocess)
                 /\ integrationStatus = "decommissioned"
                 /\ Take("written", "fenced")
                 /\ UNCHANGED horizon
-          /\ UNCHANGED <<queues, attempts, outcomes, faults>>
+          /\ UNCHANGED <<queues, attempts, outcomes, faults, completed, dropped>>
+       \/ /\ s[1] \notin Poisoned \cup Permanent
+          /\ ~(CompletionLedger /\ reprocess)
+          /\ integrationStatus = "active"
+          /\ \/ Stopped(s) /\ UNCHANGED faults
+             \/ ~FailedReadRetries /\ Fault
+          /\ Drop(s, src)
+          /\ UNCHANGED horizon
        \/ /\ s[1] \notin Poisoned \cup Permanent
           /\ \/ Fault /\ Retry(s, src, FALSE)
              \/ Fault /\ Retry(s, src, TRUE)
-          /\ UNCHANGED horizon
+          /\ UNCHANGED <<horizon, completed, dropped>>
 
 Read ==
     /\ pc = "idle"
@@ -349,11 +385,11 @@ Read ==
        /\ cursor' = cursor + 1
        /\ IF KeyOrdering /\ queues[KeyOf(s)] # <<>>
           THEN /\ queues' = [queues EXCEPT ![KeyOf(s)] = Append(@, s)]
-               /\ UNCHANGED <<attempts, current, outcomes, horizon, faults>>
+               /\ UNCHANGED <<attempts, current, outcomes, horizon, faults, completed, dropped>>
           ELSE Begin(s, "stream")
     /\ UNCHANGED <<stream, snapshot, restores, influx, quarantineRows, fencedRows,
-                   componentObserved, deviceReceived, connectorFenced, completed,
-                   integrationStatus, deployment>>
+                   componentObserved, deviceReceived, connectorFenced, integrationStatus,
+                   deployment, stoppedAt, stops>>
 
 SkipTrimmed ==
     /\ pc = "idle"
@@ -368,8 +404,8 @@ RetryDue ==
         /\ queues[k] # <<>>
         /\ Begin(Head(queues[k]), "queue")
     /\ UNCHANGED <<stream, cursor, snapshot, restores, influx, quarantineRows, fencedRows,
-                   componentObserved, deviceReceived, connectorFenced, completed,
-                   integrationStatus, deployment>>
+                   componentObserved, deviceReceived, connectorFenced, integrationStatus,
+                   deployment, stoppedAt, stops>>
 
 Written(value, part) ==
     [o \in Observations |-> IF o \in part THEN influx[o] \cup {value[o]} ELSE influx[o]]
@@ -387,7 +423,7 @@ Pipeline ==
              /\ Retry(cslot, csrc, TRUE)
              /\ UNCHANGED influx
     /\ UNCHANGED <<stream, cursor, snapshot, restores, quarantineRows, fencedRows, marks,
-                   completed, integrationStatus, deployment>>
+                   completed, integrationStatus, deployment, billing>>
 
 Persist ==
     /\ pc = "written"
@@ -425,7 +461,7 @@ Persist ==
              /\ Retry(cslot, csrc, TRUE)
              /\ UNCHANGED <<componentObserved, deviceReceived, connectorFenced, completed>>
     /\ UNCHANGED <<stream, cursor, snapshot, restores, influx, horizon, integrationStatus,
-                   deployment>>
+                   deployment, billing>>
 
 Finish ==
     /\ pc = "durable"
@@ -450,26 +486,53 @@ Crash ==
                    THEN restores + 1
                    ELSE restores
     /\ ClearCurrent
-    /\ UNCHANGED <<stream, snapshot, outcomes, durable, completed, integrationStatus, deployment>>
+    /\ UNCHANGED <<stream, snapshot, outcomes, durable, completed, integrationStatus,
+                   deployment, billing>>
 
 Decommission ==
     /\ integrationStatus = "active"
     /\ integrationStatus' = "decommissioned"
     /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
-                   deployment, faults>>
+                   deployment, faults, billing>>
 
 EndDeployment ==
     /\ deployment = "d1Open"
     /\ ~ResolutionHorizon \/ horizon < RedeployAt
     /\ deployment' = "d1Ended"
     /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
-                   integrationStatus, faults>>
+                   integrationStatus, faults, billing>>
 
 StartDeployment ==
     /\ deployment = "d1Ended"
     /\ deployment' = "d2Open"
     /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
-                   integrationStatus, faults>>
+                   integrationStatus, faults, billing>>
+
+Stop ==
+    /\ stoppedAt = 0
+    /\ stops < MaxStops
+    /\ stoppedAt' = StopInstant
+    /\ stops' = stops + 1
+    /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
+                   integrationStatus, deployment, faults, dropped>>
+
+Return ==
+    /\ stoppedAt # 0
+    /\ stoppedAt' = 0
+    /\ UNCHANGED <<stream, position, snapshot, current, outcomes, restores, durable, completed,
+                   integrationStatus, deployment, faults, stops, dropped>>
+
+ReplayDropped(s) ==
+    /\ s \in dropped \cap archive
+    /\ stoppedAt = 0
+    /\ ~Settled(s)
+    /\ s \notin QueuedSlots(queues)
+    /\ ~InFlight(s)
+    /\ \A i \in (cursor + 1)..Len(log) : log[i] # s
+    /\ Len(log) < MaxLog
+    /\ log' = Append(log, s)
+    /\ UNCHANGED <<trimmed, archive, trims, position, snapshot, current, outcomes, restores,
+                   durable, completed, world>>
 
 Quiescent ==
     /\ pc = "idle"
@@ -480,7 +543,8 @@ Quiescent ==
 Process == Read \/ SkipTrimmed \/ RetryDue \/ Pipeline \/ Persist \/ Finish
 
 Next ==
-    \/ \E s \in Slots : Publish(s) \/ ArchiveCopy(s) \/ ReplayTrimmed(s) \/ ReplayDead(s)
+    \/ \E s \in Slots :
+        Publish(s) \/ ArchiveCopy(s) \/ ReplayTrimmed(s) \/ ReplayDead(s) \/ ReplayDropped(s)
     \/ Trim
     \/ Process
     \/ Checkpoint
@@ -488,6 +552,8 @@ Next ==
     \/ Decommission
     \/ EndDeployment
     \/ StartDeployment
+    \/ Stop
+    \/ Return
     \/ Quiescent
 
 Fairness ==
@@ -495,6 +561,12 @@ Fairness ==
     /\ \A s \in Slots : WF_vars(ReplayTrimmed(s))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
+
+SuspensionFairness ==
+    /\ WF_vars(Return)
+    /\ \A s \in Slots : WF_vars(ArchiveCopy(s)) /\ WF_vars(ReplayDropped(s))
+
+SuspensionSpec == Spec /\ SuspensionFairness
 
 AtMostOnceEffect == \A o \in Observations : Cardinality(influx[o]) <= 1
 
@@ -530,7 +602,23 @@ NoCheckpointBeforeDurable ==
             \/ i <= trimmed /\ s \in archive
             \/ Settled(s)
             \/ s \in QueuedSlots(snapshot'.queues)
+            \/ s \in dropped
             \/ pc = "durable" /\ cslot = s]_vars
+
+HasEffect(i) ==
+    \/ i \in fencedRows
+    \/ \A o \in Body[i[1]] : influx[o] # {} \/ <<i, o>> \in quarantineRows
+
+CompletedHasEffect == \A i \in completed : HasEffect(i)
+
+NewlyDropped == dropped' \ dropped
+
+DropNeedsStop == [][NewlyDropped # {} => stoppedAt # 0]_vars
+
+DropSparesEarlier ==
+    [][stoppedAt # 0 => \A s \in NewlyDropped : ReceivedAt(s) >= stoppedAt]_vars
+
+DropLeavesNoTrace == [][NewlyDropped # {} => UNCHANGED <<durable, completed, outcomes>>]_vars
 
 NoSilentTrim ==
     \A i \in 1..trimmed :
@@ -554,6 +642,10 @@ PoisonLeavesTheQueue ==
     \A s \in Slots :
         (s[1] \in Poisoned /\ s \in QueuedSlots(queues)) ~> s \notin QueuedSlots(queues)
 
+DroppedReadingReturns ==
+    \A s \in Slots :
+        s \in dropped ~> s \in dead \/ (IngressOf(s) \in completed /\ HasEffect(IngressOf(s)))
+
 NeverAppended == log = <<>>
 NeverTrimmed == trimmed = 0
 NeverDeadLettered == dead = {}
@@ -568,6 +660,10 @@ NeverQuarantined == quarantineRows = {}
 NeverLate == "late" \notin cevents
 NeverDuplicated == \A s \in Slots : s[2] > 1 => ~Logged(s)
 NeverRedeployedWrite == "d2" \notin influx["o2"]
+
+NeverDropped == dropped = {}
+NeverAcceptedAfterDrop == \A s \in dropped : IngressOf(s) \notin completed
+NeverAcceptedWhileStopped == ~(stoppedAt # 0 /\ pc = "resolving")
 
 NeverReplayedAfterTrim ==
     \A s \in Slots :
