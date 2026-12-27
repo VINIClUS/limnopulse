@@ -21,6 +21,7 @@ from limnopulse_core.adapters.dynamodb_usage import (
 from limnopulse_core.adapters.transaction_retry import (
     CONFLICT_ATTEMPTS,
     CONFLICT_CAP_SECONDS,
+    CONFLICT_MAX_WAIT_SECONDS,
     commit_transaction,
     conflict_backoff_seconds,
     is_pure_transaction_conflict,
@@ -630,6 +631,9 @@ async def test_a_pure_conflict_is_retried_a_bounded_number_of_times(failures: in
     assert calls == min(failures + 1, CONFLICT_ATTEMPTS)
     assert len(slept) == calls - 1
     assert slept == sorted(slept)
+    assert sum(slept) <= CONFLICT_MAX_WAIT_SECONDS + 1e-9
+    if failures >= CONFLICT_ATTEMPTS:
+        assert sum(slept) == pytest.approx(CONFLICT_MAX_WAIT_SECONDS)
 
 
 @pytest.mark.asyncio

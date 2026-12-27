@@ -9,6 +9,7 @@ from limnopulse_core.core.errors import ConflictError
 CONFLICT_ATTEMPTS = 10
 CONFLICT_BASE_SECONDS = 0.05
 CONFLICT_CAP_SECONDS = 0.8
+CONFLICT_MAX_WAIT_SECONDS = 4.75
 
 
 def is_pure_transaction_conflict(exc: BaseException) -> bool:
