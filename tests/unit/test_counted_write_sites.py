@@ -6,7 +6,7 @@ from limnopulse_core.adapters.dynamodb_usage import UsageChange, UsageCounterAct
 from limnopulse_core.adapters.dynamodb_v2 import DynamoV2KeyBuilder, DynamoV2RepositoryBase
 from limnopulse_core.domain.v2_common import QuotaDimension
 from tests.support.counted_writes import uncounted_writes
-from tests.support.write_sites import ROOT, go_write_files, python_write_sites
+from tests.support.write_sites import ROOT, SENDERS, go_write_files, python_write_sites
 
 API = "packages/api/src/limnopulse_api"
 CORE = "packages/core/src/limnopulse_core/adapters"
@@ -69,23 +69,105 @@ WRITES_NO_COUNTED_ROW = {
     f"{WORKERS}/dynamodb_quarantine.py::DynamoQuarantineRepository.transition_quarantine_entry",
     "scripts/dev/seed_ingest_local.py::seed",
 }
-GO_FILES = {
-    "internal/alertevaluator/dynamo/backfill.go",
-    "internal/alertevaluator/dynamo/store.go",
-    "internal/notifications/relay/dynamo/delivery.go",
-    "internal/notifications/relay/dynamo/fanout_transaction.go",
-    "internal/notifications/relay/dynamo/lease.go",
-    "internal/notifications/relay/dynamo/reschedule.go",
+CALLS_A_SENDER = {
+    f"{owner}.{name}"
+    for owner, names in {
+        f"{API}/adapters/alert_events.py::DynamoAlertEventRepository": (
+            "acknowledge_event",
+            "resolve_event",
+        ),
+        f"{API}/adapters/alert_rules.py::DynamoAlertRuleRepository": (
+            "create_rule",
+            "update_rule",
+        ),
+        f"{API}/adapters/dynamodb.py::DynamoDomainRepository": (
+            "create_device",
+            "create_tenant_with_owner",
+            "update_pond",
+            "update_tenant",
+        ),
+        f"{API}/adapters/dynamodb_sites_assets.py::DynamoSiteAssetRepository": (
+            "_update_site_status",
+            "create_site",
+        ),
+        f"{API}/adapters/dynamodb_v1_pond_device_projection.py::DynamoV1PondDeviceProjection": (
+            "_transact",
+            "create_device",
+            "create_pond",
+            "update_device",
+            "update_pond",
+        ),
+        f"{API}/migrations/default_site_asset.py::DefaultSiteAssetMigrator": (
+            "_apply_record",
+            "_apply_site",
+        ),
+        f"{CORE}/dynamodb_billing.py::DynamoBillingRepository": (
+            "create_billing_account",
+            "create_enterprise_plan_version",
+            "link_provider_customer",
+            "record_event_receipt",
+            "replace_open_checkout",
+            "save_billing_account",
+            "save_recount",
+            "settle_event_receipt",
+        ),
+        f"{CORE}/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository": (
+            "apply_credential_transition",
+            "commit_decommission",
+            "record_credential_intent",
+            "record_integration_details",
+        ),
+        f"{CORE}/dynamodb_devices_v2.py::DynamoDeviceComponentRepository": (
+            "create_component",
+            "create_device",
+            "update_component",
+            "update_device",
+        ),
+        f"{CORE}/dynamodb_integrations.py::DynamoIntegrationRepository": (
+            "create_integration_account",
+            "transition_integration_account",
+        ),
+        f"{CORE}/dynamodb_sms_budget.py::DynamoSmsBudgetRepository": (
+            "reserve_sms_budget",
+            "save_sms_ledger",
+            "start_sms_call",
+        ),
+        f"{WORKERS}/dynamodb_ingest_state.py::DynamoIngestStateRepository": (
+            "advance_resolution_horizons",
+            "apply_ingest_marks",
+        ),
+    }.items()
+    for name in names
+}
+SEVERAL_CALLS = {
+    f"{CORE}/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.reserve_sms_budget": 2,
+    f"{WORKERS}/dynamodb_ingest_state.py::DynamoIngestStateRepository.apply_ingest_marks": 9,
+}
+GO_WRITES = {
+    "internal/alertevaluator/dynamo/backfill.go": 2,
+    "internal/alertevaluator/dynamo/store.go": 2,
+    "internal/notifications/relay/dynamo/delivery.go": 1,
+    "internal/notifications/relay/dynamo/fanout_transaction.go": 1,
+    "internal/notifications/relay/dynamo/lease.go": 1,
+    "internal/notifications/relay/dynamo/reschedule.go": 1,
 }
 TABLE = "LimnopulseDomain"
 KEYS = DynamoV2KeyBuilder()
 
 
 def test_every_write_that_skips_the_quota_writer_is_known() -> None:
-    assert python_write_sites(ROOT, *PYTHON_FOLDERS) == (
-        PRIMITIVES | SENT_BY_THE_QUOTA_WRITER | KEEPS_THE_COUNTED_STATE | WRITES_NO_COUNTED_ROW
+    known = (
+        PRIMITIVES
+        | SENT_BY_THE_QUOTA_WRITER
+        | KEEPS_THE_COUNTED_STATE
+        | WRITES_NO_COUNTED_ROW
+        | CALLS_A_SENDER
     )
-    assert go_write_files(ROOT, "cmd", "internal") == GO_FILES
+
+    assert python_write_sites(ROOT, *PYTHON_FOLDERS) == {
+        site: SEVERAL_CALLS.get(site, 1) for site in known
+    }
+    assert go_write_files(ROOT, "cmd", "internal") == GO_WRITES
 
 
 @pytest.mark.parametrize(
@@ -103,14 +185,47 @@ def test_a_planted_write_is_found(call: str, tmp_path: Path) -> None:
     module.parent.mkdir()
     module.write_text(f"class Devices:\n    async def create(self):\n        {call}\n")
 
-    assert python_write_sites(tmp_path, "src") == {"src/devices.py::Devices.create"}
+    assert python_write_sites(tmp_path, "src") == {"src/devices.py::Devices.create": 1}
 
 
-def test_a_planted_go_write_is_found(tmp_path: Path) -> None:
-    (tmp_path / "store.go").write_text("package x\nfunc f() { client.PutItem(ctx, in) }\n")
-    (tmp_path / "store_test.go").write_text("package x\nfunc g() { client.PutItem(ctx, in) }\n")
+@pytest.mark.parametrize("sender", sorted(SENDERS))
+def test_a_planted_caller_of_a_sender_is_found(sender: str, tmp_path: Path) -> None:
+    module = tmp_path / "src" / "devices.py"
+    module.parent.mkdir()
+    module.write_text(f"class Devices:\n    def retire(self):\n        self.{sender}(key)\n")
 
-    assert go_write_files(tmp_path, ".") == {"store.go"}
+    assert python_write_sites(tmp_path, "src") == {"src/devices.py::Devices.retire": 1}
+
+
+@pytest.mark.parametrize("second", ["self.client.delete_item(Key=key)", "self._commit(actions)"])
+def test_a_second_write_in_a_known_function_is_found(second: str, tmp_path: Path) -> None:
+    module = tmp_path / "src" / "devices.py"
+    module.parent.mkdir()
+    module.write_text(
+        "class Devices:\n"
+        "    def rename(self):\n"
+        "        self.client.update_item(Key=key)\n"
+        f"        {second}\n"
+    )
+
+    assert python_write_sites(tmp_path, "src") == {"src/devices.py::Devices.rename": 2}
+
+
+@pytest.mark.parametrize(
+    ("body", "writes"),
+    [
+        ("client.PutItem(ctx, in)", 1),
+        ("client.PutItem(ctx, in); client.UpdateItem(ctx, in)", 2),
+        ("write := client.PutItem; write(ctx, in)", 1),
+        ("var in dynamodb.PutItemInput; client.GetItem(ctx, in)", 0),
+    ],
+)
+def test_planted_go_writes_are_counted(body: str, writes: int, tmp_path: Path) -> None:
+    source = f"package x\nfunc f() {{ {body} }}\n"
+    (tmp_path / "store.go").write_text(source)
+    (tmp_path / "store_test.go").write_text(source)
+
+    assert go_write_files(tmp_path, ".") == ({"store.go": writes} if writes else {})
 
 
 COUNTED_KEYS = {

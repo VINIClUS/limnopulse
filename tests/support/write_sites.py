@@ -1,5 +1,6 @@
 import ast
 import re
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -22,9 +23,12 @@ RAW_WRITES = frozenset(
         "delete_item_sync",
     }
 )
+SENDERS = frozenset(
+    {"_update_item", "_commit", "_transact", "_advance", "_write_counted", "counted_write"}
+)
 GO_WRITE = re.compile(
     r"\.(?:TransactWriteItems|PutItem|UpdateItem|DeleteItem|BatchWriteItem|ExecuteStatement"
-    r"|ExecuteTransaction|BatchExecuteStatement)\("
+    r"|ExecuteTransaction|BatchExecuteStatement)\b"
 )
 
 
@@ -37,8 +41,8 @@ def _functions(node: ast.AST, scope: tuple[str, ...]) -> Iterator[tuple[tuple[st
         yield from _functions(child, inner)
 
 
-def python_write_sites(root: Path, *folders: str) -> set[str]:
-    sites = set()
+def python_write_sites(root: Path, *folders: str) -> Counter[str]:
+    sites: Counter[str] = Counter()
     for folder in folders:
         for path in sorted((root / folder).rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -46,15 +50,16 @@ def python_write_sites(root: Path, *folders: str) -> set[str]:
                 name = node.attr if isinstance(node, ast.Attribute) else None
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     name = node.value
-                if name in RAW_WRITES:
-                    sites.add(f"{path.relative_to(root)}::{'.'.join(scope)}")
+                if name in RAW_WRITES | SENDERS:
+                    sites[f"{path.relative_to(root)}::{'.'.join(scope)}"] += 1
     return sites
 
 
-def go_write_files(root: Path, *folders: str) -> set[str]:
-    return {
+def go_write_files(root: Path, *folders: str) -> Counter[str]:
+    return Counter(
         str(path.relative_to(root))
         for folder in folders
         for path in sorted((root / folder).rglob("*.go"))
-        if not path.name.endswith("_test.go") and GO_WRITE.search(path.read_text(encoding="utf-8"))
-    }
+        if not path.name.endswith("_test.go")
+        for _ in GO_WRITE.finditer(path.read_text(encoding="utf-8"))
+    )
