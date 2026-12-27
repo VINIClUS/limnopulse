@@ -120,6 +120,14 @@ CALLS_A_SENDER = {
             "save_recount",
             "settle_event_receipt",
         ),
+        f"{CORE}/dynamodb_billing_requests.py::DynamoBillingRequestRepository": (
+            "advance_key_attempt",
+            "open_plan_change",
+            "record_billing_decision",
+            "record_plan_change_answer",
+            "save_plan_change",
+            "settle_plan_change",
+        ),
         f"{CORE}/dynamodb_device_provisioning.py::DynamoDeviceProvisioningRepository": (
             "apply_credential_transition",
             "commit_decommission",
@@ -149,6 +157,7 @@ CALLS_A_SENDER = {
     for name in names
 }
 SEVERAL_CALLS = {
+    f"{CORE}/dynamodb_billing_requests.py::DynamoBillingRequestRepository.settle_plan_change": 2,
     f"{CORE}/dynamodb_quota.py::CountedRepositoryBase.counted_write": 2,
     f"{CORE}/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.reserve_sms_budget": 2,
     f"{WORKERS}/dynamodb_ingest_state.py::DynamoIngestStateRepository.apply_ingest_marks": 9,
