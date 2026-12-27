@@ -2266,6 +2266,37 @@ async def a_removed_plan_change_is_not_confirmed_again(subject: ProviderSubject)
     assert await subject.scheduled_plan_change(seeded.subscription_id) is None
 
 
+async def a_choice_that_changes_nothing_leaves_its_key_free(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    kept = replace(change, target_plan_version_id="farm@1")
+    await subject.provider.schedule_plan_change(kept, idempotency_key="c1")
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+    for key in ("c2", "c1"):
+        await subject.provider.schedule_plan_change(kept, idempotency_key=key)
+        assert await subject.scheduled_plan_change(seeded.subscription_id) is None
+
+
+async def plan_change_dates_count_whole_seconds(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    precise = replace(change, effective_at=change.effective_at + timedelta(milliseconds=500))
+    preview = await subject.provider.preview_plan_change(precise)
+    assert preview.effective_at == precise.effective_at
+    for request in (precise, change):
+        await subject.provider.schedule_plan_change(request, idempotency_key="c1")
+        assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+
+
+async def an_upgrade_starts_at_most_a_minute_ahead(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject, "pro@1")
+    latest = subject.now() + timedelta(minutes=1)
+    late = replace(change, effective_at=latest + timedelta(milliseconds=1))
+    await _refuses(subject, late, ConflictError, "c1")
+    await subject.provider.schedule_plan_change(
+        replace(change, effective_at=latest), idempotency_key="c2"
+    )
+
+
 async def customer_key_belongs_to_one_tenant(subject: ProviderSubject) -> None:
     await subject.provider.create_customer("tenant-1", idempotency_key="k1")
     with pytest.raises(ConflictError):
@@ -2311,6 +2342,9 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     an_ended_subscription_takes_no_plan_change,
     a_new_choice_replaces_the_scheduled_plan_change,
     a_removed_plan_change_is_not_confirmed_again,
+    a_choice_that_changes_nothing_leaves_its_key_free,
+    plan_change_dates_count_whole_seconds,
+    an_upgrade_starts_at_most_a_minute_ahead,
     customer_key_belongs_to_one_tenant,
     checkout_refuses_what_cannot_be_sold,
 )

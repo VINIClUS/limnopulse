@@ -524,11 +524,14 @@ class FakeBillingProvider:
     ) -> None:
         self._raise_planned_failure()
         current, immediate = self._plan_change(request)
+        request = self._in_whole_seconds(request)
+        name, target = current.subscription_id, request.target_plan_version_id
+        if not immediate and target == current.plan_version_id and name not in self.scheduled:
+            return
         held = self.plan_changes.get(idempotency_key)
         if held is not None:
             self._require_in_effect(held, request, current)
             return
-        name, target = current.subscription_id, request.target_plan_version_id
         if immediate:
             self._require_nothing_scheduled(name)
             listed = self.subscriptions[request.provider_customer_id]
@@ -538,6 +541,9 @@ class FakeBillingProvider:
         else:
             self.scheduled[name] = request
         self.plan_changes[idempotency_key] = request
+
+    def _in_whole_seconds(self, request: PlanChangeRequest) -> PlanChangeRequest:
+        return replace(request, effective_at=request.effective_at.replace(microsecond=0))
 
     def _plan_change(self, request: PlanChangeRequest) -> tuple[SubscriptionFacts, bool]:
         require_utc(request.effective_at, "effective_at")
@@ -564,10 +570,11 @@ class FakeBillingProvider:
 
     def _is_immediate(self, request: PlanChangeRequest, current: SubscriptionFacts) -> bool:
         end = max(invoice.period_end for invoice in current.invoices)
-        if request.effective_at == end:
+        effective_at = self._in_whole_seconds(request).effective_at
+        if effective_at == end:
             return False
-        latest = min(end, self.now + timedelta(minutes=1))
-        if not current.created_at <= request.effective_at <= latest:
+        started = current.created_at <= effective_at < end
+        if not (started and request.effective_at <= self.now + timedelta(minutes=1)):
             raise ConflictError("the billing period does not match the plan change")
         return True
 

@@ -39,6 +39,7 @@ from tests.support.billing_contract_kits import (
     PlacedSubscription,
     ProviderSubject,
     a_canceled_first_payment_in_process_is_reported,
+    a_choice_that_changes_nothing_leaves_its_key_free,
     a_closed_checkout_needs_a_new_key,
     a_customer_link_is_audited_with_its_write,
     a_first_recount_does_not_lose_a_concurrent_change,
@@ -60,6 +61,7 @@ from tests.support.billing_contract_kits import (
     an_account_save_keeps_the_provider_customer,
     an_audit_record_is_identified_by_tenant_instant_and_event,
     an_ended_subscription_takes_no_plan_change,
+    an_upgrade_starts_at_most_a_minute_ahead,
     an_upgrade_starts_at_once,
     an_upgrade_waits_for_the_debt,
     changes_keep_a_counter_initialized_and_versioned,
@@ -89,6 +91,7 @@ from tests.support.billing_contract_kits import (
     open_checkout_belongs_to_one_tenant,
     plan_change_belongs_to_the_customer,
     plan_change_date_matters_under_one_key,
+    plan_change_dates_count_whole_seconds,
     plan_change_follows_the_billing_period,
     plan_change_is_previewed_and_then_scheduled,
     portal_belongs_to_the_requested_customer,
@@ -1749,6 +1752,26 @@ class UpgradesNothing(FakeBillingProvider):
         self.subscriptions = before
 
 
+class RecordsTheKeyOfNoChange(FakeBillingProvider):
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+        self.plan_changes.setdefault(idempotency_key, request)
+
+
+class TruncatesBeforeTheClockCheck(FakeBillingProvider):
+    def _plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> tuple[billing.SubscriptionFacts, bool]:
+        return super()._plan_change(self._in_whole_seconds(request))
+
+
+class ComparesFractionsOfASecond(FakeBillingProvider):
+    def _in_whole_seconds(self, request: ports.PlanChangeRequest) -> ports.PlanChangeRequest:
+        return request
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "scenario"),
@@ -1823,6 +1846,7 @@ class UpgradesNothing(FakeBillingProvider):
         (KeepsTheFirstChoice, a_new_choice_replaces_the_scheduled_plan_change),
         (UpgradesOverAScheduledChange, a_new_choice_replaces_the_scheduled_plan_change),
         (ConfirmsARemovedChange, a_removed_plan_change_is_not_confirmed_again),
+        (TruncatesBeforeTheClockCheck, an_upgrade_starts_at_most_a_minute_ahead),
     ],
 )
 async def test_the_provider_contract_rejects_a_wrong_provider(
@@ -1830,6 +1854,31 @@ async def test_the_provider_contract_rejects_a_wrong_provider(
     scenario: Callable[[ProviderSubject], Awaitable[None]],
 ) -> None:
     with pytest.raises((AssertionError, pytest.fail.Exception)):
+        await scenario(_subject(provider()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "scenario", "refusal"),
+    [
+        (
+            RecordsTheKeyOfNoChange,
+            a_choice_that_changes_nothing_leaves_its_key_free,
+            "the idempotency key belongs to another request",
+        ),
+        (
+            ComparesFractionsOfASecond,
+            plan_change_dates_count_whole_seconds,
+            "the billing period does not match the plan change",
+        ),
+    ],
+)
+async def test_the_provider_contract_rejects_a_provider_that_refuses_too_much(
+    provider: type[FakeBillingProvider],
+    scenario: Callable[[ProviderSubject], Awaitable[None]],
+    refusal: str,
+) -> None:
+    with pytest.raises(ConflictError, match=refusal):
         await scenario(_subject(provider()))
 
 
