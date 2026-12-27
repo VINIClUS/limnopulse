@@ -236,14 +236,14 @@ Every member role reads; owner and admin record calibrations. For one Component 
 
 | State | Meaning |
 |---|---|
-| `healthy` | every evaluated dimension has enough recent evidence and no finding |
-| `warning` | repeated jumps, an overdue calibration, or some refused traffic |
-| `unknown` | evidence is missing, truncated, unavailable or inconclusive, or the item is not in service |
-| `degraded` | a metric stopped, or a Component of the Device is degraded or worse |
+| `healthy` | freshness, range and change have enough recent evidence and no finding |
+| `warning` | repeated jumps, an overdue calibration, a Component of the Device in `warning`, or some refused traffic of an account |
+| `unknown` | evidence is missing, truncated, unavailable or inconclusive, the item is not in service, or an active account is silent |
+| `degraded` | a metric stopped or has just come back after a gap, or a Component of the Device is degraded or worse |
 | `unreliable` | the last run of readings is out of range |
-| `failed` | silent for the whole window, Device offline, or an account in error |
+| `failed` | a Component silent for the whole window, Device offline, an account in error, or an account with recent traffic and all of it refused |
 
-Battery, signal, firmware, reboots, command reachability, noise, redundant probes and message sequence gaps are reported as `not_evaluated`. Calibration is reported beside the state as `unknown`, `current` or `overdue`; it is what an operator recorded, not a certificate of accuracy (ADR-008). Health writes no `quality_state`, so the alert evaluator selects the same points as before, and nothing that writes telemetry imports the health rules (`tests/unit/test_health_stays_out_of_ingestion.py`).
+Battery, signal, firmware, reboots, command reachability, noise, redundant probes and message sequence gaps are reported as `not_evaluated`. Calibration is reported beside the state as `unknown`, `current` or `overdue`. An unknown calibration does not change the state, and an overdue one is a warning; it is what an operator recorded, not a certificate of accuracy (ADR-008). Health writes no `quality_state`, so the alert evaluator selects the same points as before, and nothing that writes telemetry imports the health rules (`tests/unit/test_health_stays_out_of_ingestion.py`).
 
 P6 `LimnopulseDomain` key (no Scan, no GSI, append-only):
 

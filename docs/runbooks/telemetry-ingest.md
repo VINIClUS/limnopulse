@@ -67,14 +67,15 @@ are JSON log lines (`kubectl logs`), not a scrape endpoint.
 
 | Reason | Meaning | First response |
 |---|---|---|
-| `device_offline` | nothing received from the Device for more than 20 minutes | check power and network at the site, then the stream iterator age: a stopped job makes every Device look offline |
-| `telemetry_stale`, `telemetry_lost` | no reading for more than 15 minutes, or for 2 hours | with a `metric_key`, only that probe stopped; without one, the whole Component did |
+| `device_offline` | nothing from the Device was accepted and stored for more than 20 minutes | if every Device is offline, check the stream iterator age, the dead letters, and InfluxDB and its write token. If only one is, check `ingest_admission_denied_total` for an inactive certificate, DeviceIntegration or account, then power and network at the site |
+| `telemetry_stale`, `telemetry_lost` | no accepted reading for more than 15 minutes, or for 2 hours. `telemetry_stale` also stays after a gap until two readings arrive in time | with a `metric_key`, only that metric stopped or has gaps; without one, it is the whole Component. If the Device is online, list its quarantine rows before you go to the probe |
 | `evidence_unavailable` | InfluxDB did not answer | check InfluxDB; the state comes from the ingest marks until it returns |
-| `evidence_truncated` | the ingest mark is newer than every reading found, or the query hit its row limit | check the clock of the Device: readings dated more than 7 days back are not found, and readings dated more than 2 days ahead are not trusted |
+| `evidence_truncated` | the ingest mark is newer than every reading found, or the query hit its row limit | check the clock of the Device: readings dated more than 7 days back are not found, and readings dated more than 2 days ahead are not trusted. If the clock is right, check how often the Device publishes |
 | `values_out_of_range` | the last run of readings is outside the plausible range | inspect the probe; the points are stored as `out_of_range` and rules do not use them |
 | `calibration_overdue` | the recorded calibration has lapsed | calibrate, then record it with `POST .../calibrations`; correct a wrong record by adding another with the same `performed_at` |
+| `nothing_accepted`, `readings_refused` | from `GET /v2/tenants/<tenant_id>/integration-accounts/<integration_account_id>/health`: all, or some, of the recent traffic was refused | read `source_reason`, then follow the quarantine drill below |
 
-A replay from quarantine never makes a Device look alive, because it keeps the first `received_at`.
+On the Device route, the cause inside a Component is in `components[].reasons`. A replay from quarantine never makes a Device look alive, because it keeps the first `received_at`.
 
 ## Dead-letter drill
 
