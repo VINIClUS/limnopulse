@@ -8,7 +8,8 @@ from limnopulse_api.services.notification_inbox import (
     NotificationInboxService,
     SubscriberDirectory,
 )
-from limnopulse_core.repositories.calibrations import CalibrationRepository
+from limnopulse_core.repositories.calibrations import CalibrationReader, CalibrationRepository
+from limnopulse_core.repositories.health_evidence import HealthEvidenceReader
 from limnopulse_core.repositories.v2_contracts import (
     ComponentReader,
     DeploymentRepository,
@@ -69,6 +70,11 @@ def get_deployment_repository(request: Request) -> DeploymentRepository:
     return repository
 
 
+def get_health_evidence_reader(request: Request) -> HealthEvidenceReader:
+    reader: HealthEvidenceReader = _get_state_dependency(request, "health_evidence_reader")
+    return reader
+
+
 def get_notification_inbox_service(request: Request) -> NotificationInboxService:
     memberships: MembershipService = _get_state_dependency(request, "membership_service")
     emails: VerifiedEmailReader = _get_state_dependency(request, "cognito_identity_verifier")
@@ -89,4 +95,6 @@ DeviceReaderDep = Annotated[DeviceReader, Depends(get_device_reader)]
 ComponentReaderDep = Annotated[ComponentReader, Depends(get_component_reader)]
 CalibrationRepositoryDep = Annotated[CalibrationRepository, Depends(get_calibration_repository)]
 IntegrationRepositoryDep = Annotated[IntegrationRepository, Depends(get_integration_repository)]
+HealthEvidenceReaderDep = Annotated[HealthEvidenceReader, Depends(get_health_evidence_reader)]
+CalibrationReaderDep = Annotated[CalibrationReader, Depends(get_calibration_repository)]
 DeploymentRepositoryDep = Annotated[DeploymentRepository, Depends(get_deployment_repository)]

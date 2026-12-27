@@ -20,6 +20,7 @@ from limnopulse_core.domain.metric_catalog import metric_catalog, metric_definit
 from limnopulse_core.domain.telemetry_v2 import (
     ABSENT_SEQUENCE,
     ABSENT_STRING,
+    QualityFlag,
     QualityState,
     StoredObservation,
 )
@@ -39,6 +40,8 @@ _SELECTOR_TAGS = {"asset": "asset_id", "component": "component_id", "device": "d
 _SUMMARY_INTERVALS = {"24h": "5m", "7d": "1h", "30d": "1h"}
 _SUMMARY_PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
 _SUMMARY_STATISTICS = ("mean", "min", "max")
+_PIVOT = '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")'
+_WITHOUT_REPLAY = f"""  |> filter(fn: (r) => r["quality_flags_json"] !~ /"{QualityFlag.REPLAY}"/)"""
 _RELATIVE_DURATION_PATTERN = re.compile(r"^-\d+(ns|us|ms|s|m|h|d|w)$")
 
 
@@ -104,6 +107,69 @@ class InfluxObservationReader:
         ]
         return await self._run("\n".join(lines))
 
+    async def query_received_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+        received_since: datetime,
+        limit: int,
+    ) -> list[StoredObservation]:
+        received = f'r["received_at_ns"] >= {_epoch_ns(received_since)}'
+        lines = [
+            *self._points_function(tenant_id, selector),
+            f"received = points(start: {_flux_time(start)}, stop: {_flux_time(stop)})",
+            _equals_filter("_field", "received_at_ns"),
+            f'  |> filter(fn: (r) => r["_value"] >= {_epoch_ns(received_since)})',
+            "  |> first()",
+            "  |> group()",
+            '  |> min(column: "_time")',
+            "  |> findRecord(fn: (key) => true, idx: 0)",
+            f"begin = if exists received._time then received._time else {_last_instant(stop)}",
+            f"points(start: begin, stop: {_flux_time(stop)})",
+            _PIVOT,
+            f"  |> filter(fn: (r) => {received})",
+            "  |> group()",
+            '  |> sort(columns: ["_time", "component_id", "metric_key"])',
+            f"  |> limit(n: {int(limit)})",
+        ]
+        return await self._run("\n".join(lines))
+
+    async def query_latest_live_observations(
+        self,
+        *,
+        tenant_id: str,
+        selector: ObservationSelector,
+        start: datetime,
+        stop: datetime,
+    ) -> list[StoredObservation]:
+        latest_live = [
+            _PIVOT,
+            _WITHOUT_REPLAY,
+            '  |> group(columns: ["component_id", "metric_key"])',
+            '  |> sort(columns: ["received_at_ns", "_time"])',
+            '  |> last(column: "_time")',
+            "  |> group()",
+        ]
+        lines = [
+            'import "array"',
+            *self._points_function(tenant_id, selector),
+            f"times = points(start: {_flux_time(start)}, stop: {_flux_time(stop)})",
+            _any_equals_filter("_field", ("quality_flags_json", "received_at_ns")),
+            *latest_live,
+            '  |> distinct(column: "_time")',
+            '  |> findColumn(fn: (key) => true, column: "_value")',
+            f"bounds = [{_flux_time(start)}, {_last_instant(stop)}]",
+            "at = (t) => points(start: t, stop: time(v: int(v: t) + 1))",
+            "winners = array.concat(arr: bounds, v: times)",
+            "union(tables: array.map(arr: winners, fn: (x) => at(t: x)))",
+            *latest_live,
+            '  |> sort(columns: ["component_id", "metric_key"])',
+        ]
+        return await self._run("\n".join(lines))
+
     async def query_observation_summary(
         self,
         *,
@@ -131,7 +197,7 @@ class InfluxObservationReader:
             lines.append(_any_equals_filter("metric_key", scope))
         lines += [
             _any_equals_filter("_field", ("quality_state", "value")),
-            '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")',
+            _PIVOT,
             _equals_filter("quality_state", str(QualityState.VALID)),
             '  |> keep(columns: ["_start", "_stop", "_time", "metric_key", "value"])',
             '  |> group(columns: ["metric_key"])',
@@ -176,8 +242,18 @@ class InfluxObservationReader:
                     raise ValueError(f"metric_key {metric_key!r} is not in the metric catalog")
             lines.append(_contains_filter("metric_key", sorted(metric_keys)))
         # Each table is one series, so `_time` alone keys one row per point.
-        lines.append('  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")')
+        lines.append(_PIVOT)
         return lines
+
+    def _points_function(self, tenant_id: str, selector: ObservationSelector) -> list[str]:
+        require_safe_id(tenant_id)
+        return [
+            f"points = (start, stop) => from(bucket: {flux_string_literal(self.bucket)})",
+            "  |> range(start: start, stop: stop)",
+            _equals_filter("_measurement", OBSERVATION_MEASUREMENT),
+            _equals_filter("tenant_id", tenant_id),
+            _equals_filter(_SELECTOR_TAGS[selector.kind], selector.entity_id),
+        ]
 
     async def _run(self, query: str) -> list[StoredObservation]:
         try:
@@ -197,6 +273,10 @@ def _records(tables: Iterable[Any]) -> Iterable[Any]:
 
 def _flux_time(value: datetime) -> str:
     return f"time(v: {flux_string_literal(format_utc_timestamp(value))})"
+
+
+def _last_instant(stop: datetime) -> str:
+    return _flux_time(stop - timedelta(microseconds=1))
 
 
 def _equals_filter(column: str, value: str) -> str:
@@ -281,6 +361,10 @@ def _summary(records: Iterable[Any], scope: tuple[str, ...], interval: str) -> O
 def _contains_filter(column: str, values: Iterable[str]) -> str:
     literals = ", ".join(flux_string_literal(value) for value in values)
     return f'  |> filter(fn: (r) => contains(value: r["{column}"], set: [{literals}]))'
+
+
+def _epoch_ns(value: datetime) -> int:
+    return (value - _EPOCH) // timedelta(microseconds=1) * _NANOSECONDS_PER_MICROSECOND
 
 
 def _datetime_from_ns(value: int) -> datetime:

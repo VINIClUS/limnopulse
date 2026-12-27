@@ -95,6 +95,11 @@ CALIBRATION_OPERATIONS = {
     ("/v2/tenants/{tenant_id}/components/{component_id}/calibrations", "get"),
     ("/v2/tenants/{tenant_id}/components/{component_id}/calibrations", "post"),
 }
+HEALTH_OPERATIONS = {
+    ("/v2/tenants/{tenant_id}/components/{component_id}/health", "get"),
+    ("/v2/tenants/{tenant_id}/devices/{device_id}/health", "get"),
+    ("/v2/tenants/{tenant_id}/integration-accounts/{integration_account_id}/health", "get"),
+}
 V2_OPERATIONS = (
     M1_V2_OPERATIONS
     | TELEMETRY_OPERATIONS
@@ -102,6 +107,7 @@ V2_OPERATIONS = (
     | DEVICE_CREDENTIAL_OPERATIONS
     | NOTIFICATION_SESSION_OPERATIONS
     | CALIBRATION_OPERATIONS
+    | HEALTH_OPERATIONS
 )
 TENANT_ROUTE_COUNT = V1_TENANT_ROUTE_COUNT + len(V2_OPERATIONS)
 FORBIDDEN_V2_FRAGMENTS = (
