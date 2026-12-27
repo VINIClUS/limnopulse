@@ -5,12 +5,14 @@ import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from limnopulse_core.adapters.dynamodb_billing import entitlement_snapshot_to_item
+from limnopulse_core.domain.billing import BillingStatus
 from limnopulse_core.domain.ingestion import IngressFailureCategory
 from limnopulse_core.domain.telemetry_v2_schema import OBSERVATION_MEASUREMENT
 from limnopulse_workers.services.keyed_retry import record_key
@@ -40,6 +42,7 @@ from tests.support.ingestion_harness import (
 from tests.support.ingestion_probes import points, recent
 from tests.support.ingestion_world import dead_letters, ingress_of, seed_provider_world
 from tests.support.provider_ingress_world import ENVIRONMENT, FINGERPRINT
+from tests.support.suspension_world import standing
 from tests.unit.test_dynamodb_integration_resolver import DynamoIngestionSubject
 
 STARTUP_SECONDS = 180
@@ -257,6 +260,43 @@ def test_a_stopped_job_exits_cleanly_on_sigterm(world: World) -> None:
     assert job.alive(), job.output()[-3000:]
 
     assert job.stop() == 0
+
+
+def test_the_enforcement_setting_reaches_the_function_and_a_return_restores_the_dropped_records(
+    world: World,
+) -> None:
+    records = simulated(0, 4)
+    before, stopped = records[:2], records[2:]
+    stopped_at = datetime.fromtimestamp(json.loads(stopped[0])["received_at_ms"] / 1000, tz=UTC)
+
+    def stand(status: BillingStatus) -> None:
+        world.subject.put(entitlement_snapshot_to_item(standing(status, stopped_at)))
+
+    stand(BillingStatus.SUSPENDED)
+    job = world.start("TRIM_HORIZON", "suspension.log", enforcement="enforce")
+    try:
+        world.put(*stopped, *before)
+        wait_for(
+            lambda: world.completed(before) == len(before) or not job.alive(),
+            "the records received before the stop",
+            timeout=STARTUP_SECONDS,
+        )
+        assert job.alive(), job.output()[-3000:]
+        assert world.completed(stopped) == 0
+        assert dead_letters(s3_client(), world.archive_bucket) == []
+
+        stand(BillingStatus.ACTIVE)
+        world.put(*stopped)
+        wait_for(
+            lambda: world.completed(stopped) == len(stopped),
+            "the replayed records after the return",
+            timeout=PROCESS_SECONDS,
+        )
+    finally:
+        job.stop()
+
+    assert world.written() == len(records) * 3
+    assert dead_letters(s3_client(), world.archive_bucket) == []
 
 
 def test_the_duplicate_and_out_of_order_faults_flow_through_the_job(world: World) -> None:

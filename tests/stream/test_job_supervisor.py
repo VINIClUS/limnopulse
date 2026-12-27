@@ -144,3 +144,5 @@ def test_invalid_settings_exit_78_before_submitting_and_echo_no_value(
 
     assert code == job.EXIT_CONFIG
     assert SECRET not in caplog.text
+    refused = [name for name, value in environment.items() if value == SECRET]
+    assert all(name in caplog.text for name in refused)
