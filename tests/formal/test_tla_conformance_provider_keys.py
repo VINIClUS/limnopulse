@@ -1,6 +1,6 @@
 import asyncio
 import re
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 
@@ -11,13 +11,13 @@ from limnopulse_api.services.billing_checkout import (
     BillingReturnPath,
     CheckoutOrder,
 )
-from limnopulse_core.core.errors import BillingProviderErrorCode
+from limnopulse_core.core.errors import BillingProviderErrorCode, ConflictError
 from limnopulse_core.domain.billing import BillingCurrency, BillingInterval
 from limnopulse_core.repositories.billing import CheckoutState, OpenCheckout
 from limnopulse_core.repositories.billing_requests import ProviderKeyPurpose
 from tests.formal.test_tla_conformance_credentials import FORMAL, pair_set
 from tests.formal.test_tla_conformance_provisioning import config_constants
-from tests.support.billing_api_world import OWNER, BillingWorld, open_world
+from tests.support.billing_api_world import OWNER, BillingWorld, ScriptedProvider, open_world
 from tests.support.billing_fakes import FakeBillingProvider
 from tests.support.billing_request_dynamo_subject import DynamoBillingRequestStore
 from tests.support.billing_request_kits import a_spent_provider_key_is_advanced_once
@@ -36,10 +36,14 @@ ORDER = CheckoutOrder(
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[BillingWorld]:
-    for opened in open_world(monkeypatch):
-        opened.link()
-        yield opened
+def unlinked(monkeypatch: pytest.MonkeyPatch) -> Iterator[BillingWorld]:
+    yield from open_world(monkeypatch)
+
+
+@pytest.fixture
+def world(unlinked: BillingWorld) -> BillingWorld:
+    unlinked.link()
+    return unlinked
 
 
 def _definition(name: str) -> str:
@@ -49,8 +53,8 @@ def _definition(name: str) -> str:
     return " ".join(match.group(1).split())
 
 
-def _attempt(world: BillingWorld) -> int:
-    return asyncio.run(world.store.get_key_attempt(world.tenant_id, ProviderKeyPurpose.CHECKOUT))
+def _attempt(world: BillingWorld, purpose: ProviderKeyPurpose = ProviderKeyPurpose.CHECKOUT) -> int:
+    return asyncio.run(world.store.get_key_attempt(world.tenant_id, purpose))
 
 
 def _keys(world: BillingWorld) -> list[str]:
@@ -123,6 +127,49 @@ def test_a_replayed_session_that_closed_spends_its_key_once(world: BillingWorld)
     assert first != second
     assert _attempt(world) == 2
     assert _open_sessions(world) == {_stored(world)}
+
+
+async def _unavailable(provider: ScriptedProvider, operation: str) -> None:
+    provider.failures[operation] = [BillingProviderErrorCode.PROVIDER_UNAVAILABLE]
+
+
+async def _closed_replay(provider: ScriptedProvider, operation: str) -> None:
+    opened = await FakeBillingProvider.open_checkout(provider, provider.opened[-1])
+    await FakeBillingProvider.expire_checkout(provider, opened.session_id)
+
+
+async def _conflict(provider: ScriptedProvider, operation: str) -> None:
+    raise ConflictError("the key was replayed")
+
+
+@pytest.mark.parametrize(
+    "operation,purpose,answer,status",
+    [
+        ("open_checkout", ProviderKeyPurpose.CHECKOUT, _unavailable, 503),
+        ("open_checkout", ProviderKeyPurpose.CHECKOUT, _closed_replay, 201),
+        ("create_customer", ProviderKeyPurpose.CUSTOMER, _unavailable, 503),
+        ("create_customer", ProviderKeyPurpose.CUSTOMER, _conflict, 503),
+    ],
+    ids=["checkout-failure", "closed-replay", "customer-failure", "customer-conflict"],
+)
+def test_a_late_answer_does_not_spend_the_next_key(
+    operation: str,
+    purpose: ProviderKeyPurpose,
+    answer: Callable[[ScriptedProvider, str], Awaitable[None]],
+    status: int,
+    unlinked: BillingWorld,
+) -> None:
+    if purpose is ProviderKeyPurpose.CHECKOUT:
+        unlinked.link()
+
+    async def another_request_spends_the_key() -> None:
+        await unlinked.store.advance_key_attempt(unlinked.tenant_id, purpose, spent=1)
+        await answer(unlinked.provider, operation)
+
+    unlinked.provider.before[operation] = another_request_spends_the_key
+
+    assert unlinked.checkout()[0] == status
+    assert _attempt(unlinked, purpose) == 2
 
 
 def test_a_twin_with_the_same_session_does_not_close_it(world: BillingWorld) -> None:
