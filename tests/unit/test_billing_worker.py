@@ -33,6 +33,7 @@ from limnopulse_workers.services.billing_messages import (
 from limnopulse_workers.services.billing_outcomes import EventCategory, PassResult
 from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_MAX_AGE,
+    EVIDENCE_TIMEOUT_SECONDS,
     SAVE_ALLOWANCE,
     SAVE_TIMEOUT_SECONDS,
 )
@@ -492,8 +493,15 @@ def test_a_save_and_its_repeats_end_within_the_allowance_of_the_evidence() -> No
     assert timedelta(seconds=SAVE_TIMEOUT_SECONDS + call) <= SAVE_ALLOWANCE
 
 
+@pytest.mark.parametrize(
+    ("app_env", "mode", "livemode"), [("local", "test", False), ("prod", "live", True)]
+)
 def test_a_complete_configuration_turns_the_provider_and_the_events_on(
-    isolated: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    app_env: str,
+    mode: str,
+    livemode: bool,
+    isolated: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     price = {
         "price_id": "price_1",
@@ -502,8 +510,12 @@ def test_a_complete_configuration_turns_the_provider_and_the_events_on(
         "currency": "BRL",
     }
     isolated.setenv("BILLING_EVENTS_QUEUE_URL", "http://sqs.example.test/q")
-    isolated.setenv("STRIPE_MODE", "test")
-    isolated.setenv("STRIPE_SECRET_KEY", "sk_test_worker")
+    isolated.setenv("APP_ENV", app_env)
+    isolated.setenv("ENVIRONMENT_NAME", "cloud")
+    isolated.setenv("AWS_ACCESS_KEY_ID", "local")
+    isolated.setenv("AWS_SECRET_ACCESS_KEY", "local")
+    isolated.setenv("STRIPE_MODE", mode)
+    isolated.setenv("STRIPE_SECRET_KEY", f"sk_{mode}_worker")
     isolated.setenv("BILLING_PRICE_CATALOG", json.dumps([price]))
     seen: list[tuple[bool, bool]] = []
     build = entrypoint.build_worker
@@ -524,9 +536,9 @@ def test_a_complete_configuration_turns_the_provider_and_the_events_on(
     caplog.set_level(logging.INFO, logger="limnopulse.billing")
 
     assert entrypoint.main([]) == entrypoint.EXIT_STOPPED
-    assert seen == [(True, False)]
+    assert seen == [(True, livemode)]
     assert "provider=on events=on" in caplog.text
-    assert "sk_test_worker" not in caplog.text
+    assert f"sk_{mode}_worker" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -607,6 +619,25 @@ def test_a_deadline_ends_before_its_evidence_is_too_old(name: str) -> None:
     assert getattr(settings(**{name: longest}), name) == 240
     with pytest.raises(ValidationError):
         settings(**{name: longest + 1})
+
+
+@pytest.mark.parametrize(
+    "name", ["billing_processing_deadline_seconds", "billing_tenant_deadline_seconds"]
+)
+def test_a_deadline_leaves_room_for_a_retrieval_that_times_out(name: str) -> None:
+    assert getattr(settings(**{name: 75}), name) == 75
+    with pytest.raises(ValidationError):
+        settings(**{name: 74})
+    with pytest.raises(ValidationError):
+        settings(**{name: int(EVIDENCE_TIMEOUT_SECONDS)})
+
+
+def test_the_default_pass_stays_within_the_read_allocation_of_the_provider() -> None:
+    interval = settings().billing_pass_interval_seconds
+    reads_of_a_tenant = 5 * timedelta(days=30) / timedelta(seconds=interval)
+
+    assert interval == BillingLoopConfig().pass_interval_seconds == 43_200
+    assert reads_of_a_tenant <= 500
 
 
 @pytest.mark.asyncio

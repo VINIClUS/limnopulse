@@ -54,7 +54,7 @@ class BillingLoopConfig:
     visibility_seconds: int = 120
     processing_deadline_seconds: float = 90.0
     drain_seconds: float = 30.0
-    pass_interval_seconds: float = 3_600.0
+    pass_interval_seconds: float = 43_200.0
     catch_up_seconds: float = 60.0
 
     def __post_init__(self) -> None:

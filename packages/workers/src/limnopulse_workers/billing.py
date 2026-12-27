@@ -46,6 +46,7 @@ from limnopulse_workers.services.billing_outcomes import BillingMetrics
 from limnopulse_workers.services.billing_pass import BillingPass
 from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_MAX_AGE,
+    EVIDENCE_TIMEOUT_SECONDS,
     SAVE_ALLOWANCE,
     EvidenceSource,
     NoStopNotices,
@@ -70,6 +71,7 @@ _DYNAMODB_READ_TIMEOUT_SECONDS = 10
 _DYNAMODB_TOTAL_ATTEMPTS = 2
 _WATCHDOG_CHECK_SECONDS = 5.0
 _LONGEST_DEADLINE_SECONDS = int((EVIDENCE_MAX_AGE - SAVE_ALLOWANCE).total_seconds())
+_SHORTEST_DEADLINE_SECONDS = int(EVIDENCE_TIMEOUT_SECONDS) + 15
 _force_exit = os._exit
 
 
@@ -82,14 +84,16 @@ class BillingWorkerSettings(WorkerSettings):
     billing_wait_seconds: int = Field(default=20, ge=0, le=20)
     billing_visibility_seconds: int = Field(default=120, ge=30, le=43_200)
     billing_processing_deadline_seconds: int = Field(
-        default=90, ge=10, le=_LONGEST_DEADLINE_SECONDS
+        default=90, ge=_SHORTEST_DEADLINE_SECONDS, le=_LONGEST_DEADLINE_SECONDS
     )
     billing_retry_base_seconds: int = Field(default=30, ge=1, le=900)
     billing_retry_cap_seconds: int = Field(default=900, ge=1, le=43_200)
     billing_drain_seconds: int = Field(default=30, ge=1, le=300)
-    billing_pass_interval_seconds: int = Field(default=3_600, ge=300, le=86_400)
+    billing_pass_interval_seconds: int = Field(default=43_200, ge=300, le=86_400)
     billing_pass_budget_seconds: int = Field(default=300, ge=30, le=3_600)
-    billing_tenant_deadline_seconds: int = Field(default=90, ge=10, le=_LONGEST_DEADLINE_SECONDS)
+    billing_tenant_deadline_seconds: int = Field(
+        default=90, ge=_SHORTEST_DEADLINE_SECONDS, le=_LONGEST_DEADLINE_SECONDS
+    )
 
     @model_validator(mode="after")
     def validate_billing_retry_base_within_cap(self) -> BillingWorkerSettings:

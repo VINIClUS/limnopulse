@@ -118,7 +118,9 @@ def test_every_provider_code_is_in_the_closed_table() -> None:
 
 @pytest.mark.parametrize("code", BillingProviderErrorCode)
 @pytest.mark.asyncio
-async def test_a_provider_error_never_changes_a_fact(code: BillingProviderErrorCode) -> None:
+async def test_a_provider_error_never_changes_a_fact(
+    code: BillingProviderErrorCode, caplog: pytest.LogCaptureFixture
+) -> None:
     retryable = code in RETRYABLE_PROVIDER_ERRORS
     world = BillingWorkerWorld(subscription(FIRST, FAILED), notices=IssuingNotices())
     for number in (31, 50):
@@ -151,6 +153,8 @@ async def test_a_provider_error_never_changes_a_fact(code: BillingProviderErrorC
     assert world.metrics.labelled("billing_provider_errors_total", "code") == [code.value] * 2
     flags = world.metrics.labelled("billing_provider_errors_total", "retryable")
     assert flags == [str(retryable).lower()] * 2
+    alarms = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert len(alarms) == (0 if retryable else 2)
 
     await world.billing_pass().run()
     assert world.account.facts.stop_kind is StopKind.SUSPENDED
