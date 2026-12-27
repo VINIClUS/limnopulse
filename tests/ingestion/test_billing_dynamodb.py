@@ -13,6 +13,7 @@ from tests.support.billing_dynamo_kits import (
     concurrent_creates_stop_at_the_limit,
     concurrent_releases_all_succeed,
 )
+from tests.support.billing_worker_kits import BILLING_WORKER_SCENARIOS
 from tests.support.ingestion_harness import IngestionTables, dynamodb_client, table_pair
 
 RACE_REPEATS = 5
@@ -33,6 +34,14 @@ async def test_the_store_contract_on_dynamodb_local(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", DYNAMO_BILLING_CONTRACT, ids=lambda item: item.__name__)
 async def test_the_transactions_on_dynamodb_local(
+    scenario: Callable[[DynamoWorld], Awaitable[None]], ingestion_tables: IngestionTables
+) -> None:
+    await scenario(_world(ingestion_tables))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", BILLING_WORKER_SCENARIOS, ids=lambda item: item.__name__)
+async def test_the_worker_on_dynamodb_local(
     scenario: Callable[[DynamoWorld], Awaitable[None]], ingestion_tables: IngestionTables
 ) -> None:
     await scenario(_world(ingestion_tables))

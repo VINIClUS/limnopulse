@@ -59,6 +59,12 @@ class StopNotices(Protocol):
 
 class NoStopNotices:
     async def issue_stop_notice(self, notice: StopNotice) -> bool:
+        logger.info(
+            "billing stop waits for a notice: tenant_id=%s due_at=%s earliest_stop_at=%s",
+            notice.tenant_id,
+            notice.stop_due_at.isoformat(),
+            notice.earliest_stop_at.isoformat(),
+        )
         return False
 
 
