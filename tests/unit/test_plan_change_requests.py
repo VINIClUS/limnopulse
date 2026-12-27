@@ -8,6 +8,7 @@ from limnopulse_core.adapters import stripe_billing
 from limnopulse_core.core.errors import ConflictError
 from limnopulse_core.domain.billing import COUNTED_DIMENSIONS, UsageCounter
 from limnopulse_core.domain.plan_change_requests import (
+    ANSWER_RETENTION,
     QUIET_PERIOD,
     SEND_LEASE,
     SETTLE_AFTER,
@@ -81,7 +82,9 @@ def test_an_answered_change_never_moves_again(
     done = settle(change, failure, at)
     assert (done.state is PlanChangeState.APPLIED) is (failure is None)
     assert done.version == change.version + 1 and done.attempt == change.attempt
-    assert answer_of(done, HASH_A) == answer_of(done, HASH_A)
+    answer = answer_of(done, HASH_A)
+    assert (answer.request_hash, answer.state, answer.failure) == (HASH_A, done.state, failure)
+    assert (answer.answered_at, answer.expires_at) == (at, at + ANSWER_RETENTION)
     for move in (start_sending, end_without_answer):
         with pytest.raises(ConflictError):
             move(done, at)
