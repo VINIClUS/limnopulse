@@ -11,14 +11,26 @@ PASS_MARKER="Model checking completed. No error has been found."
 VIOLATION_KINDS="(Invariant|Action property|Temporal property|Property)"
 VIOLATION_TAIL="(is|was) violated( by the initial state:|\\.)"
 IDENTIFIER="[A-Za-z_][A-Za-z0-9_]*"
+TLC_JOBS="${TLC_JOBS:-1}"
 DOWNLOAD_DIR=""
 RUN_DIR=""
 
 cleanup() {
+  local running_pids
+  running_pids="$(jobs -pr)"
+  if [[ -n "${running_pids}" ]]; then
+    xargs kill <<<"${running_pids}" || true
+    wait || true
+  fi
   if [[ -n "${DOWNLOAD_DIR}" ]]; then rm -rf "${DOWNLOAD_DIR}"; fi
   if [[ -n "${RUN_DIR}" ]]; then rm -rf "${RUN_DIR}"; fi
 }
 trap cleanup EXIT
+
+if [[ ! "${TLC_JOBS}" =~ ^[1-9][0-9]?$ ]]; then
+  echo "TLC_JOBS must be a whole number from 1 to 99" >&2
+  exit 1
+fi
 
 module_of() {
   local stem
@@ -95,31 +107,18 @@ fi
 mkdir -p "${RUN_ROOT}"
 RUN_DIR="$(mktemp -d "${RUN_ROOT}/tlc-run.XXXXXX")"
 failures=()
+checked=0
+declare -A cfg_of=() label_of=()
 
-run_tlc() {
-  local cfg="$1" label="$2" log="${RUN_DIR}/$2.log"
-  echo "tlc: ${cfg} against $(module_of "${cfg}")"
-  if java -XX:+UseParallelGC -cp "${JAR_PATH}" tlc2.TLC -workers 1 \
+launch() {
+  local cfg="$1" label="$2"
+  echo "tlc: START ${label}"
+  java -XX:+UseParallelGC -cp "${JAR_PATH}" tlc2.TLC -workers 1 \
     -metadir "${RUN_DIR}/tlc-${label}" -noGenerateSpecTE -checkpoint 0 \
-    -config "${cfg}" "$(module_of "${cfg}")" 2>&1 | tee "${log}"; then
-    TLC_STATUS=0
-  else
-    TLC_STATUS="${PIPESTATUS[0]}"
-  fi
-  TLC_DISTINCT="$(sed -n 's/.* \([0-9][0-9,]*\) distinct states found.*/\1/p' "${log}" | tail -n 1)"
-  TLC_LOG="${log}"
+    -config "${cfg}" "$(module_of "${cfg}")" >"${RUN_DIR}/${label}.log" 2>&1 &
+  cfg_of[$!]="${cfg}"
+  label_of[$!]="${label}"
 }
-
-for cfg in "${passing_cfgs[@]}"; do
-  label="$(basename "${cfg}" .cfg)"
-  run_tlc "${cfg}" "${label}"
-  if [[ "${TLC_STATUS}" -eq 0 ]] && grep -qF "${PASS_MARKER}" "${TLC_LOG}"; then
-    echo "tlc: PASS ${label} (${TLC_DISTINCT:-?} distinct states)"
-  else
-    echo "tlc: FAIL ${label} (exit ${TLC_STATUS}, expected a clean run)" >&2
-    failures+=("${label}")
-  fi
-done
 
 reports_violation() {
   local log="$1" name="$2"
@@ -130,10 +129,19 @@ reports_violation() {
   fi
 }
 
-for cfg in "${failing_cfgs[@]}"; do
-  label="expect-fail.$(basename "${cfg}" .cfg)"
+judge_passing() {
+  local label="$1"
+  if [[ "${TLC_STATUS}" -eq 0 ]] && grep -qF "${PASS_MARKER}" "${TLC_LOG}"; then
+    echo "tlc: PASS ${label} (${TLC_DISTINCT:-?} distinct states)"
+  else
+    echo "tlc: FAIL ${label} (exit ${TLC_STATUS}, expected a clean run)" >&2
+    failures+=("${label}")
+  fi
+}
+
+judge_failing() {
+  local cfg="$1" label="$2" name
   name="$(expected_name "${cfg}")"
-  run_tlc "${cfg}" "${label}"
   case "${TLC_STATUS}" in
     11|12|13)
       if reports_violation "${TLC_LOG}" "${name}"; then
@@ -148,10 +156,47 @@ for cfg in "${failing_cfgs[@]}"; do
       failures+=("${label}")
       ;;
   esac
+}
+
+finish_one() {
+  local pid cfg label
+  TLC_STATUS=0
+  wait -n -p pid || TLC_STATUS=$?
+  cfg="${cfg_of[${pid}]}"
+  label="${label_of[${pid}]}"
+  unset "cfg_of[${pid}]" "label_of[${pid}]"
+  TLC_LOG="${RUN_DIR}/${label}.log"
+  TLC_DISTINCT="$(sed -n 's/.* \([0-9][0-9,]*\) distinct states found.*/\1/p' "${TLC_LOG}" | tail -n 1)"
+  echo "tlc: ${cfg} against $(module_of "${cfg}")"
+  cat "${TLC_LOG}"
+  if [[ "${label}" == expect-fail.* ]]; then
+    judge_failing "${cfg}" "${label}"
+  else
+    judge_passing "${label}"
+  fi
+  checked=$((checked + 1))
+}
+
+for cfg in "${passing_cfgs[@]}" "${failing_cfgs[@]}"; do
+  label="$(basename "${cfg}" .cfg)"
+  if [[ "${cfg}" == */expect-fail/* ]]; then
+    label="expect-fail.${label}"
+  fi
+  if [[ "${#cfg_of[@]}" -ge "${TLC_JOBS}" ]]; then
+    finish_one
+  fi
+  launch "${cfg}" "${label}"
+done
+while [[ "${#cfg_of[@]}" -gt 0 ]]; do
+  finish_one
 done
 
 if [[ "${#failures[@]}" -gt 0 ]]; then
   echo "tlc: ${#failures[@]} config(s) failed: ${failures[*]}" >&2
   exit 1
 fi
-echo "tlc: all $((${#passing_cfgs[@]} + ${#failing_cfgs[@]})) config(s) passed"
+if [[ "${checked}" -ne "$((${#passing_cfgs[@]} + ${#failing_cfgs[@]}))" ]]; then
+  echo "tlc: only ${checked} config(s) were checked" >&2
+  exit 1
+fi
+echo "tlc: all ${checked} config(s) passed"

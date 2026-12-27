@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,7 @@ def test_formal_job_blocks_and_caches_the_pinned_tla2tools_jar() -> None:
         assert "continue-on-error" not in step
     assert _actions(job) == FORMAL_JOB_ACTIONS
     assert [step["run"] for step in job["steps"] if "run" in step] == ["make formal"]
+    assert job["env"] == {"TLC_JOBS": "4"}
 
     java = _step(job, "actions/setup-java")["with"]
     assert java["distribution"] == "temurin"
@@ -370,6 +372,96 @@ def test_tlc_runner_requires_a_clean_completion_for_passing_configs(
 
     assert result.returncode != 0
     assert "Spec.Variant" in result.stderr
+
+
+def _verdicts(result: subprocess.CompletedProcess[str]) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    return sorted(line for line in lines if line.startswith(("tlc: PASS", "tlc: FAIL")))
+
+
+@pytest.mark.parametrize("jobs", ["1", "2", "4", "99"])
+def test_tlc_runner_judges_every_config_whatever_the_number_of_jobs(
+    tmp_path: Path, jobs: str
+) -> None:
+    cfgs = {
+        "Spec.Slow.cfg": ("", CLEAN_RUN),
+        "Spec.Broken.cfg": ("", INVARIANT_VIOLATED),
+        "expect-fail/Spec.Small.cfg": ("\\* expect: Small\n", INVARIANT_VIOLATED),
+        "expect-fail/Spec.Reaches.cfg": ("\\* expect: Reaches\n", ACTION_VIOLATED),
+        "expect-fail/Spec.Broken.cfg": ("", CLEAN_RUN),
+    }
+    tla_dir = _scripted_tlc(tmp_path, cfgs)
+
+    result = _run_tlc(tla_dir, {**_scripted_toolchain(tmp_path), "TLC_JOBS": jobs})
+
+    assert result.returncode == 1
+    assert [verdict.split(" (")[0] for verdict in _verdicts(result)] == [
+        "tlc: FAIL Spec.Broken",
+        "tlc: FAIL expect-fail.Spec.Broken",
+        "tlc: FAIL expect-fail.Spec.Reaches",
+        "tlc: PASS Spec",
+        "tlc: PASS Spec.Slow",
+        "tlc: PASS expect-fail.Spec.Small",
+    ]
+    assert "tlc: 3 config(s) failed:" in result.stderr
+
+
+@pytest.mark.parametrize(("jobs", "together"), [(None, 1), ("1", 1), ("3", 3)])
+def test_tlc_runner_runs_as_many_configs_at_once_as_it_is_told(
+    tmp_path: Path, jobs: str | None, together: int
+) -> None:
+    names = [f"Spec.V{number}.cfg" for number in range(5)]
+    tla_dir = _scripted_tlc(tmp_path, dict.fromkeys(names, ("", CLEAN_RUN)))
+    env = _scripted_toolchain(tmp_path)
+    env.pop("TLC_JOBS", None)
+    running, seen = tmp_path / "running", tmp_path / "seen"
+    running.mkdir()
+    (tmp_path / "bin/java").write_text(
+        FAKE_JAVA.replace(
+            'cat "${cfg}.out"',
+            f'mark="{running}/$$"\n: > "$mark"\nsleep 0.3\nls "{running}" | wc -l >> "{seen}"\n'
+            'sleep 0.1\nrm "$mark"\ncat "${cfg}.out"',
+        ),
+        encoding="utf-8",
+    )
+
+    result = _run_tlc(tla_dir, env if jobs is None else {**env, "TLC_JOBS": jobs})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "tlc: all 6 config(s) passed" in result.stdout
+    assert max(int(count) for count in seen.read_text(encoding="utf-8").split()) == together
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "two", "1 2", "100"])
+def test_tlc_runner_refuses_a_wrong_number_of_jobs(tmp_path: Path, jobs: str) -> None:
+    env, calls = _fake_toolchain(tmp_path)
+    tla_dir = _scripted_tlc(tmp_path, {})
+
+    result = _run_tlc(tla_dir, {**env, "TLC_JOBS": jobs})
+
+    assert result.returncode == 1
+    assert "TLC_JOBS" in result.stderr
+    assert not calls.exists()
+
+
+def test_a_stopped_tlc_runner_leaves_no_model_checker_behind(tmp_path: Path) -> None:
+    tla_dir = _scripted_tlc(tmp_path, {"Spec.Variant.cfg": ("", CLEAN_RUN)})
+    env = {**_scripted_toolchain(tmp_path), "TLC_JOBS": "2"}
+    started = tmp_path / "started"
+    (tmp_path / "bin/java").write_text(
+        f'#!/bin/sh\necho $$ >> "{started}"\nexec sleep 30\n', encoding="utf-8"
+    )
+    with subprocess.Popen(["bash", str(TLC_SCRIPT), str(tla_dir)], cwd=ROOT, env=env) as runner:
+        deadline = time.monotonic() + 20
+        while not started.exists() or len(started.read_text(encoding="utf-8").split()) < 2:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        runner.terminate()
+        runner.wait(timeout=20)
+
+    pids = [int(pid) for pid in started.read_text(encoding="utf-8").split()]
+    assert runner.returncode != 0
+    assert not [pid for pid in pids if Path(f"/proc/{pid}").exists()]
 
 
 @pytest.mark.parametrize("header", ["\\* expect:\n", "\\* expect: Not-An-Identifier\n"])
