@@ -7,6 +7,7 @@ CONSTANTS
     Serialized,
     DebtGuard,
     UpcomingGuard,
+    DeclineGuard,
     Recovery
 
 Plans == {"base", "cheap", "middle", "dear"}
@@ -29,7 +30,7 @@ Recoveries == {
 
 Target(r) ==
     IF r = "down" THEN "cheap"
-    ELSE IF r = "reused" THEN "middle"
+    ELSE IF r \in {"reused", "again"} THEN "middle"
     ELSE IF r = "up" THEN "dear"
     ELSE "base"
 Now(r) == r = "up"
@@ -45,16 +46,19 @@ VARIABLES
     created,
     savedUpdate,
     savedCharge,
+    savedRelease,
     step,
     sent,
     losses,
     applied,
     dropped,
     recovered,
-    replayed
+    replayed,
+    outdated
 
-providerVars == <<plan, owed, attached, upcoming, carried, created, savedUpdate, savedCharge>>
-reachVars == <<recovered, replayed>>
+savedVars == <<savedUpdate, savedCharge, savedRelease>>
+providerVars == <<plan, owed, attached, upcoming, carried, created, savedVars>>
+reachVars == <<recovered, replayed, outdated>>
 vars == <<providerVars, step, sent, losses, applied, dropped, reachVars>>
 
 Init ==
@@ -66,6 +70,7 @@ Init ==
     /\ created = {}
     /\ savedUpdate = [k \in Keys |-> <<>>]
     /\ savedCharge = [k \in Keys |-> "none"]
+    /\ savedRelease = [k \in Keys |-> "none"]
     /\ step = [r \in Requests |-> "idle"]
     /\ sent = [r \in Requests |-> <<>>]
     /\ losses = 0
@@ -73,6 +78,7 @@ Init ==
     /\ dropped = FALSE
     /\ recovered = FALSE
     /\ replayed = FALSE
+    /\ outdated = FALSE
 
 Lookup(table, name) == (CHOOSE pair \in table : pair[1] = name)[2]
 
@@ -123,7 +129,7 @@ Create(r) ==
             /\ created' = created \cup {Key(r)}
             /\ sent' = [sent EXCEPT ![r] = <<Key(r), Target(r), FALSE>>]
             /\ Answer(r, "update")
-    /\ UNCHANGED <<plan, owed, upcoming, carried, savedUpdate, savedCharge, applied, dropped>>
+    /\ UNCHANGED <<plan, owed, upcoming, carried, savedVars, applied, dropped>>
     /\ UNCHANGED reachVars
 
 Stored(r) ==
@@ -143,11 +149,11 @@ Update(r) ==
     /\ IF savedUpdate[key] = sent[r]
        THEN /\ Answer(r, "done")
             /\ replayed' = TRUE
-            /\ UNCHANGED <<upcoming, carried, savedUpdate, applied, recovered>>
+            /\ UNCHANGED <<upcoming, carried, savedUpdate, applied, recovered, outdated>>
        ELSE IF savedUpdate[key] # <<>>
        THEN /\ Answer(r, Recovered(r))
             /\ recovered' = (recovered \/ step'[r] = "done")
-            /\ UNCHANGED <<upcoming, carried, savedUpdate, applied, replayed>>
+            /\ UNCHANGED <<upcoming, carried, savedUpdate, applied, replayed, outdated>>
        ELSE IF attached # schedule
        THEN /\ step' = [step EXCEPT ![r] = "refuse"]
             /\ UNCHANGED <<upcoming, carried, savedUpdate, losses, applied, reachVars>>
@@ -157,19 +163,24 @@ Update(r) ==
             /\ applied' = applied \cup {r}
             /\ Answer(r, "done")
             /\ UNCHANGED reachVars
-    /\ UNCHANGED <<plan, owed, attached, created, savedCharge, sent, dropped>>
+    /\ UNCHANGED <<plan, owed, attached, created, savedCharge, savedRelease, sent, dropped>>
 
 Release(r) ==
+    LET key == Key(r)
+        schedule == sent[r][1] IN
     /\ step[r] = "release"
-    /\ IF attached # sent[r][1]
+    /\ IF savedRelease[key] # "none" \/ attached # schedule
        THEN /\ step' = [step EXCEPT ![r] = "refuse"]
-            /\ UNCHANGED <<attached, losses, applied, dropped>>
+            /\ outdated' = (outdated \/ savedRelease[key] \notin {"none", schedule})
+            /\ UNCHANGED <<attached, savedRelease, losses, applied, dropped>>
        ELSE /\ attached' = "none"
+            /\ savedRelease' = [savedRelease EXCEPT ![key] = schedule]
             /\ dropped' = (dropped \/ (Now(r) /\ Upcoming # "none"))
             /\ applied' = IF Now(r) THEN applied ELSE applied \cup {r}
             /\ Answer(r, IF Now(r) THEN "charge" ELSE "done")
+            /\ UNCHANGED outdated
     /\ UNCHANGED <<plan, owed, upcoming, carried, created, savedUpdate, savedCharge>>
-    /\ UNCHANGED <<sent, reachVars>>
+    /\ UNCHANGED <<sent, recovered, replayed>>
 
 Charge(r) ==
     LET key == Key(r) IN
@@ -180,11 +191,12 @@ Charge(r) ==
                /\ applied' = applied \cup {r}
                /\ Answer(r, "done")
             \/ /\ savedCharge' = [savedCharge EXCEPT ![key] = "declined"]
+               /\ plan' = IF DeclineGuard THEN plan ELSE Target(r)
                /\ Answer(r, "refuse")
-               /\ UNCHANGED <<plan, applied>>
+               /\ UNCHANGED applied
        ELSE /\ Answer(r, IF savedCharge[key] = "paid" THEN "done" ELSE "refuse")
             /\ UNCHANGED <<plan, savedCharge, applied>>
-    /\ UNCHANGED <<owed, attached, upcoming, carried, created, savedUpdate>>
+    /\ UNCHANGED <<owed, attached, upcoming, carried, created, savedUpdate, savedRelease>>
     /\ UNCHANGED <<sent, dropped, reachVars>>
 
 Next ==
@@ -202,6 +214,7 @@ TypeOK ==
     /\ carried \in [Keys -> BOOLEAN]
     /\ created \subseteq Keys
     /\ savedCharge \in [Keys -> {"none", "paid", "declined"}]
+    /\ savedRelease \in [Keys -> Keys \cup {"none"}]
     /\ step \in [Requests -> Steps]
     /\ losses \in 0..MaxLosses
     /\ applied \subseteq Requests
@@ -217,5 +230,7 @@ ALostAnswerIsRecovered == \A r \in Requests : <>(step[r] = "done")
 
 NeverRecovered == ~recovered
 NeverReplayed == ~replayed
-NeverUpgradedAfterARelease == ~(plan = "dear" /\ created # {})
+NeverUpgradedAfterARelease ==
+    ~\E r \in Requests : step[r] = "done" /\ Now(r) /\ savedRelease[Key(r)] # "none"
+NeverRefusedByAnOutdatedRelease == ~outdated
 =============================================================================

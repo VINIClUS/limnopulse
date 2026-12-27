@@ -38,6 +38,7 @@ REQUESTS = {
     "keep": Request("farm@1", day(30), "keep"),
     "up": Request("pro@1", DAY_ZERO, "up"),
     "reused": Request("pro@1", day(30), "down"),
+    "again": Request("starter@1", day(30), "again"),
 }
 
 
@@ -182,6 +183,44 @@ async def test_a_reused_key_is_answered_from_the_stored_schedule_as_in_the_spec(
     assert seen == pair_set(SPEC, "Recoveries")
 
 
+@pytest.mark.asyncio
+async def test_an_outdated_release_key_refuses_and_keeps_the_newer_change() -> None:
+    client = await _client()
+    kept = [
+        await client.ask("down"),
+        await client.ask("keep", Loss(0, reached=True)),
+        await client.ask("again"),
+        await client.ask("keep"),
+    ]
+    assert kept == ["done", "lost", "done", "refuse"]
+    assert await client.upcoming() == "starter@1"
+
+    client = await _client()
+    upgraded = [
+        await client.ask("down", Loss(1, reached=False)),
+        await client.ask("up", Loss(0, reached=True)),
+        await client.ask("again", Loss(1, reached=False)),
+        await client.ask("up"),
+    ]
+    assert upgraded == ["lost", "lost", "lost", "refuse"]
+    assert (client.plan, client.attached) == ("farm@1", True)
+
+
+@pytest.mark.asyncio
+async def test_a_declined_upgrade_stays_refused_under_its_key() -> None:
+    client = await _client()
+    client.stub.decline = ("card_declined", None)
+    assert await client.ask("up") == "refuse"
+    client.stub.decline = None
+    assert await client.ask("up") == "refuse"
+    assert client.plan == "farm@1"
+    assert {call.params["payment_behavior"] for call in _charges(client)} == {"error_if_incomplete"}
+
+
+def _charges(client: Client) -> list[Call]:
+    return [call for call in client.stub.writes() if call.path == "/v1/subscriptions/sub_a"]
+
+
 LOSSES = [None, *(Loss(write, reached) for write in range(2) for reached in (True, False))]
 
 
@@ -189,10 +228,14 @@ async def _follow(order: tuple[str, ...], lost: int, loss: Loss | None, *, owed:
     client = await _client(owed=owed)
     applied: set[str] = set()
     answers = []
+    keys: dict[tuple[str, str], set[str]] = {}
     asked = [(name, loss if index == lost else None) for index, name in enumerate(order)]
     for name, planned in (*asked, (order[lost], None)):
         upcoming = await client.upcoming()
+        before = len(client.stub.writes())
         answer = await client.ask(name, planned)
+        for call in client.stub.writes()[before:]:
+            keys.setdefault((name, call.path), set()).add(call.headers["Idempotency-Key"])
         changed = await client.upcoming()
         target = REQUESTS[name].target
         if name == "up":
@@ -203,6 +246,7 @@ async def _follow(order: tuple[str, ...], lost: int, loss: Loss | None, *, owed:
         assert not owed or client.plan == "farm@1"
         answers.append(answer)
     assert answers[-1] != "lost"
+    assert all(len(sent) == 1 for sent in keys.values())
     running = [
         item
         for item in client.stub.objects.values()
@@ -217,7 +261,7 @@ async def _follow(order: tuple[str, ...], lost: int, loss: Loss | None, *, owed:
 @pytest.mark.asyncio
 async def test_every_order_with_one_lost_answer_keeps_the_invariants(lost: int, owed: bool) -> None:
     reached: Counter[str] = Counter()
-    for order in itertools.permutations(REQUESTS, 3):
+    for order in itertools.permutations(("down", "keep", "up", "reused"), 3):
         for loss in LOSSES:
             reached[await _follow(order, lost, loss, owed=owed)] += 1
     assert set(reached) == {

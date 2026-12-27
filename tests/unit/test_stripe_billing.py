@@ -10,6 +10,7 @@ import threading
 import traceback
 from dataclasses import replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -1029,6 +1030,18 @@ async def test_a_retry_accepts_a_schedule_that_already_holds_the_change(
 
 
 @pytest.mark.asyncio
+async def test_a_reused_key_for_another_date_is_not_taken_for_a_retry(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    stored["items"]["data"][0]["current_period_end"] = seconds(day(60))
+    with pytest.raises(ConflictError):
+        await world.provider.schedule_plan_change(
+            _change(customer, effective_at=day(60)), idempotency_key="c1"
+        )
+    assert await world.scheduled_plan_change("sub_a") == _change(customer)
+
+
+@pytest.mark.asyncio
 async def test_a_new_choice_replaces_or_removes_the_scheduled_one(world: StripeWorld) -> None:
     customer, stored = await _subscribed(world)
     await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
@@ -1065,7 +1078,8 @@ async def test_an_upgrade_leaves_a_schedule_that_has_nothing_to_come(world: Stri
     )
     assert schedule["status"] == "released"
     release, update = (call.headers["Idempotency-Key"] for call in world.stub.writes()[-2:])
-    assert (release.partition("-")[0], update.rpartition("-")[0]) == ("release", "plan-change")
+    digest = sha256(b"c2").hexdigest()
+    assert (release, update) == (f"release-{digest}", f"plan-change-{digest}")
     assert (await _only(world, customer)).plan_version_id == "farm@1"
 
 
