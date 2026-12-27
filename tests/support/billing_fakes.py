@@ -16,8 +16,10 @@ from limnopulse_core.domain.billing import (
     BillingCurrency,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
+    InvoiceState,
     ProviderEventStatus,
     ProviderEvidence,
+    SubscriptionEnd,
     SubscriptionFacts,
     UsageCounter,
     change_usage,
@@ -384,6 +386,12 @@ def _require_https(url: str) -> None:
         raise ValueError("a redirect uses https")
 
 
+def never_started(facts: SubscriptionFacts) -> bool:
+    return facts.end_reason is SubscriptionEnd.NON_PAYMENT and any(
+        invoice.is_first and invoice.state is InvoiceState.VOID for invoice in facts.invoices
+    )
+
+
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {
         BillingProviderErrorCode.CONNECTION_FAILED,
@@ -484,7 +492,7 @@ class FakeBillingProvider:
             subscriptions=tuple(
                 item
                 for item in self.subscriptions.get(provider_customer_id, [])
-                if item.live or item.first_paid_at is not None
+                if not never_started(item)
             ),
         )
 

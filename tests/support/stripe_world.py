@@ -23,6 +23,7 @@ from limnopulse_core.domain.billing import (
 )
 from limnopulse_core.repositories.billing import PlanChangeRequest, ProviderEvent
 from tests.support.billing_contract_kits import PlacedSubscription
+from tests.support.billing_fakes import never_started
 from tests.support.billing_strategies import DAY_ZERO, invoice, subscription
 from tests.support.stripe_stub import API_VERSION, Document, StripeStub, StubTransport
 
@@ -179,9 +180,12 @@ class StripeWorld:
         )
         facts = wanted.model_copy(update={"subscription_id": name, "invoices": invoices})
         placed = self.seed(customer, facts)
-        if facts.first_paid_at is None:
-            status = "incomplete" if facts.live else "incomplete_expired"
-            self.stub.objects[name].update(status=status, ended_at=None, canceled_at=None)
+        if never_started(facts):
+            self.stub.objects[name].update(
+                status="incomplete_expired", ended_at=None, canceled_at=None
+            )
+        elif facts.live and facts.first_paid_at is None:
+            self.stub.objects[name]["status"] = "incomplete"
         return PlacedSubscription(
             name, placed.price_id, tuple(item.invoice_id for item in invoices)
         )

@@ -2027,6 +2027,23 @@ async def a_subscription_that_never_started_is_left_out(subject: ProviderSubject
     assert _ordered(seen.subscriptions) == _ordered([_assigned(wanted, placed)])
 
 
+async def a_canceled_first_payment_in_process_is_reported(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    now = subject.now()
+    wanted = _wanted(
+        "canceled",
+        _wanted_invoice("canceled", 0, InvoiceState.OPEN, _ago(now, 5), settling=True),
+        created_at=_ago(now, 5),
+        ended_at=_ago(now, 4),
+        end_reason=SubscriptionEnd.CUSTOMER,
+    )
+    placed = await subject.put_subscription(customer, wanted)
+    seen = await _retrieved(subject, customer)
+
+    assert _ordered(seen.subscriptions) == _ordered([_assigned(wanted, placed)])
+    assert seen.settling
+
+
 async def checkout_reports_what_was_requested(subject: ProviderSubject) -> None:
     first_customer, second_customer = await _customers(subject)
     first = await subject.provider.open_checkout(_request(first_customer))
@@ -2153,6 +2170,7 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     plan_change_date_matters_under_one_key,
     a_live_event_is_reported_as_live,
     a_subscription_that_never_started_is_left_out,
+    a_canceled_first_payment_in_process_is_reported,
     checkout_state_is_read_from_the_provider,
     a_closed_checkout_needs_a_new_key,
     checkout_key_belongs_to_one_tenant,

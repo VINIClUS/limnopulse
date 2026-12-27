@@ -37,6 +37,7 @@ from tests.support.billing_contract_kits import (
     BillingStore,
     PlacedSubscription,
     ProviderSubject,
+    a_canceled_first_payment_in_process_is_reported,
     a_closed_checkout_needs_a_new_key,
     a_customer_link_is_audited_with_its_write,
     a_first_recount_does_not_lose_a_concurrent_change,
@@ -1549,6 +1550,10 @@ DropsDueAtOnClosedInvoices = _reports_invoices(
 OnlyPaidSubscriptions = _reports(
     "OnlyPaidSubscriptions", lambda seen: seen if seen.first_paid_at is not None else None
 )
+DropsEveryUnpaidEnding = _reports(
+    "DropsEveryUnpaidEnding",
+    lambda seen: seen if seen.live or seen.first_paid_at is not None else None,
+)
 OnlyLatestTenInvoices = _reports(
     "OnlyLatestTenInvoices",
     lambda seen: seen.model_copy(update={"invoices": seen.invoices[-10:]}),
@@ -1658,6 +1663,7 @@ class CheckoutKeyWithoutTenant(FakeBillingProvider):
         (OnlyFirstAndLatestTenInvoices, evidence_reports_every_invoice_state_and_ending),
         (OnlyLatestTenSubscriptions, evidence_reports_every_invoice_state_and_ending),
         (ReportsTheNeverStarted, a_subscription_that_never_started_is_left_out),
+        (DropsEveryUnpaidEnding, a_canceled_first_payment_in_process_is_reported),
         (AlwaysReadsOpen, checkout_state_is_read_from_the_provider),
         (ReadsCompleteAsExpired, checkout_state_is_read_from_the_provider),
         (ReadsAnUnknownCheckoutAsExpired, checkout_state_is_read_from_the_provider),
