@@ -298,6 +298,30 @@ async def test_a_lost_response_creates_one_checkout_session(world: StripeWorld) 
 
 
 @pytest.mark.asyncio
+async def test_a_session_that_cannot_be_read_back_is_found_again_with_its_key(
+    world: StripeWorld,
+) -> None:
+    customer = await _customer(world)
+
+    def down(call: Call) -> None:
+        if call.method == "get" and call.path.startswith("/v1/checkout/sessions/"):
+            raise stripe.APIError("down", http_status=503)
+
+    world.stub.before = down
+    with pytest.raises(BillingProviderError) as lost:
+        await world.provider.open_checkout(_checkout(customer))
+    world.stub.before = None
+    again = await world.provider.open_checkout(_checkout(customer))
+
+    assert (lost.value.code, lost.value.retryable) == (
+        BillingProviderErrorCode.CONNECTION_FAILED,
+        True,
+    )
+    sessions = [name for name in world.stub.objects if name.startswith("cs_")]
+    assert sessions == [again.session_id]
+
+
+@pytest.mark.asyncio
 async def test_a_checkout_sends_the_catalog_price_and_no_personal_data(world: StripeWorld) -> None:
     customer = await _customer(world)
     await world.provider.open_checkout(

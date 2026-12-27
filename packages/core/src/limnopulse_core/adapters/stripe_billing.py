@@ -283,7 +283,17 @@ class StripeBillingProvider:
                     )
                 },
             )
-            session, state = self._checkout_session(session.id)
+            try:
+                session, state = self._checkout_session(session.id)
+            except stripe.StripeError as error:
+                code, _ = _failure(error, error.http_status or 0)
+                if code is not BillingProviderErrorCode.PROVIDER_UNAVAILABLE:
+                    raise
+                raise BillingProviderError(
+                    "the created checkout session could not be read back",
+                    retryable=True,
+                    code=BillingProviderErrorCode.CONNECTION_FAILED,
+                ) from None
             if state is not CheckoutState.OPEN:
                 raise ConflictError("the checkout session is no longer open")
             if session.url is None:
