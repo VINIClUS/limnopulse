@@ -16,6 +16,7 @@ from limnopulse_core.domain.billing import (
     BillingFacts,
     BillingInterval,
     EnforcementMode,
+    EntitlementSnapshot,
     ExternalProviderEventReceipt,
     InvoiceFacts,
     InvoiceState,
@@ -27,6 +28,12 @@ from limnopulse_core.domain.billing import (
     assign_plan,
     open_account,
     project_snapshot,
+)
+from limnopulse_core.domain.billing_audit import (
+    BillingAuditActor,
+    BillingAuditEvent,
+    BillingAuditResource,
+    new_billing_audit_event_id,
 )
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.plans import LAUNCH_CATALOG, parse_enterprise_plan_version
@@ -67,6 +74,7 @@ OTHER_PROVIDER = "other"
 PERIOD = "2027-01"
 NEXT_PERIOD = "2027-02"
 AT = day(2)
+AFTER_THE_TRIAL = day(60)
 FARM = LAUNCH_CATALOG[2]
 SMS = SmsRequest("BR", frozenset(SmsCountry), 5)
 STATES = SmsReservationState
@@ -93,6 +101,26 @@ class BillingStore(
     def seed_new_tenant(self, tenant_id: str) -> None: ...
 
     async def change(self, tenant_id: str, dimension: QuotaDimension, net: int) -> None: ...
+
+    async def audit_events(self, tenant_id: str) -> Sequence[BillingAuditEvent]: ...
+
+
+def audit_event(**changes: object) -> BillingAuditEvent:
+    values: dict[str, object] = {
+        "event_id": new_billing_audit_event_id(),
+        "tenant_id": "tenant-1",
+        "actor_type": BillingAuditActor.WORKER,
+        "actor_id": "billing-worker",
+        "action": "billing.status_changed",
+        "source": "reconciliation",
+        "resource_type": BillingAuditResource.ACCOUNT,
+        "resource_id": "tenant-1",
+        "before_status": "restricted",
+        "after_status": "suspended",
+        "provider_evidence": ("sub_1", "in_1"),
+        "occurred_at": day(1),
+    }
+    return BillingAuditEvent.model_validate({**values, **changes})
 
 
 async def _opened(store: BillingStore, tenant_id: str = "tenant-1") -> BillingAccount:
@@ -321,9 +349,10 @@ async def _attempt(
     reservation_id: str,
     period: str = PERIOD,
     request: SmsRequest = SMS,
+    at: datetime = AT,
 ) -> SmsLedger | SmsDenial:
     return await store.reserve_sms_budget(
-        entitlements.snapshot.tenant_id, period, reservation_id, entitlements, request, at=AT
+        entitlements.snapshot.tenant_id, period, reservation_id, entitlements, request, at=at
     )
 
 
@@ -1122,30 +1151,371 @@ async def provider_customer_belongs_to_one_provider(store: BillingStore) -> None
         assert await store.find_customer_tenant(provider, "cus_1") == tenant_id
 
 
-BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = (
-    account_is_created_once_with_its_snapshot,
-    account_write_requires_the_version_it_read,
-    provider_customer_is_linked_once,
-    registry_lists_every_billed_tenant_in_pages,
-    recount_requires_the_version_it_read,
-    recount_creates_a_counter_that_does_not_exist,
-    new_tenant_has_every_counter_at_zero,
-    event_receipt_is_recorded_once,
-    contract_plan_is_written_once,
-    only_one_checkout_is_open,
-    sms_reservation_identity_is_spent_once,
-    sms_released_identity_is_not_reserved_again,
-    sms_budget_is_never_oversubscribed,
+async def a_new_account_has_no_provider_customer(store: BillingStore) -> None:
+    account = open_account("tenant-1", EnforcementMode.ENFORCE, day(0))
+    snapshot = project_snapshot(account, None, day(0))
+    linked = account.model_copy(update={"provider_customer_id": "cus_1"})
+
+    with pytest.raises(ValueError):
+        await store.create_billing_account(linked, snapshot)
+    assert await store.get_billing_account("tenant-1") is None
+    assert await store.get_entitlement_snapshot("tenant-1", consistent=True) is None
+    assert (await store.list_billed_tenants(cursor=None, limit=5)).tenant_ids == ()
+
+
+def _misdescribing(account: BillingAccount) -> list[EntitlementSnapshot]:
+    right = project_snapshot(account, None, day(0)).model_copy(update={"snapshot_version": 5})
+    return [
+        right.model_copy(update=wrong)
+        for wrong in (
+            {"tenant_id": "tenant-2"},
+            {"plan_version_id": "pro@1"},
+            {"facts": _stopped(account).facts},
+        )
+    ]
+
+
+async def an_account_is_created_with_its_own_snapshot(store: BillingStore) -> None:
+    account = open_account("tenant-1", EnforcementMode.ENFORCE, day(0))
+
+    for wrong in _misdescribing(account):
+        with pytest.raises(ValueError):
+            await store.create_billing_account(account, wrong)
+        assert await store.get_billing_account("tenant-1") is None
+        assert await store.get_entitlement_snapshot(wrong.tenant_id, consistent=True) is None
+
+
+async def an_account_is_saved_with_its_own_snapshot(store: BillingStore) -> None:
+    account = await _opened(store)
+    snapshot = await store.get_entitlement_snapshot("tenant-1", consistent=True)
+
+    for wrong in _misdescribing(account):
+        with pytest.raises(ValueError):
+            await store.save_billing_account(account, wrong, expected_version=1)
+        assert await store.get_billing_account("tenant-1") == account
+        assert await store.get_entitlement_snapshot("tenant-1", consistent=True) == snapshot
+        assert await store.get_entitlement_snapshot("tenant-2", consistent=True) is None
+
+
+async def an_account_save_keeps_the_provider_customer(store: BillingStore) -> None:
+    account = await _opened(store)
+    snapshot = project_snapshot(account, None, day(0))
+    unlinked = account.model_copy(update={"provider_customer_id": "cus_9"})
+    with pytest.raises(ValueError):
+        await store.save_billing_account(unlinked, snapshot, expected_version=1)
+    assert await store.get_billing_account("tenant-1") == account
+    linked = await store.link_provider_customer("tenant-1", PROVIDER, "cus_1", expected_version=1)
+
+    for customer in (None, "cus_2"):
+        changed = linked.model_copy(update={"provider_customer_id": customer})
+        with pytest.raises(ValueError):
+            await store.save_billing_account(changed, snapshot, expected_version=2)
+        with pytest.raises(ConflictError):
+            await store.save_billing_account(changed, snapshot, expected_version=1)
+        assert await store.get_billing_account("tenant-1") == linked
+    assert (await store.save_billing_account(linked, snapshot, expected_version=2)).version == 3
+
+
+async def a_snapshot_version_names_one_content(store: BillingStore) -> None:
+    farm = await _subscribed(store)
+    await _on_plan(store, "starter@1")
+    account = await store.get_billing_account("tenant-1")
+    stored = await store.get_entitlement_snapshot("tenant-1", consistent=True)
+    assert account is not None and stored is not None and stored.snapshot_version == 2
+
+    for plan, at in (("pro@1", day(2)), ("pro@1", day(1)), ("starter@1", day(2))):
+        moved = assign_plan(account, plan, at)
+        reused = project_snapshot(moved, farm.snapshot, day(2))
+        assert reused.snapshot_version == 2
+        with pytest.raises(ConflictError):
+            await store.save_billing_account(moved, reused, expected_version=account.version)
+    older = stored.model_copy(update={"snapshot_version": 1})
+    with pytest.raises(ConflictError):
+        await store.save_billing_account(account, older, expected_version=account.version)
+
+    assert await store.get_billing_account("tenant-1") == account
+    touched = account.model_copy(update={"updated_at": day(3)})
+    await store.save_billing_account(touched, stored, expected_version=account.version)
+    assert await store.get_entitlement_snapshot("tenant-1", consistent=True) == stored
+
+
+async def _assert_audited(
+    store: BillingStore,
+    write: Callable[[int, BillingAuditEvent], Awaitable[object]],
+    version: int,
+    stale: int,
+    **changes: object,
+) -> None:
+    before = {event.event_id for event in await store.audit_events("tenant-1")}
+    with pytest.raises(ConflictError):
+        await write(stale, audit_event(**changes))
+    with pytest.raises(ValueError):
+        await write(version, audit_event(**{**changes, "tenant_id": "tenant-2"}))
+    assert {event.event_id for event in await store.audit_events("tenant-1")} == before
+    assert await store.audit_events("tenant-2") == ()
+
+    recorded = audit_event(**changes)
+    await write(version, recorded)
+    held = {event.event_id: event for event in await store.audit_events("tenant-1")}
+    assert set(held) == {*before, recorded.event_id}
+    assert held[recorded.event_id] == recorded
+    with pytest.raises(ConflictError):
+        await write(version + 1, recorded)
+    assert len(await store.audit_events("tenant-1")) == len(held)
+
+
+async def an_audit_record_is_identified_by_tenant_instant_and_event(store: BillingStore) -> None:
+    events = [audit_event()]
+    events.append(events[0].model_copy(update={"occurred_at": day(2)}))
+    events.append(events[0].model_copy(update={"tenant_id": "tenant-2"}))
+    events.append(events[0].model_copy(update={"event_id": new_billing_audit_event_id()}))
+    for tenant_id in ("tenant-1", "tenant-2"):
+        await _opened(store, tenant_id)
+    for event in events:
+        account = await store.get_billing_account(event.tenant_id)
+        snapshot = await store.get_entitlement_snapshot(event.tenant_id, consistent=True)
+        assert account is not None and snapshot is not None
+        save = partial(
+            store.save_billing_account,
+            account,
+            snapshot,
+            expected_version=account.version,
+            audit=event,
+        )
+        assert isinstance(await _outcome(save), BillingAccount)
+
+    assert len(await store.audit_events("tenant-1")) == 3
+    assert list(await store.audit_events("tenant-2")) == [events[2]]
+
+
+async def an_account_creation_is_audited_with_its_write(store: BillingStore) -> None:
+    async def create(version: int, audit: BillingAuditEvent) -> None:
+        account = open_account("tenant-1", EnforcementMode.ENFORCE, day(0))
+        snapshot = project_snapshot(account, None, day(0))
+        await store.create_billing_account(account, snapshot, audit=audit)
+
+    recorded = audit_event()
+    with pytest.raises(ValueError):
+        await create(1, audit_event(tenant_id="tenant-2"))
+    await create(1, recorded)
+    with pytest.raises(ConflictError):
+        await create(1, audit_event())
+    assert list(await store.audit_events("tenant-1")) == [recorded]
+    assert list(await store.audit_events("tenant-2")) == []
+
+
+async def an_account_save_is_audited_with_its_write(store: BillingStore) -> None:
+    account = await _opened(store)
+    snapshot = project_snapshot(account, None, day(0))
+
+    async def save(version: int, audit: BillingAuditEvent) -> None:
+        await store.save_billing_account(account, snapshot, expected_version=version, audit=audit)
+
+    await _assert_audited(store, save, 1, 7)
+
+
+async def a_customer_link_is_audited_with_its_write(store: BillingStore) -> None:
+    await _opened(store)
+
+    async def link(version: int, audit: BillingAuditEvent) -> None:
+        await store.link_provider_customer(
+            "tenant-1", PROVIDER, "cus_1", expected_version=version, audit=audit
+        )
+
+    await _assert_audited(store, link, 1, 7)
+
+
+async def a_recount_is_audited_with_its_write(store: BillingStore) -> None:
+    sites = QuotaDimension.SITES
+    store.seed_new_tenant("tenant-1")
+
+    async def recount(version: int, audit: BillingAuditEvent) -> None:
+        await store.save_recount("tenant-1", sites, read_version=version, counted=2, audit=audit)
+
+    await _assert_audited(
+        store,
+        recount,
+        1,
+        7,
+        action="billing.usage_recounted",
+        resource_type=BillingAuditResource.USAGE_COUNTER,
+        resource_id="sites",
+        before_status="-1",
+        after_status="2",
+    )
+
+
+async def a_write_with_a_recorded_event_changes_nothing(store: BillingStore) -> None:
+    sites = QuotaDimension.SITES
+    recorded = audit_event()
+    await store.save_recount("tenant-1", sites, read_version=None, counted=1, audit=recorded)
+    assert list(await store.audit_events("tenant-1")) == [recorded]
+    account = open_account("tenant-1", EnforcementMode.ENFORCE, day(0))
+    snapshot = project_snapshot(account, None, day(0))
+    with pytest.raises(ConflictError):
+        await store.create_billing_account(account, snapshot, audit=recorded)
+    assert await store.get_billing_account("tenant-1") is None
+    assert await store.get_entitlement_snapshot("tenant-1", consistent=True) is None
+    assert (await store.list_billed_tenants(cursor=None, limit=5)).tenant_ids == ()
+
+    await store.create_billing_account(account, snapshot)
+    writes: tuple[Write[object], ...] = (
+        partial(store.save_billing_account, account, snapshot, expected_version=1, audit=recorded),
+        partial(
+            store.link_provider_customer,
+            "tenant-1",
+            PROVIDER,
+            "cus_1",
+            expected_version=1,
+            audit=recorded,
+        ),
+        partial(store.save_recount, "tenant-1", sites, read_version=1, counted=2, audit=recorded),
+    )
+    counter = await store.get_usage_counter("tenant-1", sites)
+    for write in writes:
+        with pytest.raises(ConflictError):
+            await write()
+        assert await store.get_billing_account("tenant-1") == account
+        assert await store.find_customer_tenant(PROVIDER, "cus_1") is None
+        assert await store.get_usage_counter("tenant-1", sites) == counter
+
+
+async def sms_save_never_writes_another_ledger(store: BillingStore) -> None:
+    farm = await _subscribed(store)
+    second = await _subscribed(store, tenant_id="tenant-2")
+    for held, period in ((farm, PERIOD), (farm, NEXT_PERIOD), (second, PERIOD)):
+        for name in ("r1", "r2"):
+            await _reserved(store, held, name, period)
+    expected = await _ledger(store, "r1")
+
+    for key in (
+        ("tenant-1", PERIOD, "r2"),
+        ("tenant-1", NEXT_PERIOD, "r1"),
+        ("tenant-2", PERIOD, "r1"),
+    ):
+        foreign = await store.get_sms_ledger(*key)
+        assert foreign is not None
+        assert foreign.period.version == expected.period.version
+        assert foreign.reservation.state is expected.reservation.state
+        with pytest.raises(ConflictError):
+            await store.save_sms_ledger(release_before_call(foreign), expected=expected)
+        assert await store.get_sms_ledger(*key) == foreign
+        if key[:2] != ("tenant-1", PERIOD):
+            mixed = replace(
+                release_before_call(foreign), reservation=release_before_call(expected).reservation
+            )
+            with pytest.raises(ConflictError):
+                await store.save_sms_ledger(mixed, expected=expected)
+            assert await store.get_sms_ledger(*key) == foreign
+
+
+async def sms_save_advances_the_period_by_one_version(store: BillingStore) -> None:
+    expected = await _reserved(store, await _subscribed(store), "r1")
+    released = release_before_call(expected)
+
+    for step in (0, 2):
+        version = expected.period.version + step
+        wrong = replace(released, period=released.period.model_copy(update={"version": version}))
+        with pytest.raises(ConflictError):
+            await store.save_sms_ledger(wrong, expected=expected)
+        assert await _ledger(store, "r1") == expected
+
+
+async def a_processed_receipt_is_final_in_a_race(store: BillingStore) -> None:
+    for number, order in enumerate(((0, 1), (1, 0))):
+        received = _receipt(PROVIDER).model_copy(update={"event_id": f"evt_{number}"})
+        processed = received.model_copy(update={"status": ProviderEventStatus.PROCESSED})
+        failed = received.model_copy(
+            update={"status": ProviderEventStatus.FAILED, "error_code": "retrieval_failed"}
+        )
+        assert await store.record_event_receipt(received)
+        both = (processed, failed)
+        writes = [partial(store.settle_event_receipt, both[index]) for index in order]
+        read = partial(store.get_event_receipt, PROVIDER, received.event_id)
+        winners = await _race(writes, read, exclusive=False)
+        assert await read() == (processed if order.index(0) in winners else failed)
+        await _outcome(partial(store.settle_event_receipt, processed))
+        assert await read() == processed
+        another = processed.model_copy(update={"reconciliation_version": 7})
+        await _outcome(partial(store.settle_event_receipt, another))
+        assert await read() == processed
+
+
+async def a_first_recount_does_not_lose_a_concurrent_change(store: BillingStore) -> None:
+    sites = QuotaDimension.SITES
+    for tenant_id, order in (("tenant-1", (0, 1)), ("tenant-2", (1, 0))):
+        both: tuple[Write[object], Write[object]] = (
+            partial(store.save_recount, tenant_id, sites, read_version=None, counted=5),
+            partial(store.change, tenant_id, sites, 1),
+        )
+        read = partial(store.get_usage_counter, tenant_id, sites)
+        winners = await _race([both[index] for index in order], read, exclusive=False)
+        counter = await store.get_usage_counter(tenant_id, sites)
+        assert counter is not None
+        if len(winners) == 2:
+            assert (counter.used, counter.initialized) == (6, True)
+        else:
+            assert counter.used == (5 if order.index(0) in winners else 1)
+
+
+async def _save_and_reservation_keep_the_totals(
+    store: BillingStore, target: SmsReservationState
+) -> None:
+    farm = await _subscribed(store)
+    before = STATES.RESERVED if target is STATES.RELEASED else STATES.PROVIDER_CALL_STARTED
+    for held, reserved, first in (("r1", "r2", 0), ("r3", "r4", 1)):
+        current = await _in_state(store, farm, held, before)
+        moved = SAVED_TRANSITIONS[target](current)
+        writes: list[Write[object]] = [
+            partial(store.save_sms_ledger, moved, expected=current),
+            partial(_attempt, store, farm, reserved),
+        ]
+        winners = await _race_on_one_period(store, [writes[first], writes[1 - first]])
+        state = (await _ledger(store, held)).reservation.state
+        assert state is (target if first in winners else before)
+        await _assert_totals_match_the_ledgers(store, ("r1", "r2", "r3", "r4"))
+
+
+async def sms_concurrent_release_and_reservation_keep_the_totals(store: BillingStore) -> None:
+    await _save_and_reservation_keep_the_totals(store, STATES.RELEASED)
+
+
+async def sms_concurrent_acceptance_and_reservation_keep_the_totals(store: BillingStore) -> None:
+    await _save_and_reservation_keep_the_totals(store, STATES.ACCEPTED)
+
+
+async def sms_concurrent_ambiguity_and_reservation_keep_the_totals(store: BillingStore) -> None:
+    await _save_and_reservation_keep_the_totals(store, STATES.AMBIGUOUS)
+
+
+async def sms_concurrent_uncharged_call_and_reservation_keep_the_totals(
+    store: BillingStore,
+) -> None:
+    await _save_and_reservation_keep_the_totals(store, STATES.NOT_CHARGED)
+
+
+async def sms_concurrent_denied_start_and_reservation_keep_the_totals(
+    store: BillingStore,
+) -> None:
+    opened = await _opened(store)
+    trial = opened.model_copy(update={"plan_version_id": "farm@1"})
+    farm = await _moved(store, lambda _: trial)
+    reserve = partial(_attempt, store, farm, at=AFTER_THE_TRIAL)
+    for held, reserved, first in (("r1", "r2", 0), ("r3", "r4", 1)):
+        current = await reserve(held)
+        assert isinstance(current, SmsLedger)
+        writes: list[Write[object]] = [
+            partial(store.start_sms_call, current, farm, at=AT),
+            partial(reserve, reserved),
+        ]
+        winners = await _race_on_one_period(store, [writes[first], writes[1 - first]])
+        assert winners.get(first, SmsDenial.NOT_ENTITLED) is SmsDenial.NOT_ENTITLED
+        assert (await _ledger(store, held)).reservation == current.reservation
+        await _assert_totals_match_the_ledgers(store, ("r1", "r2", "r3", "r4"))
+
+
+BILLING_STORE_RACES: tuple[Callable[[BillingStore], Awaitable[None]], ...] = (
     sms_concurrent_reservations_stay_within_the_limit,
-    sms_plan_change_applies_inside_a_period,
-    sms_stale_plan_is_a_conflict,
-    sms_suspension_stops_the_start_of_a_reserved_call,
-    sms_general_save_cannot_start_a_call,
-    sms_write_loses_against_a_concurrent_one,
-    usage_counters_belong_to_one_tenant,
-    open_checkout_belongs_to_one_tenant,
-    sms_budget_belongs_to_one_tenant,
-    sms_budget_belongs_to_one_month,
     concurrent_account_creations_keep_one,
     concurrent_account_writes_keep_one,
     concurrent_links_give_a_customer_to_one_tenant,
@@ -1160,13 +1530,45 @@ BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = 
     sms_concurrent_reservations_of_one_identity_charge_once,
     sms_concurrent_starts_call_once,
     sms_release_and_start_do_not_both_apply,
+    sms_concurrent_start_and_reservation_keep_the_totals,
+    sms_concurrent_settlement_and_reservation_keep_the_totals,
+    sms_realigning_denial_and_start_keep_the_totals,
+    a_processed_receipt_is_final_in_a_race,
+    a_first_recount_does_not_lose_a_concurrent_change,
+    sms_concurrent_release_and_reservation_keep_the_totals,
+    sms_concurrent_acceptance_and_reservation_keep_the_totals,
+    sms_concurrent_ambiguity_and_reservation_keep_the_totals,
+    sms_concurrent_uncharged_call_and_reservation_keep_the_totals,
+    sms_concurrent_denied_start_and_reservation_keep_the_totals,
+)
+
+BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = (
+    account_is_created_once_with_its_snapshot,
+    account_write_requires_the_version_it_read,
+    provider_customer_is_linked_once,
+    registry_lists_every_billed_tenant_in_pages,
+    recount_requires_the_version_it_read,
+    recount_creates_a_counter_that_does_not_exist,
+    new_tenant_has_every_counter_at_zero,
+    event_receipt_is_recorded_once,
+    contract_plan_is_written_once,
+    only_one_checkout_is_open,
+    sms_reservation_identity_is_spent_once,
+    sms_released_identity_is_not_reserved_again,
+    sms_budget_is_never_oversubscribed,
+    sms_plan_change_applies_inside_a_period,
+    sms_stale_plan_is_a_conflict,
+    sms_suspension_stops_the_start_of_a_reserved_call,
+    sms_general_save_cannot_start_a_call,
+    sms_write_loses_against_a_concurrent_one,
+    usage_counters_belong_to_one_tenant,
+    open_checkout_belongs_to_one_tenant,
+    sms_budget_belongs_to_one_tenant,
+    sms_budget_belongs_to_one_month,
     sms_general_save_follows_the_transition_table,
     sms_unchanged_state_cannot_change_the_amounts,
     sms_reservation_refuses_the_entitlements_of_another_tenant,
     sms_start_refuses_the_entitlements_of_another_tenant,
-    sms_concurrent_start_and_reservation_keep_the_totals,
-    sms_concurrent_settlement_and_reservation_keep_the_totals,
-    sms_realigning_denial_and_start_keep_the_totals,
     sms_reservation_identity_belongs_to_one_month,
     sms_reservation_refuses_a_country_that_is_not_ready,
     sms_reservation_refuses_a_price_above_the_cap,
@@ -1176,6 +1578,20 @@ BILLING_STORE_CONTRACT: tuple[Callable[[BillingStore], Awaitable[None]], ...] = 
     event_receipt_belongs_to_one_provider,
     failed_event_receipt_can_be_processed_and_is_then_final,
     provider_customer_belongs_to_one_provider,
+    a_new_account_has_no_provider_customer,
+    an_account_is_created_with_its_own_snapshot,
+    an_account_is_saved_with_its_own_snapshot,
+    an_account_save_keeps_the_provider_customer,
+    a_snapshot_version_names_one_content,
+    an_account_creation_is_audited_with_its_write,
+    an_account_save_is_audited_with_its_write,
+    a_customer_link_is_audited_with_its_write,
+    a_recount_is_audited_with_its_write,
+    a_write_with_a_recorded_event_changes_nothing,
+    an_audit_record_is_identified_by_tenant_instant_and_event,
+    sms_save_never_writes_another_ledger,
+    sms_save_advances_the_period_by_one_version,
+    *BILLING_STORE_RACES,
 )
 
 

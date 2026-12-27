@@ -43,7 +43,9 @@ def test_a_terminator_at_column_0_ends_a_definition(terminator: str) -> None:
     assert module.value("A") is True
 
 
-@pytest.mark.parametrize("name", ["BillingConvergence", "QuotaCounter", "SmsBudget"])
+@pytest.mark.parametrize(
+    "name", ["BillingConvergence", "ConflictRetry", "QuotaCounter", "SmsBudget"]
+)
 def test_the_specs_load(name: str) -> None:
     path = FORMAL / f"{name}.tla"
 

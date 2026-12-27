@@ -11,6 +11,7 @@ from limnopulse_core.domain.billing import (
     ProviderEvidence,
     UsageCounter,
 )
+from limnopulse_core.domain.billing_audit import BillingAuditEvent
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.plans import EnterprisePlanVersion, PlanVersion
 from limnopulse_core.domain.sms_budget import (
@@ -88,7 +89,11 @@ class BillingAccountRepository(EntitlementReader, Protocol):
     async def get_billing_account(self, tenant_id: str) -> BillingAccount | None: ...
 
     async def create_billing_account(
-        self, account: BillingAccount, snapshot: EntitlementSnapshot
+        self,
+        account: BillingAccount,
+        snapshot: EntitlementSnapshot,
+        *,
+        audit: BillingAuditEvent | None = None,
     ) -> None: ...
 
     async def save_billing_account(
@@ -97,6 +102,7 @@ class BillingAccountRepository(EntitlementReader, Protocol):
         snapshot: EntitlementSnapshot,
         *,
         expected_version: int,
+        audit: BillingAuditEvent | None = None,
     ) -> BillingAccount: ...
 
 
@@ -113,6 +119,7 @@ class UsageCounterRepository(Protocol):
         *,
         read_version: int | None,
         counted: int,
+        audit: BillingAuditEvent | None = None,
     ) -> UsageCounter: ...
 
 
@@ -136,6 +143,7 @@ class ProviderCustomerDirectory(Protocol):
         provider_customer_id: str,
         *,
         expected_version: int,
+        audit: BillingAuditEvent | None = None,
     ) -> BillingAccount: ...
 
     async def find_customer_tenant(
