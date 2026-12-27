@@ -24,7 +24,15 @@ RAW_WRITES = frozenset(
     }
 )
 SENDERS = frozenset(
-    {"_update_item", "_commit", "_transact", "_advance", "_write_counted", "counted_write"}
+    {
+        "_update_item",
+        "_commit",
+        "_transact",
+        "_advance",
+        "_write_counted",
+        "counted_write",
+        "commit",
+    }
 )
 GO_WRITE = re.compile(
     r"\.(?:TransactWriteItems|PutItem|UpdateItem|DeleteItem|BatchWriteItem|ExecuteStatement"

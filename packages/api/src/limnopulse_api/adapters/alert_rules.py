@@ -315,6 +315,9 @@ class DynamoAlertRuleRepository:
                 changes=[self._change(existing, replaced)],
             )
         except Exception as exc:
+            current = (
+                self._get_rule(tenant_id, rule_id) if isinstance(exc, QuotaDeniedError) else None
+            )
             replay = self._replay_idempotency(
                 self._get_item(self.domain_table_name, idempotency_key_fields, consistent=True),
                 request_hash,
@@ -322,8 +325,8 @@ class DynamoAlertRuleRepository:
             )
             if replay is not None:
                 return replay
-            if isinstance(exc, QuotaDeniedError):
-                self._require_still_current(tenant_id, rule_id, expected_version)
+            if current is not None:
+                self._require_current(current, expected_version)
             self._raise_if_conflict(exc)
             raise
         return result
