@@ -150,8 +150,8 @@ class TenantReconciler:
         account = await self._store.get_billing_account(tenant_id)
         if account is None:
             return TenantOutcome(TenantResult.NO_ACCOUNT)
-        snapshot = await self._store.get_entitlement_snapshot(tenant_id, consistent=True)
         try:
+            snapshot = await self._store.get_entitlement_snapshot(tenant_id, consistent=True)
             evidence = await self._evidence(account)
         except Exception:
             await self._notices.withdraw(account, self._clock())

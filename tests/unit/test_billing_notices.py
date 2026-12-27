@@ -510,11 +510,21 @@ async def the_subscription_is_missing(scene: Scene) -> None:
     assert await scene.reconcile(31.1) is TenantResult.SUBSCRIPTION_MISSING
 
 
+async def the_snapshot_cannot_be_read(scene: Scene) -> None:
+    async def unreadable(*args: object, **options: object) -> None:
+        raise ValueError("the stored snapshot does not parse")
+
+    scene.world.store.get_entitlement_snapshot = unreadable  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="does not parse"):
+        await scene.reconcile(31.1)
+
+
 ENDS_WITHOUT_A_NOTICE = (
     the_provider_fails,
     the_evidence_is_too_old,
     the_evidence_is_superseded,
     the_subscription_is_missing,
+    the_snapshot_cannot_be_read,
 )
 
 
