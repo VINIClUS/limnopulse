@@ -2,8 +2,10 @@ import ast
 import hashlib
 import importlib
 import re
+import sys
 from collections.abc import Iterable
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -162,6 +164,13 @@ def go_fault(path: Path, function: str) -> str | None:
     return "can be skipped" if re.search(r"\bt\.Skip", body[1]) else None
 
 
+def module_of(path: Path) -> ModuleType:
+    collected = sys.modules.get(path.stem)
+    if collected is not None and collected.__file__ == str(path):
+        return collected
+    return importlib.import_module(".".join(path.relative_to(ROOT).with_suffix("").parts))
+
+
 def python_fault(path: Path, function: str, case: str) -> str | None:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = _top_level_tests(tree).get(function)
@@ -177,7 +186,7 @@ def python_fault(path: Path, function: str, case: str) -> str | None:
     ):
         return "is in a module that can be skipped"
     if case:
-        module = importlib.import_module(".".join(path.relative_to(ROOT).with_suffix("").parts))
+        module = module_of(path)
         if case not in cases_of(getattr(module, function)):
             return "has lost its case"
     return None
@@ -296,6 +305,17 @@ def test_a_proof_that_can_be_skipped_is_reported(source: str, tmp_path: Path) ->
 
     fault = python_fault(path, "test_rule", "")
     assert fault is not None and "can be skipped" in fault
+
+
+def test_a_module_that_pytest_collected_is_not_imported_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "test_collected_proof.py"
+    collected = ModuleType(path.stem)
+    collected.__file__ = str(path)
+    monkeypatch.setitem(sys.modules, path.stem, collected)
+
+    assert module_of(path) is collected
 
 
 def test_a_go_proof_that_can_be_skipped_is_reported(tmp_path: Path) -> None:
