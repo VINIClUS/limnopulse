@@ -383,13 +383,22 @@ class DynamoBillingRepository(DynamoV2RepositoryBase):
     ) -> BillingAccount:
         _require_pair(account, snapshot)
         saved = account.model_copy(update={"version": expected_version + 1})
-        await self._commit(
-            [
-                {"Put": self._account_put(saved, expected_version)},
-                {"Put": self._snapshot_put(snapshot)},
-                *self._audit_actions(account.tenant_id, audit),
-            ]
-        )
+        actions = [
+            {"Put": self._account_put(saved, expected_version)},
+            {"Put": self._snapshot_put(snapshot)},
+            *self._audit_actions(account.tenant_id, audit),
+        ]
+        try:
+            await self._commit(actions)
+        except DynamoConditionalConflict:
+            stored = await self.get_billing_account(account.tenant_id)
+            if (
+                stored is not None
+                and stored.version == expected_version
+                and stored.provider_customer_id != account.provider_customer_id
+            ):
+                raise ValueError("a save does not change the provider customer") from None
+            raise
         return saved
 
     async def link_provider_customer(
@@ -401,6 +410,7 @@ class DynamoBillingRepository(DynamoV2RepositoryBase):
         expected_version: int,
         audit: BillingAuditEvent | None = None,
     ) -> BillingAccount:
+        audit_actions = self._audit_actions(tenant_id, audit)
         account = await self.get_billing_account(tenant_id)
         if account is None or account.version != expected_version:
             raise ConflictError("the billing account changed")
@@ -434,7 +444,7 @@ class DynamoBillingRepository(DynamoV2RepositoryBase):
                     )
                 },
                 {"Put": self.put_new_request(lookup)},
-                *self._audit_actions(tenant_id, audit),
+                *audit_actions,
             ]
         )
         return linked

@@ -66,10 +66,10 @@ from limnopulse_core.domain.sms_budget import (
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
 from limnopulse_core.repositories.billing import OpenCheckout
+from tests.support.billing_contract_kits import audit_event
 from tests.support.billing_dynamo_kits import (
     PERIOD,
     DynamoWorld,
-    audit_event,
     subscribed,
 )
 from tests.support.billing_strategies import TENANT, day, days
@@ -666,62 +666,11 @@ async def test_a_billing_write_survives_a_conflict_and_reports_a_lasting_one() -
     assert await store.get_usage_counter(TENANT, QuotaDimension.SITES) is None
 
 
-@pytest.mark.asyncio
-async def test_an_account_write_refuses_a_snapshot_or_a_customer_that_is_not_its_own() -> None:
-    store = _world().store()
-    other = SNAPSHOT.model_copy(update={"plan_version_id": "farm@1"})
-    with pytest.raises(ValueError):
-        await store.create_billing_account(ACCOUNT, other)
-    await store.create_billing_account(ACCOUNT, SNAPSHOT)
-    customer = ACCOUNT.model_copy(update={"provider_customer_id": "cus_9"})
-    with pytest.raises(ConflictError):
-        await store.save_billing_account(customer, SNAPSHOT, expected_version=1)
-    linked = await store.link_provider_customer(TENANT, "provider", "cus_1", expected_version=1)
-    with pytest.raises(ConflictError):
-        await store.save_billing_account(ACCOUNT, SNAPSHOT, expected_version=2)
-    assert (await store.save_billing_account(linked, SNAPSHOT, expected_version=2)).version == 3
-
-
-STOPPED = BillingFacts(
-    basis=BillingBasis.TRIAL,
-    trial_started_at=day(0),
-    stopped_at=day(1),
-    stop_kind=StopKind.SUSPENDED,
-)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("change", [{"tenant_id": "tenant-2"}, {"facts": STOPPED}])
-async def test_an_account_is_only_written_with_its_own_snapshot(change: dict[str, object]) -> None:
-    store = _world().store()
-    wrong = SNAPSHOT.model_copy(update={"snapshot_version": 5, **change})
-
-    with pytest.raises(ValueError, match="does not describe"):
-        await store.create_billing_account(ACCOUNT, wrong)
-    assert await store.get_billing_account(TENANT) is None
-
-    await store.create_billing_account(ACCOUNT, SNAPSHOT)
-    with pytest.raises(ValueError, match="does not describe"):
-        await store.save_billing_account(ACCOUNT, wrong, expected_version=1)
-    assert await store.get_billing_account(TENANT) == ACCOUNT
-    assert await store.get_entitlement_snapshot(TENANT, consistent=True) == SNAPSHOT
-    assert await store.get_entitlement_snapshot("tenant-2", consistent=True) is None
-
-
-@pytest.mark.asyncio
-async def test_a_new_account_has_no_provider_customer() -> None:
-    store = _world().store()
+def test_a_new_account_is_linked_only_through_its_own_write() -> None:
     linked = ACCOUNT.model_copy(update={"provider_customer_id": "cus_1"})
 
     with pytest.raises(ValueError, match="provider customer"):
-        store.new_account_actions(linked, SNAPSHOT)
-    with pytest.raises(ValueError, match="provider customer"):
-        await store.create_billing_account(linked, SNAPSHOT)
-
-    assert await store.get_billing_account(TENANT) is None
-    await store.create_billing_account(ACCOUNT, SNAPSHOT)
-    await store.link_provider_customer(TENANT, "provider", "cus_1", expected_version=1)
-    assert await store.find_customer_tenant("provider", "cus_1") == TENANT
+        _world().store().new_account_actions(linked, SNAPSHOT)
 
 
 AUDIT_STATES = (

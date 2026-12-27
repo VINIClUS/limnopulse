@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -29,12 +29,6 @@ from limnopulse_core.domain.billing import (
     open_account,
     project_snapshot,
 )
-from limnopulse_core.domain.billing_audit import (
-    BillingAuditActor,
-    BillingAuditEvent,
-    BillingAuditResource,
-    new_billing_audit_event_id,
-)
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.sms_budget import (
     SmsBudgetPeriod,
@@ -49,6 +43,7 @@ from limnopulse_core.domain.sms_budget import (
     settle_cost,
 )
 from limnopulse_core.domain.v2_common import QuotaDimension
+from tests.support.billing_contract_kits import audit_event
 from tests.support.billing_dynamo_subject import DynamoBillingStore
 from tests.support.billing_strategies import TENANT, day
 
@@ -167,14 +162,6 @@ class DynamoWorld:
             client or self.client, domain_table=self.domain_table, audit_table=self.audit_table
         )
 
-    def audit_rows(self, tenant_id: str = TENANT) -> list[dict[str, Any]]:
-        reader = DynamoBillingStore(
-            self.client, domain_table=self.audit_table, audit_table=self.audit_table
-        )
-        return reader.query_prefix_sync(
-            f"TENANT#{tenant_id}#MONTH#2027-01", "2027", consistent=True
-        )
-
 
 def _run(write: Callable[[], Awaitable[object]]) -> Callable[[], None]:
     async def commit() -> None:
@@ -222,24 +209,6 @@ async def downgrade(store: DynamoBillingStore) -> None:
     account = await store.get_billing_account(TENANT)
     assert account is not None
     await _save(store, assign_plan(account, "starter@1", day(1)), account.version)
-
-
-def audit_event(**changes: object) -> BillingAuditEvent:
-    values: dict[str, object] = {
-        "event_id": new_billing_audit_event_id(),
-        "tenant_id": TENANT,
-        "actor_type": BillingAuditActor.WORKER,
-        "actor_id": "billing-worker",
-        "action": "billing.status_changed",
-        "source": "reconciliation",
-        "resource_type": BillingAuditResource.ACCOUNT,
-        "resource_id": TENANT,
-        "before_status": "restricted",
-        "after_status": "suspended",
-        "provider_evidence": ("sub_1", "in_1"),
-        "occurred_at": day(1),
-    }
-    return BillingAuditEvent.model_validate({**values, **changes})
 
 
 def _device_put(store: DynamoBillingStore, number: int) -> dict[str, Any]:
@@ -363,57 +332,14 @@ async def a_recount_refuses_a_replace_between_its_pages(world: DynamoWorld) -> N
     assert await _device_usage(outside) == (5, True, 5)
 
 
-async def a_stale_snapshot_version_is_not_reused(world: DynamoWorld) -> None:
+async def an_audit_row_expires_after_ninety_days(world: DynamoWorld) -> None:
     store = world.store()
-    farm = await subscribed(store)
-    await downgrade(store)
-    account = await store.get_billing_account(TENANT)
-    assert account is not None
-    for plan, at in (("pro@1", day(2)), ("pro@1", day(1)), ("starter@1", day(2))):
-        moved = assign_plan(account, plan, at)
-        projected = project_snapshot(moved, farm.snapshot, day(2))
-        assert projected.snapshot_version == 2
-        with pytest.raises(ConflictError):
-            await store.save_billing_account(moved, projected, expected_version=account.version)
-    assert await store.get_billing_account(TENANT) == account
-    stored = (await entitlements(store)).snapshot
-    touched = account.model_copy(update={"updated_at": day(3)})
-    await store.save_billing_account(touched, stored, expected_version=account.version)
-    assert (await entitlements(store)).snapshot == stored
-
-
-async def the_audit_event_is_written_with_the_change_or_not_at_all(world: DynamoWorld) -> None:
-    store = world.store()
-    account = assign_plan(open_account(TENANT, EnforcementMode.ENFORCE, day(0)), "farm@1", day(0))
+    account = open_account(TENANT, EnforcementMode.ENFORCE, day(0))
     snapshot = project_snapshot(account, None, day(0))
-    created, saved, linked = audit_event(), audit_event(), audit_event()
-    recounted = audit_event(
-        action="billing.usage_recounted",
-        resource_type=BillingAuditResource.USAGE_COUNTER,
-        resource_id="sites",
-        before_status="-1",
-        after_status="2",
-    )
-    await store.create_billing_account(account, snapshot, audit=created)
-    with pytest.raises(ConflictError):
-        await store.create_billing_account(account, snapshot, audit=audit_event())
-    with pytest.raises(ConflictError):
-        await store.save_billing_account(account, snapshot, expected_version=7, audit=audit_event())
-    assert [row["event_id"] for row in world.audit_rows()] == [created.event_id]
-    await store.save_billing_account(account, snapshot, expected_version=1, audit=saved)
-    await store.save_recount(
-        TENANT, QuotaDimension.SITES, read_version=None, counted=2, audit=recounted
-    )
-    await store.link_provider_customer(
-        TENANT, "provider", "cus_1", expected_version=2, audit=linked
-    )
+    await store.create_billing_account(account, snapshot, audit=audit_event())
 
-    rows = {row["event_id"]: row for row in world.audit_rows()}
-    assert set(rows) == {event.event_id for event in (created, saved, recounted, linked)}
-    assert rows[recounted.event_id]["resource_type"] == "usage_counter"
-    retained_until = int((day(1) + timedelta(days=90)).timestamp())
-    assert all(row["expires_at"] == retained_until for row in rows.values())
-    assert all(row["provider_evidence"] == ["sub_1", "in_1"] for row in rows.values())
+    (row,) = store.audit_rows(TENANT)
+    assert row["expires_at"] == int((day(1) + timedelta(days=90)).timestamp())
 
 
 async def _reserved(
@@ -526,39 +452,6 @@ async def a_duplicate_reservation_is_counted_once(world: DynamoWorld) -> None:
     period = await outside.get_sms_budget_period(TENANT, PERIOD)
     assert period is not None
     assert (period.calls_reserved, period.monetary_reserved_minor, period.version) == (2, 10, 3)
-
-
-async def a_save_never_writes_another_ledger(world: DynamoWorld) -> None:
-    store = world.store()
-    farm = await subscribed(store)
-    other = await subscribed(store, tenant_id="tenant-2")
-    for held, period in ((farm, PERIOD), (farm, "2027-02"), (other, PERIOD)):
-        for name in ("r1", "r2"):
-            await _reserved(store, held, name, period)
-    expected = await store.get_sms_ledger(TENANT, PERIOD, "r1")
-    assert expected is not None
-
-    for key in ((TENANT, PERIOD, "r2"), (TENANT, "2027-02", "r1"), ("tenant-2", PERIOD, "r1")):
-        foreign = await store.get_sms_ledger(*key)
-        assert foreign is not None
-        assert foreign.period.version == expected.period.version
-        assert foreign.reservation.state is expected.reservation.state
-        with pytest.raises(ConflictError):
-            await store.save_sms_ledger(release_before_call(foreign), expected=expected)
-        assert await store.get_sms_ledger(*key) == foreign
-
-
-async def a_save_advances_the_period_by_one_version(world: DynamoWorld) -> None:
-    store = world.store()
-    expected = await _reserved(store, await subscribed(store), "r1")
-    released = release_before_call(expected)
-
-    for step in (0, 2):
-        version = expected.period.version + step
-        wrong = replace(released, period=released.period.model_copy(update={"version": version}))
-        with pytest.raises(ConflictError):
-            await store.save_sms_ledger(wrong, expected=expected)
-        assert await store.get_sms_ledger(TENANT, PERIOD, "r1") == expected
 
 
 async def a_denial_that_realigns_loses_against_a_release(world: DynamoWorld) -> None:
@@ -697,16 +590,13 @@ DYNAMO_BILLING_CONTRACT: tuple[Callable[[DynamoWorld], Awaitable[None]], ...] = 
     a_repeated_seed_keeps_the_counters,
     a_create_loses_against_an_entitlement_change,
     a_recount_refuses_a_replace_between_its_pages,
-    a_stale_snapshot_version_is_not_reused,
-    the_audit_event_is_written_with_the_change_or_not_at_all,
+    an_audit_row_expires_after_ninety_days,
     sms_writes_check_the_snapshot_in_their_transaction,
     a_reservation_loses_against_a_suspension,
     a_reservation_loses_against_a_downgrade,
     a_start_loses_against_a_suspension,
     a_start_loses_against_a_downgrade,
     a_duplicate_reservation_is_counted_once,
-    a_save_never_writes_another_ledger,
-    a_save_advances_the_period_by_one_version,
     a_denial_that_realigns_loses_against_a_release,
     a_stale_denial_is_a_conflict,
     every_sms_vector_holds_on_the_store,

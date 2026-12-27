@@ -16,6 +16,7 @@ from limnopulse_core.domain.billing import (
     new_usage_counters,
     recount_usage,
 )
+from limnopulse_core.domain.billing_audit import BillingAuditEvent
 from limnopulse_core.domain.entitlement_decisions import TenantEntitlements
 from limnopulse_core.domain.plans import (
     EnterprisePlanVersion,
@@ -58,6 +59,7 @@ class InMemoryBillingStore:
     checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
     sms_periods: dict[tuple[str, str], SmsBudgetPeriod] = field(default_factory=dict)
     sms_reservations: dict[tuple[str, str, str], SmsReservation] = field(default_factory=dict)
+    audits: dict[str, BillingAuditEvent] = field(default_factory=dict)
 
     async def get_entitlement_snapshot(
         self, tenant_id: str, *, consistent: bool = False
@@ -68,23 +70,47 @@ class InMemoryBillingStore:
         return self.accounts.get(tenant_id)
 
     async def create_billing_account(
-        self, account: BillingAccount, snapshot: EntitlementSnapshot
+        self,
+        account: BillingAccount,
+        snapshot: EntitlementSnapshot,
+        *,
+        audit: BillingAuditEvent | None = None,
     ) -> None:
+        self._require_new_account(account)
+        self._require_pair(account, snapshot)
+        self._require_audit(account.tenant_id, audit)
         await asyncio.sleep(0)
         if account.tenant_id in self.accounts:
             raise ConflictError("the tenant already has a billing account")
+        self._require_new_event(audit)
         self.accounts[account.tenant_id] = account
         self.snapshots[account.tenant_id] = snapshot
+        self._record(audit)
 
     async def save_billing_account(
-        self, account: BillingAccount, snapshot: EntitlementSnapshot, *, expected_version: int
+        self,
+        account: BillingAccount,
+        snapshot: EntitlementSnapshot,
+        *,
+        expected_version: int,
+        audit: BillingAuditEvent | None = None,
     ) -> BillingAccount:
+        self._require_pair(account, snapshot)
+        self._require_audit(account.tenant_id, audit)
         await asyncio.sleep(0)
-        self._require_version(account.tenant_id, expected_version)
+        self._require_same_customer(
+            self._require_version(account.tenant_id, expected_version), account
+        )
+        self._require_new_snapshot_version(snapshot)
+        self._require_new_event(audit)
         saved = account.model_copy(update={"version": expected_version + 1})
         self.accounts[account.tenant_id] = saved
         self.snapshots[account.tenant_id] = snapshot
+        self._record(audit)
         return saved
+
+    async def audit_events(self, tenant_id: str) -> tuple[BillingAuditEvent, ...]:
+        return tuple(event for event in self.audits.values() if event.tenant_id == tenant_id)
 
     async def get_usage_counter(
         self, tenant_id: str, dimension: QuotaDimension
@@ -98,12 +124,17 @@ class InMemoryBillingStore:
         *,
         read_version: int | None,
         counted: int,
+        audit: BillingAuditEvent | None = None,
     ) -> UsageCounter:
+        self._require_audit(tenant_id, audit)
         await asyncio.sleep(0)
         key = (tenant_id, dimension)
-        self.counters[key] = recount_usage(
+        recounted = recount_usage(
             self.counters.get(key), tenant_id, dimension, read_version=read_version, counted=counted
         )
+        self._require_new_event(audit)
+        self.counters[key] = recounted
+        self._record(audit)
         return self.counters[key]
 
     def seed_new_tenant(self, tenant_id: str) -> None:
@@ -124,6 +155,7 @@ class InMemoryBillingStore:
         return True
 
     async def settle_event_receipt(self, receipt: ExternalProviderEventReceipt) -> None:
+        await asyncio.sleep(0)
         key = (receipt.provider, receipt.event_id)
         stored = self.receipts.get(key)
         if stored is None:
@@ -138,17 +170,26 @@ class InMemoryBillingStore:
         return self.receipts.get((provider, event_id))
 
     async def link_provider_customer(
-        self, tenant_id: str, provider: str, provider_customer_id: str, *, expected_version: int
+        self,
+        tenant_id: str,
+        provider: str,
+        provider_customer_id: str,
+        *,
+        expected_version: int,
+        audit: BillingAuditEvent | None = None,
     ) -> BillingAccount:
+        self._require_audit(tenant_id, audit)
         await asyncio.sleep(0)
         account = self._require_version(tenant_id, expected_version)
         key = (provider, provider_customer_id)
         if account.provider_customer_id is not None or key in self.customers:
             raise ConflictError("the tenant or the provider customer is already linked")
+        self._require_new_event(audit)
         self.customers[key] = tenant_id
         self.accounts[tenant_id] = account.model_copy(
             update={"provider_customer_id": provider_customer_id, "version": expected_version + 1}
         )
+        self._record(audit)
         return self.accounts[tenant_id]
 
     async def find_customer_tenant(self, provider: str, provider_customer_id: str) -> str | None:
@@ -237,7 +278,8 @@ class InMemoryBillingStore:
         current, target = expected.reservation.state, ledger.reservation.state
         listed = SMS_RESERVATION_TRANSITIONS.get(current, frozenset())
         saved = listed - {SmsReservationState.PROVIDER_CALL_STARTED}
-        allowed = ledger == expected if target is current else target in saved
+        advanced = ledger.period.version == expected.period.version + 1
+        allowed = ledger == expected if target is current else target in saved and advanced
         if not allowed or _identity(ledger) != _identity(expected):
             raise ConflictError("a general save does not make this change")
         self._store_sms(ledger)
@@ -268,6 +310,38 @@ class InMemoryBillingStore:
         owner = (ledger.period.tenant_id, ledger.period.period)
         self.sms_periods[owner] = ledger.period
         self.sms_reservations[(*owner, ledger.reservation.reservation_id)] = ledger.reservation
+
+    def _require_new_account(self, account: BillingAccount) -> None:
+        if account.provider_customer_id is not None:
+            raise ValueError("a new account has no provider customer")
+
+    def _require_pair(self, account: BillingAccount, snapshot: EntitlementSnapshot) -> None:
+        described = (snapshot.tenant_id, snapshot.plan_version_id, snapshot.facts)
+        if (account.tenant_id, account.plan_version_id, account.facts) != described:
+            raise ValueError("the entitlement snapshot does not describe the billing account")
+
+    def _require_same_customer(self, stored: BillingAccount, account: BillingAccount) -> None:
+        if stored.provider_customer_id != account.provider_customer_id:
+            raise ValueError("a save does not change the provider customer")
+
+    def _require_new_snapshot_version(self, snapshot: EntitlementSnapshot) -> None:
+        stored = self.snapshots.get(snapshot.tenant_id, snapshot)
+        same = (stored.plan_version_id, stored.facts) == (snapshot.plan_version_id, snapshot.facts)
+        newer = snapshot.snapshot_version > stored.snapshot_version
+        if not newer and not (same and snapshot.snapshot_version == stored.snapshot_version):
+            raise ConflictError("the entitlement snapshot changed")
+
+    def _require_audit(self, tenant_id: str, audit: BillingAuditEvent | None) -> None:
+        if audit is not None and audit.tenant_id != tenant_id:
+            raise ValueError("the audit event belongs to another tenant")
+
+    def _require_new_event(self, audit: BillingAuditEvent | None) -> None:
+        if audit is not None and audit.event_id in self.audits:
+            raise ConflictError("the audit event is already recorded")
+
+    def _record(self, audit: BillingAuditEvent | None) -> None:
+        if audit is not None:
+            self.audits[audit.event_id] = audit
 
     def _require_version(self, tenant_id: str, expected_version: int) -> BillingAccount:
         account = self.accounts.get(tenant_id)
