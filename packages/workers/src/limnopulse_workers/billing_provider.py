@@ -52,6 +52,9 @@ def configured_provider(
     if not api_version_matches():
         raise ProviderRefused("the SDK does not speak the pinned API version")
     chosen = _parsed(MODE_SETTING, lambda: StripeMode(given[MODE_SETTING]))
+    livemode = chosen is StripeMode.LIVE
+    if livemode is not (app_env == PRODUCTION):
+        raise ProviderRefused(f"{MODE_SETTING} does not belong to this environment")
     prices = _parsed(PRICES_SETTING, lambda: parse_price_catalog(given[PRICES_SETTING]))
     if not prices.prices:
         raise ProviderRefused(f"{PRICES_SETTING} has no price")
@@ -59,9 +62,6 @@ def configured_provider(
         KEY_SETTING,
         lambda: StripeBillingConfig(mode=chosen, secret_key=given[KEY_SETTING], prices=prices),
     )
-    livemode = chosen is StripeMode.LIVE
-    if livemode is not (app_env == PRODUCTION):
-        raise ProviderRefused(f"{MODE_SETTING} does not belong to this environment")
     return ConfiguredProvider(StripeBillingProvider(config), livemode)
 
 

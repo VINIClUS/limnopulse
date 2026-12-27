@@ -112,6 +112,8 @@ NAMED = {
     ),
     "prices-empty": (("test", TEST_KEY, "[]", "local"), {"BILLING_PRICE_CATALOG"}),
     "mode-of-another-environment": (("test", TEST_KEY, CATALOG, "prod"), {"STRIPE_MODE"}),
+    "test-mode-with-the-key-of-production": (("test", LIVE_KEY, CATALOG, "prod"), {"STRIPE_MODE"}),
+    "live-mode-with-the-key-of-local": (("live", TEST_KEY, CATALOG, "local"), {"STRIPE_MODE"}),
 }
 
 

@@ -73,6 +73,8 @@ def _configured(settings: Settings) -> ComposedBilling | None:
     if not api_version_matches():
         raise StripeRefused("the SDK does not speak the pinned API version")
     chosen = _parsed("STRIPE_MODE", lambda: StripeMode(mode))
+    if (chosen is StripeMode.LIVE) is not (settings.app_env == PRODUCTION):
+        raise StripeRefused("STRIPE_MODE does not belong to this environment")
     prices = _parsed("BILLING_PRICE_CATALOG", lambda: parse_price_catalog(catalog))
     unsigned = _parsed(
         "STRIPE_SECRET_KEY",
@@ -88,8 +90,6 @@ def _configured(settings: Settings) -> ComposedBilling | None:
         ),
     )
     origin = _parsed("BILLING_WEB_BASE_URL", lambda: _web_origin(web_base_url))
-    if (config.mode is StripeMode.LIVE) is not (settings.app_env == PRODUCTION):
-        raise StripeRefused("STRIPE_MODE does not belong to this environment")
     offers = tuple(
         BillingOffer(price.plan_version_id, price.interval, price.currency)
         for price in prices.prices

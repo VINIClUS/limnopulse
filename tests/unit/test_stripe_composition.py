@@ -171,6 +171,19 @@ def test_production_accepts_only_live_keys(caplog: pytest.LogCaptureFixture) -> 
     ]
     live = {"stripe_mode": "live", "stripe_secret_key": "sk_live_private"}
     assert compose_billing(_settings(**prod, **live)) is not None
+    caplog.clear()
+    assert compose_billing(_settings(**prod, stripe_secret_key="sk_live_private")) is None
+    assert _errors(caplog) == [
+        "billing provider is off: STRIPE_MODE does not belong to this environment"
+    ]
+    caplog.clear()
+    assert compose_billing(_settings(stripe_mode="live")) is None
+    assert _errors(caplog) == [
+        "billing provider is off: STRIPE_MODE does not belong to this environment"
+    ]
+    caplog.clear()
+    assert compose_billing(_settings(stripe_secret_key="sk_live_private")) is None
+    assert _errors(caplog) == ["billing provider is off: STRIPE_SECRET_KEY is invalid (ValueError)"]
 
 
 def test_an_sdk_with_another_version_is_off_and_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
