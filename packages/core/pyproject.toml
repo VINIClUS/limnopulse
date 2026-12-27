@@ -14,5 +14,6 @@ dependencies = [
   "cryptography>=42",
   "influxdb-client>=1.49",
   "pydantic>=2.8",
+  "stripe>=17.2.0",
   "urllib3>=2",
 ]

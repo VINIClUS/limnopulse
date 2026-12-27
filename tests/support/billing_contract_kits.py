@@ -7,7 +7,13 @@ from typing import Protocol
 
 import pytest
 
-from limnopulse_core.core.errors import AuthError, ConflictError, NotFoundError
+from limnopulse_core.core.errors import (
+    AuthError,
+    BillingProviderError,
+    BillingProviderErrorCode,
+    ConflictError,
+    NotFoundError,
+)
 from limnopulse_core.domain.billing import (
     COUNTED_DIMENSIONS,
     BillingAccount,
@@ -57,6 +63,7 @@ from limnopulse_core.repositories.billing import (
     BillingAccountRepository,
     BillingProvider,
     CheckoutRequest,
+    CheckoutState,
     OpenCheckout,
     OpenCheckoutRepository,
     PlanChangeRequest,
@@ -1612,6 +1619,8 @@ class ProviderSubject(Protocol):
 
     async def checkout_is_expired(self, session_id: str) -> bool: ...
 
+    async def complete_checkout(self, session_id: str) -> None: ...
+
     async def scheduled_plan_change(
         self, provider_subscription_id: str
     ) -> PlanChangeRequest | None: ...
@@ -1699,20 +1708,18 @@ async def evidence_reports_the_paid_subscription_and_its_invoices(
 
     assert seeded.invoices
     assert all(invoice.settled_at is not None for invoice in seeded.invoices)
-    assert seen.subscriptions == (seeded,)
+    assert _ordered(seen.subscriptions) == _ordered([seeded])
     assert seen.live_paid_subscriptions == 1
 
 
 async def plan_change_is_previewed_and_then_scheduled(subject: ProviderSubject) -> None:
     customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
     seeded = await subject.seed_paid_subscription(customer)
-    change = PlanChangeRequest(
-        customer, seeded.subscription_id, "starter@1", day(0) + timedelta(days=30)
-    )
+    change = PlanChangeRequest(customer, seeded.subscription_id, "starter@1", _period_end(seeded))
     preview = await subject.provider.preview_plan_change(change)
 
     assert preview.effective_at == change.effective_at
-    assert preview.amount_due_minor >= 0
+    assert preview.amount_due_minor > 0
     assert preview.currency in BillingCurrency
     assert await subject.scheduled_plan_change(seeded.subscription_id) is None
     await subject.provider.schedule_plan_change(change, idempotency_key="c1")
@@ -1836,7 +1843,15 @@ def _every_history(now: datetime) -> tuple[SubscriptionFacts, ...]:
     closed = _wanted(
         "closed",
         _wanted_paid("closed", 0, ago(85)),
-        _wanted_invoice("closed", 1, InvoiceState.VOID, ago(55), failed=True, settled_at=ago(45)),
+        _wanted_invoice(
+            "closed",
+            1,
+            InvoiceState.VOID,
+            ago(55),
+            failed=True,
+            due_at=ago(50),
+            settled_at=ago(45),
+        ),
         _wanted_invoice("closed", 2, InvoiceState.UNCOLLECTIBLE, ago(25), failed=True),
         created_at=ago(85),
     )
@@ -1854,7 +1869,32 @@ def _every_history(now: datetime) -> tuple[SubscriptionFacts, ...]:
             "interval": BillingInterval.YEAR,
         }
     )
-    return (_retrying(now), settling, overdue, closed, yearly, *ended)
+    retried = _wanted(
+        "retried",
+        _wanted_paid("retried", 0, ago(36)),
+        _wanted_invoice("retried", 1, InvoiceState.OPEN, ago(6), failed=True, settling=True),
+        created_at=ago(36),
+    )
+    late = _wanted(
+        "late",
+        _wanted_paid("late", 0, ago(37)),
+        _wanted_invoice("late", 1, InvoiceState.OPEN, ago(7), settling=True, due_at=ago(2)),
+        created_at=ago(37),
+    )
+    pending = _wanted(
+        "pending",
+        _wanted_invoice("pending", 0, InvoiceState.OPEN, ago(1), settling=True),
+        created_at=ago(1),
+    )
+    long = _wanted(
+        "long",
+        _wanted_paid("long", 0, ago(390)),
+        _wanted_invoice("long", 1, InvoiceState.UNCOLLECTIBLE, ago(360), failed=True),
+        *(_wanted_paid("long", number, ago(390 - 30 * number)) for number in range(2, 13)),
+        created_at=ago(390),
+    )
+    open_histories = (_retrying(now), settling, overdue, retried, late, pending)
+    return (*open_histories, closed, yearly, long, *ended)
 
 
 def _assigned(wanted: SubscriptionFacts, placed: PlacedSubscription) -> SubscriptionFacts:
@@ -1907,7 +1947,7 @@ async def evidence_follows_a_change_at_the_provider(subject: ProviderSubject) ->
     wanted = _retrying(subject.now())
     placed = await subject.put_subscription(customer, wanted)
     first = await _retrieved(subject, customer)
-    assert _ordered(first.subscriptions) == [_assigned(wanted, placed)]
+    assert _ordered(first.subscriptions) == _ordered([_assigned(wanted, placed)])
     await subject.pass_time()
     changed_at = subject.now().replace(microsecond=0)
     assert changed_at > first.retrieved_at
@@ -1926,7 +1966,7 @@ async def evidence_follows_a_change_at_the_provider(subject: ProviderSubject) ->
     await subject.change_subscription(placed, changed)
     second = await _retrieved(subject, customer)
 
-    assert _ordered(second.subscriptions) == [_assigned(changed, placed)]
+    assert _ordered(second.subscriptions) == _ordered([_assigned(changed, placed)])
     await subject.pass_time()
     added_at = subject.now().replace(microsecond=0)
     assert added_at > second.retrieved_at
@@ -1960,7 +2000,46 @@ async def evidence_lists_only_the_subscriptions_of_the_customer(
 
     for customer, own in zip(customers, expected, strict=True):
         seen = await _retrieved(subject, customer)
-        assert _ordered(seen.subscriptions) == [own]
+        assert _ordered(seen.subscriptions) == _ordered([own])
+
+
+async def a_subscription_that_never_started_is_left_out(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    now = subject.now()
+    first = _wanted_invoice(
+        "abandoned", 0, InvoiceState.VOID, _ago(now, 5), settled_at=_ago(now, 4)
+    )
+    abandoned = _wanted(
+        "abandoned",
+        first,
+        created_at=_ago(now, 5),
+        ended_at=_ago(now, 4),
+        end_reason=SubscriptionEnd.NON_PAYMENT,
+    )
+    await subject.put_subscription(customer, abandoned)
+    assert (await _retrieved(subject, customer)).subscriptions == ()
+
+    wanted = _retrying(now)
+    placed = await subject.put_subscription(customer, wanted)
+    seen = await _retrieved(subject, customer)
+    assert _ordered(seen.subscriptions) == _ordered([_assigned(wanted, placed)])
+
+
+async def a_canceled_first_payment_in_process_is_reported(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    now = subject.now()
+    wanted = _wanted(
+        "canceled",
+        _wanted_invoice("canceled", 0, InvoiceState.OPEN, _ago(now, 5), settling=True),
+        created_at=_ago(now, 5),
+        ended_at=_ago(now, 4),
+        end_reason=SubscriptionEnd.CUSTOMER,
+    )
+    placed = await subject.put_subscription(customer, wanted)
+    seen = await _retrieved(subject, customer)
+
+    assert _ordered(seen.subscriptions) == _ordered([_assigned(wanted, placed)])
+    assert seen.settling
 
 
 async def checkout_reports_what_was_requested(subject: ProviderSubject) -> None:
@@ -1997,6 +2076,54 @@ async def expiring_a_checkout_leaves_another_open(subject: ProviderSubject) -> N
     assert not await subject.checkout_is_expired(second.session_id)
 
 
+async def checkout_state_is_read_from_the_provider(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    first = await subject.provider.open_checkout(_request(customer))
+    second = await subject.provider.open_checkout(
+        replace(_request(customer), idempotency_key="tenant-1-request-2")
+    )
+    read = subject.provider.read_checkout
+    assert await read(first.session_id) is CheckoutState.OPEN
+    await subject.provider.expire_checkout(first.session_id)
+    await subject.complete_checkout(second.session_id)
+    assert await read(first.session_id) is CheckoutState.EXPIRED
+    assert await read(second.session_id) is CheckoutState.COMPLETE
+
+    with pytest.raises(ConflictError):
+        await subject.provider.expire_checkout(second.session_id)
+    assert await read(second.session_id) is CheckoutState.COMPLETE
+    with pytest.raises(BillingProviderError) as absent:
+        await read("cs_absent")
+    assert absent.value.code is BillingProviderErrorCode.OBJECT_MISSING
+    assert not absent.value.retryable
+
+
+async def a_closed_checkout_needs_a_new_key(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    closings = (subject.provider.expire_checkout, subject.complete_checkout)
+    for number, close in enumerate(closings):
+        request = replace(_request(customer), idempotency_key=f"tenant-1-request-{number}")
+        closed = await subject.provider.open_checkout(request)
+        await close(closed.session_id)
+        with pytest.raises(ConflictError):
+            await subject.provider.open_checkout(request)
+        opened = await subject.provider.open_checkout(
+            replace(request, idempotency_key=f"tenant-1-again-{number}")
+        )
+        assert opened.session_id != closed.session_id
+        assert await subject.provider.read_checkout(opened.session_id) is CheckoutState.OPEN
+
+
+async def checkout_key_belongs_to_one_tenant(subject: ProviderSubject) -> None:
+    first_customer, second_customer = await _customers(subject)
+    first = await subject.provider.open_checkout(_request(first_customer))
+    second = await subject.provider.open_checkout(
+        replace(_request(second_customer), tenant_id="tenant-2")
+    )
+    assert (first.tenant_id, second.tenant_id) == ("tenant-1", "tenant-2")
+    assert first.session_id != second.session_id
+
+
 async def portal_belongs_to_the_requested_customer(subject: ProviderSubject) -> None:
     for customer in await _customers(subject):
         url = await subject.provider.open_portal(customer, return_url="https://app.example")
@@ -2006,7 +2133,7 @@ async def portal_belongs_to_the_requested_customer(subject: ProviderSubject) -> 
 async def plan_change_date_matters_under_one_key(subject: ProviderSubject) -> None:
     customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
     seeded = await subject.seed_paid_subscription(customer)
-    effective_at = _ago(subject.now(), -30)
+    effective_at = _period_end(seeded)
     change = PlanChangeRequest(customer, seeded.subscription_id, "starter@1", effective_at)
     await subject.provider.schedule_plan_change(change, idempotency_key="c1")
 
@@ -2022,6 +2149,169 @@ async def a_live_event_is_reported_as_live(subject: ProviderSubject) -> None:
     payload, signature = subject.sign_event(live)
 
     assert subject.provider.verify_event(payload, signature) == live
+
+
+def _period_end(seeded: SubscriptionFacts) -> datetime:
+    return max(invoice.period_end for invoice in seeded.invoices)
+
+
+async def _paid(
+    subject: ProviderSubject, target: str = "starter@1"
+) -> tuple[SubscriptionFacts, PlanChangeRequest]:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    seeded = await subject.seed_paid_subscription(customer)
+    end = _period_end(seeded)
+    return seeded, PlanChangeRequest(customer, seeded.subscription_id, target, end)
+
+
+async def _placed_change(
+    subject: ProviderSubject, wanted: SubscriptionFacts
+) -> tuple[PlanChangeRequest, PlanChangeRequest]:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    placed = await subject.put_subscription(customer, wanted)
+    later = PlanChangeRequest(customer, placed.subscription_id, "pro@1", _period_end(wanted))
+    return later, replace(later, effective_at=subject.now().replace(microsecond=0))
+
+
+async def _refuses(
+    subject: ProviderSubject, request: PlanChangeRequest, error: type[Exception], key: str
+) -> None:
+    before = await subject.scheduled_plan_change(request.provider_subscription_id)
+    with pytest.raises(error):
+        await subject.provider.preview_plan_change(request)
+    with pytest.raises(error):
+        await subject.provider.schedule_plan_change(request, idempotency_key=key)
+    assert await subject.scheduled_plan_change(request.provider_subscription_id) == before
+
+
+async def plan_change_belongs_to_the_customer(
+    subject: ProviderSubject,
+) -> None:
+    _, change = await _paid(subject)
+    other = await subject.provider.create_customer("tenant-2", idempotency_key="k2")
+    absent = replace(change, provider_subscription_id="sub_absent")
+    with pytest.raises(NotFoundError):
+        await subject.provider.preview_plan_change(absent)
+    with pytest.raises(NotFoundError):
+        await subject.provider.schedule_plan_change(absent, idempotency_key="r1")
+    await _refuses(subject, replace(change, provider_customer_id=other), NotFoundError, "r2")
+    await _refuses(
+        subject, replace(change, target_plan_version_id="enterprise@9"), NotFoundError, "r3"
+    )
+
+
+async def plan_change_follows_the_billing_period(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject, "pro@1")
+    end = change.effective_at
+    dates = (
+        seeded.created_at - timedelta(days=1),
+        subject.now().replace(microsecond=0) + timedelta(days=1),
+        end + timedelta(days=1),
+    )
+    for number, date in enumerate(dates):
+        await _refuses(subject, replace(change, effective_at=date), ConflictError, f"r{number}")
+    naive = replace(change, effective_at=end.replace(tzinfo=None))
+    await _refuses(subject, naive, ValueError, "naive")
+    cheaper = replace(change, target_plan_version_id="starter@1", effective_at=seeded.created_at)
+    await _refuses(subject, cheaper, ConflictError, "cheaper")
+
+
+async def an_upgrade_starts_at_once(subject: ProviderSubject) -> None:
+    seeded, later = await _paid(subject, "pro@1")
+    upgrade = replace(later, effective_at=seeded.created_at)
+    preview = await subject.provider.preview_plan_change(upgrade)
+    assert preview.amount_due_minor > 0
+    for _ in range(2):
+        await subject.provider.schedule_plan_change(upgrade, idempotency_key="c1")
+        seen = await subject.provider.retrieve_evidence(later.provider_customer_id)
+        assert [item.plan_version_id for item in seen.subscriptions] == ["pro@1"]
+    assert await subject.scheduled_plan_change(seeded.subscription_id) is None
+
+
+async def an_upgrade_waits_for_the_debt(subject: ProviderSubject) -> None:
+    later, upgrade = await _placed_change(subject, _retrying(subject.now()))
+    await _refuses(subject, upgrade, ConflictError, "c1")
+    await subject.provider.schedule_plan_change(later, idempotency_key="c2")
+    assert await subject.scheduled_plan_change(later.provider_subscription_id) == later
+
+
+async def an_ended_subscription_takes_no_plan_change(subject: ProviderSubject) -> None:
+    ended = _ended(subject.now(), SubscriptionEnd.CUSTOMER)
+    for number, change in enumerate(await _placed_change(subject, ended)):
+        await _refuses(subject, change, ConflictError, f"c{number}")
+
+
+async def a_new_choice_replaces_the_scheduled_plan_change(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    name = seeded.subscription_id
+    schedule = subject.provider.schedule_plan_change
+    dearer = replace(change, target_plan_version_id="pro@1")
+    await schedule(change, idempotency_key="c1")
+    await schedule(dearer, idempotency_key="c2")
+    assert await subject.scheduled_plan_change(name) == dearer
+    with pytest.raises(ConflictError):
+        await schedule(replace(dearer, effective_at=seeded.created_at), idempotency_key="c3")
+    assert await subject.scheduled_plan_change(name) == dearer
+    await schedule(replace(change, target_plan_version_id="farm@1"), idempotency_key="c4")
+    assert await subject.scheduled_plan_change(name) is None
+
+
+async def a_removed_plan_change_is_not_confirmed_again(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    schedule = subject.provider.schedule_plan_change
+    await schedule(change, idempotency_key="c1")
+    await schedule(replace(change, target_plan_version_id="farm@1"), idempotency_key="c2")
+    with pytest.raises(ConflictError):
+        await schedule(change, idempotency_key="c1")
+    assert await subject.scheduled_plan_change(seeded.subscription_id) is None
+
+
+async def a_choice_that_changes_nothing_leaves_its_key_free(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    kept = replace(change, target_plan_version_id="farm@1")
+    await subject.provider.schedule_plan_change(kept, idempotency_key="c1")
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+    for key in ("c2", "c1"):
+        await subject.provider.schedule_plan_change(kept, idempotency_key=key)
+        assert await subject.scheduled_plan_change(seeded.subscription_id) is None
+
+
+async def plan_change_dates_count_whole_seconds(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    precise = replace(change, effective_at=change.effective_at + timedelta(milliseconds=500))
+    preview = await subject.provider.preview_plan_change(precise)
+    assert preview.effective_at == precise.effective_at
+    for request in (precise, change):
+        await subject.provider.schedule_plan_change(request, idempotency_key="c1")
+        assert await subject.scheduled_plan_change(seeded.subscription_id) == change
+
+
+async def an_upgrade_starts_at_most_a_minute_ahead(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject, "pro@1")
+    latest = subject.now() + timedelta(minutes=1)
+    late = replace(change, effective_at=latest + timedelta(milliseconds=1))
+    await _refuses(subject, late, ConflictError, "c1")
+    await subject.provider.schedule_plan_change(
+        replace(change, effective_at=latest), idempotency_key="c2"
+    )
+
+
+async def customer_key_belongs_to_one_tenant(subject: ProviderSubject) -> None:
+    await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    with pytest.raises(ConflictError):
+        await subject.provider.create_customer("tenant-2", idempotency_key="k1")
+
+
+async def checkout_refuses_what_cannot_be_sold(subject: ProviderSubject) -> None:
+    customer = await subject.provider.create_customer("tenant-1", idempotency_key="k1")
+    for refused in (_request("cus_absent"), _request(customer, "enterprise@9")):
+        with pytest.raises(NotFoundError):
+            await subject.provider.open_checkout(refused)
+    with pytest.raises(ValueError):
+        await subject.provider.open_checkout(replace(_request(customer), success_url="https://"))
+    with pytest.raises(ValueError):
+        await subject.provider.open_portal(customer, return_url="https:///x")
 
 
 BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], ...] = (
@@ -2040,4 +2330,21 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     portal_belongs_to_the_requested_customer,
     plan_change_date_matters_under_one_key,
     a_live_event_is_reported_as_live,
+    a_subscription_that_never_started_is_left_out,
+    a_canceled_first_payment_in_process_is_reported,
+    checkout_state_is_read_from_the_provider,
+    a_closed_checkout_needs_a_new_key,
+    checkout_key_belongs_to_one_tenant,
+    plan_change_belongs_to_the_customer,
+    plan_change_follows_the_billing_period,
+    an_upgrade_starts_at_once,
+    an_upgrade_waits_for_the_debt,
+    an_ended_subscription_takes_no_plan_change,
+    a_new_choice_replaces_the_scheduled_plan_change,
+    a_removed_plan_change_is_not_confirmed_again,
+    a_choice_that_changes_nothing_leaves_its_key_free,
+    plan_change_dates_count_whole_seconds,
+    an_upgrade_starts_at_most_a_minute_ahead,
+    customer_key_belongs_to_one_tenant,
+    checkout_refuses_what_cannot_be_sold,
 )

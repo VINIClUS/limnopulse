@@ -138,6 +138,7 @@ MODULE_PACKAGES: Mapping[str, Package] = MappingProxyType(
         "limnopulse_core.adapters.dynamodb_usage": Package.CORE,
         "limnopulse_core.adapters.dynamodb_v2": Package.CORE,
         "limnopulse_core.adapters.influxdb_v2_writer": Package.CORE,
+        "limnopulse_core.adapters.stripe_billing": Package.CORE,
         "limnopulse_core.adapters.telemetry_metrics_log": Package.CORE,
         "limnopulse_core.auth": Package.CORE,
         "limnopulse_core.auth.models": Package.CORE,
