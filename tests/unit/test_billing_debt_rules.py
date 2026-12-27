@@ -81,3 +81,30 @@ def test_the_oldest_decides_when_every_live_subscription_owes_something(older: s
 
     assert account.provider_subscription_id == older
     assert account.facts.unpaid_at == day(36)
+
+
+def test_of_two_ended_subscriptions_the_longer_paid_period_beats_the_newer_payment() -> None:
+    year = invoice(0, InvoiceState.PAID, first=True, period_end=365, settled=0, subscription="a")
+    month = invoice(0, InvoiceState.PAID, first=True, period_end=35, settled=5, subscription="b")
+    end = {"ended": 10, "reason": SubscriptionEnd.CUSTOMER}
+
+    account = see(
+        trial_account(),
+        11,
+        subscription(year, name="a", **end),
+        subscription(month, name="b", created=5, **end),
+    )
+
+    assert account.provider_subscription_id == "a"
+
+
+def test_a_new_first_payment_replaces_a_debt_that_was_recorded_after_it() -> None:
+    first = invoice(0, InvoiceState.PAID, first=True, period_end=59, settled=29, subscription="b")
+    pending = invoice(1, InvoiceState.OPEN, settling=True, period_end=89, due=30, subscription="b")
+    newer = subscription(first, pending, name="b", created=29)
+
+    account = see(owing_since_30(), 31, subscription(FIRST, OWED), newer)
+
+    assert account.provider_subscription_id == "b"
+    assert account.facts.unpaid_at is None
+    assert effective_status(account.facts, day(31)) is BillingStatus.ACTIVE

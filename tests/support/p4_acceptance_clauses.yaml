@@ -267,7 +267,7 @@ records:
           - 'configure them only through secure post-provisioning'
         tests:
           - credential_rotation::test_each_credential_rotates_and_rolls_back_without_the_other
-          - credential_rotation::test_the_api_starts_with_billing_on_at_each_step_of_a_rotation
+          - credential_rotation::test_the_api_accepts_each_secret_that_it_was_given_during_a_rotation
       - text:
           - 'Phase 4 Checkout must derive a request idempotency'
         tests:
@@ -547,6 +547,7 @@ records:
       - text:
           - 'A confirmed payment that the worker first sees after'
         tests:
+          - status::test_a_partial_payment_does_not_clear_the_stop
           - status::test_a_stop_without_an_unpaid_date_is_cleared_in_any_order_of_payment_and_void
           - status::test_a_payment_and_a_void_after_a_cancellation_restore_the_tenant
       - text:
@@ -590,6 +591,7 @@ records:
       - text:
           - 'Within each group, the one whose paid period ends'
         tests:
+          - debt_rules::test_of_two_ended_subscriptions_the_longer_paid_period_beats_the_newer_payment
           - status::test_of_the_ended_subscriptions_the_one_paid_longest_is_current
       - text:
           - 'A live or recorded subscription that owes something'
@@ -604,6 +606,7 @@ records:
       - text:
           - 'When a new subscription has its first invoice paid,'
         tests:
+          - debt_rules::test_a_new_first_payment_replaces_a_debt_that_was_recorded_after_it
           - status::test_a_new_paid_subscription_replaces_an_ended_one_with_debt
           - status::test_a_first_payment_restores_a_suspended_trial
       - text:
@@ -844,6 +847,10 @@ records:
       - text:
           - 'Under enforcement, a transaction with a net increase'
         tests:
+          - quota_writer::test_a_quota_that_fills_during_the_write_is_denied
+          - quota_writer::test_a_changed_snapshot_is_read_again
+          - quota_races::test_a_race_holds_when_the_transactions_conflict[a_downgrade_fences_the_creates]
+          - quota_races::test_a_race_holds_when_the_transactions_conflict[a_stop_fences_the_creates]
           - store::test_the_transactions_of_the_adapter[a_create_loses_against_an_entitlement_change]
           - quota_races::test_a_race_holds_on_the_fake[a_downgrade_fences_the_creates]
           - quota_races::test_a_race_holds_on_the_fake[a_stop_fences_the_creates]

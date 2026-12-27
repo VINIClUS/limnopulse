@@ -46,7 +46,7 @@ async def test_each_credential_rotates_and_rolls_back_without_the_other() -> Non
 
 
 @pytest.mark.parametrize("step", STEPS)
-def test_the_api_starts_with_billing_on_at_each_step_of_a_rotation(step: str) -> None:
+def test_the_api_accepts_each_secret_that_it_was_given_during_a_rotation(step: str) -> None:
     key, secrets = STEPS[step]
     price = {
         "price_id": "price_1",
@@ -70,3 +70,5 @@ def test_the_api_starts_with_billing_on_at_each_step_of_a_rotation(step: str) ->
     )
 
     assert composed is not None
+    for secret in secrets:
+        assert composed.provider.verify_event(*signed(INVOICE_EVENT, secret)).event_id == "evt_1"
