@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 from limnopulse_core.core.errors import (
     AuthError,
@@ -46,7 +47,7 @@ from limnopulse_core.domain.sms_budget import (
     reserve_sms,
     start_provider_call,
 )
-from limnopulse_core.domain.v2_common import QuotaDimension
+from limnopulse_core.domain.v2_common import QuotaDimension, require_utc
 from limnopulse_core.repositories.billing import (
     CheckoutRequest,
     CheckoutState,
@@ -382,8 +383,18 @@ def _identity(ledger: SmsLedger) -> tuple[str, str, str, str, str]:
 
 
 def _require_https(url: str) -> None:
-    if not url.startswith("https://"):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
         raise ValueError("a redirect uses https")
+
+
+PLAN_AMOUNTS = {"starter@1": 1_000, "farm@1": 3_000, "pro@1": 9_000}
+OWED_INVOICE_STATES = frozenset({InvoiceState.OPEN, InvoiceState.UNCOLLECTIBLE})
+
+
+def _require_sold(plan_version_id: str) -> None:
+    if plan_version_id not in PLAN_AMOUNTS:
+        raise NotFoundError("the target PlanVersion does not exist")
 
 
 def never_started(facts: SubscriptionFacts) -> bool:
@@ -414,6 +425,8 @@ def provider_error(code: BillingProviderErrorCode) -> BillingProviderError:
 class FakeBillingProvider:
     now: datetime = DAY_ZERO
     customers: dict[str, str] = field(default_factory=dict)
+    customer_tenants: dict[str, str] = field(default_factory=dict)
+    scheduled: dict[str, PlanChangeRequest] = field(default_factory=dict)
     subscriptions: dict[str, list[SubscriptionFacts]] = field(default_factory=dict)
     checkouts: dict[str, OpenCheckout] = field(default_factory=dict)
     checkout_requests: dict[tuple[str, str], CheckoutRequest] = field(default_factory=dict)
@@ -433,12 +446,16 @@ class FakeBillingProvider:
 
     async def create_customer(self, tenant_id: str, *, idempotency_key: str) -> str:
         self._raise_planned_failure()
+        if self.customer_tenants.setdefault(idempotency_key, tenant_id) != tenant_id:
+            raise ConflictError("the idempotency key belongs to another request")
         return self.customers.setdefault(idempotency_key, f"cus_{len(self.customers) + 1}")
 
     async def open_checkout(self, request: CheckoutRequest) -> OpenCheckout:
         self._raise_planned_failure()
         _require_https(request.success_url)
         _require_https(request.cancel_url)
+        self._require_customer(request.provider_customer_id)
+        _require_sold(request.plan_version_id)
         key = (request.tenant_id, request.idempotency_key)
         if self.checkout_requests.setdefault(key, request) != request:
             raise ConflictError("the idempotency key belongs to another request")
@@ -467,7 +484,7 @@ class FakeBillingProvider:
         return self._checkout_state(checkout)
 
     async def expire_checkout(self, session_id: str) -> None:
-        self._raise_planned_failure()
+        self._raise_planned_failure(names_missing_objects=True)
         checkout = self.checkouts.get(session_id)
         if checkout is None:
             raise NotFoundError("the checkout session does not exist")
@@ -484,7 +501,7 @@ class FakeBillingProvider:
         return f"https://portal.example/{provider_customer_id}"
 
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
-        self._raise_planned_failure()
+        self._raise_planned_failure(names_missing_objects=True)
         self._require_customer(provider_customer_id)
         return ProviderEvidence(
             provider_customer_id=provider_customer_id,
@@ -498,18 +515,83 @@ class FakeBillingProvider:
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
         self._raise_planned_failure()
-        self._require_customer(request.provider_customer_id)
-        if catalog_plan_version(request.target_plan_version_id) is None:
-            raise NotFoundError("the target PlanVersion does not exist")
-        return PlanChangePreview(BillingCurrency.BRL, 0, request.effective_at)
+        self._plan_change(request)
+        amount = PLAN_AMOUNTS[request.target_plan_version_id]
+        return PlanChangePreview(BillingCurrency.BRL, amount, request.effective_at)
 
     async def schedule_plan_change(
         self, request: PlanChangeRequest, *, idempotency_key: str
     ) -> None:
         self._raise_planned_failure()
+        current, immediate = self._plan_change(request)
+        held = self.plan_changes.get(idempotency_key)
+        if held is not None:
+            self._require_in_effect(held, request, current)
+            return
+        name, target = current.subscription_id, request.target_plan_version_id
+        if immediate:
+            self._require_nothing_scheduled(name)
+            listed = self.subscriptions[request.provider_customer_id]
+            listed[listed.index(current)] = current.model_copy(update={"plan_version_id": target})
+        elif target == current.plan_version_id:
+            self.scheduled.pop(name, None)
+        else:
+            self.scheduled[name] = request
+        self.plan_changes[idempotency_key] = request
+
+    def _plan_change(self, request: PlanChangeRequest) -> tuple[SubscriptionFacts, bool]:
+        require_utc(request.effective_at, "effective_at")
         self._require_customer(request.provider_customer_id)
-        if self.plan_changes.setdefault(idempotency_key, request) != request:
+        current = self._subscription(request)
+        self._require_service(current)
+        target = request.target_plan_version_id
+        _require_sold(target)
+        immediate = self._is_immediate(request, current)
+        if immediate and target != current.plan_version_id:
+            self._require_no_downgrade(current, target)
+            self._require_nothing_owed(current)
+        return current, immediate
+
+    def _subscription(self, request: PlanChangeRequest) -> SubscriptionFacts:
+        for item in self.subscriptions.get(request.provider_customer_id, []):
+            if item.subscription_id == request.provider_subscription_id:
+                return item
+        raise NotFoundError("the provider customer has no such subscription")
+
+    def _require_service(self, current: SubscriptionFacts) -> None:
+        if not current.live or current.first_paid_at is None:
+            raise ConflictError("the subscription is not in service")
+
+    def _is_immediate(self, request: PlanChangeRequest, current: SubscriptionFacts) -> bool:
+        end = max(invoice.period_end for invoice in current.invoices)
+        if request.effective_at == end:
+            return False
+        latest = min(end, self.now + timedelta(minutes=1))
+        if not current.created_at <= request.effective_at <= latest:
+            raise ConflictError("the billing period does not match the plan change")
+        return True
+
+    def _require_no_downgrade(self, current: SubscriptionFacts, target: str) -> None:
+        if PLAN_AMOUNTS[target] < PLAN_AMOUNTS[current.plan_version_id]:
+            raise ConflictError("a cheaper plan starts at the end of the period")
+
+    def _require_nothing_owed(self, current: SubscriptionFacts) -> None:
+        if any(invoice.state in OWED_INVOICE_STATES for invoice in current.invoices):
+            raise ConflictError("a dearer plan waits until the subscription owes nothing")
+
+    def _require_nothing_scheduled(self, subscription_id: str) -> None:
+        if subscription_id in self.scheduled:
+            raise ConflictError("another plan change is scheduled")
+
+    def _require_in_effect(
+        self, held: PlanChangeRequest, request: PlanChangeRequest, current: SubscriptionFacts
+    ) -> None:
+        if held != request:
             raise ConflictError("the idempotency key belongs to another request")
+        scheduled = self.scheduled.get(current.subscription_id)
+        kept = scheduled is None and current.plan_version_id == request.target_plan_version_id
+        if scheduled != request and not kept:
+            raise ConflictError("the plan change is no longer in effect")
 
     def verify_event(self, payload: bytes, signature: str) -> ProviderEvent:
         rejection, self.next_rejection = self.next_rejection, None
@@ -520,8 +602,10 @@ class FakeBillingProvider:
             raise AuthError("the event signature is not valid")
         return event
 
-    def _raise_planned_failure(self) -> None:
+    def _raise_planned_failure(self, *, names_missing_objects: bool = False) -> None:
         code, self.next_failure = self.next_failure, None
+        if names_missing_objects and code is BillingProviderErrorCode.OBJECT_MISSING:
+            raise NotFoundError("the fake provider found no such object")
         if code is not None:
             raise provider_error(code)
 

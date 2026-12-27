@@ -209,9 +209,11 @@ class StripeWorld:
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
         paid = InvoiceState.PAID
+        start = (self.at.replace(microsecond=0) - DAY_ZERO) / timedelta(days=1)
         facts = subscription(
-            invoice(0, paid, first=True, period_end=0.5, settled=0),
-            invoice(1, paid, period_end=30, settled=0.5),
+            invoice(0, paid, first=True, period_end=start + 0.5, settled=start),
+            invoice(1, paid, period_end=start + 30, settled=start + 0.5),
+            created=start,
         )
         return self.seed(provider_customer_id, facts)
 

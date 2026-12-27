@@ -1,8 +1,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from unittest.mock import patch
 
@@ -43,9 +44,11 @@ from tests.support.billing_contract_kits import (
     a_first_recount_does_not_lose_a_concurrent_change,
     a_live_event_is_reported_as_live,
     a_new_account_has_no_provider_customer,
+    a_new_choice_replaces_the_scheduled_plan_change,
     a_processed_receipt_is_final_in_a_race,
     a_recount_does_not_lose_a_concurrent_change,
     a_recount_is_audited_with_its_write,
+    a_removed_plan_change_is_not_confirmed_again,
     a_snapshot_version_names_one_content,
     a_subscription_that_never_started_is_left_out,
     a_write_with_a_recorded_event_changes_nothing,
@@ -56,8 +59,12 @@ from tests.support.billing_contract_kits import (
     an_account_save_is_audited_with_its_write,
     an_account_save_keeps_the_provider_customer,
     an_audit_record_is_identified_by_tenant_instant_and_event,
+    an_ended_subscription_takes_no_plan_change,
+    an_upgrade_starts_at_once,
+    an_upgrade_waits_for_the_debt,
     changes_keep_a_counter_initialized_and_versioned,
     checkout_key_belongs_to_one_tenant,
+    checkout_refuses_what_cannot_be_sold,
     checkout_reports_what_was_requested,
     checkout_retry_returns_the_same_session,
     checkout_state_is_read_from_the_provider,
@@ -71,6 +78,7 @@ from tests.support.billing_contract_kits import (
     concurrent_links_give_a_customer_to_one_tenant,
     concurrent_links_give_a_tenant_one_customer,
     concurrent_recounts_keep_one,
+    customer_key_belongs_to_one_tenant,
     event_receipt_belongs_to_one_provider,
     evidence_follows_a_change_at_the_provider,
     evidence_lists_only_the_subscriptions_of_the_customer,
@@ -79,7 +87,9 @@ from tests.support.billing_contract_kits import (
     expiring_a_checkout_leaves_another_open,
     failed_event_receipt_can_be_processed_and_is_then_final,
     open_checkout_belongs_to_one_tenant,
+    plan_change_belongs_to_the_customer,
     plan_change_date_matters_under_one_key,
+    plan_change_follows_the_billing_period,
     plan_change_is_previewed_and_then_scheduled,
     portal_belongs_to_the_requested_customer,
     provider_customer_belongs_to_one_provider,
@@ -207,9 +217,11 @@ class _Subject:
 
     async def seed_paid_subscription(self, provider_customer_id: str) -> billing.SubscriptionFacts:
         paid = billing.InvoiceState.PAID
+        start = (self.provider.now - day(0)) / timedelta(days=1)
         seeded = subscription(
-            invoice(0, paid, first=True, period_end=30, settled=0),
-            invoice(1, paid, period_end=60, settled=30),
+            invoice(0, paid, first=True, period_end=start + 0.5, settled=start),
+            invoice(1, paid, period_end=start + 30, settled=start + 0.5),
+            created=start,
         )
         self.provider.subscriptions[provider_customer_id] = [seeded]
         return seeded
@@ -223,14 +235,7 @@ class _Subject:
     async def scheduled_plan_change(
         self, provider_subscription_id: str
     ) -> ports.PlanChangeRequest | None:
-        return next(
-            (
-                change
-                for change in self.provider.plan_changes.values()
-                if change.provider_subscription_id == provider_subscription_id
-            ),
-            None,
-        )
+        return self.provider.scheduled.get(provider_subscription_id)
 
 
 def _subject(provider: FakeBillingProvider) -> _Subject:
@@ -316,7 +321,7 @@ class RefusesPastChanges(FakeBillingProvider):
         await super().schedule_plan_change(request, idempotency_key=idempotency_key)
 
     def _require_future(self, request: ports.PlanChangeRequest) -> None:
-        if request.effective_at < self.now:
+        if request.effective_at.tzinfo is not None and request.effective_at < self.now:
             raise ConflictError("the change is in the past")
 
 
@@ -377,6 +382,9 @@ PROVIDER_CALLS: dict[str, Call] = {
 }
 
 
+NAMES_MISSING_OBJECTS = ("expire_checkout", "retrieve_evidence")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", BillingProviderErrorCode)
 @pytest.mark.parametrize("name", PROVIDER_CALLS)
@@ -386,8 +394,15 @@ async def test_the_fake_fails_the_next_call_once_and_changes_nothing(
     fake = FakeBillingProvider()
     await fake.create_customer("tenant-1", idempotency_key="k1")
     await fake.open_checkout(CHECKOUT)
+    paid = invoice(0, billing.InvoiceState.PAID, first=True, period_end=30, settled=0)
+    fake.subscriptions["cus_1"] = [subscription(paid)]
     before = deepcopy(fake)
     fake.fail_next_call(code)
+    if code is BillingProviderErrorCode.OBJECT_MISSING and name in NAMES_MISSING_OBJECTS:
+        with pytest.raises(NotFoundError):
+            await PROVIDER_CALLS[name](fake)
+        assert fake == before
+        return
     with pytest.raises(BillingProviderError) as caught:
         await PROVIDER_CALLS[name](fake)
     assert (caught.value.code, caught.value.retryable) == (code, code in RETRYABLE_PROVIDER_ERRORS)
@@ -1312,6 +1327,7 @@ class ReusedKeyOverwrites(FakeBillingProvider):
         self, request: ports.PlanChangeRequest, *, idempotency_key: str
     ) -> None:
         self.plan_changes[idempotency_key] = request
+        self.scheduled[request.provider_subscription_id] = request
 
 
 Reported = Callable[[billing.SubscriptionFacts], billing.SubscriptionFacts | None]
@@ -1618,6 +1634,121 @@ class CheckoutKeyWithoutTenant(FakeBillingProvider):
         return await super().open_checkout(request)
 
 
+class SharesTheCustomerKey(FakeBillingProvider):
+    async def create_customer(self, tenant_id: str, *, idempotency_key: str) -> str:
+        known = self.customers.get(idempotency_key)
+        return known or await super().create_customer(tenant_id, idempotency_key=idempotency_key)
+
+
+class SellsAnything(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        return await super().open_checkout(replace(request, plan_version_id="farm@1"))
+
+
+class OpensForAnyCustomer(FakeBillingProvider):
+    def _require_customer(self, provider_customer_id: str) -> None:
+        return None
+
+
+class AcceptsARedirectWithoutAHost(FakeBillingProvider):
+    async def open_checkout(self, request: ports.CheckoutRequest) -> ports.OpenCheckout:
+        hosted = f"{request.success_url.removesuffix('//')}//app.example"
+        return await super().open_checkout(replace(request, success_url=hosted))
+
+
+class ChangesTheSubscriptionOfAnotherCustomer(FakeBillingProvider):
+    def _subscription(self, request: ports.PlanChangeRequest) -> billing.SubscriptionFacts:
+        for customer in self.subscriptions:
+            with suppress(NotFoundError):
+                return super()._subscription(replace(request, provider_customer_id=customer))
+        return super()._subscription(request)
+
+
+class ChangesAnEndedSubscription(FakeBillingProvider):
+    def _require_service(self, current: billing.SubscriptionFacts) -> None:
+        return None
+
+
+class AcceptsAnyDate(FakeBillingProvider):
+    def _is_immediate(
+        self, request: ports.PlanChangeRequest, current: billing.SubscriptionFacts
+    ) -> bool:
+        try:
+            return super()._is_immediate(request, current)
+        except ConflictError:
+            return False
+
+
+class AcceptsANaiveDate(FakeBillingProvider):
+    def _plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> tuple[billing.SubscriptionFacts, bool]:
+        aware = request.effective_at.replace(tzinfo=UTC)
+        return super()._plan_change(replace(request, effective_at=aware))
+
+
+class DowngradesInsideThePeriod(FakeBillingProvider):
+    def _require_no_downgrade(self, current: billing.SubscriptionFacts, target: str) -> None:
+        return None
+
+
+class UpgradesInDebt(FakeBillingProvider):
+    def _require_nothing_owed(self, current: billing.SubscriptionFacts) -> None:
+        return None
+
+
+class UpgradesOverAScheduledChange(FakeBillingProvider):
+    def _require_nothing_scheduled(self, subscription_id: str) -> None:
+        self.scheduled.pop(subscription_id, None)
+
+
+class ConfirmsARemovedChange(FakeBillingProvider):
+    def _require_in_effect(
+        self,
+        held: ports.PlanChangeRequest,
+        request: ports.PlanChangeRequest,
+        current: billing.SubscriptionFacts,
+    ) -> None:
+        if held != request:
+            raise ConflictError("the idempotency key belongs to another request")
+
+
+class PreviewsWhatItRefuses(FakeBillingProvider):
+    async def preview_plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> ports.PlanChangePreview:
+        try:
+            return await super().preview_plan_change(request)
+        except ConflictError:
+            return ports.PlanChangePreview(billing.BillingCurrency.BRL, 1, request.effective_at)
+
+
+class PreviewsNothingToPay(FakeBillingProvider):
+    async def preview_plan_change(
+        self, request: ports.PlanChangeRequest
+    ) -> ports.PlanChangePreview:
+        return replace(await super().preview_plan_change(request), amount_due_minor=0)
+
+
+class KeepsTheFirstChoice(FakeBillingProvider):
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        first = self.scheduled.get(request.provider_subscription_id)
+        await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+        if first is not None:
+            self.scheduled[request.provider_subscription_id] = first
+
+
+class UpgradesNothing(FakeBillingProvider):
+    async def schedule_plan_change(
+        self, request: ports.PlanChangeRequest, *, idempotency_key: str
+    ) -> None:
+        before = deepcopy(self.subscriptions)
+        await super().schedule_plan_change(request, idempotency_key=idempotency_key)
+        self.subscriptions = before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("provider", "scenario"),
@@ -1670,6 +1801,28 @@ class CheckoutKeyWithoutTenant(FakeBillingProvider):
         (ExpiresACompleteCheckout, checkout_state_is_read_from_the_provider),
         (ReplaysAClosedCheckout, a_closed_checkout_needs_a_new_key),
         (CheckoutKeyWithoutTenant, checkout_key_belongs_to_one_tenant),
+        (SharesTheCustomerKey, customer_key_belongs_to_one_tenant),
+        (SellsAnything, checkout_refuses_what_cannot_be_sold),
+        (OpensForAnyCustomer, checkout_refuses_what_cannot_be_sold),
+        (AcceptsARedirectWithoutAHost, checkout_refuses_what_cannot_be_sold),
+        (
+            ChangesTheSubscriptionOfAnotherCustomer,
+            plan_change_belongs_to_the_customer,
+        ),
+        (ChangesAnEndedSubscription, an_ended_subscription_takes_no_plan_change),
+        (AcceptsAnyDate, plan_change_follows_the_billing_period),
+        (AcceptsANaiveDate, plan_change_follows_the_billing_period),
+        (DowngradesInsideThePeriod, plan_change_follows_the_billing_period),
+        (PreviewsWhatItRefuses, plan_change_follows_the_billing_period),
+        (PreviewsWhatItRefuses, an_upgrade_waits_for_the_debt),
+        (PreviewsWhatItRefuses, an_ended_subscription_takes_no_plan_change),
+        (PreviewsNothingToPay, an_upgrade_starts_at_once),
+        (PreviewsNothingToPay, plan_change_is_previewed_and_then_scheduled),
+        (UpgradesNothing, an_upgrade_starts_at_once),
+        (UpgradesInDebt, an_upgrade_waits_for_the_debt),
+        (KeepsTheFirstChoice, a_new_choice_replaces_the_scheduled_plan_change),
+        (UpgradesOverAScheduledChange, a_new_choice_replaces_the_scheduled_plan_change),
+        (ConfirmsARemovedChange, a_removed_plan_change_is_not_confirmed_again),
     ],
 )
 async def test_the_provider_contract_rejects_a_wrong_provider(
