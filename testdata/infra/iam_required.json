@@ -472,6 +472,87 @@
         "standalone": false
       },
       {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository._audit_actions",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "audit"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.create_enterprise_plan_version",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.link_provider_customer",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.new_account_actions",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.record_event_receipt",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.replace_open_checkout",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.save_billing_account",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.save_recount",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py::DynamoBillingRepository.settle_event_receipt",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_calibrations.py::DynamoCalibrationRepository.create_calibration",
         "operation": "ConditionCheck",
         "action": "dynamodb:ConditionCheckItem",
@@ -835,6 +916,60 @@
         "site": "packages/core/src/limnopulse_core/adapters/dynamodb_integrations.py::DynamoIntegrationRepository.transition_integration_account",
         "operation": "Update",
         "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.reserve_sms_budget",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.save_sms_ledger",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_sms_budget.py::DynamoSmsBudgetRepository.start_sms_call",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_usage.py::UsageCounterActions._counter_update",
+        "operation": "Update",
+        "action": "dynamodb:UpdateItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_usage.py::UsageCounterActions.new_tenant",
+        "operation": "Put",
+        "action": "dynamodb:PutItem",
+        "tables": [
+          "domain"
+        ],
+        "standalone": false
+      },
+      {
+        "site": "packages/core/src/limnopulse_core/adapters/dynamodb_usage.py::UsageCounterActions.snapshot_check",
+        "operation": "ConditionCheck",
+        "action": "dynamodb:ConditionCheckItem",
         "tables": [
           "domain"
         ],

@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import operator
 import re
 import threading
 from collections.abc import Callable
@@ -73,6 +74,16 @@ TABLE = "LimnopulseDomain"
 _TOKEN = re.compile(
     r"\s*(?:(?P<op><=|>=|<>|=|<|>)|(?P<paren>[(),])|(?P<word>[A-Za-z_#:][A-Za-z0-9_#:]*))"
 )
+
+
+_COMPARISONS: dict[str, Callable[[Any, Any], Any]] = {
+    "=": operator.eq,
+    "<>": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
 
 
 class _Condition:
@@ -144,8 +155,8 @@ class _Condition:
             assert self._take() == ")"
             numeric = isinstance(value, (int, Decimal)) and not isinstance(value, bool)
             return expected == "N" and numeric
-        operator = self._take()
-        if operator == "IN":
+        comparison = self._take()
+        if comparison == "IN":
             # `a IN (:x, :y, ...)`: true when the attribute equals any listed value.
             assert self._take() == "("
             candidates = [self._operand(self._take())]
@@ -158,14 +169,7 @@ class _Condition:
         left, right = self._operand(token), self._operand(self._take())
         if left is None or right is None:
             return False
-        return {
-            "=": left == right,
-            "<>": left != right,
-            "<": left < right,
-            "<=": left <= right,
-            ">": left > right,
-            ">=": left >= right,
-        }[operator]
+        return bool(_COMPARISONS[comparison](left, right))
 
 
 def _split_top_level(expression: str, separator: str) -> list[str]:
