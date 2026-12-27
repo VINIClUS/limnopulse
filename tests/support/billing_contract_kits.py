@@ -67,10 +67,12 @@ from limnopulse_core.repositories.billing import (
     OpenCheckout,
     OpenCheckoutRepository,
     PlanChangeRequest,
+    PlanState,
     PlanVersionRepository,
     ProviderCustomerDirectory,
     ProviderEvent,
     ProviderEventReceiptRepository,
+    ScheduledPlan,
     SmsBudgetRepository,
     UsageCounterRepository,
 )
@@ -1619,6 +1621,10 @@ class ProviderSubject(Protocol):
 
     async def start_period(self, provider_subscription_id: str, start: datetime) -> None: ...
 
+    async def start_next_period(self, provider_subscription_id: str) -> None: ...
+
+    async def cancel_at_period_end(self, provider_subscription_id: str) -> None: ...
+
     async def checkout_is_expired(self, session_id: str) -> bool: ...
 
     async def complete_checkout(self, session_id: str) -> None: ...
@@ -2351,6 +2357,76 @@ async def a_never_paid_subscription_takes_no_plan_change(subject: ProviderSubjec
         await _refuses(subject, change, ConflictError, f"c{number}")
 
 
+async def _plan_state(subject: ProviderSubject, change: PlanChangeRequest) -> PlanState:
+    return await subject.provider.read_plan_state(
+        change.provider_customer_id, change.provider_subscription_id
+    )
+
+
+async def plan_state_reports_the_running_period(subject: ProviderSubject) -> None:
+    seeded, change = await _paid(subject)
+    expected = PlanState(
+        plan_version_id="farm@1",
+        interval=seeded.interval,
+        currency=seeded.currency,
+        period_end=_period_end(seeded),
+        ends_at=None,
+        scheduled=None,
+    )
+    for _ in range(2):
+        assert await _plan_state(subject, change) == expected
+
+
+async def plan_state_reports_a_scheduled_change_until_it_is_removed(
+    subject: ProviderSubject,
+) -> None:
+    _, change = await _paid(subject)
+    before = await _plan_state(subject, change)
+    change = replace(change, effective_at=before.period_end)
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    scheduled = ScheduledPlan("starter@1", before.period_end)
+    assert await _plan_state(subject, change) == replace(before, scheduled=scheduled)
+    kept = replace(change, target_plan_version_id="farm@1")
+    await subject.provider.schedule_plan_change(kept, idempotency_key="c2")
+    assert await _plan_state(subject, change) == before
+
+
+async def plan_state_follows_a_change_into_effect(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject)
+    await subject.provider.schedule_plan_change(change, idempotency_key="c1")
+    await subject.start_next_period(change.provider_subscription_id)
+    state = await _plan_state(subject, change)
+    assert (state.plan_version_id, state.scheduled) == ("starter@1", None)
+    assert state.period_end > change.effective_at
+    later = replace(change, target_plan_version_id="pro@1", effective_at=state.period_end)
+    await subject.provider.schedule_plan_change(later, idempotency_key="c2")
+    scheduled = ScheduledPlan("pro@1", state.period_end)
+    assert await _plan_state(subject, change) == replace(state, scheduled=scheduled)
+
+
+async def plan_state_reports_a_cancellation(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject)
+    before = await _plan_state(subject, change)
+    await subject.cancel_at_period_end(change.provider_subscription_id)
+    assert await _plan_state(subject, change) == replace(before, ends_at=before.period_end)
+    await _refuses(subject, change, ConflictError, "c1")
+
+
+async def plan_state_belongs_to_the_customer(subject: ProviderSubject) -> None:
+    _, change = await _paid(subject)
+    other = await subject.provider.create_customer("tenant-2", idempotency_key="k2")
+    ended = _ended(subject.now(), SubscriptionEnd.CUSTOMER)
+    placed = await subject.put_subscription(other, ended)
+    for refused in (
+        replace(change, provider_customer_id=other),
+        replace(change, provider_customer_id="cus_absent"),
+        replace(change, provider_subscription_id="sub_absent"),
+        PlanChangeRequest(other, placed.subscription_id, "farm@1", change.effective_at),
+    ):
+        with pytest.raises(NotFoundError):
+            await _plan_state(subject, refused)
+
+
 async def customer_key_belongs_to_one_tenant(subject: ProviderSubject) -> None:
     await subject.provider.create_customer("tenant-1", idempotency_key="k1")
     with pytest.raises(ConflictError):
@@ -2403,6 +2479,11 @@ BILLING_PROVIDER_CONTRACT: tuple[Callable[[ProviderSubject], Awaitable[None]], .
     a_replaced_plan_change_is_not_confirmed_again,
     an_upgrade_waits_for_an_uncollectible_debt,
     a_never_paid_subscription_takes_no_plan_change,
+    plan_state_reports_the_running_period,
+    plan_state_reports_a_scheduled_change_until_it_is_removed,
+    plan_state_follows_a_change_into_effect,
+    plan_state_reports_a_cancellation,
+    plan_state_belongs_to_the_customer,
     customer_key_belongs_to_one_tenant,
     checkout_refuses_what_cannot_be_sold,
 )

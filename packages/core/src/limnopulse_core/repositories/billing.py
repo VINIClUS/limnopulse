@@ -75,6 +75,22 @@ class PlanChangePreview:
 
 
 @dataclass(frozen=True)
+class ScheduledPlan:
+    plan_version_id: str
+    effective_at: datetime
+
+
+@dataclass(frozen=True)
+class PlanState:
+    plan_version_id: str
+    interval: BillingInterval
+    currency: BillingCurrency
+    period_end: datetime
+    ends_at: datetime | None
+    scheduled: ScheduledPlan | None
+
+
+@dataclass(frozen=True)
 class ProviderEvent:
     event_id: str
     event_type: str
@@ -220,6 +236,10 @@ class BillingProvider(Protocol):
     async def open_portal(self, provider_customer_id: str, *, return_url: str) -> str: ...
 
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence: ...
+
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> PlanState: ...
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview: ...
 

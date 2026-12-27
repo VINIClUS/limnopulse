@@ -50,7 +50,9 @@ from limnopulse_core.repositories.billing import (
     OpenCheckout,
     PlanChangePreview,
     PlanChangeRequest,
+    PlanState,
     ProviderEvent,
+    ScheduledPlan,
 )
 
 PINNED_API_VERSION = "2026-12-16.endive"
@@ -352,6 +354,14 @@ class StripeBillingProvider:
 
     async def retrieve_evidence(self, provider_customer_id: str) -> ProviderEvidence:
         return await _run("retrieve_evidence", lambda: self._evidence(provider_customer_id))
+
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> PlanState:
+        return await _run(
+            "read_plan_state",
+            lambda: self._plan_state(provider_customer_id, provider_subscription_id),
+        )
 
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
         require_utc(request.effective_at, "effective_at")
@@ -660,6 +670,48 @@ class StripeBillingProvider:
         ends = (line.period.end for line in lines if _bills_the_subscription(line))
         return max(ends, default=invoice.period_end)
 
+    def _plan_state(self, customer_id: str, subscription_id: str) -> PlanState:
+        subscription = self._stripe.v1.subscriptions.retrieve(
+            subscription_id, {"expand": ["schedule"]}
+        )
+        self._require_mode(subscription.livemode)
+        if _identifier(subscription.customer) != customer_id:
+            raise NotFoundError("the provider customer has no such subscription")
+        if (
+            subscription.status == "incomplete_expired"
+            or _subscription_end(subscription)[0] is not None
+        ):
+            raise NotFoundError("the subscription has ended")
+        schedule = subscription.schedule
+        if isinstance(schedule, str):
+            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS)
+        item, price = self._priced_item(subscription)
+        ends_at = _cancellation(subscription, schedule, item)
+        return PlanState(
+            plan_version_id=price.plan_version_id,
+            interval=price.interval,
+            currency=price.currency,
+            period_end=_instant(item.current_period_end),
+            ends_at=None if ends_at is None else _instant(ends_at),
+            scheduled=None if schedule is None else self._scheduled_plan(schedule, price),
+        )
+
+    def _scheduled_plan(
+        self, schedule: stripe.SubscriptionSchedule, current: CatalogPrice
+    ) -> ScheduledPlan | None:
+        if schedule.current_phase is None:
+            raise _unexpected(BillingProviderErrorCode.INVALID_FACTS)
+        upcoming = _next_phase(schedule)
+        if upcoming is None:
+            return None
+        price_id = _phase_price(upcoming)
+        if price_id is None:
+            raise _unexpected(BillingProviderErrorCode.UNEXPECTED_SUBSCRIPTION_ITEMS)
+        if price_id == current.price_id:
+            return None
+        plan_version_id = self._config.prices.known(price_id).plan_version_id
+        return ScheduledPlan(plan_version_id, _instant(upcoming.start_date))
+
     def _plan_change(self, request: PlanChangeRequest) -> _PlanChange:
         subscription = self._stripe.v1.subscriptions.retrieve(request.provider_subscription_id)
         self._require_mode(subscription.livemode)
@@ -921,6 +973,20 @@ def _subscription_end(
     if reason not in _END_REASONS:
         raise _unexpected(BillingProviderErrorCode.UNKNOWN_END_REASON)
     return _instant(ended_at), _END_REASONS[reason]
+
+
+def _cancellation(
+    subscription: stripe.Subscription,
+    schedule: stripe.SubscriptionSchedule | None,
+    item: stripe.SubscriptionItem,
+) -> int | None:
+    if subscription.cancel_at is not None:
+        return subscription.cancel_at
+    if subscription.cancel_at_period_end:
+        return item.current_period_end
+    if schedule is not None and schedule.end_behavior == "cancel":
+        return schedule.phases[-1].end_date
+    return None
 
 
 def _current_phase(schedule: stripe.SubscriptionSchedule) -> stripe.SubscriptionSchedule.Phase:

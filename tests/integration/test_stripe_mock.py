@@ -215,6 +215,13 @@ READ_FIELDS = {
         "features.subscription_cancel.enabled",
         "features.subscription_cancel.mode",
     ),
+    "subscriptions/sub_1?expand[]=schedule": (
+        "schedule.current_phase.start_date",
+        "schedule.end_behavior",
+        "schedule.phases.0.start_date",
+        "schedule.phases.0.end_date",
+        "schedule.phases.0.items.0.price",
+    ),
     "subscription_schedules/sub_sched_1": (
         "id",
         "current_phase.start_date",

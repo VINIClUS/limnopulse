@@ -223,7 +223,10 @@ class StripeStub:
         return self._page("/v1/subscriptions", found, params)
 
     def get_subscription(self, params: Document, name: str) -> Document:
-        return self._get("subscription", name)
+        found = self._get("subscription", name)
+        if "schedule" in params.get("expand", []) and found["schedule"] is not None:
+            return {**found, "schedule": self._get("subscription_schedule", found["schedule"])}
+        return found
 
     def update_subscription(self, params: Document, name: str) -> Document:
         subscription = self._get("subscription", name)

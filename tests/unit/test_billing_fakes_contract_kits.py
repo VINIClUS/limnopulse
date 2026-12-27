@@ -98,6 +98,11 @@ from tests.support.billing_contract_kits import (
     plan_change_dates_count_whole_seconds,
     plan_change_follows_the_billing_period,
     plan_change_is_previewed_and_then_scheduled,
+    plan_state_belongs_to_the_customer,
+    plan_state_follows_a_change_into_effect,
+    plan_state_reports_a_cancellation,
+    plan_state_reports_a_scheduled_change_until_it_is_removed,
+    plan_state_reports_the_running_period,
     portal_belongs_to_the_requested_customer,
     provider_customer_belongs_to_one_provider,
     sms_budget_belongs_to_one_month,
@@ -235,6 +240,21 @@ class _Subject:
 
     async def start_period(self, provider_subscription_id: str, start: datetime) -> None:
         self.provider.period_starts[provider_subscription_id] = start
+
+    async def start_next_period(self, provider_subscription_id: str) -> None:
+        self.provider.start_next_period(
+            self._customer_of(provider_subscription_id), provider_subscription_id
+        )
+
+    async def cancel_at_period_end(self, provider_subscription_id: str) -> None:
+        self.provider.cancel_at_period_end(provider_subscription_id)
+
+    def _customer_of(self, provider_subscription_id: str) -> str:
+        return next(
+            customer
+            for customer, held in self.provider.subscriptions.items()
+            if any(item.subscription_id == provider_subscription_id for item in held)
+        )
 
     async def checkout_is_expired(self, session_id: str) -> bool:
         return self.provider.checkouts[session_id].expires_at <= self.provider.now
@@ -397,12 +417,13 @@ PROVIDER_CALLS: dict[str, Call] = {
     "expire_checkout": lambda fake: fake.expire_checkout("cs_1"),
     "open_portal": lambda fake: fake.open_portal("cus_1", return_url="https://app.example"),
     "retrieve_evidence": lambda fake: fake.retrieve_evidence("cus_1"),
+    "read_plan_state": lambda fake: fake.read_plan_state("cus_1", "sub_a"),
     "preview_plan_change": lambda fake: fake.preview_plan_change(CHANGE),
     "schedule_plan_change": lambda fake: fake.schedule_plan_change(CHANGE, idempotency_key="c1"),
 }
 
 
-NAMES_MISSING_OBJECTS = ("expire_checkout", "retrieve_evidence")
+NAMES_MISSING_OBJECTS = ("expire_checkout", "read_plan_state", "retrieve_evidence")
 
 
 @pytest.mark.asyncio
@@ -1817,6 +1838,87 @@ class ChangesANeverPaidSubscription(FakeBillingProvider):
             super()._require_service(current)
 
 
+class HidesTheScheduledPlan(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        return replace(state, scheduled=None)
+
+
+class RemembersTheScheduledPlan(FakeBillingProvider):
+    seen: ports.ScheduledPlan | None = None
+
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        self.seen = state.scheduled or self.seen
+        return replace(state, scheduled=self.seen)
+
+
+class ReportsTheScheduledPlanAsRunning(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        running = state.scheduled or state
+        return replace(state, plan_version_id=running.plan_version_id)
+
+
+class ReportsAnEnteredPlanAsScheduled(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        entered = self.period_starts.get(provider_subscription_id)
+        if state.scheduled is not None or entered is None:
+            return state
+        return replace(state, scheduled=ports.ScheduledPlan(state.plan_version_id, entered))
+
+
+class HidesTheCancellation(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        return replace(state, ends_at=None)
+
+
+class ChangesASubscriptionThatIsSetToEnd(FakeBillingProvider):
+    def _require_service(self, current: billing.SubscriptionFacts) -> None:
+        kept, self.ending = self.ending, set()
+        super()._require_service(current)
+        self.ending = kept
+
+
+class ReportsTheStartOfThePeriodAsItsEnd(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        state = await super().read_plan_state(provider_customer_id, provider_subscription_id)
+        current = self._held(provider_customer_id, provider_subscription_id)
+        return replace(state, period_end=current.created_at)
+
+
+class ReadsThePlanStateOfAnotherCustomer(FakeBillingProvider):
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> ports.PlanState:
+        for customer, held in self.subscriptions.items():
+            if any(item.subscription_id == provider_subscription_id for item in held):
+                provider_customer_id = customer
+        return await super().read_plan_state(provider_customer_id, provider_subscription_id)
+
+
+class ReadsThePlanStateOfAnEndedSubscription(FakeBillingProvider):
+    def _held(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> billing.SubscriptionFacts:
+        current = super()._held(provider_customer_id, provider_subscription_id)
+        return current.model_copy(update={"ended_at": None, "end_reason": None})
+
+
 class TruncatesBeforeTheClockCheck(FakeBillingProvider):
     def _plan_change(
         self, request: ports.PlanChangeRequest
@@ -1904,6 +2006,18 @@ class ComparesFractionsOfASecond(FakeBillingProvider):
         (UpgradesOverAScheduledChange, a_new_choice_replaces_the_scheduled_plan_change),
         (ConfirmsARemovedChange, a_removed_plan_change_is_not_confirmed_again),
         (TruncatesBeforeTheClockCheck, an_upgrade_starts_at_most_a_minute_ahead),
+        (HidesTheScheduledPlan, plan_state_reports_a_scheduled_change_until_it_is_removed),
+        (RemembersTheScheduledPlan, plan_state_reports_a_scheduled_change_until_it_is_removed),
+        (
+            ReportsTheScheduledPlanAsRunning,
+            plan_state_reports_a_scheduled_change_until_it_is_removed,
+        ),
+        (ReportsAnEnteredPlanAsScheduled, plan_state_follows_a_change_into_effect),
+        (HidesTheCancellation, plan_state_reports_a_cancellation),
+        (ChangesASubscriptionThatIsSetToEnd, plan_state_reports_a_cancellation),
+        (ReportsTheStartOfThePeriodAsItsEnd, plan_state_reports_the_running_period),
+        (ReadsThePlanStateOfAnotherCustomer, plan_state_belongs_to_the_customer),
+        (ReadsThePlanStateOfAnEndedSubscription, plan_state_belongs_to_the_customer),
         (IgnoresThePeriodStart, plan_change_follows_the_billing_period),
         (IgnoresAnUpgradeAhead, an_upgrade_starts_at_most_a_minute_ahead),
         (ConfirmsAReplacedChange, a_replaced_plan_change_is_not_confirmed_again),

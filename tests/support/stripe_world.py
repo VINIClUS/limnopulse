@@ -211,6 +211,33 @@ class StripeWorld:
         item = self.stub.objects[provider_subscription_id]["items"]["data"][0]
         item["current_period_start"] = int(start.timestamp())
 
+    async def cancel_at_period_end(self, provider_subscription_id: str) -> None:
+        stored = self.stub.objects[provider_subscription_id]
+        end = stored["items"]["data"][0]["current_period_end"]
+        stored.update(cancel_at_period_end=True, cancel_at=end)
+
+    async def start_next_period(self, provider_subscription_id: str) -> None:
+        self.cross_the_boundary(provider_subscription_id)
+
+    def cross_the_boundary(self, name: str) -> None:
+        stored = self.stub.objects[name]
+        item = stored["items"]["data"][0]
+        start = item["current_period_end"]
+        window = {"start_date": start, "end_date": start + 30 * 86_400}
+        schedule = self.stub.objects.get(stored["schedule"] or "")
+        if schedule is not None and len(schedule["phases"]) > 1:
+            entered = schedule["phases"][1]
+            window = {key: entered[key] for key in window}
+            schedule["current_phase"] = window
+            item["price"] = self.stub.prices[entered["items"][0]["price"]]
+        item.update(current_period_start=start, current_period_end=window["end_date"])
+        self.at = datetime.fromtimestamp(start, UTC)
+        days = [(at - seconds(DAY_ZERO)) / 86_400 for at in window.values()]
+        renewal = invoice(
+            9, InvoiceState.PAID, period_end=days[1], settled=days[0], subscription=name
+        )
+        self.seed_invoice(stored["customer"], name, renewal, created=start)
+
     async def seed_paid_subscription(self, provider_customer_id: str) -> SubscriptionFacts:
         paid = InvoiceState.PAID
         start = (self.at.replace(microsecond=0) - DAY_ZERO) / timedelta(days=1)

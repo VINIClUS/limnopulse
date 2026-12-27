@@ -55,6 +55,7 @@ from limnopulse_core.repositories.billing import (
     CheckoutRequest,
     CheckoutState,
     PlanChangeRequest,
+    ScheduledPlan,
 )
 from tests.support import stripe_stub
 from tests.support.billing_contract_kits import BILLING_PROVIDER_CONTRACT
@@ -1459,17 +1460,109 @@ async def test_a_new_choice_replaces_or_removes_the_scheduled_one(world: StripeW
     assert await world.scheduled_plan_change("sub_a") is None
 
 
-def _enter_the_next_phase(world: StripeWorld, stored: Document) -> None:
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"cancel_at": seconds(day(20))},
+        {"cancel_at": seconds(day(30)), "cancel_at_period_end": True},
+        {"cancel_at_period_end": True},
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_plan_state_reports_a_cancellation_that_is_set(
+    world: StripeWorld, changes: Document
+) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(changes)
+    state = await world.provider.read_plan_state(customer, "sub_a")
+    expected = day(20) if changes.get("cancel_at") == seconds(day(20)) else day(30)
+    assert (state.ends_at, state.period_end) == (expected, day(30))
+
+
+@pytest.mark.asyncio
+async def test_the_plan_state_reports_a_schedule_that_ends_in_a_cancellation(
+    world: StripeWorld,
+) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    world.stub.objects[stored["schedule"]]["end_behavior"] = "cancel"
+    state = await world.provider.read_plan_state(customer, "sub_a")
+    assert (state.ends_at, state.scheduled) == (day(60), ScheduledPlan("starter@1", day(30)))
+    world.cross_the_boundary("sub_a")
+    state = await world.provider.read_plan_state(customer, "sub_a")
+    assert (state.ends_at, state.scheduled) == (day(60), None)
+
+
+@pytest.mark.asyncio
+async def test_the_plan_state_is_one_read(world: StripeWorld) -> None:
+    customer, _ = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    calls = len(world.stub.calls)
+    await world.provider.read_plan_state(customer, "sub_a")
+    assert [(call.method, call.path) for call in world.stub.calls[calls:]] == [
+        ("get", "/v1/subscriptions/sub_a")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_next_phase_with_the_same_price_is_no_scheduled_plan(world: StripeWorld) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
     schedule = world.stub.objects[stored["schedule"]]
-    entered = schedule["phases"][1]
-    window = {"start_date": entered["start_date"], "end_date": entered["end_date"]}
-    schedule["current_phase"] = window
-    stored["items"]["data"][0].update(
-        price=world.stub.prices[entered["items"][0]["price"]],
-        current_period_start=window["start_date"],
-        current_period_end=window["end_date"],
-    )
-    world.at = datetime.fromtimestamp(window["start_date"], DAY_ZERO.tzinfo) + timedelta(seconds=20)
+    schedule["phases"][1]["items"][0]["price"] = "price_farm_month"
+    assert (await world.provider.read_plan_state(customer, "sub_a")).scheduled is None
+
+
+@pytest.mark.parametrize(
+    ("break_it", "code"),
+    [
+        (lambda schedule: schedule.update(current_phase=None), "invalid_facts"),
+        (
+            lambda schedule: schedule["phases"][1]["items"][0].update(price="price_other"),
+            "unknown_price",
+        ),
+        (
+            lambda schedule: schedule["phases"][1]["items"].append(
+                schedule["phases"][1]["items"][0]
+            ),
+            "unexpected_subscription_items",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_schedule_outside_the_contract_is_never_read_as_nothing_scheduled(
+    world: StripeWorld, break_it: Callable[[Document], None], code: str
+) -> None:
+    customer, stored = await _subscribed(world)
+    await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
+    break_it(world.stub.objects[stored["schedule"]])
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.read_plan_state(customer, "sub_a")
+    assert (caught.value.retryable, caught.value.code) == (False, code)
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [({"livemode": True}, "mode_mismatch"), ({"status": "frozen"}, "unknown_subscription_status")],
+)
+@pytest.mark.asyncio
+async def test_the_plan_state_refuses_an_unknown_answer(
+    world: StripeWorld, changes: Document, code: str
+) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(changes)
+    with pytest.raises(BillingProviderError) as caught:
+        await world.provider.read_plan_state(customer, "sub_a")
+    assert (caught.value.retryable, caught.value.code) == (False, code)
+
+
+@pytest.mark.parametrize("status", ["incomplete_expired", "canceled"])
+@pytest.mark.asyncio
+async def test_an_ended_subscription_has_no_plan_state(world: StripeWorld, status: str) -> None:
+    customer, stored = await _subscribed(world)
+    stored.update(status=status, ended_at=seconds(day(1)))
+    with pytest.raises(NotFoundError):
+        await world.provider.read_plan_state(customer, "sub_a")
 
 
 @pytest.mark.asyncio
@@ -1485,7 +1578,7 @@ async def test_a_change_that_takes_effect_before_it_is_read_back_is_confirmed(
         if call.method == "post":
             updated.append(call)
         elif updated:
-            _enter_the_next_phase(world, stored)
+            world.cross_the_boundary("sub_a")
 
     world.stub.before = cross_the_boundary
     await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
@@ -1507,7 +1600,7 @@ async def test_a_lost_downgrade_is_confirmed_after_the_boundary_without_a_write(
     with pytest.raises(BillingProviderError):
         await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")
     world.stub.before, world.stub.lose_responses = None, 0
-    _enter_the_next_phase(world, stored)
+    world.cross_the_boundary("sub_a")
     writes = len(world.stub.writes())
 
     await world.provider.schedule_plan_change(_change(customer), idempotency_key="c1")

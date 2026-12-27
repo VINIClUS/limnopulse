@@ -15,8 +15,10 @@ from limnopulse_core.core.errors import (
 from limnopulse_core.domain.billing import (
     BillingAccount,
     BillingCurrency,
+    BillingInterval,
     EntitlementSnapshot,
     ExternalProviderEventReceipt,
+    InvoiceFacts,
     InvoiceState,
     ProviderEventStatus,
     ProviderEvidence,
@@ -54,7 +56,9 @@ from limnopulse_core.repositories.billing import (
     OpenCheckout,
     PlanChangePreview,
     PlanChangeRequest,
+    PlanState,
     ProviderEvent,
+    ScheduledPlan,
     TenantPage,
 )
 from tests.support.billing_strategies import DAY_ZERO
@@ -397,6 +401,13 @@ def _require_sold(plan_version_id: str) -> None:
         raise NotFoundError("the target PlanVersion does not exist")
 
 
+PERIODS = {BillingInterval.MONTH: timedelta(days=30), BillingInterval.YEAR: timedelta(days=365)}
+
+
+def _period_end(facts: SubscriptionFacts) -> datetime:
+    return max(invoice.period_end for invoice in facts.invoices)
+
+
 def never_started(facts: SubscriptionFacts) -> bool:
     return facts.end_reason is SubscriptionEnd.NON_PAYMENT and any(
         invoice.is_first and invoice.state is InvoiceState.VOID for invoice in facts.invoices
@@ -425,6 +436,7 @@ def provider_error(code: BillingProviderErrorCode) -> BillingProviderError:
 class FakeBillingProvider:
     now: datetime = DAY_ZERO
     period_starts: dict[str, datetime] = field(default_factory=dict)
+    ending: set[str] = field(default_factory=set)
     customers: dict[str, str] = field(default_factory=dict)
     customer_tenants: dict[str, str] = field(default_factory=dict)
     scheduled: dict[str, PlanChangeRequest] = field(default_factory=dict)
@@ -514,6 +526,51 @@ class FakeBillingProvider:
             ),
         )
 
+    async def read_plan_state(
+        self, provider_customer_id: str, provider_subscription_id: str
+    ) -> PlanState:
+        self._raise_planned_failure(names_missing_objects=True)
+        self._require_customer(provider_customer_id)
+        current = self._held(provider_customer_id, provider_subscription_id)
+        if not current.live:
+            raise NotFoundError("the subscription has ended")
+        end = _period_end(current)
+        change = self.scheduled.get(provider_subscription_id)
+        return PlanState(
+            plan_version_id=current.plan_version_id,
+            interval=current.interval,
+            currency=current.currency,
+            period_end=end,
+            ends_at=end if provider_subscription_id in self.ending else None,
+            scheduled=None
+            if change is None
+            else ScheduledPlan(change.target_plan_version_id, change.effective_at),
+        )
+
+    def cancel_at_period_end(self, provider_subscription_id: str) -> None:
+        self.ending.add(provider_subscription_id)
+
+    def start_next_period(self, provider_customer_id: str, provider_subscription_id: str) -> None:
+        current = self._held(provider_customer_id, provider_subscription_id)
+        start = _period_end(current)
+        change = self.scheduled.pop(provider_subscription_id, None)
+        renewal = InvoiceFacts(
+            invoice_id=f"in_{provider_subscription_id}_{len(current.invoices)}",
+            state=InvoiceState.PAID,
+            is_first=False,
+            attempt_failed=False,
+            settling=False,
+            period_end=start + PERIODS[current.interval],
+            due_at=None,
+            settled_at=start,
+        )
+        plan = current.plan_version_id if change is None else change.target_plan_version_id
+        renewed = {"plan_version_id": plan, "invoices": (*current.invoices, renewal)}
+        listed = self.subscriptions[provider_customer_id]
+        listed[listed.index(current)] = current.model_copy(update=renewed)
+        self.period_starts[provider_subscription_id] = start
+        self.now = max(self.now, start)
+
     async def preview_plan_change(self, request: PlanChangeRequest) -> PlanChangePreview:
         self._raise_planned_failure()
         self._plan_change(request)
@@ -560,17 +617,22 @@ class FakeBillingProvider:
         return current, immediate
 
     def _subscription(self, request: PlanChangeRequest) -> SubscriptionFacts:
-        for item in self.subscriptions.get(request.provider_customer_id, []):
-            if item.subscription_id == request.provider_subscription_id:
+        return self._held(request.provider_customer_id, request.provider_subscription_id)
+
+    def _held(self, provider_customer_id: str, provider_subscription_id: str) -> SubscriptionFacts:
+        for item in self.subscriptions.get(provider_customer_id, []):
+            if item.subscription_id == provider_subscription_id:
                 return item
         raise NotFoundError("the provider customer has no such subscription")
 
     def _require_service(self, current: SubscriptionFacts) -> None:
         if not current.live or current.first_paid_at is None:
             raise ConflictError("the subscription is not in service")
+        if current.subscription_id in self.ending:
+            raise ConflictError("the subscription is set to end")
 
     def _is_immediate(self, request: PlanChangeRequest, current: SubscriptionFacts) -> bool:
-        end = max(invoice.period_end for invoice in current.invoices)
+        end = _period_end(current)
         effective_at = self._in_whole_seconds(request).effective_at
         if effective_at == end:
             return False
