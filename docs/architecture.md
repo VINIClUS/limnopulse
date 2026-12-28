@@ -221,7 +221,7 @@ Stripe takes the money; LimnoPulse decides what a tenant may do ([ADR-010](adr/A
 
 - **Plans.** The PlanVersion catalog is code, in `limnopulse_core.domain.plans`, with a pinned digest and a vector in `testdata/`. Stripe Price IDs are configuration.
 - **Status.** The account and its snapshot hold dated facts. The pure function `effective_status` in `limnopulse_core.domain.billing` gives the status for an instant. Only a recorded stop ends the service.
-- **Decisions.** `limnopulse_core.domain.entitlement_decisions` holds the table of actions and statuses. The API uses it for creates and history reads, and the telemetry stream job for each reading. In `audit` the result is not applied: the API logs it, a denial as a warning, and the stream job counts only the readings that it would drop.
+- **Decisions.** `limnopulse_core.domain.entitlement_decisions` holds the table of actions and statuses. The API uses it for creates and history reads, and the telemetry stream job for each reading. In `audit` the result is not applied: the API logs it, any decision other than `allow` as a warning, and the stream job counts only the readings that it would drop.
 - **Counters.** A write that changes a counted resource changes its counter in the same transaction. In `enforce` the transaction also checks the limit and the snapshot version.
 - **Events.** `POST /webhooks/stripe` verifies the signature and queues identifiers only. The billing worker reads the current objects from Stripe and writes only if the account did not change.
 - **Passes.** Every 12 hours the worker reconciles and recounts every tenant, so a lost event is repaired. It writes notices to the notification outbox only in `enforce`.

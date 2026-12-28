@@ -33,8 +33,10 @@ operator tools. Each one names the setting and not the value.
 
 ## Reading the audit decisions
 
-The API writes one line for each create and each history read that it decides. A denial is a warning, and
-any other decision is an information line. With the log settings of the API image, only the denials appear:
+The API writes one line for each create and each history read that it decides. A decision other than
+`allow` is a warning: a denial, or `retry` for a create when the record could not be read. An `allow` is
+an information line, also for a history read when the record is missing or unreadable. With the log
+settings of the API image, only the warnings appear:
 
 ```text
 entitlement decision tenant=<tenant-id> mode=audit action=increase_resource verdict=deny applied=False reason=quota_exceeded status=active dimension=devices
@@ -86,8 +88,9 @@ entry, the worker can no longer read any customer who has that price.
 ## Operator commands
 
 `limnopulse_workers.admin.billing` runs with the settings of the billing worker. The commands in the
-subsections are for a checkout. The image of the worker has no `uv`: in the cluster, drop
-`uv run --locked`, as in this backfill. That form was not run here.
+subsections are for a checkout. The image of the worker has no `uv`: in the cluster, run them in the pod
+of the worker as in this backfill, without `uv run --locked` and with the inventory redirected to
+`--inventory /dev/stdin`. That form was not run here.
 
 ```bash
 kubectl -n limnopulse exec -i deploy/billing-worker -- python -m limnopulse_workers.admin.billing backfill --inventory /dev/stdin --operator <operator-id> < tenants.txt

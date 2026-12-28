@@ -30,7 +30,7 @@ The execution baseline above is the frozen approved V4 planning point. Issue #28
 
 **Billing in production since:** `<date>`, release `<release tag>`.
 
-- **On:** the billing worker, with `BILLING_ENFORCEMENT=audit`. It counts usage and reconciles each tenant every 12 hours. Each denial of a create or a history read appears in the API log; for telemetry only a count of the readings that would be dropped is recorded. Nothing is denied to a user. Every tenant has the plan `grandfathered@1`.
+- **On:** the billing worker, with `BILLING_ENFORCEMENT=audit`. It counts usage and reconciles each tenant every 12 hours. Each denial of a create or a history read appears in the API log, and so does a create whose billing record could not be read; for telemetry only a count of the readings that would be dropped is recorded. Nothing is denied to a user. Every tenant has the plan `grandfathered@1`.
 - **Not active:** Stripe. No key is configured, so subscription, Checkout, the portal, plan change preview, plan changes and the webhook answer 503. No notice of billing was sent. The adapter is proven only against fakes and stripe-mock, and has never run against Stripe.
 - **Not built:** the billing screens and the message for a denied request (#226). Critical SMS (ADR-024), commands (#25) and Push destinations have entitlement rules and no runtime.
 - **Changed for every request:** the DynamoDB client of the API waits 1 second to connect and 5 seconds to read, and makes 4 attempts in all.
