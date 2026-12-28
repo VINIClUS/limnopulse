@@ -276,7 +276,9 @@ For a never-projected Device, the preflight checks above are only reads: a concu
 4. Post-delete check: `GetItem` on `COMPONENT#<cmp>/META` (deterministic `cmp`, as above) must
    return nothing. If it exists, a projection raced the delete: restore both rows from the
    backup and escalate.
-5. Re-run the dry-run and `--apply`, then lift the quiesce.
+5. Re-run the dry-run and `--apply`, then lift the quiesce. The delete changes no usage counter, so
+   the device count stays one too high until the next pass of the billing worker, or
+   [`billing backfill --apply`](runbooks/billing.md#backfill), repairs it.
 
 The gate executes this exact JSON against the condition-evaluating fake
 (`test_runbook_fenced_device_delete_refuses_projected_devices`). This is a deliberate exception

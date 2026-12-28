@@ -533,6 +533,20 @@ def test_audit_counts_everything_and_denies_nothing(
     assert not any("sub_1" in message or "West" in message for message in denials)
 
 
+def test_audit_logs_the_history_it_would_close(
+    audited: Farm, caplog: pytest.LogCaptureFixture
+) -> None:
+    audited.save(plan="trial@1")
+    pond = audited.made(PONDS, {"name": "West"})
+    close_history(audited)
+    with caplog.at_level(logging.INFO, logger=DECISIONS):
+        latest = latest_observations(audited, pond["asset_id"])
+
+    assert latest.status_code == 200
+    logged = "action=read_history verdict=deny applied=False reason=history_window_closed"
+    assert [r.levelno for r in caplog.records if logged in r.getMessage()] == [logging.WARNING]
+
+
 def test_a_full_second_dimension_of_a_create_is_logged(
     audited: Farm, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -24,8 +24,8 @@ These facts constrain the answer:
 | `active` | a subscription whose first invoice is paid, or an internal plan without a provider | `grace` when something is unpaid; the stop, after a cancellation the customer asked for; `restricted`, after any other end of the subscription |
 | `grace` | the unpaid date | `restricted` after 7 days |
 | `restricted` | end of `grace`; end of `trial`; end of the last paid period, when the subscription ended for any other reason | the stop is due after 14 days |
-| `suspended` | the recorded stop | a confirmed payment that leaves nothing unpaid, a void on a live subscription, or an operator assignment |
-| `canceled` | the recorded stop, when it comes straight from a cancellation the customer asked for, with no debt | a payment that would not be followed at once by the same cancellation, a new subscription whose first invoice is paid, or an operator assignment |
+| `suspended` | the recorded stop | a confirmed payment, or a void on a live subscription, that leaves nothing unpaid on the current subscription, a new subscription whose first invoice is paid, or an operator assignment |
+| `canceled` | the recorded stop, when it comes straight from a cancellation the customer asked for, with no debt | a payment that leaves nothing unpaid on the current subscription and would not be followed at once by the same cancellation, a new subscription whose first invoice is paid, or an operator assignment |
 
 **No passage of time stops a pond.** The service stops only when the worker records the stop instant, once, in a write that meets all of these conditions:
 
@@ -90,7 +90,7 @@ The history horizon is measured from now and, once a stop is recorded, from the 
 - Tenant creation writes every counter as zero and initialized, because a new tenant has no resources. For an older tenant, only recompute marks a counter as initialized. Until then the counter may hold any value, even a negative one, no write fails because of it, and no decision trusts it.
 - Push destinations are limited per user. Enforcement starts when that resource exists.
 
-**Audit mode denies nothing.** `BILLING_ENFORCEMENT` is `audit` by default. In audit mode, every decision that comes from the billing status or a quota is computed and logged, and never applied: creates, telemetry and history are all admitted. SMS, commands and automatic policies are the exception: every denial of them is applied in both modes, by status, by plan, by budget or by an unavailable store, as ADR-010 requires.
+**Audit mode denies nothing.** `BILLING_ENFORCEMENT` is `audit` by default. In audit mode, every decision that comes from the billing status or a quota is computed and never applied: creates, telemetry and history are all admitted. A denied create or history read leaves a warning in the log; a reading that would be dropped is only counted. SMS, commands and automatic policies are the exception: every denial of them is applied in both modes, by status, by plan, by budget or by an unavailable store, as ADR-010 requires.
 
 **Trials start with enforcement.** A tenant created in audit mode gets the grandfathered PlanVersion, like every tenant that existed before billing. A trial that started in audit mode would already be over on the day enforcement starts. The assignment is temporary: an operator decides, tenant by tenant, when to replace it. Before `enforce`, a preflight compares the billed tenants with an inventory taken outside the application, recounts every counter, and lists each grandfathered tenant and each tenant that would lose service. The operator must acknowledge that list.
 
@@ -98,7 +98,7 @@ The history horizon is measured from now and, once a stop is recorded, from the 
 
 **Webhooks carry identifiers.** The webhook verifies the signature, checks the mode and the event type, and queues the event ID, the type, the object IDs, the mode and the timestamps. The worker reads the account version, retrieves the current objects from Stripe, and writes only if that version did not change. A periodic reconciliation takes the same path, so a lost event is repaired without a special case. Production accepts live keys only; sandbox runs use another environment and another table.
 
-**An unavailable store denies only what costs money or moves equipment.** SMS and commands are denied. Under enforcement, telemetry and a net increase wait and are retried; telemetry is refused only after a successful read shows a recorded stop. History is admitted and logged. In audit mode, nothing waits for a billing read except SMS and commands. A tenant without a snapshot keeps its ingestion and its history, gets no net increase under enforcement, no SMS and no command, and is reported by the preflight. Critical notifications are never denied for a billing reason.
+**An unavailable store denies only what costs money or moves equipment.** SMS and commands are denied. Under enforcement, telemetry and a net increase wait and are retried; telemetry is refused only after a successful read shows a recorded stop. History is admitted and logged. In audit mode, a create, a history read and a telemetry reading wait at most two seconds for a billing read and are then admitted; only SMS and commands are denied while billing cannot be read. A tenant without a snapshot keeps its ingestion and its history, gets no net increase under enforcement, no SMS and no command, and is reported by the preflight. Critical notifications are never denied for a billing reason.
 
 **Launch values.** Decided on 2026-12-26 under the owner's delegation for this phase:
 

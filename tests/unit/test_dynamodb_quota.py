@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
+from limnopulse_core.adapters import entitlement_lookup
 from limnopulse_core.adapters.dynamodb_quota import (
     SNAPSHOT_ROUNDS,
     ConflictBudget,
@@ -316,6 +317,7 @@ async def test_a_slow_entitlement_read_does_not_hold_an_audit_create(
     async def never(*_: Any, **__: Any) -> None:
         await asyncio.Event().wait()
 
+    assert 0 < entitlement_lookup.LOOKUP_SECONDS <= 2.0
     monkeypatch.setattr("limnopulse_core.adapters.entitlement_lookup.LOOKUP_SECONDS", 0.01)
     monkeypatch.setattr(store, "get_entitlement_snapshot", never)
     await _create(store, writer, "dev-1")

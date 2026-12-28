@@ -159,9 +159,11 @@ Do not edit a delivery row to force another send, and do not trigger by hand wit
 event stays visible in the panel. After you fix the cause, tell the affected tenant through the usual
 contact if the alert still matters.
 
-A delivery with kind `billing` has no alert event. If it is a `stop_due` notice and nobody was
-reached, nothing stops, and the worker opens a new round at a later reconciliation. Fix the cause and
-watch the results `undelivered` and `no_member` of `billing_notices_total`.
+A delivery with kind `billing` has no alert event. If it is a `stop_due` notice and nobody's trigger
+was accepted, nothing stops, and the worker opens a new round at a later reconciliation. A run that
+fails after a billing pass recorded the acceptance does not take the notice back, and the service
+stops as scheduled. Fix the cause and watch the results `undelivered` and `no_member` of
+`billing_notices_total`.
 
 ## Key rotation
 

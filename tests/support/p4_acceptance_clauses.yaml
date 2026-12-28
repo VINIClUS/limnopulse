@@ -1,0 +1,1250 @@
+files:
+  access: tests/api/test_billing_access.py
+  access_proof: tests/formal/test_billing_access_smt.py
+  api_runtime: tests/api/test_app_runtime.py
+  catalog: tests/unit/test_plan_catalog.py
+  checkout: tests/api/test_billing_checkout.py
+  counted_writes: tests/unit/test_counted_write_sites.py
+  counter_conformance: tests/formal/test_tla_conformance_billing_counters.py
+  credential_rotation: tests/unit/test_stripe_credential_rotation.py
+  debt_rules: tests/unit/test_billing_debt_rules.py
+  decisions: tests/unit/test_entitlement_decisions.py
+  decision_proof: tests/formal/test_entitlement_decisions_smt.py
+  decision_sources: tests/unit/test_billing_decision_sources.py
+  evaluator: internal/alertevaluator/state_machine_test.go
+  events: tests/unit/test_billing_messages.py
+  health: tests/unit/test_health_properties.py
+  infrastructure: tests/unit/test_infrastructure_boundary.py
+  new_tenants: tests/api/test_billing_new_tenants.py
+  notices: tests/unit/test_billing_notices.py
+  no_scan: tests/unit/test_no_scan_guard.py
+  operator: tests/unit/test_billing_admin.py
+  pass: tests/unit/test_billing_pass.py
+  persistence: tests/unit/test_billing_persistence.py
+  plan_changes: tests/api/test_billing_plan_changes.py
+  provider_boundary: tests/unit/test_adr010_billing_provider_boundary.py
+  quota_conformance: tests/formal/test_tla_conformance_quota_writes.py
+  quota_races: tests/unit/test_quota_races.py
+  quota_routes: tests/api/test_quota_enforcement.py
+  quota_writer: tests/unit/test_dynamodb_quota.py
+  reads: tests/api/test_billing_reads.py
+  reconciler: tests/unit/test_billing_reconciler.py
+  recount: tests/unit/test_billing_recount.py
+  recount_after_writes: tests/api/test_recount_after_api_writes.py
+  rollback: tests/api/test_billing_rollback_to_audit.py
+  sms_budget: tests/unit/test_sms_budget.py
+  sms_currency: tests/unit/test_sms_budget_currency.py
+  status: tests/unit/test_billing_status.py
+  status_conformance: tests/formal/test_tla_conformance_billing.py
+  status_properties: tests/unit/test_billing_properties.py
+  store: tests/unit/test_dynamodb_billing_contract.py
+  stripe_adapter: tests/unit/test_stripe_billing.py
+  stripe_composition: tests/unit/test_stripe_composition.py
+  suspension_gate: tests/unit/test_suspension_gate.py
+  webhook: tests/api/test_stripe_webhook.py
+  worker: tests/unit/test_billing_worker.py
+  worker_conformance: tests/formal/test_tla_conformance_billing_worker.py
+  worker_provider: tests/unit/test_billing_provider.py
+records:
+  - path: docs/adr/ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md
+    digest: 6e70dfb3cbb2edd6cb99d87b74d989a638cb1e51cc57d0cbe10f6fd482adeb17
+    clauses:
+      - text:
+          - 'Stripe supplies checkout, portal, subscription events,'
+        tests:
+          - stripe_adapter::test_the_adapter_passes_the_provider_kit
+          - stripe_adapter::test_one_adapter_imports_the_sdk
+          - provider_boundary::test_the_billing_provider_stays_out
+      - text:
+          - 'Immutable PlanVersion and durable EntitlementSnapshot'
+        tests:
+          - catalog::test_the_catalog_is_frozen_and_has_no_enterprise_plan
+          - suspension_gate::test_the_reader_returns_the_stored_facts_from_a_consistent_read
+          - quota_routes::test_a_create_reads_the_snapshot_consistently
+          - decision_sources::test_no_entitlement_decision_reaches_a_network_client
+      - text:
+          - 'Phase 4 must prove verified and idempotent webhook'
+        tests:
+          - webhook::test_a_wrong_or_missing_signature_is_refused
+          - events::test_a_processed_event_is_deleted_without_a_retrieval
+          - worker_conformance::test_two_workers_on_one_event_apply_it_once
+          - stripe_adapter::test_an_object_of_the_other_mode_is_refused
+          - stripe_composition::test_production_accepts_only_live_keys
+          - catalog::test_the_digest_is_pinned
+          - plan_changes::test_the_preflight_lists_what_exceeds_and_deletes_nothing
+          - operator::test_an_applied_assignment_clears_the_stop_and_audits_it
+          - decision_sources::test_no_entitlement_decision_reaches_a_network_client
+          - reads::test_the_polled_reads_never_ask_the_provider
+      - text:
+          - 'Phase 4 must freeze and test this exact serialized'
+          - 'USD fields use integer minor units:'
+          - '{ "Trial": {"critical": false, "monthly_messages_max":'
+        tests:
+          - catalog::test_the_sms_values_match_the_mapping_of_adr_010
+      - text:
+          - 'Every Enterprise PlanVersion must explicitly set'
+        tests:
+          - catalog::test_every_enterprise_field_is_required
+          - catalog::test_an_explicit_enterprise_contract_parses
+      - text:
+          - '`notifications.sms.critical`:'
+          - 'boolean flag.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.critical]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '`notifications.sms.monthly_messages_max`:'
+          - 'monthly SMS provider-call count.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.monthly_messages_max]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '`notifications.sms.monthly_budget_minor`:'
+          - 'monthly budget amount in integer minor units.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.monthly_budget_minor]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '`notifications.sms.monthly_budget_currency`:'
+          - 'monthly budget currency.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.monthly_budget_currency]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '`notifications.sms.max_price_per_message_minor`:'
+          - 'maximum price per message in integer minor units.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.max_price_per_message_minor]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '`notifications.sms.overage`:'
+          - 'overage behavior.'
+        tests:
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.overage]
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - 'The contract values may vary, but no missing field'
+        tests:
+          - catalog::test_every_enterprise_field_is_required
+          - catalog::test_no_enterprise_field_accepts_null
+      - text:
+          - 'Phase 4 must enforce sites, devices, components,'
+        tests:
+          - quota_routes::test_the_trial_limits_hold_on_every_v2_create
+          - quota_routes::test_alert_rules_count_when_they_are_enabled
+          - quota_routes::test_a_revoked_account_releases_only_what_it_counted
+          - quota_routes::test_every_counter_follows_its_rows
+          - decisions::test_each_dimension_has_its_own_tenant_limit
+          - decisions::test_push_destinations_are_limited_per_user
+        rest_belongs_to: 'the work that adds Push destinations'
+      - text:
+          - 'reserve and create must be atomic where possible,'
+        tests:
+          - quota_writer::test_one_action_per_dimension_holds_the_net_change
+          - decisions::test_the_quota_limits_the_net_increase
+          - quota_routes::test_a_release_makes_room_again
+          - quota_routes::test_every_counter_follows_its_rows
+          - store::test_the_transactions_of_the_adapter[concurrent_creates_stop_at_the_limit]
+          - store::test_the_transactions_of_the_adapter[concurrent_releases_all_succeed]
+          - quota_races::test_a_race_holds_on_the_fake[creates_stop_at_the_limit]
+        model:
+          module: QuotaCounter
+          properties: [NoIncreaseAboveTheLimit, InitializedCountIsExact]
+      - text:
+          - 'Phase 4 must prove a BRL Stripe subscription retains'
+        tests:
+          - sms_currency::test_the_sms_budget_stays_in_usd_whatever_the_subscription_is_paid_in
+          - decision_sources::test_no_entitlement_decision_reaches_a_network_client
+          - decision_sources::test_the_dispatch_of_a_notification_calls_only_its_provider
+      - text:
+          - 'Phase 4 webhook ingress must return `2xx` only after'
+        tests:
+          - webhook::test_an_event_is_queued_with_its_six_identifiers
+          - webhook::test_a_queue_that_did_not_accept_gives_503
+      - text:
+          - 'signature-verified, idempotent processing must remain'
+        tests:
+          - webhook::test_a_wrong_or_missing_signature_is_refused
+          - webhook::test_an_event_is_queued_with_its_six_identifiers
+          - events::test_a_processed_event_is_deleted_without_a_retrieval
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[event_receipt_is_recorded_once]
+      - text:
+          - 'EntitlementSnapshot cache entries must be snapshot-versioned'
+        tests:
+          - decision_sources::test_no_entitlement_is_kept_in_a_cache
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[a_snapshot_version_names_one_content]
+          - suspension_gate::test_a_stop_recorded_after_a_served_read_drops_the_next_reading
+      - text:
+          - 'a stale active cache entry must never override a'
+        tests:
+          - decision_sources::test_no_entitlement_is_kept_in_a_cache
+          - persistence::test_every_deciding_read_is_consistent
+          - quota_races::test_a_race_holds_on_the_fake[a_stop_fences_the_creates]
+          - quota_races::test_a_race_holds_on_the_fake[a_downgrade_fences_the_creates]
+          - suspension_gate::test_a_stop_recorded_after_a_served_read_drops_the_next_reading
+          - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[active]
+      - text:
+          - 'Phase 4 tests must prove stale-cache and mid-request'
+        tests:
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[sms_suspension_stops_the_start_of_a_reserved_call]
+          - store::test_the_transactions_of_the_adapter[a_reservation_loses_against_a_suspension]
+          - store::test_the_transactions_of_the_adapter[a_start_loses_against_a_suspension]
+          - sms_budget::test_the_reservation_and_the_start_follow_the_entitlement
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+        model:
+          module: SmsBudget
+          properties: [NoReservationWhileNotEntitled, NoStartWhileNotEntitled]
+        rest_belongs_to: 'ADR-024 and the work that enables SMS; #25 for commands'
+      - text:
+          - 'On an absent entitlement cache entry, Phase 4 must'
+        tests:
+          - decision_sources::test_no_entitlement_is_kept_in_a_cache
+          - persistence::test_every_deciding_read_is_consistent
+      - text:
+          - 'if the authoritative store is unavailable, paid SMS'
+        tests:
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - decision_proof::test_the_decision_table_holds[costly_without_a_snapshot]
+      - text:
+          - 'It must also prove the published billing-degradation'
+          - 'grace keeps ingestion and critical alerts enabled'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decision_proof::test_the_decision_table_holds[command_beyond_its_status]
+          - decision_proof::test_the_decision_table_holds[denied_without_increase]
+      - text:
+          - 'restricted preserves critical notifications and only'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[restricted]
+          - decision_proof::test_the_decision_table_holds[stopped_history_denied_inside_its_bounds]
+      - text:
+          - 'suspended stops new paid processing, disables commands,'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - suspension_gate::test_a_dropped_reading_leaves_no_trace_and_the_record_is_done
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+          - notices::test_each_step_of_a_debt_reaches_every_member_once
+          - reads::test_the_summary_says_when_monitoring_stopped
+      - text:
+          - 'No grace, restricted, or suspended path may report'
+        tests:
+          - reads::test_the_summary_says_when_monitoring_stopped
+          - health::test_incomplete_evidence_is_never_healthy
+          - health::test_no_evidence_is_never_healthy
+      - text:
+          - 'Phase 4 Checkout must accept plan, interval, and'
+        tests:
+          - access::test_the_client_cannot_choose_a_price_a_customer_or_an_address
+          - access::test_a_wrong_value_names_its_field_and_is_not_echoed
+          - checkout::test_the_first_checkout_links_one_customer_and_opens_one_session
+      - text:
+          - 'the server must resolve an environment-specific Stripe'
+        tests:
+          - access::test_the_client_cannot_choose_a_price_a_customer_or_an_address
+          - checkout::test_a_plan_without_an_offer_is_refused
+          - stripe_adapter::test_a_checkout_sends_the_catalog_price_and_no_personal_data
+      - text:
+          - 'Phase 4 must periodically reconcile current Stripe'
+        tests:
+          - pass::test_a_pass_reconciles_and_recounts_every_registered_tenant
+          - worker::test_the_loop_settles_an_event_and_runs_the_pass
+      - text:
+          - 'permanently missed webhook/retry/DLQ events must'
+        tests:
+          - status_properties::test_lost_passes_converge_to_the_provider_state
+          - pass::test_a_pass_reconciles_and_recounts_every_registered_tenant
+        model:
+          module: BillingConvergence
+          properties: [APaidTenantIsServed, AnUnpaidTenantIsRecorded]
+      - text:
+          - 'Phase 4 Stripe webhook ingress must enforce a strict'
+          - 'oversized bodies must be rejected without unbounded'
+        tests:
+          - webhook::test_a_body_above_the_bound_is_refused_before_the_signature
+          - webhook::test_the_read_stops_at_the_bound_and_at_the_deadline
+      - text:
+          - 'Phase 4 must ensure OpenTofu never writes Stripe'
+        tests:
+          - infrastructure::test_infrastructure_source_lives_in_limnopulse_infra
+        also_proven_in: 'limnopulse-infra: tests/opentofu/test_no_secret_values.py'
+      - text:
+          - 'configure them only through secure post-provisioning'
+        tests:
+          - credential_rotation::test_each_credential_rotates_and_rolls_back_without_the_other
+          - credential_rotation::test_the_api_accepts_each_secret_that_it_was_given_during_a_rotation
+      - text:
+          - 'Phase 4 Checkout must derive a request idempotency'
+        tests:
+          - checkout::test_a_lost_answer_is_repeated_with_the_same_key
+          - checkout::test_a_checkout_key_names_one_request
+          - checkout::test_concurrent_requests_end_with_one_usable_session
+          - stripe_adapter::test_a_lost_response_creates_one_checkout_session
+        model:
+          module: ProviderKeys
+          properties: [NoSessionIsForgotten, OnlyTheStoredSessionIsUsable]
+      - text:
+          - 'Phase 4 must require a tenant owner/admin role for'
+          - 'ordinary members must be rejected and each decision'
+        tests:
+          - access::test_only_an_owner_or_admin_acts_and_each_decision_is_audited
+          - access::test_the_denial_of_an_outsider_is_audited
+          - reads::test_only_an_owner_or_admin_reads_the_subscription_and_it_is_audited
+          - access_proof::test_the_billing_gate_holds
+          - access_proof::test_every_billing_route_has_its_side_of_the_gate
+      - text:
+          - 'Phase 4 Customer Portal must permit only payment'
+        tests:
+          - stripe_adapter::test_a_portal_that_allows_more_than_the_policy_is_refused
+          - stripe_adapter::test_a_portal_session_names_the_checked_configuration
+      - text:
+          - 'direct plan upgrades/downgrades must be disabled'
+        tests:
+          - stripe_adapter::test_a_portal_that_allows_more_than_the_policy_is_refused
+          - plan_changes::test_an_upgrade_applies_now
+          - plan_changes::test_a_downgrade_waits_for_the_period_and_can_be_removed
+      - text:
+          - 'For launch, every Enterprise PlanVersion must set'
+          - 'automatic SMS overage remains disabled until a separately'
+        tests:
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+          - catalog::test_every_enterprise_field_is_required[entitlements.sms.overage]
+      - text:
+          - 'Phase 4 migration must assign every pre-billing tenant'
+        tests:
+          - operator::test_an_applied_backfill_opens_grandfathered_accounts_and_counts
+          - operator::test_a_second_backfill_changes_nothing
+          - operator::test_a_backfill_is_a_dry_run_unless_it_is_applied
+      - text:
+          - 'migration must preserve all resources and must not'
+        tests:
+          - operator::test_an_applied_backfill_opens_grandfathered_accounts_and_counts
+          - decision_sources::test_no_billing_module_deletes_a_record
+      - text:
+          - 'Phase 4 must provide a billing-enforcement feature'
+          - 'rollback tests must prove no records are deleted.'
+        tests:
+          - rollback::test_a_return_to_audit_serves_a_stopped_tenant_and_deletes_no_record
+          - decision_sources::test_no_billing_module_deletes_a_record
+      - text:
+          - 'Phase 4 Stripe webhook ingress must allowlist supported'
+        tests:
+          - webhook::test_other_events_are_answered_counted_and_not_queued
+          - webhook::test_every_listed_event_is_queued
+      - text:
+          - 'Phase 4 Stripe webhook ingress and workers must never'
+          - 'fixtures must prove billing PII is redacted or excluded'
+        tests:
+          - webhook::test_an_event_is_queued_with_its_six_identifiers
+          - stripe_adapter::test_nothing_of_a_successful_call_is_logged
+          - stripe_adapter::test_a_provider_failure_is_classified_without_its_payload
+          - stripe_adapter::test_the_sdk_log_variable_prints_nothing
+          - worker::test_the_refusal_to_start_names_the_invalid_setting_and_not_its_value
+      - text:
+          - 'Phase 4 billing persistence must use closed allowlists:'
+        tests:
+          - persistence::test_the_closed_lists_are_the_fields_of_the_records
+          - persistence::test_a_field_added_to_a_record_is_refused_until_it_is_listed
+          - persistence::test_the_rows_without_a_record_have_a_closed_set_of_attributes
+      - text:
+          - 'ExternalProviderEventReceipt may retain only tenant'
+        tests:
+          - persistence::test_the_closed_lists_are_the_fields_of_the_records
+          - persistence::test_no_forbidden_field_reaches_an_item
+          - status::test_a_persisted_record_is_a_closed_list_of_fields
+      - text:
+          - 'BillingAccount and EntitlementSnapshot may retain'
+        tests:
+          - persistence::test_the_closed_lists_are_the_fields_of_the_records
+          - status::test_a_persisted_record_is_a_closed_list_of_fields
+          - status::test_an_account_rejects_every_other_field
+      - text:
+          - 'raw Stripe event, customer, payment, invoice, subscription'
+        tests:
+          - persistence::test_no_forbidden_field_reaches_an_item
+          - persistence::test_no_forbidden_field_hides_in_the_facts
+          - persistence::test_the_rows_without_a_record_have_a_closed_set_of_attributes
+      - text:
+          - 'Phase 4 must periodically recompute ordinary resource'
+        tests:
+          - recount::test_a_wrong_or_uninitialized_counter_is_written_with_its_audit
+          - persistence::test_a_recount_reads_only_the_rows_of_its_dimension
+          - no_scan::test_no_dynamodb_scan_in_application_code
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[a_recount_is_audited_with_its_write]
+          - decision_sources::test_no_billing_module_deletes_a_record
+      - text:
+          - 'Phase 4 must pin and test the Stripe API version'
+        tests:
+          - stripe_adapter::test_the_pin_matches_the_sdk_and_a_drift_is_reported
+          - stripe_adapter::test_every_request_sends_the_pinned_version
+          - stripe_adapter::test_a_signed_event_outside_the_contract_has_a_typed_outcome
+      - text:
+          - 'provider or SDK default-version drift must fail readiness.'
+        tests:
+          - stripe_composition::test_an_sdk_with_another_version_is_off_and_not_ready
+          - worker_provider::test_another_api_version_leaves_the_provider_off_and_the_worker_unhealthy
+      - text:
+          - 'Phase 4 must audit every billing suspension decision,'
+        tests:
+          - reconciler::test_every_change_of_the_account_has_an_audited_transition
+          - reconciler::test_a_payment_clears_the_stop_and_the_audit_says_so
+          - reconciler::test_a_first_payment_becomes_facts_a_snapshot_and_one_audit
+          - operator::test_an_applied_assignment_clears_the_stop_and_audits_it
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
+      - text:
+          - 'Phase 4 Stripe reconciliation must be order-independent:'
+          - 'an older valid event arriving after a newer suspension/restriction'
+        tests:
+          - status_properties::test_an_older_retrieval_never_overwrites_a_newer_one
+          - worker_conformance::test_an_event_that_arrives_late_does_not_bring_back_an_older_state
+        model:
+          module: BillingConvergence
+          properties: [OlderEvidenceNeverOverwritesNewer]
+      - text:
+          - 'processing must use monotonic provider-state/version'
+        tests:
+          - status_properties::test_the_fold_ignores_the_order_of_what_it_retrieved
+          - events::test_no_fact_comes_from_the_event
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
+  - path: docs/adr/ADR-025-billing-status-is-derived-from-dated-facts.md
+    digest: 7a6c8532167f615f66a28dafa87bc98beeab567e75f90ad250fc2d07b7f1e774
+    context:
+      - reason: 'a heading, or the date of the decision'
+        text:
+          - '**Rules for subscriptions and debt.**'
+          - '**Launch values.'
+          - 'Decided on 2026-12-26 under the owner''s delegation'
+      - reason: 'the web client, which issue #226 owns'
+        text:
+          - 'Those screens also promise new records during the'
+          - 'The screens must follow this record.'
+    clauses:
+      - text:
+          - '**Every step is computed when it is read, except'
+        tests:
+          - status_properties::test_the_status_is_total_and_deterministic
+          - status_properties::test_no_tenant_is_stopped_without_a_recorded_stop
+          - status::test_a_recorded_stop_ignores_the_clock_of_the_reader
+      - text:
+          - 'BillingAccount and EntitlementSnapshot store dated'
+        tests:
+          - status_properties::test_the_status_is_total_and_deterministic
+          - status_properties::test_facts_round_trip
+          - status::test_a_persisted_record_is_a_closed_list_of_fields
+      - text:
+          - 'The worker keeps the facts current, records each'
+        tests:
+          - reconciler::test_every_change_of_the_account_has_an_audited_transition
+          - notices::test_each_step_of_a_debt_reaches_every_member_once
+          - notices::test_each_step_of_a_trial_is_sent_once
+      - text:
+          - '| `trial` | tenant creation | `restricted` after'
+        tests:
+          - status::test_a_trial_restricts_after_14_days_and_never_stops_by_itself
+      - text:
+          - '| `active` | a subscription whose first invoice is'
+        tests:
+          - status::test_a_first_payment_makes_the_tenant_active_and_replaces_the_trial
+          - status::test_an_internal_plan_has_no_stop
+          - status::test_what_is_unpaid_starts_the_grace_at_the_recorded_instant
+          - status::test_a_cancellation_stops_at_the_end_of_the_paid_period_without_notice
+          - status::test_an_end_that_the_customer_did_not_ask_for_restricts_after_the_paid_period
+      - text:
+          - '| `grace` | the unpaid date | `restricted` after'
+        tests:
+          - status::test_the_launch_periods_are_those_of_adr_025
+          - status::test_what_is_unpaid_starts_the_grace_at_the_recorded_instant
+      - text:
+          - '| `restricted` | end of `grace`; end of `trial`;'
+        tests:
+          - status::test_a_trial_stops_28_days_after_it_started_with_notice
+          - status::test_an_open_debt_stops_the_service_after_21_days
+          - status::test_an_end_that_the_customer_did_not_ask_for_restricts_after_the_paid_period
+      - text:
+          - '| `suspended` | the recorded stop | a confirmed payment,'
+        tests:
+          - status::test_a_partial_payment_does_not_clear_the_stop
+          - status::test_a_void_clears_a_stop_only_while_the_subscription_is_live
+          - status::test_a_payment_after_the_stop_and_after_the_end_gives_a_new_restriction
+          - status::test_the_newest_first_payment_replaces_a_suspended_subscription
+          - status::test_an_assigned_plan_clears_the_stop_and_holds_against_the_older_subscription
+      - text:
+          - '| `canceled` | the recorded stop, when it comes straight'
+        tests:
+          - status::test_a_cancellation_stops_at_the_end_of_the_paid_period_without_notice
+          - status::test_a_canceled_tenant_returns_with_a_new_paid_subscription_only
+          - status::test_a_payment_that_the_cancellation_would_follow_at_once_keeps_the_old_stop
+          - status::test_a_payment_and_a_void_after_a_cancellation_restore_the_tenant
+          - status::test_a_void_without_a_payment_keeps_the_cancellation
+          - operator::test_an_applied_assignment_clears_the_stop_and_audits_it
+      - text:
+          - '**No passage of time stops a pond.'
+        tests:
+          - status_properties::test_no_tenant_is_stopped_without_a_recorded_stop
+      - text:
+          - 'The service stops only when the worker records the'
+        tests:
+          - status_properties::test_every_stop_is_due_and_announced_and_nothing_was_paid
+          - status::test_a_recorded_stop_ignores_the_clock_of_the_reader
+      - text:
+          - 'The stop is due: 14 days of `restricted` have passed,'
+        tests:
+          - status_properties::test_a_stop_with_notice_is_due_only_after_the_whole_restriction
+          - status::test_an_open_debt_stops_the_service_after_21_days
+          - status::test_a_cancellation_stops_at_the_end_of_the_paid_period_without_notice
+          - status::test_a_cancellation_before_the_period_ends_keeps_the_tenant_active
+      - text:
+          - 'For a tenant with a provider customer, the same pass'
+        tests:
+          - status::test_a_provider_customer_never_stops_without_evidence
+          - status::test_evidence_from_before_the_due_date_records_no_stop_however_late_it_is_written
+          - pass::test_a_stop_in_a_pass_uses_objects_of_that_pass
+        model:
+          module: BillingConvergence
+          properties: [TheEvidenceIsFromAfterTheDueInstant]
+      - text:
+          - 'A payment that the provider reports as in process'
+        tests:
+          - status::test_a_settling_first_payment_postpones_the_stop_of_a_trial_by_seven_days
+          - status::test_a_settling_retry_postpones_the_stop_for_debt_by_seven_days
+        model:
+          module: BillingConvergence
+          properties: [ASettlingPaymentPostponesTheStop]
+      - text:
+          - 'An unpaid voucher, or a payment that waits for the'
+        tests:
+          - status::test_an_unpaid_voucher_does_not_postpone_the_stop
+          - stripe_adapter::test_an_attempted_open_invoice_follows_its_payment
+      - text:
+          - 'The notice of the stop was issued at least three'
+        tests:
+          - status::test_no_notice_means_no_stop
+          - status::test_the_notice_comes_three_days_before_the_stop
+          - notices::test_no_stop_without_a_notice_that_a_member_received
+        model:
+          module: BillingConvergence
+          properties: [EveryStopWasAnnounced]
+      - text:
+          - 'This does not apply to a cancellation the customer'
+        tests:
+          - status::test_a_cancellation_stops_at_the_end_of_the_paid_period_without_notice
+          - reconciler::test_a_cancellation_of_the_customer_stops_without_a_notice
+      - text:
+          - 'A stopped worker can delay a stop.'
+        tests:
+          - notices::test_an_outage_of_one_day_delays_the_stop_by_two_more_passes
+      - text:
+          - 'It never causes a stop for debt of a tenant that'
+        tests:
+          - status::test_a_payment_made_while_the_worker_is_down_prevents_the_stop
+          - status::test_a_payment_made_before_a_late_notice_prevents_the_stop
+        model:
+          module: BillingConvergence
+          properties: [NoStopAfterAConfirmedPayment]
+      - text:
+          - 'The stop and its notice are cleared when a payment'
+        tests:
+          - status::test_the_newest_first_payment_replaces_a_suspended_subscription
+          - status::test_a_payment_that_leaves_the_rest_in_process_clears_a_recorded_stop
+          - status::test_an_assigned_plan_clears_the_stop_and_holds_against_the_older_subscription
+          - reconciler::test_a_payment_clears_the_stop_and_the_audit_says_so
+      - text:
+          - 'They are also cleared when the debt is voided on'
+          - 'A void alone, after the subscription ended, does'
+        tests:
+          - status::test_a_void_clears_a_stop_only_while_the_subscription_is_live
+      - text:
+          - 'A confirmed payment that the worker first sees after'
+        tests:
+          - status::test_a_partial_payment_does_not_clear_the_stop
+          - status::test_a_stop_without_an_unpaid_date_is_cleared_in_any_order_of_payment_and_void
+          - status::test_a_payment_and_a_void_after_a_cancellation_restore_the_tenant
+      - text:
+          - 'A payment that would be followed at once by the same'
+        tests:
+          - status::test_a_payment_that_the_cancellation_would_follow_at_once_keeps_the_old_stop
+      - text:
+          - 'The provider and the table share no transaction:'
+        tests:
+          - status::test_a_payment_between_the_retrieval_and_the_write_is_repaired_by_the_next_pass
+      - text:
+          - 'The worker writes nothing from objects that it retrieved'
+          - 'It retrieves them again.'
+        tests:
+          - reconciler::test_objects_older_than_the_bound_are_retrieved_again_before_the_write
+          - reconciler::test_objects_that_are_always_too_old_are_never_written
+          - reconciler::test_no_evidence_older_than_five_minutes_is_ever_accepted
+      - text:
+          - 'The current subscription is the oldest live one whose'
+        tests:
+          - status::test_the_oldest_of_two_live_paid_subscriptions_decides_when_both_are_clean
+          - status::test_the_newer_live_paid_subscription_decides_while_the_older_one_owes
+      - text:
+          - 'If each of them has something unpaid, it is the oldest'
+        tests:
+          - debt_rules::test_the_oldest_decides_when_every_live_subscription_owes_something
+      - text:
+          - 'When none is live, the recorded subscription stays'
+        tests:
+          - status::test_a_recorded_debt_holds_when_every_subscription_has_ended
+          - status::test_an_ended_debt_does_not_outlive_the_replacement_that_the_customer_cancels
+      - text:
+          - 'Otherwise a subscription that owes something and'
+        tests:
+          - status::test_a_newer_payment_replaces_only_the_debt_of_what_had_ended_before_it
+      - text:
+          - 'Among the rest, one that owes nothing and whose paid'
+        tests:
+          - status::test_a_paid_month_is_served_before_the_debt_of_a_longer_subscription
+          - status::test_an_annual_period_is_served_before_the_debt_of_another
+      - text:
+          - 'Within each group, the one whose paid period ends'
+        tests:
+          - debt_rules::test_of_two_ended_subscriptions_the_longer_paid_period_beats_the_newer_payment
+          - status::test_of_the_ended_subscriptions_the_one_paid_longest_is_current
+      - text:
+          - 'A live or recorded subscription that owes something'
+        tests:
+          - debt_rules::test_a_live_debt_decides_beside_an_ended_subscription_with_a_paid_year
+          - status::test_a_recorded_debt_holds_when_every_subscription_has_ended
+          - status::test_a_debt_first_seen_after_the_end_starts_the_grace_of_the_recorded_subscription
+      - text:
+          - 'Until its first invoice is paid, a subscription changes'
+        tests:
+          - status::test_a_first_payment_that_is_not_confirmed_changes_no_fact
+      - text:
+          - 'When a new subscription has its first invoice paid,'
+        tests:
+          - debt_rules::test_a_new_first_payment_replaces_a_debt_that_was_recorded_after_it
+          - status::test_a_new_paid_subscription_replaces_an_ended_one_with_debt
+          - status::test_a_first_payment_restores_a_suspended_trial
+      - text:
+          - 'The unpaid date is set at the first failed attempt'
+        tests:
+          - status::test_what_is_unpaid_starts_the_grace_at_the_recorded_instant
+          - status::test_an_open_invoice_before_its_due_date_is_not_unpaid
+      - text:
+          - 'An invoice that is still settling, with no failed'
+        tests:
+          - status::test_a_renewal_that_is_settling_is_not_unpaid_even_past_its_due_date
+      - text:
+          - 'Once the unpaid date is set, a payment in process'
+        tests:
+          - status::test_a_payment_in_process_clears_neither_the_debt_nor_the_notice
+          - status::test_a_settling_retry_postpones_the_stop_for_debt_by_seven_days
+      - text:
+          - 'The date is cleared when no invoice of the current'
+        tests:
+          - status::test_a_debt_paid_while_the_subscription_is_live_makes_the_tenant_active
+          - status::test_a_payment_in_process_on_another_subscription_does_not_clear_the_debt
+      - text:
+          - 'An overdue invoice whose payment is in process, with'
+        tests:
+          - status::test_a_payment_after_the_unpaid_date_clears_the_debt_when_the_rest_is_in_process
+          - status::test_a_payment_before_the_unpaid_date_or_a_void_leaves_a_payment_in_process_owed
+      - text:
+          - 'The instant of each payment comes from the provider,'
+        tests:
+          - status_properties::test_a_payment_after_the_debt_opened_clears_it_whichever_passes_ran
+      - text:
+          - 'If a charge fails after a pass cleared the debt,'
+        tests:
+          - debt_rules::test_a_charge_that_fails_after_a_pass_cleared_the_debt_starts_a_whole_grace
+      - text:
+          - 'A new failure that no pass separated from the older'
+        tests:
+          - debt_rules::test_a_failure_that_no_pass_separated_from_the_older_debt_continues_it
+      - text:
+          - 'An invoice marked uncollectible is unpaid: only a'
+        tests:
+          - status::test_what_is_unpaid_starts_the_grace_at_the_recorded_instant
+          - stripe_adapter::test_the_evidence_gives_back_every_seeded_fact
+      - text:
+          - 'The value of the unpaid date is the instant of the'
+        tests:
+          - status::test_the_unpaid_date_is_the_instant_of_the_retrieval_that_saw_the_debt
+          - reconciler::test_a_debt_starts_the_grace_at_the_retrieval_and_names_the_invoice
+      - text:
+          - 'After an outage of the worker, the customer still'
+        tests:
+          - status::test_after_an_outage_the_customer_keeps_the_whole_grace
+        model:
+          module: BillingConvergence
+          properties: [TheGraceIsWhole]
+      - text:
+          - 'A later failure does not move the date.'
+        tests:
+          - status::test_a_later_failure_or_plan_change_or_cancellation_does_not_move_the_date
+      - text:
+          - 'While something is unpaid, the unpaid date alone'
+          - 'A cancellation request or a plan change does not'
+        tests:
+          - status::test_a_later_failure_or_plan_change_or_cancellation_does_not_move_the_date
+          - status::test_an_ended_subscription_with_open_debt_is_suspended_whoever_ended_it
+      - text:
+          - 'A stop that follows `grace` or `restricted` is always'
+        tests:
+          - status_properties::test_a_cancellation_never_follows_grace_or_restricted
+          - status::test_a_restriction_that_passes_to_a_cancelled_subscription_stays_a_restriction
+        model:
+          module: BillingConvergence
+          properties: [AnEndedAccountInArrearsIsNeverCanceled]
+      - text:
+          - 'The one exception is a debt settled no later than'
+        tests:
+          - status::test_a_debt_settled_before_the_last_subscription_ended_is_not_late
+          - status::test_a_debt_paid_before_the_customer_cancellation_ends_follows_the_cancellation
+      - text:
+          - 'If that debt is paid or voided while the subscription'
+        tests:
+          - status::test_a_debt_paid_while_the_subscription_is_live_makes_the_tenant_active
+          - status::test_a_void_clears_a_stop_only_while_the_subscription_is_live
+      - text:
+          - 'If it is paid or voided after the subscription ended,'
+        tests:
+          - status::test_a_debt_settled_after_the_end_restarts_the_restriction
+          - status::test_a_debt_paid_after_the_end_keeps_the_service_until_the_paid_period_ends
+          - status::test_a_late_settlement_is_dated_at_the_write
+      - text:
+          - 'An invoice counts as such a debt only if an attempt'
+          - 'Settling any other invoice after the end starts no'
+        tests:
+          - status::test_settling_an_invoice_that_was_never_owed_leaves_the_cancellation
+          - status::test_an_overdue_debt_settled_during_an_outage_restricts_instead_of_canceling
+          - status::test_an_invoice_that_was_never_owed_is_no_debt_beside_a_recorded_one
+      - text:
+          - 'With several subscriptions, the end is the end of'
+        tests:
+          - status::test_a_debt_settled_before_the_last_subscription_ended_is_not_late
+          - status::test_an_overdue_invoice_of_another_subscription_paid_after_every_end_restricts
+      - text:
+          - 'Debt that first appears after an ended subscription'
+        tests:
+          - status::test_debt_that_appears_after_the_restriction_starts_no_grace
+      - text:
+          - 'Voiding it does not start the restriction again.'
+        tests:
+          - status::test_a_void_of_a_debt_that_appeared_after_the_restriction_does_not_cancel
+      - text:
+          - 'A plan assigned by an operator holds against every'
+        tests:
+          - status::test_an_assigned_plan_clears_the_stop_and_holds_against_the_older_subscription
+          - reconciler::test_an_assigned_plan_survives_the_reconciliation_of_its_old_subscription
+      - text:
+          - 'The account stores the instant of the assignment.'
+        tests:
+          - status::test_a_first_payment_at_the_instant_of_the_assignment_does_not_count
+      - text:
+          - '| Ingest telemetry | yes | yes | yes | yes, existing'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decisions::test_a_reading_received_now_is_denied_only_to_a_stopped_tenant
+      - text:
+          - '| Critical notifications | yes | yes | yes | yes'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decisions::test_a_stopped_tenant_has_nothing_new_to_report
+          - decision_proof::test_the_decision_table_holds[notification_denied]
+      - text:
+          - '| Increase a counted resource within the quota |'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decision_proof::test_the_decision_table_holds[over_the_limit]
+      - text:
+          - '| Read history within the plan horizon | yes | yes'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decisions::test_history_closes_30_days_after_the_recorded_stop
+          - decision_proof::test_the_decision_table_holds[stopped_history_denied_inside_its_bounds]
+      - text:
+          - '| Critical SMS within the budget | no | per plan'
+          - '| Manual command | no | per plan | per plan | no'
+          - '| Assisted command or automatic policy | no | per'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+          - decision_proof::test_the_decision_table_holds[command_beyond_its_status]
+      - text:
+          - 'The history horizon is measured from now and, once'
+        tests:
+          - decisions::test_history_is_readable_within_the_horizon
+          - decisions::test_the_horizon_of_a_stopped_tenant_is_measured_from_the_stop
+          - quota_routes::test_the_history_of_a_trial_ends_after_seven_days
+      - text:
+          - 'History that is no longer readable is not deleted.'
+        tests:
+          - decision_sources::test_no_billing_module_deletes_a_record
+          - rollback::test_a_return_to_audit_serves_a_stopped_tenant_and_deletes_no_record
+      - text:
+          - 'A change that does not increase a counted resource'
+        tests:
+          - decisions::test_a_change_without_net_increase_is_always_admitted
+          - decision_proof::test_the_decision_table_holds[denied_without_increase]
+        model:
+          module: QuotaCounter
+          properties: [ChangesWithoutNetIncreaseAreNeverDenied]
+      - text:
+          - '**The PlanVersion catalog is code.'
+          - 'The launch catalog is a frozen constant with a pinned'
+          - 'A changed value fails the build; a new value needs'
+        tests:
+          - catalog::test_the_digest_is_pinned
+          - catalog::test_the_catalog_is_frozen_and_has_no_enterprise_plan
+          - catalog::test_any_changed_entitlement_changes_the_digest
+          - catalog::test_the_committed_vector_equals_the_catalog
+      - text:
+          - 'It holds only entitlements that something enforces'
+        tests:
+          - catalog::test_the_catalog_holds_exactly_the_launch_table
+      - text:
+          - 'The snapshot stores the PlanVersion ID and never'
+        tests:
+          - persistence::test_the_closed_lists_are_the_fields_of_the_records
+          - status::test_a_persisted_record_is_a_closed_list_of_fields
+      - text:
+          - 'Stripe Price IDs are configuration of each environment.'
+        tests:
+          - stripe_adapter::test_the_price_catalog_is_parsed_and_keeps_retired_prices
+          - stripe_composition::test_a_complete_configuration_offers_only_the_plans_on_sale
+      - text:
+          - 'An Enterprise PlanVersion is a contract record written'
+        tests:
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[contract_plan_is_written_once]
+          - persistence::test_a_changed_contract_plan_is_refused_on_read
+          - catalog::test_every_enterprise_field_is_required
+      - text:
+          - '| Sites | 1 | 1 | 3 | 10 | 50 | 50 |'
+          - '| Devices | 2 | 5 | 25 | 100 | 500 | 500 |'
+          - '| Components | 4 | 15 | 75 | 300 | 1500 | 1500 |'
+          - '| Connector accounts | 0 | 0 | 1 | 5 | 20 | 20 |'
+          - '| Active alert rules | 3 | 20 | 100 | 500 | 2000'
+          - '| History horizon in days | 7 | 30 | 90 | 365 | 730'
+          - '| Push destinations per user | 1 | 2 | 3 | 5 | 10'
+          - '| Critical SMS | per ADR-010 | per ADR-010 | per'
+          - '| Manual commands | no | no | yes | yes | yes | no'
+          - '| Assisted commands | no | no | no | yes | yes |'
+          - '| Automatic policies | no | no | no | no | no | no'
+        tests:
+          - catalog::test_the_catalog_matches_the_table_of_adr_025
+          - catalog::test_the_catalog_holds_exactly_the_launch_table
+      - text:
+          - '**Counters always run.'
+        tests:
+          - quota_routes::test_audit_counts_everything_and_denies_nothing
+          - counted_writes::test_every_write_that_skips_the_quota_writer_is_known
+          - quota_writer::test_a_writer_without_a_store_counts_and_decides_nothing
+      - text:
+          - 'A counted resource is one that satisfies the predicate'
+          - '| Sites | not archived, the default site included'
+          - '| Devices | not decommissioned |'
+          - '| Components | not replaced or decommissioned, default'
+          - '| Connector accounts | IntegrationAccounts that are'
+          - '| Active alert rules | enabled and not replaced |'
+        tests:
+          - persistence::test_the_counted_predicates
+          - quota_routes::test_every_counter_follows_its_rows
+          - persistence::test_a_recount_reads_only_the_rows_of_its_dimension
+      - text:
+          - 'Any write that changes which resources satisfy it'
+        tests:
+          - quota_routes::test_every_counter_follows_its_rows
+          - status::test_every_change_advances_the_version_and_only_a_recount_initializes
+          - quota_writer::test_one_action_per_dimension_holds_the_net_change
+      - text:
+          - 'Enabling a disabled alert rule is an increase; replacing'
+        tests:
+          - quota_routes::test_alert_rules_count_when_they_are_enabled
+          - persistence::test_the_net_change_is_the_difference
+      - text:
+          - 'Under enforcement, a transaction with a net increase'
+        tests:
+          - quota_writer::test_a_quota_that_fills_during_the_write_is_denied
+          - quota_writer::test_a_changed_snapshot_is_read_again
+          - quota_races::test_a_race_holds_when_the_transactions_conflict[a_downgrade_fences_the_creates]
+          - quota_races::test_a_race_holds_when_the_transactions_conflict[a_stop_fences_the_creates]
+          - store::test_the_transactions_of_the_adapter[a_create_loses_against_an_entitlement_change]
+          - quota_races::test_a_race_holds_on_the_fake[a_downgrade_fences_the_creates]
+          - quota_races::test_a_race_holds_on_the_fake[a_stop_fences_the_creates]
+          - persistence::test_one_transaction_checks_the_snapshot_once_and_last
+        model:
+          module: QuotaCounter
+          properties: [NoIncreaseWithoutService]
+      - text:
+          - 'Every write of an SMS budget period, the alignment'
+        tests:
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[sms_save_advances_the_period_by_one_version]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[sms_write_loses_against_a_concurrent_one]
+          - store::test_the_transactions_of_the_adapter[a_denial_that_realigns_loses_against_a_release]
+          - store::test_the_transactions_of_the_adapter[a_stale_denial_is_a_conflict]
+      - text:
+          - 'The previous value of the predicate is fenced by'
+        tests:
+          - quota_conformance::test_a_quota_write_follows_the_spec
+          - quota_conformance::test_a_write_without_its_conditions_is_noticed
+          - quota_routes::test_a_rule_write_that_lost_to_a_toggle_changes_no_counter
+      - text:
+          - 'A request that creates a default site or a default'
+        tests:
+          - quota_routes::test_the_default_site_of_a_pond_is_checked_with_it
+          - quota_routes::test_a_v1_device_is_denied_with_its_default_component
+          - decisions::test_a_request_is_denied_as_a_whole_and_names_the_dimension
+      - text:
+          - 'Recompute reads the counter version, counts by consistent'
+          - 'Because every change of the set advances the version,'
+        tests:
+          - recount::test_a_change_during_the_count_makes_it_count_again
+          - persistence::test_a_recount_reads_only_the_rows_of_its_dimension
+          - persistence::test_every_deciding_read_is_consistent
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[recount_requires_the_version_it_read]
+          - store::test_the_transactions_of_the_adapter[a_recount_refuses_a_replace_between_its_pages]
+      - text:
+          - 'Tenant creation writes every counter as zero and'
+        tests:
+          - quota_routes::test_a_new_trial_tenant_starts_with_its_records_and_counters
+          - status::test_a_new_tenant_starts_with_initialized_counters_at_zero
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[new_tenant_has_every_counter_at_zero]
+      - text:
+          - 'For an older tenant, only recompute marks a counter'
+        tests:
+          - status::test_every_change_advances_the_version_and_only_a_recount_initializes
+          - recount_after_writes::test_a_counter_first_made_by_the_api_is_initialized_by_the_recount
+      - text:
+          - 'Until then the counter may hold any value, even a'
+        tests:
+          - decisions::test_an_uninitialized_counter_denies_nothing_but_the_status_still_decides
+          - persistence::test_the_limit_applies_to_a_net_increase_of_an_initialized_counter
+          - decision_proof::test_the_decision_table_holds[uninitialized_counter_denies]
+        model:
+          module: QuotaCounter
+          properties: [AnUninitializedCounterDeniesNothing]
+      - text:
+          - 'Push destinations are limited per user.'
+        tests:
+          - decisions::test_push_destinations_are_limited_per_user
+          - status::test_an_uncounted_dimension_has_no_tenant_counter
+      - text:
+          - 'Enforcement starts when that resource exists.'
+        tests:
+          - decisions::test_push_destinations_are_limited_per_user
+        rest_belongs_to: 'the work that adds Push destinations'
+      - text:
+          - '**Audit mode denies nothing.'
+        tests:
+          - quota_routes::test_audit_counts_everything_and_denies_nothing
+          - decisions::test_audit_mode_admits_what_it_would_deny_to_a_stopped_tenant
+          - decision_proof::test_the_decision_table_holds[audit_blocks]
+        model:
+          module: QuotaCounter
+          properties: [AuditDeniesNothing]
+      - text:
+          - '`BILLING_ENFORCEMENT` is `audit` by default.'
+        tests:
+          - quota_routes::test_enforcement_is_off_unless_it_is_asked_for
+          - worker::test_the_worker_starts_and_stays_healthy_without_any_configuration
+          - worker::test_only_enforce_writes_a_billing_notice
+      - text:
+          - 'In audit mode, every decision that comes from the'
+        tests:
+          - quota_routes::test_audit_counts_everything_and_denies_nothing
+          - quota_writer::test_audit_mode_logs_the_denial_and_creates
+          - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
+          - decisions::test_the_mode_changes_whether_a_decision_applies_and_never_the_verdict
+      - text:
+          - 'A denied create or history read leaves a warning in'
+        tests:
+          - quota_writer::test_audit_mode_logs_the_denial_and_creates
+          - quota_routes::test_audit_logs_the_history_it_would_close
+          - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
+      - text:
+          - 'SMS, commands and automatic policies are the exception:'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+          - decision_proof::test_the_decision_table_holds[costly_without_a_snapshot]
+      - text:
+          - '**Trials start with enforcement.'
+          - 'A tenant created in audit mode gets the grandfathered'
+          - 'A trial that started in audit mode would already'
+        tests:
+          - new_tenants::test_each_tenant_of_one_user_starts_its_own_plan_of_the_mode
+      - text:
+          - 'The assignment is temporary: an operator decides,'
+        tests:
+          - operator::test_an_applied_assignment_clears_the_stop_and_audits_it
+          - operator::test_an_assignment_is_a_dry_run_unless_it_is_applied
+      - text:
+          - 'Before `enforce`, a preflight compares the billed'
+        tests:
+          - operator::test_a_preflight_passes_only_with_the_digest_of_its_own_list
+          - operator::test_a_preflight_fails_even_when_acknowledged
+          - operator::test_a_preflight_lists_who_would_lose_service
+          - operator::test_a_preflight_reads_every_page_of_the_registry
+      - text:
+          - 'The operator must acknowledge that list.'
+        tests:
+          - operator::test_a_preflight_passes_only_with_the_digest_of_its_own_list
+      - text:
+          - '**One customer and one subscription.'
+          - 'A tenant has one provider customer, recorded by a'
+        tests:
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[provider_customer_is_linked_once]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[concurrent_links_give_a_tenant_one_customer]
+          - stripe_adapter::test_the_adapter_passes_the_provider_kit[customer_creation_is_idempotent]
+          - stripe_adapter::test_the_adapter_passes_the_provider_kit[customer_key_belongs_to_one_tenant]
+      - text:
+          - 'Checkout is refused while a paid subscription has'
+        tests:
+          - checkout::test_a_live_subscription_refuses_whatever_the_stored_account_says
+      - text:
+          - 'It reuses the open session of the same plan, interval'
+        tests:
+          - checkout::test_the_open_session_of_the_same_order_is_returned
+          - checkout::test_another_order_expires_the_open_session
+      - text:
+          - 'Reconciliation reports a second live subscription'
+        tests:
+          - reconciler::test_a_second_live_subscription_is_reported
+      - text:
+          - '**Webhooks carry identifiers.'
+          - 'The webhook verifies the signature, checks the mode'
+        tests:
+          - webhook::test_an_event_is_queued_with_its_six_identifiers
+          - webhook::test_a_wrong_or_missing_signature_is_refused
+          - webhook::test_other_events_are_answered_counted_and_not_queued
+          - stripe_adapter::test_an_event_gives_only_its_identifiers
+      - text:
+          - 'The worker reads the account version, retrieves the'
+        tests:
+          - events::test_no_fact_comes_from_the_event
+          - events::test_an_event_reconciles_its_tenant_and_settles_its_receipt
+          - reconciler::test_a_lost_race_reads_and_retrieves_again
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[account_write_requires_the_version_it_read]
+          - store::test_the_dynamodb_adapter_follows_the_store_contract[an_account_save_is_audited_with_its_write]
+      - text:
+          - 'A periodic reconciliation takes the same path, so'
+        tests:
+          - status_properties::test_lost_passes_converge_to_the_provider_state
+          - pass::test_a_pass_reconciles_and_recounts_every_registered_tenant
+        model:
+          module: BillingConvergence
+          properties: [APaidTenantIsServed]
+      - text:
+          - 'Production accepts live keys only; sandbox runs use'
+        tests:
+          - stripe_composition::test_production_accepts_only_live_keys
+          - worker_provider::test_a_provider_is_composed_only_in_the_mode_of_its_environment
+      - text:
+          - '**An unavailable store denies only what costs money'
+          - 'SMS and commands are denied.'
+        tests:
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - decision_proof::test_the_decision_table_holds[costly_without_a_snapshot]
+      - text:
+          - 'Under enforcement, telemetry and a net increase wait'
+        tests:
+          - suspension_gate::test_a_failed_read_retries_under_enforcement_and_admits_in_audit
+          - suspension_gate::test_no_reading_is_dropped_unless_the_facts_record_a_stop
+          - quota_writer::test_a_missing_snapshot_is_denied_and_a_failed_read_is_retried_later
+          - decision_proof::test_the_decision_table_holds[telemetry_dropped_without_a_recorded_stop]
+      - text:
+          - 'History is admitted and logged.'
+        tests:
+          - decisions::test_history_is_readable_when_the_snapshot_cannot_be_read
+          - quota_routes::test_a_slow_snapshot_read_does_not_hold_the_history
+      - text:
+          - 'In audit mode, a create, a history read and a telemetry'
+        tests:
+          - quota_writer::test_a_slow_entitlement_read_does_not_hold_an_audit_create
+          - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[hanging]
+          - quota_routes::test_a_slow_snapshot_read_does_not_hold_the_history
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - suspension_gate::test_the_composition_hands_the_enforcement_setting_to_the_gate
+      - text:
+          - 'A tenant without a snapshot keeps its ingestion and'
+        tests:
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - suspension_gate::test_each_verdict_has_one_admission_in_each_mode[missing]
+          - operator::test_a_preflight_fails_even_when_acknowledged
+      - text:
+          - 'Critical notifications are never denied for a billing'
+        tests:
+          - decisions::test_the_table_of_adr_025
+          - decisions::test_a_missing_snapshot_and_an_unavailable_store
+          - decision_proof::test_the_decision_table_holds[notification_denied]
+      - text:
+          - '| Market and currency | Brazil in BRL. United States'
+        tests:
+          - stripe_adapter::test_a_wrong_price_catalog_is_refused
+          - stripe_composition::test_a_complete_configuration_offers_only_the_plans_on_sale
+      - text:
+          - '| Enterprise SMS budget currency | USD. Another currency'
+        tests:
+          - catalog::test_an_invalid_enterprise_value_is_rejected
+      - text:
+          - '| Trial, grace, restricted | 14, 7 and 14 days |'
+        tests:
+          - status::test_the_launch_periods_are_those_of_adr_025
+      - text:
+          - '| Notice before the service stops | 3 days at least'
+        tests:
+          - status::test_the_notice_comes_three_days_before_the_stop
+      - text:
+          - '| History after the service stops | readable for'
+        tests:
+          - decisions::test_history_closes_30_days_after_the_recorded_stop
+          - decision_sources::test_no_billing_module_deletes_a_record
+      - text:
+          - '**An outage of the worker costs money, not fish.'
+          - 'Unpaid tenants keep the service until it returns.'
+        tests:
+          - status_properties::test_no_tenant_is_stopped_without_a_recorded_stop
+          - notices::test_an_outage_of_one_day_delays_the_stop_by_two_more_passes
+      - text:
+          - '**The worker runs in production before Stripe is'
+          - 'It recomputes counters and records transitions; only'
+        tests:
+          - worker::test_the_worker_starts_and_stays_healthy_without_any_configuration
+          - pass::test_a_pass_without_a_provider_recounts_and_retrieves_nothing
+      - text:
+          - '**Contention.'
+          - 'Writes of the same kind in one tenant conflict on'
+          - 'Every transaction that carries a counter action retries'
+        tests:
+          - persistence::test_a_pure_conflict_is_retried_a_bounded_number_of_times
+          - persistence::test_the_backoff_is_bounded
+          - persistence::test_the_backoff_scales_with_the_jitter
+          - persistence::test_any_other_failure_is_never_retried
+          - quota_writer::test_rounds_of_one_request_share_the_conflict_budget
+          - quota_races::test_a_race_holds_when_the_transactions_conflict[releases_all_succeed]
+          - persistence::test_a_billing_write_survives_a_conflict_and_reports_a_lasting_one
+      - text:
+          - '**The unpaid period is 21 days**, longer than the'
+        tests:
+          - status::test_an_open_debt_stops_the_service_after_21_days
+      - text:
+          - '**A second tenant of the same user gets its own trial**,'
+        tests:
+          - new_tenants::test_each_tenant_of_one_user_starts_its_own_plan_of_the_mode
+      - text:
+          - 'No limit per user exists yet; the preflight makes'
+        tests:
+          - operator::test_a_preflight_passes_only_with_the_digest_of_its_own_list
+      - text:
+          - '**The evaluator does not read the billing status.'
+        tests:
+          - decision_sources::test_the_alert_evaluator_does_not_read_the_billing_status
+      - text:
+          - 'Without telemetry it keeps the last state and neither'
+        tests:
+          - evaluator::TestAbsentValueWithoutGapNeverConfirmsOpensOrResetsPendingIncident
+          - evaluator::TestAbsentValueNeverResolvesActiveIncident
+      - text:
+          - 'The billing summary states that monitoring stopped,'
+        tests:
+          - reads::test_the_summary_says_when_monitoring_stopped
+        rest_belongs_to: '#226, the other monitoring views'
+      - text:
+          - '**New code reaches production inactive.'
+          - 'Without Stripe configuration, Checkout and Portal'
+        tests:
+          - access::test_without_a_provider_the_reads_work_and_the_rest_is_503
+          - stripe_composition::test_no_configuration_is_off_and_warned_once
+          - webhook::test_without_configuration_the_webhook_is_503
+          - api_runtime::test_billing_is_wired_only_with_its_whole_configuration
+      - text:
+          - 'The status function must be total and deterministic.'
+        tests:
+          - status_properties::test_the_status_is_total_and_deterministic
+      - text:
+          - 'For fixed facts it must never move to an earlier'
+          - 'Property tests prove it.'
+        tests:
+          - status_properties::test_time_alone_never_moves_a_tenant_to_an_earlier_step
+          - status_properties::test_no_tenant_is_stopped_without_a_recorded_stop
+          - status_properties::test_only_a_payment_a_settled_debt_or_an_operator_moves_a_tenant_back
+        model:
+          module: BillingConvergence
+          properties: [OnlyASettlementMovesATenantBack]
+      - text:
+          - 'Tests must cover a payment made while the worker'
+        tests:
+          - status::test_a_payment_made_while_the_worker_is_down_prevents_the_stop
+          - status::test_a_payment_made_before_a_late_notice_prevents_the_stop
+          - status::test_a_renewal_that_is_settling_is_not_unpaid_even_past_its_due_date
+          - status::test_a_first_payment_that_is_not_confirmed_changes_no_fact
+          - status::test_an_ended_subscription_with_open_debt_is_suspended_whoever_ended_it
+          - status::test_a_debt_settled_after_the_end_restarts_the_restriction
+          - status::test_a_new_paid_subscription_replaces_an_ended_one_with_debt
+      - text:
+          - '`formal/tla/QuotaCounter.tla` must show that no interleaving'
+        tests:
+          - counter_conformance::test_the_usage_counter_follows_the_spec
+          - quota_conformance::test_a_quota_write_follows_the_spec
+        model:
+          module: QuotaCounter
+          properties: [NoIncreaseAboveTheLimit, NoIncreaseWithoutService, InitializedCountIsExact]
+      - text:
+          - '`formal/tla/BillingConvergence.tla` must show that'
+        tests:
+          - status_conformance::test_the_status_function_follows_the_spec
+          - status_conformance::test_reconcile_follows_the_pass_of_the_spec
+          - worker_conformance::test_every_write_of_the_worker_is_a_step_of_the_spec
+        model:
+          module: BillingConvergence
+          properties: [NoStopAfterAConfirmedPayment, OlderEvidenceNeverOverwritesNewer, APaidTenantIsServed, AnUnpaidTenantIsRecorded]
+      - text:
+          - 'A z3 proof must show that the decision table never'
+        tests:
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+          - decision_proof::test_the_decision_table_holds[denied_without_increase]
+          - decision_proof::test_a_mutant_of_the_table_is_caught
+          - decision_proof::test_every_proof_has_a_mutant
+          - decision_proof::test_the_encoding_agrees_with_the_decision_function
+      - text:
+          - 'Tests must prove that audit mode admits the telemetry,'
+        tests:
+          - rollback::test_a_return_to_audit_serves_a_stopped_tenant_and_deletes_no_record
+          - suspension_gate::test_audit_admits_the_readings_of_a_stopped_tenant_and_counts_each_once
+          - decisions::test_audit_mode_admits_what_it_would_deny_to_a_stopped_tenant
+      - text:
+          - 'Tests must prove that a failed store read never drops'
+        tests:
+          - suspension_gate::test_a_failed_read_retries_under_enforcement_and_admits_in_audit
+          - suspension_gate::test_a_read_that_never_recovers_ends_in_the_dead_letters_and_not_in_a_drop
+          - decisions::test_a_new_enforced_tenant_is_held_to_the_trial_limits
+          - quota_routes::test_the_trial_limits_hold_on_every_v2_create
+          - store::test_the_transactions_of_the_adapter[concurrent_releases_all_succeed]
+          - quota_races::test_a_race_holds_on_the_fake[releases_all_succeed]
+      - text:
+          - 'A difference between the pinned Stripe API version'
+        tests:
+          - stripe_composition::test_an_sdk_with_another_version_is_off_and_not_ready
+          - worker_provider::test_another_api_version_leaves_the_provider_off_and_the_worker_unhealthy
+      - text:
+          - 'The adapter must refuse a Portal session when the'
+        tests:
+          - stripe_adapter::test_a_portal_that_allows_more_than_the_policy_is_refused
+      - text:
+          - 'The name of the billing provider must stay out of'
+        tests:
+          - provider_boundary::test_the_billing_provider_stays_out
+          - provider_boundary::test_the_v2_contract_never_names_the_billing_provider
+      - text:
+          - 'Three clauses of ADR-010 have no runtime path yet.'
+          - 'Phase 4 must prove their rules on the budget store'
+        tests:
+          - sms_budget::test_the_reservation_and_the_start_follow_the_entitlement
+          - sms_budget::test_no_sequence_exceeds_the_budget_or_loses_money
+          - decisions::test_push_destinations_are_limited_per_user
+          - decisions::test_the_table_of_adr_025
+          - decision_proof::test_the_decision_table_holds[stopped_sms_or_command]
+      - text:
+          - 'The SMS check before a trigger belongs to the work'
+        tests:
+          - sms_budget::test_the_reservation_and_the_start_follow_the_entitlement
+          - store::test_the_transactions_of_the_adapter[a_start_loses_against_a_suspension]
+          - decisions::test_push_destinations_are_limited_per_user
+          - decisions::test_the_table_of_adr_025
+        rest_belongs_to: 'ADR-024 and the work that enables SMS; #25 for commands; the work that adds Push destinations'

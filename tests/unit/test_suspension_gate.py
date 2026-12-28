@@ -132,6 +132,18 @@ async def test_each_verdict_has_one_admission_in_each_mode(
 
 
 @pytest.mark.asyncio
+async def test_a_stop_recorded_after_a_served_read_drops_the_next_reading() -> None:
+    entitlements = FakeEntitlements(standing(BillingStatus.ACTIVE, RECEIVED))
+    gate = SuspensionGate(entitlements, ENFORCE)
+
+    served = await gate.admission(TENANT, received_at=NOW, at=NOW)
+    entitlements.snapshot = standing(BillingStatus.SUSPENDED, RECEIVED)
+    stopped = await gate.admission(TENANT, received_at=NOW, at=NOW)
+
+    assert (served, stopped) == (Admission.ADMIT, Admission.DROP)
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_receipt_instant_admits_a_stopped_tenant() -> None:
     entitlements = FakeEntitlements(standing(BillingStatus.SUSPENDED, RECEIVED))
 

@@ -20,6 +20,7 @@ Limnopulse is the successor to the AquaFarm prototype. AquaFarm names in histori
 | Phase 3A | Current | Alert Rule configuration, optimistic updates, replacement idempotency, transactional audit, TTL |
 | Phase 3B | Current | one-shot Go evaluator, 64-bucket due index, InfluxDB windows, durable Alert Events and notification outboxes |
 | Phase 3C | Current | one-shot outbox relay with one Novu trigger per active member, run confirmation, notification session for the panel Inbox (ADR-024) |
+| Phase 4 | Current, in audit mode | plan catalog, usage counters, billing status, Stripe adapter and webhook, billing worker, notices (ADR-010, ADR-025); no provider is configured |
 | Phase 6 | Current | Device, Component and Connector health derived on read, calibration records, Device health in the panel (ADR-026) |
 
 “Current” means implemented in this repository. “Target” is architectural direction and must not be interpreted as a deployed capability.
@@ -60,10 +61,19 @@ flowchart LR
     ProvisioningWorker --> IotCore
     ProvisioningWorker --> Dynamo
     ProvisioningWorker --> Audit
+
+    Stripe[Stripe] -->|signed events| API
+    API -->|checkout, portal and plan changes| Stripe
+    API --> BillingEvents[SQS Billing Events]
+    BillingEvents --> BillingWorker[Billing Worker]
+    BillingWorker -->|current objects| Stripe
+    BillingWorker -->|facts, counters, notices| Dynamo
+    BillingWorker --> Audit
 ```
 
 All shown edges are present repository responsibilities or local/cloud
-scaffolds. The Novu integrations remain environment-specific configuration.
+scaffolds. The Novu integrations remain environment-specific configuration, and so
+does Stripe: no environment has its keys yet.
 AWS IoT Core is the only device ingress
 ([ADR-022](adr/ADR-022-iot-core-is-the-only-device-ingress.md)); its edges exist
 while the OpenTofu variable `telemetry_ingress` is on.
@@ -81,6 +91,8 @@ configuration, IAM principal and alarms
 - **The telemetry stream job** is a Deployment from the `telemetry-stream` image (a PyFlink job in a
   local Flink mini-cluster, ADR-023) and **the AWS IoT provisioning worker** a Deployment from the
   `python-workers` image, both observed through their `healthcheck` exec probe.
+- **The billing worker** is a Deployment from the same `python-workers` image, with one replica and
+  the same kind of probe. It runs a pass at start and every 12 hours.
 - **One release tag** moves all five images together, promoted by a pull request in
   `limnopulse-gitops` (epic #180).
 - **worker-monitor** reads the Kubernetes API and publishes `Limnopulse/Workers`
@@ -197,11 +209,50 @@ GET /v2/tenants/{tenant_id}/observations/summary
 
 ## V4 P3 telemetry ingest worker
 
-Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its only SQS client is the P5 provisioning-commands producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, had 60 tenant routes (24 `/v1`, 36 `/v2`), with `/v1` and its OpenAPI golden unchanged. ADR-024 later removed the five `/v1` preference and Telegram binding routes and added one `/v2` route, which leaves 56 (19 `/v1`, 37 `/v2`); P6 adds five `/v2` routes, for 61 (19 `/v1`, 42 `/v2`).
+Device telemetry reaches the telemetry stream only through the AWS IoT telemetry Rule (ADR-022; see the P5 section below), and the stream replaced the P3 ingress queue (ADR-023). The stream carries `provider-ingress@1` records from the Rule, partitioned by `device_integration_id`, and, only from the operator quarantine replay, `telemetry-ingress@1` envelopes with `replay` set; the job rejects any other `telemetry-ingress@1` record as an invalid envelope. A Firehose delivery stream archives every record in S3. The API wires the integration-lifecycle repository (with the audit table for the D23 audit items) and never a client for the telemetry stream; its SQS clients are the P5 provisioning-commands producer and, when Stripe is configured, the P4 billing-events producer. It mounts the 2 owner/admin IntegrationAccount and DeviceIntegration status transitions and, with the five P5 device credential routes, had 60 tenant routes (24 `/v1`, 36 `/v2`), with `/v1` and its OpenAPI golden unchanged. ADR-024 later removed the five `/v1` preference and Telegram binding routes and added one `/v2` route, which leaves 56 (19 `/v1`, 37 `/v2`); P6 adds five `/v2` routes, for 61 (19 `/v1`, 42 `/v2`); P4 adds eight `/v1` billing routes, for 69 (27 `/v1`, 42 `/v2`).
 
 Job (ADR-020, ADR-023): `python -m limnopulse_stream` runs from its own image (`limnopulse_stream` in `packages/stream`, with its own lock, `Dockerfile.telemetry-stream`, `ghcr.io/viniclus/limnopulse/telemetry-stream`), as the `telemetry-stream` compose service in profile `ingestion` locally and as the `telemetry-stream` Deployment in production. It starts a PyFlink job in a local Flink mini-cluster with parallelism 1: the connector's `KinesisStreamsSource`, built through the PyFlink gateway, reads the stream; records are keyed by DeviceIntegration; and a keyed process function delegates every record and timer to `KeyedRetryQueue`, which holds each key's pending records in order in Flink state. `build_ingest_queue(settings)` composes the DynamoDB and S3 clients (finite botocore timeouts), a synchronous InfluxDB write API, the P2 normalizer, pipeline and write service, the P3 repositories and `IngestMessageProcessor`; it never calls `create_app`. Checkpoints go to the pod's volume every 60 s, are retained on cancellation, and a start restores the newest one. `main()` exits 78 (a configuration error) unless the stream ARN is set, and a missing archive bucket fails the Flink job when its function opens; SIGTERM cancels the job and exits 0, and a failed job exits 1. The supervisor marks a liveness stamp while the job runs, and the `healthcheck` subcommand answers from the stamp alone. In production it runs as the dedicated `telemetry_stream` IAM user with its own InfluxDB write token, and never loads the API's secrets.
 
 **Rollback:** set the `telemetry-stream` replicas to 0 in `limnopulse-gitops`, as in the [telemetry ingest runbook](runbooks/telemetry-ingest.md#rollback). Records stay in the stream for 24 h and in the archive for 365 days.
+
+## V4 P4 billing
+
+Stripe takes the money; LimnoPulse decides what a tenant may do ([ADR-010](adr/ADR-010-stripe-is-an-adapter-internal-entitlements-are-canonical.md), [ADR-025](adr/ADR-025-billing-status-is-derived-from-dated-facts.md)). No decision calls Stripe.
+
+- **Plans.** The PlanVersion catalog is code, in `limnopulse_core.domain.plans`, with a pinned digest and a vector in `testdata/`. Stripe Price IDs are configuration.
+- **Status.** The account and its snapshot hold dated facts. The pure function `effective_status` in `limnopulse_core.domain.billing` gives the status for an instant. Only a recorded stop ends the service.
+- **Decisions.** `limnopulse_core.domain.entitlement_decisions` holds the table of actions and statuses. The API uses it for creates and history reads, and the telemetry stream job for each reading. In `audit` the result is not applied: the API logs it, any decision other than `allow` as a warning, and the stream job counts only the readings that it would drop.
+- **Counters.** A write that changes a counted resource changes its counter in the same transaction. In `enforce` the transaction also checks the limit and the snapshot version.
+- **Events.** `POST /webhooks/stripe` verifies the signature and queues identifiers only. The billing worker reads the current objects from Stripe and writes only if the account did not change.
+- **Passes.** Every 12 hours the worker reconciles and recounts every tenant, so a lost event is repaired. It writes notices to the notification outbox only in `enforce`.
+
+```text
+GET  /v1/tenants/{tenant_id}/billing/{summary|entitlements|plans|subscription}
+POST /v1/tenants/{tenant_id}/billing/{checkout-sessions|portal-sessions|plan-change-preview|plan-changes}
+POST /webhooks/stripe
+```
+
+Owner and admin act on billing, and each of those decisions is audited. The specs are `BillingConvergence`, `QuotaCounter`, `SmsBudget`, `PlanChange`, `ProviderKeys` and `PassMetrics` in `formal/tla`, and `tests/contracts/test_p4_acceptance_gate.py` maps every clause of the normative sections of the two records to its proof. Procedures are in the [billing runbook](runbooks/billing.md).
+
+P4 `LimnopulseDomain` keys (no Scan, no GSI):
+
+| Entity | PK | SK |
+|---|---|---|
+| Billing account | `TENANT#<tenant_id>` | `BILLING#ACCOUNT` |
+| Entitlement snapshot | `TENANT#<tenant_id>` | `BILLING#ENTITLEMENTS` |
+| Usage counter | `TENANT#<tenant_id>` | `USAGE#<dimension>` |
+| Open checkout | `TENANT#<tenant_id>` | `BILLING#CHECKOUT` |
+| Plan change | `TENANT#<tenant_id>` | `BILLING#PLAN_CHANGE` |
+| Plan change answer | `TENANT#<tenant_id>` | `BILLING#PLAN_CHANGE_ANSWER#<request_hash>` |
+| Provider key attempt | `TENANT#<tenant_id>` | `BILLING#PROVIDER_KEY#<purpose>` |
+| SMS budget | `TENANT#<tenant_id>` | `SMS_BUDGET#<YYYY-MM>` |
+| SMS reservation | `TENANT#<tenant_id>` | `SMS_RESERVATION#<YYYY-MM>#<reservation_id>` |
+| Billed tenant | `BILLING#TENANTS` | `TENANT#<tenant_id>` |
+| Provider customer | `BILLING_CUSTOMER#<provider>#<customer_id>` | `META` |
+| Event receipt | `BILLING_EVENT#<provider>#<event_id>` | `META` |
+| Enterprise PlanVersion | `PLAN#<plan_key>` | `VERSION#<six digits>` |
+
+Only the event receipt and the plan change answer expire (`expires_at`).
 
 ## V4 P5 AWS IoT direct adapter
 
