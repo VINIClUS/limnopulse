@@ -1271,6 +1271,18 @@
       ]
     }
   },
+  "api": [
+    [
+      "sqs:SendMessage",
+      "setting/BILLING_EVENTS_QUEUE_URL",
+      []
+    ],
+    [
+      "sqs:SendMessage",
+      "setting/PROVISIONING_COMMANDS_QUEUE_URL",
+      []
+    ]
+  ],
   "aws_iot_provisioning": [
     [
       "dynamodb:ConditionCheckItem",
@@ -1416,6 +1428,17 @@
     ]
   ],
   "billing_worker": [
+    [
+      "cloudwatch:PutMetricData",
+      "*",
+      [
+        "StringEquals",
+        "cloudwatch:namespace",
+        [
+          "Limnopulse/Workers"
+        ]
+      ]
+    ],
     [
       "dynamodb:ConditionCheckItem",
       "table",

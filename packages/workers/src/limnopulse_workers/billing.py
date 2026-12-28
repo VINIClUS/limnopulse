@@ -23,7 +23,7 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
-from pydantic import Field, SecretStr, ValidationError, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 
 from limnopulse_core.adapters.aws_clients import LOCAL_ENVIRONMENTS
 from limnopulse_core.adapters.billing_keys import BILLING_PROVIDER_KEY
@@ -32,6 +32,7 @@ from limnopulse_core.adapters.dynamodb_v2 import utc_now
 from limnopulse_core.adapters.sqs_work_queue import SqsWorkQueue
 from limnopulse_core.domain.billing import EnforcementMode
 from limnopulse_core.domain.billing_audit import BillingAuditActor
+from limnopulse_workers.billing_cloudwatch import MetricsNamespace, PassMetricsPublisher
 from limnopulse_workers.billing_loop import (
     IDLE_WAIT_SECONDS,
     POLL_GRACE_SECONDS,
@@ -50,7 +51,7 @@ from limnopulse_workers.services.billing_notices import (
     NoticeOutbox,
     RelayedNotices,
 )
-from limnopulse_workers.services.billing_outcomes import BillingMetrics
+from limnopulse_workers.services.billing_outcomes import BillingMetrics, PassResult
 from limnopulse_workers.services.billing_pass import BillingPass
 from limnopulse_workers.services.billing_reconciler import (
     EVIDENCE_MAX_AGE,
@@ -62,6 +63,7 @@ from limnopulse_workers.services.billing_reconciler import (
 from limnopulse_workers.services.billing_recount import AuditOrigin, UsageRecounter
 from limnopulse_workers.settings import (
     WorkerSettings,
+    cloudwatch_client_kwargs,
     dynamodb_client_kwargs,
     invalid_setting_names,
     sqs_client_kwargs,
@@ -80,6 +82,8 @@ _CONNECT_TIMEOUT_SECONDS = 3
 _SQS_READ_MARGIN_SECONDS = 5
 _DYNAMODB_READ_TIMEOUT_SECONDS = 10
 _DYNAMODB_TOTAL_ATTEMPTS = 2
+_CLOUDWATCH_READ_TIMEOUT_SECONDS = 5
+_CLOUDWATCH_TOTAL_ATTEMPTS = 2
 _WATCHDOG_CHECK_SECONDS = 5.0
 _LONGEST_DEADLINE_SECONDS = int((EVIDENCE_MAX_AGE - SAVE_ALLOWANCE).total_seconds())
 _SHORTEST_DEADLINE_SECONDS = int(EVIDENCE_TIMEOUT_SECONDS) + 15
@@ -91,6 +95,7 @@ class BillingWorkerSettings(WorkerSettings):
     stripe_secret_key: SecretStr = SecretStr("")
     stripe_mode: str = ""
     billing_price_catalog: str = ""
+    billing_metrics_namespace: MetricsNamespace | None = None
     billing_max_messages: int = Field(default=4, ge=1, le=10)
     billing_wait_seconds: int = Field(default=20, ge=0, le=20)
     billing_visibility_seconds: int = Field(default=120, ge=30, le=43_200)
@@ -105,6 +110,11 @@ class BillingWorkerSettings(WorkerSettings):
     billing_tenant_deadline_seconds: int = Field(
         default=90, ge=_SHORTEST_DEADLINE_SECONDS, le=_LONGEST_DEADLINE_SECONDS
     )
+
+    @field_validator("billing_metrics_namespace", mode="before")
+    @classmethod
+    def read_blank_namespace_as_unset(cls, value: object) -> object:
+        return (value.strip() or None) if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def validate_billing_retry_base_within_cap(self) -> BillingWorkerSettings:
@@ -158,6 +168,23 @@ def _event_queue(
     return SqsWorkQueue(client=sqs, queue_url=settings.billing_events_queue_url)
 
 
+def _publisher(
+    settings: BillingWorkerSettings, client_factory: Callable[..., Any], log: BillingMetrics
+) -> PassMetricsPublisher | None:
+    if settings.billing_metrics_namespace is None:
+        return None
+    cloudwatch = client_factory(
+        "cloudwatch",
+        **cloudwatch_client_kwargs(settings),
+        config=Config(
+            connect_timeout=_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=_CLOUDWATCH_READ_TIMEOUT_SECONDS,
+            retries={"mode": "standard", "total_max_attempts": _CLOUDWATCH_TOTAL_ATTEMPTS},
+        ),
+    )
+    return PassMetricsPublisher(cloudwatch, settings.billing_metrics_namespace, log)
+
+
 def _notices(
     mode: EnforcementMode, outbox: NoticeOutbox, metrics: BillingMetrics
 ) -> BillingNotices:
@@ -177,7 +204,9 @@ def build_worker(
     clock: Callable[[], datetime] = utc_now,
     liveness: Callable[[], None] = no_liveness,
 ) -> BillingWorkerLoop:
-    recorded = metrics or StructuredLogBillingMetrics()
+    log = metrics or StructuredLogBillingMetrics()
+    publisher = _publisher(settings, client_factory, log)
+    recorded: BillingMetrics = publisher or log
     dynamodb = _dynamodb_client(settings, client_factory)
     store = DynamoBillingRepository(
         settings.dynamodb_domain_table,
@@ -217,6 +246,13 @@ def build_worker(
         budget_seconds=settings.billing_pass_budget_seconds,
         tenant_deadline_seconds=settings.billing_tenant_deadline_seconds,
     )
+
+    async def run_pass() -> PassResult:
+        result = await billing_pass.run()
+        if publisher is not None and result is not PassResult.PARTIAL:
+            publisher.publish()
+        return result
+
     lane: EventLane | None = None
     if provider is not None and settings.billing_events_queue_url.strip():
         lane = EventLane(
@@ -237,7 +273,7 @@ def build_worker(
         )
     return BillingWorkerLoop(
         lane=lane,
-        run_pass=billing_pass.run,
+        run_pass=run_pass,
         config=BillingLoopConfig(
             max_messages=settings.billing_max_messages,
             wait_seconds=settings.billing_wait_seconds,

@@ -1,0 +1,51 @@
+{
+  "billing_worker": {
+    "namespace": "Limnopulse/Workers",
+    "metrics": [
+      {
+        "name": "BillingProviderErrors",
+        "unit": "Count",
+        "dimensions": {
+          "Role": "billing-worker",
+          "Retryable": "true"
+        }
+      },
+      {
+        "name": "BillingProviderErrors",
+        "unit": "Count",
+        "dimensions": {
+          "Role": "billing-worker",
+          "Retryable": "false"
+        }
+      },
+      {
+        "name": "BillingPassesFailed",
+        "unit": "Count",
+        "dimensions": {
+          "Role": "billing-worker"
+        }
+      },
+      {
+        "name": "BillingUnreadAccounts",
+        "unit": "Count",
+        "dimensions": {
+          "Role": "billing-worker"
+        }
+      },
+      {
+        "name": "BillingNoticesUndelivered",
+        "unit": "Count",
+        "dimensions": {
+          "Role": "billing-worker"
+        }
+      },
+      {
+        "name": "BillingOldestReconciliationAgeSeconds",
+        "unit": "Seconds",
+        "dimensions": {
+          "Role": "billing-worker"
+        }
+      }
+    ]
+  }
+}

@@ -97,6 +97,43 @@ def test_a_wrong_configuration_leaves_the_provider_off(
     assert [record.levelno for record in caplog.records] == expected
 
 
+NAMED = {
+    "mode-missing": (("", TEST_KEY, CATALOG, "local"), {"STRIPE_MODE"}),
+    "key-missing": (("test", " ", CATALOG, "local"), {"STRIPE_SECRET_KEY"}),
+    "prices-missing": (("test", TEST_KEY, "", "local"), {"BILLING_PRICE_CATALOG"}),
+    "two-missing": (("test", "", "", "local"), {"STRIPE_SECRET_KEY", "BILLING_PRICE_CATALOG"}),
+    "mode-unknown": (("Zq9-mode", TEST_KEY, CATALOG, "local"), {"STRIPE_MODE"}),
+    "key-of-another-mode": (("test", LIVE_KEY, CATALOG, "local"), {"STRIPE_SECRET_KEY"}),
+    "key-malformed": (("test", "Zq9-key", CATALOG, "local"), {"STRIPE_SECRET_KEY"}),
+    "prices-malformed": (("test", TEST_KEY, "Zq9-{", "local"), {"BILLING_PRICE_CATALOG"}),
+    "prices-repeated": (
+        ("test", TEST_KEY, json.dumps([PRICE, PRICE]), "local"),
+        {"BILLING_PRICE_CATALOG"},
+    ),
+    "prices-empty": (("test", TEST_KEY, "[]", "local"), {"BILLING_PRICE_CATALOG"}),
+    "mode-of-another-environment": (("test", TEST_KEY, CATALOG, "prod"), {"STRIPE_MODE"}),
+    "test-mode-with-the-key-of-production": (("test", LIVE_KEY, CATALOG, "prod"), {"STRIPE_MODE"}),
+    "live-mode-with-the-key-of-local": (("live", TEST_KEY, CATALOG, "local"), {"STRIPE_MODE"}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NAMED))
+def test_the_line_names_the_wrong_setting_and_never_a_value(
+    case: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    (mode, key, catalog, app_env), named = NAMED[case]
+
+    assert composed(mode, key, catalog, app_env) is None
+
+    (line,) = caplog.messages
+    assert line.startswith("billing provider is off: ")
+    settings = {"STRIPE_MODE", "STRIPE_SECRET_KEY", "BILLING_PRICE_CATALOG"}
+    assert {name for name in settings if name in line} == named
+    assert not [
+        value for value in (key, catalog, "Zq9", "price_1") if value.strip() and value in line
+    ]
+
+
 def test_another_api_version_leaves_the_provider_off_and_the_worker_unhealthy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

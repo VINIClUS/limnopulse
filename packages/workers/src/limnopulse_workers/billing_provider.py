@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from limnopulse_core.adapters.stripe_billing import (
@@ -13,6 +14,9 @@ from limnopulse_workers.services.billing_reconciler import EvidenceSource
 logger = logging.getLogger("limnopulse.billing")
 
 PRODUCTION = "prod"
+MODE_SETTING = "STRIPE_MODE"
+KEY_SETTING = "STRIPE_SECRET_KEY"
+PRICES_SETTING = "BILLING_PRICE_CATALOG"
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,27 +29,39 @@ class ProviderRefused(Exception):
     pass
 
 
+def _parsed[Value](setting: str, parse: Callable[[], Value]) -> Value:
+    try:
+        return parse()
+    except ValueError as error:
+        raise ProviderRefused(f"{setting} is invalid ({type(error).__name__})") from None
+
+
 def configured_provider(
     *, app_env: str, mode: str, secret_key: str, price_catalog: str
 ) -> ConfiguredProvider | None:
-    given = [value.strip() for value in (mode, secret_key, price_catalog)]
-    if not any(given):
+    given = {
+        MODE_SETTING: mode.strip(),
+        KEY_SETTING: secret_key.strip(),
+        PRICES_SETTING: price_catalog.strip(),
+    }
+    if not any(given.values()):
         return None
-    if not all(given):
-        raise ProviderRefused("its configuration is incomplete")
+    missing = [name for name, value in given.items() if not value]
+    if missing:
+        raise ProviderRefused(f"{', '.join(missing)} is missing")
     if not api_version_matches():
         raise ProviderRefused("the SDK does not speak the pinned API version")
-    try:
-        config = StripeBillingConfig(
-            mode=StripeMode(given[0]), secret_key=given[1], prices=parse_price_catalog(given[2])
-        )
-    except ValueError as error:
-        raise ProviderRefused(f"its configuration is invalid ({type(error).__name__})") from None
-    if not config.prices.prices:
-        raise ProviderRefused("its price catalog is empty")
-    livemode = config.mode is StripeMode.LIVE
+    chosen = _parsed(MODE_SETTING, lambda: StripeMode(given[MODE_SETTING]))
+    livemode = chosen is StripeMode.LIVE
     if livemode is not (app_env == PRODUCTION):
-        raise ProviderRefused("its mode does not belong to this environment")
+        raise ProviderRefused(f"{MODE_SETTING} does not belong to this environment")
+    prices = _parsed(PRICES_SETTING, lambda: parse_price_catalog(given[PRICES_SETTING]))
+    if not prices.prices:
+        raise ProviderRefused(f"{PRICES_SETTING} has no price")
+    config = _parsed(
+        KEY_SETTING,
+        lambda: StripeBillingConfig(mode=chosen, secret_key=given[KEY_SETTING], prices=prices),
+    )
     return ConfiguredProvider(StripeBillingProvider(config), livemode)
 
 

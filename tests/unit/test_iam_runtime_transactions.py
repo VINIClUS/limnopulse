@@ -53,6 +53,7 @@ from tests.support import go_sources
 from tests.support.iam_scan import (
     _GO_TABLE_NAMES,
     _GO_TABLE_SOURCES,
+    API_ENTRY,
     API_SETTINGS,
     AWS_IOT_PROVISIONING_ENTRY,
     BILLING_WORKER_ENTRY,
@@ -65,6 +66,7 @@ from tests.support.iam_scan import (
     WORKERS_PACKAGE,
     Grant,
     _api_modules,
+    _api_queue_required,
     _api_sources,
     _api_writes,
     _assert_never_run,
@@ -525,6 +527,7 @@ AWS_IOT_PROVISIONING_MODULES = frozenset(
 BILLING_WORKER_MODULES = frozenset(
     {
         "packages/workers/src/limnopulse_workers/billing.py",
+        "packages/workers/src/limnopulse_workers/billing_cloudwatch.py",
         "packages/workers/src/limnopulse_workers/billing_liveness.py",
         "packages/workers/src/limnopulse_workers/billing_loop.py",
         "packages/workers/src/limnopulse_workers/billing_metrics.py",
@@ -534,6 +537,7 @@ BILLING_WORKER_MODULES = frozenset(
         "packages/workers/src/limnopulse_workers/services/billing_notices.py",
         "packages/workers/src/limnopulse_workers/services/billing_outcomes.py",
         "packages/workers/src/limnopulse_workers/services/billing_pass.py",
+        "packages/workers/src/limnopulse_workers/services/billing_pass_values.py",
         "packages/workers/src/limnopulse_workers/services/billing_reconciler.py",
         "packages/workers/src/limnopulse_workers/services/billing_recount.py",
     }
@@ -1430,6 +1434,11 @@ def test_a_new_provisioning_call_is_derived_or_fails_the_scan(
 
 BILLING_QUEUE = f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL"
 BILLING_WORKER_GRANTS = {
+    (
+        "cloudwatch:PutMetricData",
+        "*",
+        ("StringEquals", "cloudwatch:namespace", ("Limnopulse/Workers",)),
+    ),
     ("dynamodb:ConditionCheckItem", "table", ()),
     ("dynamodb:GetItem", "table", ()),
     ("dynamodb:PutItem", "audit", ()),
@@ -1440,10 +1449,12 @@ BILLING_WORKER_GRANTS = {
 }
 _BILLING_REPOSITORY = "packages/core/src/limnopulse_core/adapters/dynamodb_billing.py"
 _BILLING_WORKER = "packages/workers/src/limnopulse_workers/billing.py"
+_BILLING_CLOUDWATCH = "packages/workers/src/limnopulse_workers/billing_cloudwatch.py"
 _BILLING_NOTICES = "packages/workers/src/limnopulse_workers/billing_notice_outbox.py"
 BILLING_WORKER_REACHED = {
     (_BILLING_WORKER, "main"),
     (_BILLING_WORKER, "build_worker"),
+    (_BILLING_CLOUDWATCH, "PassMetricsPublisher._put"),
     (_SQS_ADAPTER, "SqsWorkQueue.receive"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.list_billed_tenants"),
     (_BILLING_REPOSITORY, "DynamoBillingRepository.measure_usage"),
@@ -1505,6 +1516,20 @@ def test_the_billing_worker_scan_covers_its_modules_and_fails_closed() -> None:
             id="queue-not-from-a-setting",
         ),
         pytest.param(
+            _BILLING_CLOUDWATCH,
+            "Namespace=self._namespace.value",
+            'Namespace="Limnopulse/Other"',
+            "the namespace is not the one of the setting",
+            id="namespace-not-from-the-setting",
+        ),
+        pytest.param(
+            _BILLING_CLOUDWATCH,
+            "self._client.put_metric_data(",
+            "self._client.put_dashboard(",
+            "cloudwatch:PutDashboard: no resource model",
+            id="another-cloudwatch-call",
+        ),
+        pytest.param(
             _BILLING_WORKER,
             "    lane: EventLane | None = None\n",
             "    lane: EventLane | None = None\n    write = store.usage.change\n",
@@ -1533,6 +1558,115 @@ def test_a_new_billing_call_is_derived_or_fails_the_scan(
             _python_principal_required(tuple(modules.items()))
         return
     assert expected in _python_principal_required(tuple(modules.items()))
+
+
+_API_MAIN = "packages/api/src/limnopulse_api/main.py"
+_API_BILLING = "packages/api/src/limnopulse_api/adapters/stripe_composition.py"
+_API_BILLING_EVENTS = "packages/api/src/limnopulse_api/adapters/sqs_billing_events.py"
+
+
+def test_the_api_sends_to_exactly_two_queues() -> None:
+    assert _api_queue_required(_closure_modules(API_ENTRY)) == {
+        ("sqs:SendMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+        ("sqs:SendMessage", f"{SETTING_RESOURCE}PROVISIONING_COMMANDS_QUEUE_URL", ()),
+    }
+
+
+@pytest.mark.parametrize(
+    ("module", "old", "new", "expected"),
+    [
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "self.client.send_message,",
+            "self.client.delete_message,",
+            ("sqs:DeleteMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+            id="another-queue-call",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def delete_message(self) -> None:\n"
+            "        self.client.delete_message(QueueUrl=self.queue_url)\n\n"
+            "    async def publish(",
+            ("sqs:DeleteMessage", f"{SETTING_RESOURCE}BILLING_EVENTS_QUEUE_URL", ()),
+            id="method-named-like-the-call",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "self.client.send_message,",
+            "self.sender.send_message,",
+            "a queue call that the scan cannot see",
+            id="unseen-client",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def extra(self) -> None:\n"
+            "        self.sqs.delete_message(QueueUrl=self.queue_url)\n\n"
+            "    def delete_message(self) -> None:\n"
+            "        return None\n\n"
+            "    async def publish(",
+            "a queue call that the scan cannot see",
+            id="unseen-client-named-like-a-method",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "    async def publish(",
+            "    def extra(self) -> None:\n"
+            '        getattr(self.client, "delete_message")(QueueUrl=self.queue_url)\n\n'
+            "    async def publish(",
+            "a queue call that the scan cannot see",
+            id="call-by-getattr",
+        ),
+        pytest.param(
+            _API_BILLING_EVENTS,
+            "QueueUrl=self.queue_url,",
+            "",
+            "the queue is not a QueueUrl keyword",
+            id="no-queue",
+        ),
+        pytest.param(
+            _API_BILLING,
+            "settings.billing_events_queue_url.strip()",
+            '"https://sqs.example.test/queue"',
+            "cannot resolve the queue",
+            id="queue-not-from-a-setting",
+        ),
+        pytest.param(
+            _API_BILLING,
+            "settings.billing_events_queue_url.strip()",
+            "settings.device_connection_events_queue_url.strip()",
+            "cannot resolve the queue",
+            id="setting-of-another-package",
+        ),
+        pytest.param(
+            _API_MAIN,
+            "queue_url=composed.events_queue_url",
+            "queue_url=composed.unknown_queue_url",
+            "cannot resolve the queue",
+            id="unknown-field",
+        ),
+        pytest.param(
+            _API_MAIN,
+            "queue_url=composed.events_queue_url",
+            "queue_url=composed.gateway",
+            "cannot resolve the queue",
+            id="another-field",
+        ),
+    ],
+)
+def test_a_new_queue_call_of_the_api_is_derived_or_fails_the_scan(
+    module: str, old: str, new: str, expected: Grant | str
+) -> None:
+    modules = dict(_closure_modules(API_ENTRY))
+    assert modules[module].count(old) == 1
+    modules[module] = modules[module].replace(old, new)
+
+    if isinstance(expected, str):
+        with pytest.raises(AssertionError, match=re.escape(expected)):
+            _api_queue_required(tuple(modules.items()))
+        return
+    assert expected in _api_queue_required(tuple(modules.items()))
 
 
 def test_the_writes_of_the_workers_alone_are_not_exported_for_the_api() -> None:

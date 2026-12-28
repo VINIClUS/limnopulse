@@ -17,6 +17,8 @@ from limnopulse_core.domain.ingestion import (
     PROVIDER_PENDING_MAX_ATTEMPTS,
 )
 from limnopulse_core.services.provider_identity_naming import ENVIRONMENT_NAME_PATTERN
+from limnopulse_workers.billing_cloudwatch import MetricsNamespace, unit_of
+from limnopulse_workers.services.billing_pass_values import PassCounts, pass_values
 from limnopulse_workers.settings import WorkerSettings
 from tests.support import iam_scan
 
@@ -110,6 +112,22 @@ def _streams() -> dict[str, object]:
     }
 
 
+def _metrics() -> dict[str, object]:
+    return {
+        "billing_worker": {
+            "namespace": MetricsNamespace.WORKERS.value,
+            "metrics": [
+                {
+                    "name": value.metric.value,
+                    "unit": unit_of(value.metric),
+                    "dimensions": value.dimensions,
+                }
+                for value in pass_values(PassCounts(oldest_age_seconds=0))
+            ],
+        }
+    }
+
+
 def _empty_fetch_minimum() -> int:
     source = str(REPOSITORY_ROOT / "packages/stream/src")
     if source not in sys.path:
@@ -126,6 +144,7 @@ def render() -> dict[str, str]:
         "aws_iot.json": _json(_aws_iot()),
         "device_policy.json": _json(_device_policy()),
         "iam_required.json": _json(iam_scan.contract()),
+        "metrics.json": _json(_metrics()),
         "streams.json": _json(_streams()),
     }
 
