@@ -135,7 +135,7 @@ def test_the_sample_facts_have_their_status(status: BillingStatus) -> None:
 
 @pytest.mark.parametrize("mode", EnforcementMode)
 @pytest.mark.parametrize("included", [False, True])
-@pytest.mark.parametrize(("action", "status"), itertools.product(Action, Status))
+@pytest.mark.parametrize(("action", "status"), list(itertools.product(Action, Status)))
 def test_the_table_of_adr_025(
     action: EntitlementAction, status: BillingStatus, included: bool, mode: EnforcementMode
 ) -> None:

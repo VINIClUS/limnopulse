@@ -140,13 +140,18 @@ def labels(value: object, given: object) -> str:
     return str(getattr(chosen, "__name__", chosen))
 
 
+def values_of(mark: pytest.Mark) -> Iterable[Any]:
+    values: Iterable[Any] = mark.args[1] if len(mark.args) > 1 else mark.kwargs["argvalues"]
+    return values
+
+
 def cases_of(function: object) -> set[str]:
     found: set[str] = set()
     for mark in getattr(function, "pytestmark", []):
         if mark.name != "parametrize":
             continue
         given = mark.kwargs.get("ids")
-        for index, value in enumerate(mark.args[1]):
+        for index, value in enumerate(values_of(mark)):
             if getattr(value, "id", None) is not None:
                 found.add(str(value.id))
             elif isinstance(given, list | tuple):
@@ -171,13 +176,17 @@ def module_of(path: Path) -> ModuleType:
     return importlib.import_module(".".join(path.relative_to(ROOT).with_suffix("").parts))
 
 
-def parametrize_fault(function: object) -> str | None:
+def parametrize_fault(function: object, case: str) -> str | None:
     for mark in getattr(function, "pytestmark", []):
-        if mark.name != "parametrize" or not isinstance(mark.args[1], Collection):
+        if mark.name != "parametrize":
             continue
-        values = list(mark.args[1])
+        given = values_of(mark)
+        if not isinstance(given, Collection):
+            return "has cases that cannot be read"
+        values = list(given)
         if not values:
             return "has no case"
+        values = [v for v in values if getattr(v, "id", None) == case] or values
         if any(m.name in SKIPPING_MARKERS for v in values for m in getattr(v, "marks", ())):
             return "can be skipped"
     return None
@@ -202,7 +211,7 @@ def python_fault(path: Path, function: str, case: str) -> str | None:
     proof = getattr(module_of(path), function)
     if case and case not in cases_of(proof):
         return "has lost its case"
-    return parametrize_fault(proof)
+    return parametrize_fault(proof, case)
 
 
 def fault_of(name: str) -> str | None:
@@ -321,14 +330,33 @@ def test_a_proof_that_can_be_skipped_is_reported(source: str, tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    ("values", "fault"),
+    ("values", "case", "fault"),
     [
-        ("[]", "has no case"),
-        ("[pytest.param(1, marks=pytest.mark.skip)]", "can be skipped"),
+        ("[]", "", "has no case"),
+        ("[pytest.param(1, marks=pytest.mark.skip)]", "", "can be skipped"),
+        ("iter([])", "", "has cases that cannot be read"),
+        ("argvalues=[1]", "", None),
+        ("argvalues=[pytest.param(1, id='ok')]", "ok", None),
+        ("argvalues=[]", "", "has no case"),
+        ("argvalues=[pytest.param(1, marks=pytest.mark.skip)]", "", "can be skipped"),
+        (
+            "[pytest.param(1, id='ok'), pytest.param(2, id='no', marks=pytest.mark.skip)]",
+            "ok",
+            None,
+        ),
+        (
+            "[pytest.param(1, id='ok'), pytest.param(2, id='no', marks=pytest.mark.skip)]",
+            "no",
+            "can be skipped",
+        ),
     ],
 )
 def test_a_proof_whose_cases_never_run_is_reported(
-    values: str, fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    values: str,
+    case: str,
+    fault: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "test_planted_cases.py"
     source = (
@@ -341,7 +369,7 @@ def test_a_proof_whose_cases_never_run_is_reported(
     monkeypatch.setitem(sys.modules, path.stem, planted)
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
 
-    assert python_fault(path, "test_rule", "") == fault
+    assert python_fault(path, "test_rule", case) == fault
 
 
 def test_a_module_that_pytest_collected_is_not_imported_again(
