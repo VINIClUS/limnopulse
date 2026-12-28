@@ -28,7 +28,7 @@ The execution baseline above is the frozen approved V4 planning point. Issue #28
 
 **Billing after the baseline:** [ADR-025](adr/ADR-025-billing-status-is-derived-from-dated-facts.md) derives the billing status from dated facts, and Stripe stays behind an adapter (ADR-010). It adds eight `/v1` billing routes, the Stripe webhook, usage counters in every write of a counted resource, and the `billing-worker` Deployment.
 
-**Billing in production since:** `<date>`, release `<release tag>`.
+**Billing in production since:** 2026-12-28, release `<release tag>`.
 
 - **On:** the billing worker, with `BILLING_ENFORCEMENT=audit`. It counts usage and reconciles each tenant every 12 hours. Each denial of a create or a history read appears in the API log, and so does a create whose billing record could not be read; for telemetry only a count of the readings that would be dropped is recorded. Nothing is denied to a user. Every tenant has the plan `grandfathered@1`.
 - **Not active:** Stripe. No key is configured, so subscription, Checkout, the portal, plan change preview, plan changes and the webhook answer 503. No notice of billing was sent. The adapter is proven only against fakes and stripe-mock, and has never run against Stripe.

@@ -7,9 +7,10 @@ routes and queues the Stripe events. The billing worker reconciles each tenant, 
 records the stops. This runbook describes the procedures. For what is on in production, read
 [the current state](../current-state.md).
 
-The operator commands and the worker were run against DynamoDB Local. Nothing here was run against
-Stripe, AWS or the cluster: the adapter is proven only against fakes and stripe-mock. The steps in the
-Stripe Dashboard follow the Stripe documentation.
+The operator commands and the worker were run against DynamoDB Local. In the cluster, against the
+production table, only the worker without Stripe and the backfill were run. Nothing here was run against
+Stripe: the adapter is proven only against fakes and stripe-mock. The steps in the Stripe Dashboard follow
+the Stripe documentation.
 
 ## Audit mode
 
@@ -42,6 +43,9 @@ settings of the API image, only the warnings appear:
 entitlement decision tenant=<tenant-id> mode=audit action=increase_resource verdict=deny applied=False reason=quota_exceeded status=active dimension=devices
 ```
 
+When the read of the record fails or takes more than two seconds, the API also logs the warning
+`entitlements unreadable`, with the tenant and the type of the error, for a create and for a history read.
+
 `applied=False` means that the request went through. These reasons matter before `enforce`:
 
 | `reason` | Meaning |
@@ -69,6 +73,7 @@ counted. In `enforce` its reading is retried, and then goes to the dead letters.
 | `STRIPE_PORTAL_CONFIGURATION_ID` | yes | no | The portal configuration, `bpc_…` |
 | `BILLING_WEB_BASE_URL` | yes | no | The `https` origin of the panel, without a path; an IPv6 host, a trailing dot or an underscore is refused |
 | `BILLING_PASS_INTERVAL_SECONDS` | no | yes | 43200 by default: one pass every 12 hours |
+| `BILLING_METRICS_NAMESPACE` | no | yes | `Limnopulse/Workers`, set in the Deployment in `limnopulse-gitops`; without it no metric is published |
 
 The seven Stripe settings of the API go together. With none of them, billing is off and Checkout and
 Portal answer 503, as do the subscription, plan change preview, plan change and webhook routes. With
@@ -90,7 +95,7 @@ entry, the worker can no longer read any customer who has that price.
 `limnopulse_workers.admin.billing` runs with the settings of the billing worker. The commands in the
 subsections are for a checkout. The image of the worker has no `uv`: in the cluster, run them in the pod
 of the worker as in this backfill, without `uv run --locked` and with the inventory redirected to
-`--inventory /dev/stdin`. That form was not run here.
+`--inventory /dev/stdin`. `preflight` and `assign` were not run in that form.
 
 ```bash
 kubectl -n limnopulse exec -i deploy/billing-worker -- python -m limnopulse_workers.admin.billing backfill --inventory /dev/stdin --operator <operator-id> < tenants.txt
@@ -291,7 +296,7 @@ only after `billing_worker_enabled` is `true` in `limnopulse-infra`.
 | `billing-worker-unread-accounts` | A billing account could not be read. | Find `billing account not read` in the log. Run the preflight: it names an unreadable record. |
 | `billing-worker-undelivered-notices` | No member received a notice of a stop. | Nothing stops meanwhile. Follow the [notifications runbook](notifications-novu.md#states-failed-and-unknown). |
 | `billing-worker-oldest-reconciliation` | A customer was not reconciled for 30 hours. | Find the tenant in `billing tenant not reconciled`. |
-| `billing-worker-silent` | No pass finished in 24 hours. | Check the pod. Exit 78 is a wrong setting; the log names it. |
+| `billing-worker-silent` | CloudWatch got no values of a finished pass in 24 hours. | Check the pod. Exit 78 is a wrong setting; the log names it. If the log has `billing metrics not published`, the pass ended and CloudWatch did not get its values. |
 | `billing-events-*` | Events wait or went to the dead-letter queue. | See [Stuck or poisoned event](#stuck-or-poisoned-event). |
 
 A stop that needs a notice is recorded 12 to 24 hours after its date, two passes later. A cancellation

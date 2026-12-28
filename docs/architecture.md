@@ -232,7 +232,7 @@ POST /v1/tenants/{tenant_id}/billing/{checkout-sessions|portal-sessions|plan-cha
 POST /webhooks/stripe
 ```
 
-Owner and admin act on billing, and each of those decisions is audited. The specs are `BillingConvergence`, `QuotaCounter`, `SmsBudget`, `PlanChange` and `ProviderKeys` in `formal/tla`, and `tests/contracts/test_p4_acceptance_gate.py` maps every clause of the normative sections of the two records to its proof. Procedures are in the [billing runbook](runbooks/billing.md).
+Owner and admin act on billing, and each of those decisions is audited. The specs are `BillingConvergence`, `QuotaCounter`, `SmsBudget`, `PlanChange`, `ProviderKeys` and `PassMetrics` in `formal/tla`, and `tests/contracts/test_p4_acceptance_gate.py` maps every clause of the normative sections of the two records to its proof. Procedures are in the [billing runbook](runbooks/billing.md).
 
 P4 `LimnopulseDomain` keys (no Scan, no GSI):
 
